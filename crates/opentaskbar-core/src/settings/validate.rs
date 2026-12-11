@@ -231,6 +231,14 @@ impl DockSettings {
         self.uptime_urls = urls;
     }
 
+    /// Normalizes an imported Shopify store domain (scheme/trailing slash/case)
+    /// so a pasted `https://shop.myshopify.com/` value loads instead of
+    /// rejecting the whole settings file, mirroring the prayer/uptime fields.
+    pub fn normalize_shopify_domain(&mut self) {
+        let normalized = normalize_shopify_store_domain(&self.shopify_store_domain);
+        self.shopify_store_domain = normalized;
+    }
+
     /// Normalizes imported prayer fields: upper-cased two-letter ISO country, trimmed
     /// city, unknown calculation method reset to auto, unknown lead reset to zero.
     /// Matches the reference behaviour where an invalid import value never rejects the
@@ -533,6 +541,49 @@ impl DockSettings {
                 .contains(&self.dock_icon_scale)
         {
             errors.push("DockIconScaleOutOfRange");
+        }
+
+        // Glass/island/font fields mirror the load-time clamps in
+        // `try_load_from`. Without finite checks here a programmatic NaN
+        // would serialize as `null` on save and poison the file for the
+        // next load (which then rejects the whole settings document).
+        for (code, value, range) in [
+            (
+                "DynamicIslandOpacityOutOfRange",
+                self.dynamic_island_opacity,
+                0.1..=1.0,
+            ),
+            (
+                "GlassBlurSigmaOutOfRange",
+                self.glass_blur_sigma,
+                0.0..=36.0,
+            ),
+            (
+                "GlassSaturationOutOfRange",
+                self.glass_saturation,
+                0.8..=2.0,
+            ),
+            ("GlassEdgeGlowOutOfRange", self.glass_edge_glow, 0.0..=1.0),
+            (
+                "IconContainerOpacityOutOfRange",
+                self.icon_container_opacity,
+                0.0..=1.0,
+            ),
+            ("GlassNoiseOutOfRange", self.glass_noise, 0.0..=1.0),
+            (
+                "GlassReadabilityOutOfRange",
+                self.glass_readability,
+                0.0..=1.0,
+            ),
+            (
+                "UiFontSizeOutOfRange",
+                f64::from(self.ui_font_size),
+                9.0..=24.0,
+            ),
+        ] {
+            if !is_finite(value) || !range.contains(&value) {
+                errors.push(code);
+            }
         }
 
         // Pin order.

@@ -989,6 +989,12 @@ pub const BACKUP_MANIFEST_VERSION: u64 = 1;
 /// file (the shell re-reads settings on flyouts) must not grow this without bound.
 const MAX_INVALID_BACKUPS: usize = 5;
 
+/// Upper bound on a settings (or local widget data) file read through
+/// [`read_to_string_with_retry`]. Real documents stay far below this; the
+/// cap stops a pathological file from being triple-copied in memory on
+/// every load.
+pub const MAX_SETTINGS_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Last rejected-file backup this process made, keyed by path and file identity
 /// (length + modification time + content hash). Length and modification time alone
 /// are not enough: a rewrite with the same length inside one filesystem timestamp
@@ -1062,6 +1068,10 @@ pub fn backup_invalid_settings(path: &Path) {
     let metadata = fs::metadata(path).ok();
     let len = metadata.as_ref().map_or(0, fs::Metadata::len);
     let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+    if len > MAX_SETTINGS_FILE_BYTES {
+        // Never copy a pathological file just to back it up.
+        return;
+    }
 
     let Ok(bytes) = fs::read(path) else {
         return;
@@ -1138,6 +1148,17 @@ pub fn backup_manifest_version_supported(manifest: Option<&[u8]>) -> bool {
 }
 
 pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
+    if let Ok(metadata) = fs::metadata(path)
+        && metadata.len() > MAX_SETTINGS_FILE_BYTES
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "settings file {} exceeds the {MAX_SETTINGS_FILE_BYTES}-byte read cap",
+                path.display()
+            ),
+        ));
+    }
     #[cfg(windows)]
     {
         const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
@@ -1179,6 +1200,7 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.normalize_analytics_fields();
     settings.normalize_markets_fields();
     settings.normalize_uptime_urls();
+    settings.normalize_shopify_domain();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);
@@ -1500,6 +1522,7 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     let mut canonical = settings.clone();
     canonical.canonicalize_widget_keys();
     canonical.normalize_app_groups();
+    canonical.normalize_shopify_domain();
     let errors = canonical.validate();
     if !errors.is_empty() {
         return Err(io::Error::new(

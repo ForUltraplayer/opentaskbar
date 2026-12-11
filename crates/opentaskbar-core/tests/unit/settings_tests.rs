@@ -1471,6 +1471,15 @@ fn try_load_from_returns_errors_instead_of_silently_defaulting() {
     fs::write(&invalid, r#"{"FocusMinutes": 0}"#).unwrap();
     let err = try_load_from(&invalid).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+    // A pathological oversized file is rejected before it is read into memory.
+    let oversized = dir.join("oversized.json");
+    let file = fs::File::create(&oversized).unwrap();
+    file.set_len(MAX_SETTINGS_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let err = try_load_from(&oversized).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("read cap"), "{err}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1959,6 +1968,29 @@ fn finance_widget_ids_and_settings_validation() {
     s.shopify_store_domain = "http://bad.myshopify.com".to_owned();
     assert!(s.validate().contains(&"ShopifyStoreDomainInvalid"));
     s.shopify_store_domain = "my-store.myshopify.com".to_owned();
+    assert_eq!(s.validate(), [] as [&str; 0]);
+
+    // Load/write normalization repairs a pasted scheme URL instead of
+    // rejecting the whole document.
+    s.shopify_store_domain = "https://My-Store.myshopify.com/".to_owned();
+    s.normalize_shopify_domain();
+    assert_eq!(s.shopify_store_domain, "my-store.myshopify.com");
+    assert_eq!(s.validate(), [] as [&str; 0]);
+
+    // Non-finite glass/island/font values must fail validation so the save
+    // path cannot persist them as `null` and poison the next load.
+    s.glass_blur_sigma = f64::NAN;
+    assert!(s.validate().contains(&"GlassBlurSigmaOutOfRange"));
+    s.glass_blur_sigma = 12.0;
+    s.glass_saturation = f64::INFINITY;
+    assert!(s.validate().contains(&"GlassSaturationOutOfRange"));
+    s.glass_saturation = 1.0;
+    s.ui_font_size = f32::NAN;
+    assert!(s.validate().contains(&"UiFontSizeOutOfRange"));
+    s.ui_font_size = 13.0;
+    s.dynamic_island_opacity = 0.0;
+    assert!(s.validate().contains(&"DynamicIslandOpacityOutOfRange"));
+    s.dynamic_island_opacity = 1.0;
     assert_eq!(s.validate(), [] as [&str; 0]);
 }
 
