@@ -1062,6 +1062,21 @@ pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
     {
         return true;
     }
+    // Two shortcuts resolving to the same classic exe are the same app even
+    // when neither carries an AUMID (copies of one .lnk dedupe by target).
+    // Frame-host and Chrome launcher exes are shared by many distinct apps
+    // / profiles, so they never establish identity on their own.
+    if let (Some(a_exe), Some(b_exe)) = (a.target_exe.as_deref(), b.target_exe.as_deref()) {
+        let a_exe = a_exe.trim();
+        let b_exe = b_exe.trim();
+        if !a_exe.is_empty()
+            && a_exe.eq_ignore_ascii_case(b_exe)
+            && !is_frame_host_spec(a_exe)
+            && !is_chrome_launcher(a_exe)
+        {
+            return true;
+        }
+    }
     false
 }
 
@@ -1075,26 +1090,32 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
     if pin.launch_path.trim().eq_ignore_ascii_case(spec) {
         return true;
     }
-    if let Some(pin_aumid) = pin_normalized_aumid(pin) {
+    let pin_aumid = pin_normalized_aumid(pin);
+    if let Some(pin_aumid) = pin_aumid.as_deref() {
         if let Some(spec_aumid) = apps_folder_id(spec)
-            && spec_aumid.eq_ignore_ascii_case(&pin_aumid)
-        {
-            return true;
-        }
-        if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
-            && !target_exe.is_empty()
-            && !is_frame_host_spec(target_exe)
-            && target_exe.eq_ignore_ascii_case(spec)
-            && !(is_chrome_launcher(target_exe) && pin_aumid != "chrome")
+            && spec_aumid.eq_ignore_ascii_case(pin_aumid)
         {
             return true;
         }
         if spec.to_ascii_lowercase().contains(r"\windowsapps\")
             && resolve_windowsapps_aumid(spec)
-                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(&pin_aumid))
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(pin_aumid))
         {
             return true;
         }
+    }
+    // Classic exe pins often carry no AUMID at all; their spec is the exe
+    // path itself, matched against the resolved target. A known non-chrome
+    // AUMID on a Chrome launcher means a profile shortcut, which a bare
+    // chrome.exe spec must not claim.
+    if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
+        && !target_exe.is_empty()
+        && !is_frame_host_spec(target_exe)
+        && target_exe.eq_ignore_ascii_case(spec)
+        && !(is_chrome_launcher(target_exe)
+            && pin_aumid.as_deref().is_some_and(|aumid| aumid != "chrome"))
+    {
+        return true;
     }
     false
 }

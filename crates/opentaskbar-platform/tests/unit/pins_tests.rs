@@ -290,6 +290,26 @@ fn pin_identity_deduplicates_matching_launch_paths_and_aumids() {
         r"SHELL:AppsFolder\microsoft.windowsterminal_8wekyb3d8bbwe!app",
         &legacy_shortcut_pin
     ));
+
+    // Classic exe pin with no AUMID: the exe path spec must match via the
+    // resolved target, and two shortcuts to the same exe share identity.
+    let classic_pin = PinnedApp {
+        name: "Tool".into(),
+        launch_path: r"C:\Users\Test\Desktop\Tool.lnk".into(),
+        target_exe: Some(r"C:\Tools\tool.exe".into()),
+        aumid: None,
+        icon_source: r"C:\Tools\tool.exe".into(),
+    };
+    let classic_copy = PinnedApp {
+        name: "Tool copy".into(),
+        launch_path: r"C:\Users\Test\Start Menu\Tool.lnk".into(),
+        target_exe: Some(r"c:\tools\TOOL.exe".into()),
+        aumid: None,
+        icon_source: r"C:\Tools\tool.exe".into(),
+    };
+    assert!(spec_matches_pin(r"C:\Tools\tool.exe", &classic_pin));
+    assert!(pins_share_identity(&classic_pin, &classic_copy));
+    assert!(!pins_share_identity(&classic_pin, &other_pin));
 }
 
 #[test]

@@ -190,6 +190,48 @@ fn store_updates_tooltip_in_place_without_duplicating_and_keeps_distinct_uids() 
 }
 
 #[test]
+fn store_cap_refuses_new_visible_icons_but_evicts_hidden_orphans() {
+    let mut store = LiveTrayStore::default();
+    let add = |uid: u32| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message: NIM_ADD,
+            hwnd: 0x2000,
+            uid,
+            flags: NIF_MESSAGE | NIF_TIP,
+            callback_message: 0x8001,
+            tooltip: Some("app"),
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    for uid in 1..=MAX_LIVE_TRAY_ICONS as u32 {
+        store.apply(add(uid), 100, r"C:\Apps\app.exe".into());
+    }
+    assert_eq!(store.visible_icons().len(), MAX_LIVE_TRAY_ICONS);
+
+    // At the cap with nothing hidden, a new registration is refused instead
+    // of evicting a live visible icon.
+    store.apply(add(999), 100, r"C:\Apps\app.exe".into());
+    assert_eq!(store.visible_icons().len(), MAX_LIVE_TRAY_ICONS);
+    assert!(store.visible_icons().iter().all(|icon| icon.uid != 999));
+
+    // Hiding one icon makes it the eviction victim for the next new icon.
+    let hide = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+        message: NIM_MODIFY,
+        hwnd: 0x2000,
+        uid: 1,
+        flags: NIF_STATE,
+        state: Some((NIS_HIDDEN, NIS_HIDDEN)),
+        ..Default::default()
+    }))
+    .unwrap();
+    store.apply(hide, 100, r"C:\Apps\app.exe".into());
+    store.apply(add(999), 100, r"C:\Apps\app.exe".into());
+    assert_eq!(store.visible_icons().len(), MAX_LIVE_TRAY_ICONS);
+    assert!(store.visible_icons().iter().any(|icon| icon.uid == 999));
+}
+
+#[test]
 fn registration_version_is_preserved_on_modify_and_reset_on_add() {
     let mut store = LiveTrayStore::default();
     let apply = |store: &mut LiveTrayStore, message, version| {
