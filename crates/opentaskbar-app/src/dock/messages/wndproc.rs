@@ -2584,13 +2584,11 @@ impl DockState {
                 self.set_keyboard_focus_cell(next, false);
             }
             VK_RETURN | VK_SPACE => self.activate_keyboard_slot(),
-            VK_HOME | VK_END => {
-                // The expanded island owns Home/End paging itself; dock
-                // navigation only jumps while it is collapsed.
-                if !self.island.expanded {
-                    let cell = self.keyboard_focus_edge_cell(vk == VK_END);
-                    self.set_keyboard_focus_cell(cell, false);
-                }
+            // The expanded island owns Home/End paging itself; dock
+            // navigation only jumps while it is collapsed.
+            VK_HOME | VK_END if !self.island.expanded => {
+                let cell = self.keyboard_focus_edge_cell(vk == VK_END);
+                self.set_keyboard_focus_cell(cell, false);
             }
             _ => {}
         }
