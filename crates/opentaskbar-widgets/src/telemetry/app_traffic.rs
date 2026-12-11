@@ -40,6 +40,7 @@ struct ProcessCounters {
     app: String,
     received: u64,
     sent: u64,
+    exe_path: Option<String>,
 }
 
 struct AppTraffic {
@@ -89,18 +90,39 @@ impl AppTrafficTracker {
         let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
         let mut live: HashMap<u32, ProcessCounters> = HashMap::with_capacity(samples.len());
         for &(pid, received, sent) in samples {
+            let curr_id = identify(pid);
             let (app, delta) = if let Some(previous) = self.processes.remove(&pid) {
                 // A counter that went down belongs to a restarted monitor: all of it is new.
+                // Also check if the exe_path changed for this PID — if so, treat it as a
+                // new application so traffic does not persist toward the old binary.
+                let exe_changed = previous.exe_path.is_some_and(|prev_exe| {
+                    curr_id.exe_path.as_deref() != Some(prev_exe.as_str())
+                });
                 let delta = (
                     received.checked_sub(previous.received).unwrap_or(received),
                     sent.checked_sub(previous.sent).unwrap_or(sent),
                 );
-                (previous.app, delta)
+                let app = if exe_changed {
+                    // Remove stale entry from self.apps so the new identity gets a fresh slot.
+                    self.apps.remove(&previous.app);
+                    // Insert a fresh AppTraffic for the new binary so its traffic
+                    // is tracked from this sample onward.
+                    self.apps.entry(curr_id.name.to_lowercase()).or_insert_with(|| AppTraffic {
+                        identity: curr_id.clone(),
+                        rate: (0.0, 0.0),
+                        minutes: VecDeque::new(),
+                    });
+                    // Use the new app name so deltas and the post-loop rate update
+                    // apply to the fresh entry rather than the stale one.
+                    curr_id.name.to_lowercase()
+                } else {
+                    previous.app.clone()
+                };
+                (app, delta)
             } else {
-                let identity = identify(pid);
-                let app = identity.name.to_lowercase();
+                let app = curr_id.name.to_lowercase();
                 self.apps.entry(app.clone()).or_insert_with(|| AppTraffic {
-                    identity,
+                    identity: curr_id.clone(),
                     rate: (0.0, 0.0),
                     minutes: VecDeque::new(),
                 });
@@ -117,9 +139,10 @@ impl AppTrafficTracker {
             live.insert(
                 pid,
                 ProcessCounters {
-                    app,
+                    app: app.clone(),
                     received,
                     sent,
+                    exe_path: curr_id.exe_path.clone(),
                 },
             );
         }
