@@ -30,8 +30,8 @@
     clippy::single_match_else
 )]
 
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -424,7 +424,7 @@ fn msix_worker_loop(rx: Receiver<()>, shared: Arc<MsixWorkerShared>) {
 
     let mut listener: Option<UserNotificationListener> = None;
     let mut access = AccessState::Unknown;
-    let mut seen_ids: HashSet<u32> = HashSet::new();
+    let mut seen_ids: VecDeque<u32> = VecDeque::new();
     let mut msix_seeded = false;
 
     while rx.recv().is_ok() {
@@ -539,11 +539,16 @@ fn try_lock_pending(
     }
 }
 
-fn remember_seen_id(seen_ids: &mut HashSet<u32>, id: u32) {
-    if seen_ids.len() >= SEEN_ID_CAP {
-        seen_ids.clear();
+fn remember_seen_id(seen_ids: &mut VecDeque<u32>, id: u32) {
+    if seen_ids.contains(&id) {
+        return;
     }
-    seen_ids.insert(id);
+    // Evict oldest-first: clearing wholesale would make every toast still
+    // in the Action Center window look new again on the next poll.
+    while seen_ids.len() >= SEEN_ID_CAP {
+        seen_ids.pop_front();
+    }
+    seen_ids.push_back(id);
 }
 
 fn notifications_enabled(settings: &DockSettings) -> bool {

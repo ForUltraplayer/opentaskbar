@@ -84,6 +84,12 @@ pub const RECYCLE_BIN_ICON_PX: u32 = 256;
 const CACHE_MAGIC: &[u8; 8] = b"OTICON10";
 const CACHE_HEADER_LEN: usize = 24;
 const MAX_DIM: u32 = 256;
+/// Pre-decode gates for [`decode_image_file`]: legitimately oversized pack
+/// icons (above [`MAX_DIM`]) are downscaled, but a decompression bomb must
+/// not force a giant allocation in the calling process first.
+const MAX_DECODE_DIM: u32 = 4096;
+const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DECODE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MEMORY_CACHE_CAPACITY: usize = 256;
 /// Upper bound on BGRA payload bytes held by the memory cache (high-DPI churn guard).
 /// 12 MiB still holds 150+ dock icons at 64px (16 KiB each) while halving peak idle RAM.
@@ -2727,7 +2733,26 @@ impl Drop for Worker {
 /// Decodes an image file (PNG/ICO/JPG/BMP) into straight BGRA32, validates visible pixels,
 /// and normalizes it onto a square `size x size` canvas.
 fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
-    let decoded = image::open(path).ok()?.to_rgba8();
+    if std::fs::metadata(path).ok()?.len() > MAX_DECODE_FILE_BYTES {
+        return None;
+    }
+    let format = image::ImageFormat::from_path(path).ok()?;
+    let (header_w, header_h) = {
+        let mut header_reader = image::ImageReader::open(path).ok()?;
+        header_reader.set_format(format);
+        header_reader.into_dimensions().ok()?
+    };
+    if header_w == 0 || header_h == 0 || header_w > MAX_DECODE_DIM || header_h > MAX_DECODE_DIM {
+        return None;
+    }
+    let mut reader = image::ImageReader::open(path).ok()?;
+    reader.set_format(format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIM);
+    limits.max_image_height = Some(MAX_DECODE_DIM);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?.to_rgba8();
     let (width, height) = decoded.dimensions();
     if width == 0 || height == 0 {
         return None;

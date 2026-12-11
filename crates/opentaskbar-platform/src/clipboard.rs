@@ -62,35 +62,38 @@ pub fn set_text_async(text: &str) {
 fn set_text_locked(wide: &[u16], byte_len: usize) -> bool {
     // SAFETY: clipboard open; the function closes it on every exit path below.
     unsafe {
-        let copied = if EmptyClipboard() != 0 {
-            // SAFETY: GMEM_MOVEABLE block sized for the NUL-terminated payload.
-            let hmem: HANDLE = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-            if hmem.is_null() {
+        // Allocate and fill first: only empty the clipboard once the new
+        // payload is ready to hand over, so an allocation failure leaves
+        // the previous clipboard contents intact.
+        // SAFETY: GMEM_MOVEABLE block sized for the NUL-terminated payload.
+        let hmem: HANDLE = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        let copied = if hmem.is_null() {
+            false
+        } else {
+            // SAFETY: allocation still ours; ownership never transferred.
+            let dst = GlobalLock(hmem).cast::<u16>();
+            if dst.is_null() {
+                // SAFETY: allocation still ours; ownership never transferred.
+                GlobalFree(hmem);
                 false
             } else {
-                // SAFETY: `hmem` is a live moveable allocation owned by this call.
-                let dst = GlobalLock(hmem).cast::<u16>();
-                if dst.is_null() {
-                    // SAFETY: allocation still ours; ownership never transferred.
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                // SAFETY: matching unlock for the successful lock above.
+                GlobalUnlock(hmem);
+                if EmptyClipboard() == 0 {
+                    // SAFETY: failed transfer; freeing our own block is valid.
+                    GlobalFree(hmem);
+                    false
+                } else if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                    // Ownership stayed with us on failure.
+                    // SAFETY: failed transfer; freeing our own block is valid.
                     GlobalFree(hmem);
                     false
                 } else {
-                    std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
-                    // SAFETY: matching unlock for the successful lock above.
-                    GlobalUnlock(hmem);
-                    if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
-                        // Ownership stayed with us on failure.
-                        // SAFETY: failed transfer; freeing our own block is valid.
-                        GlobalFree(hmem);
-                        false
-                    } else {
-                        // The system now owns `hmem`; it must not be freed.
-                        true
-                    }
+                    // The system now owns `hmem`; it must not be freed.
+                    true
                 }
             }
-        } else {
-            false
         };
         // SAFETY: clipboard was opened by the caller and is closed exactly once.
         CloseClipboard();

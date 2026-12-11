@@ -268,9 +268,13 @@ fn helpers_are_bounded() {
         filetime_ticks_to_unix((FILETIME_UNIX_OFFSET_SECS + 42) * 10_000_000),
         42
     );
-    let mut seen_ids = HashSet::new();
+    let mut seen_ids: VecDeque<u32> = VecDeque::new();
     for id in 0..500 {
         remember_seen_id(&mut seen_ids, id);
     }
     assert!(seen_ids.len() <= SEEN_ID_CAP);
+    // FIFO eviction: the newest ids survive, the oldest are dropped first
+    // (a wholesale clear would resurrect every still-visible toast).
+    assert!(seen_ids.contains(&499));
+    assert!(!seen_ids.contains(&0));
 }

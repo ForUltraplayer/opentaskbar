@@ -1908,12 +1908,28 @@ fn worker_loop(shared: &ControllerShared, my_gen: u64) {
                     if is_worker_cancelled(shared, my_gen) {
                         return;
                     }
-                    let _ = shared.backend.set_brightness(&id, level);
+                    let write_result = shared.backend.set_brightness(&id, level);
                     let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
                     if state.worker_gen != my_gen {
                         return;
                     }
-                    state.last_write_at.insert(id, Instant::now());
+                    match write_result {
+                        Ok(()) => {
+                            state.last_write_at.insert(id, Instant::now());
+                        }
+                        Err(err) => {
+                            // The optimistic level in the snapshot was not
+                            // applied by the hardware; do not echo-suppress
+                            // the correction and force a re-read so the UI
+                            // converges back to the real level.
+                            log::warn(format!(
+                                "brightness write failed for {id} at level {level}: {err:?}"
+                            ));
+                            state.last_write_at.remove(&id);
+                            state.refresh_requested = true;
+                            state.refresh_force = true;
+                        }
+                    }
                 }
             }
             WorkerAction::Refresh { force, callbacks } => {
