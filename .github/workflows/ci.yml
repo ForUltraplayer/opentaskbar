@@ -64,12 +64,16 @@ jobs:
           echo "dependencies=$dependencies" >> "$GITHUB_OUTPUT"
 
   # Clippy, tests and the linked binary build are independent, so they run as
-  # parallel jobs instead of three full compiles in one job. The three stable
-  # x64 jobs share one dependency cache entry (shared-key): they compile the
-  # same dependency tree in the same dev/test profiles, so the registry and
-  # reusable dependency artifacts are restored once instead of being kept as
-  # three near-identical entries. Cargo fingerprints still separate clippy,
-  # test and binary artifacts, so sharing cannot mix incompatible outputs.
+  # parallel jobs instead of three full compiles in one job. Build and tests
+  # share one dependency cache entry (shared-key): dependency fingerprints
+  # are identical between the dev and test profiles, so both restore the full
+  # dependency set from it (verified in warm-run logs: only the six workspace
+  # crates recompile). Clippy keeps its own entry instead: clippy-driver
+  # check artifacts have different fingerprints, and with a single shared
+  # entry only the first finishing job's artifacts are saved, which left
+  # clippy re-checking ~380 dependency crates on every run. Cargo
+  # fingerprints still separate all artifacts, so no entry can mix
+  # incompatible outputs.
   # Only master writes caches so pull requests do not churn the 10 GB budget.
   # Every cargo job points rust-cache at artifacts/cargo (workspaces below):
   # .cargo/config.toml sets that as the target directory, while rust-cache
@@ -96,7 +100,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: . -> artifacts/cargo
-          shared-key: windows-x64-ci-nosymbols-${{ inputs.compiler_cache || false }}
+          shared-key: windows-x64-clippy-nosymbols-${{ inputs.compiler_cache || false }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
@@ -273,6 +277,10 @@ jobs:
           workspaces: . -> artifacts/cargo
           key: msrv-1.95
           cache-bin: true
+          # Save only from master (like the x64 jobs): PR runs still restore
+          # the master entry, but no longer mint a pull-scoped copy of every
+          # cache family on each run, which drove quota eviction pressure.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build with the declared MSRV
         run: cargo +1.95 check --workspace --all-targets
@@ -294,6 +302,7 @@ jobs:
           key: dependency-tools
           cache-bin: true
           cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: cargo-deny
@@ -314,6 +323,7 @@ jobs:
         with:
           workspaces: . -> artifacts/cargo
           key: linux-xtask
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Native release and target CLI regression checks
         run: |
           cargo test --locked -p opentaskbar-xtask release::

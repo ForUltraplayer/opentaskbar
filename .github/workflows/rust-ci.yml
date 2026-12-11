@@ -73,6 +73,7 @@ jobs:
           cache-on-failure: true
           workspaces: . -> artifacts/cargo
           key: locale-parity
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Verify frozen reference, Rust catalogs and MSIX languages
         shell: bash
         working-directory: .
