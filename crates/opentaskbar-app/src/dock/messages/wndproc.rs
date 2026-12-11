@@ -2193,6 +2193,14 @@ impl DockState {
         false
     }
 
+    /// First/last focusable cell for Home/End: the same target filtering as
+    /// Tab traversal, via the `None`-current edge of the shared index helper.
+    fn keyboard_focus_edge_cell(&self, last: bool) -> Option<layout::ContentCell> {
+        let cells = self.movable_content_cells();
+        let index = layout::next_keyboard_focus_cell_index(&cells, None, last)?;
+        cells.get(index).cloned()
+    }
+
     fn next_keyboard_focus_cell(&self, reverse: bool) -> Option<layout::ContentCell> {
         let cells = self.movable_content_cells();
         let index = layout::next_keyboard_focus_cell_index(
@@ -2575,7 +2583,15 @@ impl DockState {
                 let next = self.next_keyboard_focus_cell(reverse);
                 self.set_keyboard_focus_cell(next, false);
             }
-            VK_RETURN => self.activate_keyboard_slot(),
+            VK_RETURN | VK_SPACE => self.activate_keyboard_slot(),
+            VK_HOME | VK_END => {
+                // The expanded island owns Home/End paging itself; dock
+                // navigation only jumps while it is collapsed.
+                if !self.island.expanded {
+                    let cell = self.keyboard_focus_edge_cell(vk == VK_END);
+                    self.set_keyboard_focus_cell(cell, false);
+                }
+            }
             _ => {}
         }
     }

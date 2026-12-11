@@ -2355,7 +2355,8 @@ impl DockState {
         let worker_handle = live_handle.clone();
         let pending_snaps = self.pending_folder_snapshots.clone();
         let dock_hwnd = self.hwnd;
-        let _ = std::thread::Builder::new()
+        let spawn_failure_tx = tx.clone();
+        let spawn_result = std::thread::Builder::new()
             .name("dock-stack-hydrate".to_owned())
             .spawn(move || {
                 let entries = if needs_scan {
@@ -2429,6 +2430,15 @@ impl DockState {
                     }
                 }
             });
+        if let Err(error) = spawn_result {
+            // Without this the modal would sit on "Loading" forever: report
+            // the same Unreadable state a failed folder scan produces.
+            opentaskbar_core::log::warn(format!(
+                "stack flyout hydration thread spawn failed: {error}"
+            ));
+            let _ = spawn_failure_tx.send(StackHydrationMsg::Snapshot(None));
+            live_handle.notify();
+        }
 
         self.hide_tooltip_for_flyout();
         self.hover_flyout_open = true;
@@ -2449,7 +2459,16 @@ impl DockState {
                 |event| match event {
                     LiveEvent::Update => {
                         let mut changed = false;
-                        while let Ok(msg) = rx.try_recv() {
+                        let mut disconnected = false;
+                        loop {
+                            let msg = match rx.try_recv() {
+                                Ok(msg) => msg,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    disconnected = true;
+                                    break;
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                            };
                             match msg {
                                 StackHydrationMsg::Snapshot(Some(entries)) => {
                                     current_entries = Some(entries);
@@ -2468,6 +2487,14 @@ impl DockState {
                                     changed = true;
                                 }
                             }
+                        }
+                        // Worker died (panic) before any snapshot arrived:
+                        // surface Unreadable instead of eternal Loading. A
+                        // finished worker also disconnects, but by then the
+                        // snapshot is in, so Ready is preserved.
+                        if disconnected && !unreadable && current_entries.is_none() {
+                            unreadable = true;
+                            changed = true;
                         }
                         if changed {
                             let state = if unreadable {
