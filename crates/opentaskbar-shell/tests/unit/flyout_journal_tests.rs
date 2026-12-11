@@ -23,8 +23,15 @@ fn journal_and_tmp_paths_match_the_shared_reference_contract() {
         Some(opentaskbar_core::paths::shared_app_data_dir().as_path())
     );
     let tmp = tmp_path(&journal_path());
-    assert_eq!(tmp.file_name().unwrap(), "flyout-positions.txt.tmp");
+    let tmp_name = tmp.file_name().unwrap().to_string_lossy();
+    assert!(
+        tmp_name.starts_with("flyout-positions.txt.tmp-"),
+        "{tmp_name}"
+    );
     assert_eq!(tmp.parent(), journal_path().parent());
+    // Every write gets its own temp file so racing writers cannot clobber
+    // each other's in-flight journal.
+    assert_ne!(tmp_path(&journal_path()), tmp_path(&journal_path()));
 }
 
 #[test]

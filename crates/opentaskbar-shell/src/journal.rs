@@ -9,6 +9,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `ABS_AUTOHIDE | ABS_ALWAYSONTOP` — `SupportedTaskbarState`.
 pub const SUPPORTED_STATE_MASK: u32 = 0x03;
@@ -35,11 +36,27 @@ pub fn parse_state(text: &str) -> Option<u32> {
     (state & !SUPPORTED_STATE_MASK == 0).then_some(state)
 }
 
+static JOURNAL_TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Unique temp path for one journal write. A fixed `.tmp` name let two
+/// racing writers (this process's threads, or a second process) clobber
+/// each other's temp file and delete the winner's journal via the
+/// remove-then-rename fallback below.
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let sequence = JOURNAL_TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut file_name = path
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    file_name.push(format!(".tmp-{}-{sequence}", std::process::id()));
+    path.with_file_name(file_name)
+}
+
 fn write_state_to(path: &Path, state: u32) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("txt.tmp");
+    let tmp = unique_tmp_path(path);
     // No trailing newline: `File.WriteAllText(state.ToString(InvariantCulture))`.
     fs::write(&tmp, format!("{}", state & SUPPORTED_STATE_MASK))?;
     match fs::rename(&tmp, path) {

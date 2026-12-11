@@ -208,9 +208,9 @@ fn log_write_failure(path: &Path, operation: &str, err: &std::io::Error) {
     ));
 }
 
-/// Must stay identical to `flyout_journal::tmp_path`: both writers target the
-/// same `flyout-positions.txt.tmp` file so a killed process leaves at most one
-/// partial journal that the next recovery pass can overwrite atomically.
+/// Delegates to `flyout_journal::tmp_path` so both writers share one
+/// unique-temp naming scheme (each write gets its own temp file, so racing
+/// writers cannot clobber each other's in-flight journal).
 #[must_use]
 pub fn temp_path(path: &Path) -> PathBuf {
     flyout_journal::tmp_path(path)

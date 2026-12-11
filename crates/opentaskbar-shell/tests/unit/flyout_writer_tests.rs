@@ -106,19 +106,25 @@ fn journaled_flyout_hosts_are_shared_with_reposition_discovery() {
 }
 
 #[test]
-fn both_flyout_writers_use_the_same_temporary_file_name() {
+fn both_flyout_writers_use_the_same_temporary_file_scheme() {
     let journal = journal_path();
     assert_eq!(
         journal,
         opentaskbar_core::paths::journal_path("flyout-positions.txt")
     );
     assert_eq!(journal.file_name().unwrap(), "flyout-positions.txt");
-    assert_eq!(temp_path(&journal), flyout_journal::tmp_path(&journal));
-    assert!(
-        temp_path(&journal)
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy() == "flyout-positions.txt.tmp")
-    );
+    // Both writers delegate to the shared unique-temp helper: same scheme,
+    // and each call is unique so racing writers never share a temp file.
+    let first = temp_path(&journal);
+    let second = flyout_journal::tmp_path(&journal);
+    assert_ne!(first, second);
+    for tmp in [&first, &second] {
+        assert_eq!(tmp.parent(), journal.parent());
+        assert!(tmp.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with("flyout-positions.txt.tmp-")
+        }));
+    }
     assert_eq!(
         opentaskbar_core::paths::settings_path(),
         opentaskbar_core::paths::shared_app_data_dir().join("settings.json")

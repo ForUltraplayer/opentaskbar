@@ -236,6 +236,10 @@ pub(crate) fn capture_native_bottom_height() -> i32 {
         NATIVE_BOTTOM_HEIGHT_PX.store(height_px, Ordering::Release);
         height_px
     } else {
+        // The live measurement was rejected (collapsed strip, implausible
+        // size): drop any cached height so later decisions re-measure
+        // instead of trusting a pre-change monitor/DPI value forever.
+        NATIVE_BOTTOM_HEIGHT_PX.store(0, Ordering::Release);
         0
     }
 }
@@ -389,7 +393,11 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
         active_state()
     };
     let journal_state = journal::read_state_valid();
-    let journal_valid = journal_state.is_some();
+    // A parseable journal from a previous (crashed) session can still be
+    // stale: `prev` already resolved it against the live taskbar state, so
+    // rewrite whenever the file does not hold exactly that resolved state —
+    // otherwise this session's crash would restore the superseded bits.
+    let journal_valid = journal_state == Some(prev & journal::SUPPORTED_STATE_MASK);
     if let Err(err) = run_after_recovery_journal(
         journal_valid,
         || journal::write_state(prev),
@@ -634,8 +642,13 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
         session::shutdown_shell_hooks();
     }
     // Idempotent: a second shutdown path (e.g. ContextAction::Exit followed by
-    // main() cleanup) must not run a redundant journal restore.
-    if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst) {
+    // main() cleanup) must not run a redundant journal restore — unless an
+    // earlier intermediate teardown left the restore unverified (journal
+    // still pending), in which case a real shutdown gets one fresh attempt
+    // instead of relying on the watchdog heartbeat timeout.
+    if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst)
+        && !(final_shutdown && journal::has_pending())
+    {
         return;
     }
     // Restore first, verify second, signal third. The legacy notify call in

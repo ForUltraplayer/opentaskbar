@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::HWND;
@@ -254,16 +255,22 @@ pub fn journal_path() -> PathBuf {
     opentaskbar_core::paths::journal_path("flyout-positions.txt")
 }
 
-/// Shared atomic-write temp path (`flyout-positions.txt.tmp`). Both the
-/// reference-compatible writer and `flyout_writer` must use the exact same name so a
-/// stale temp cannot be mistaken for a newer journal by the watchdog.
+static FLYOUT_TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Atomic-write temp path for one journal write (`<name>.tmp-<pid>-<seq>`).
+/// Both writers (`flyout_journal` and `flyout_writer`, via re-export) share
+/// this helper, but every call gets a unique name: a single fixed `.tmp`
+/// let racing writers clobber each other's temp file and delete the
+/// winner's journal through the remove-then-rename fallback. The watchdog
+/// only ever reads the journal path itself, never temp files.
 #[must_use]
 pub fn tmp_path(path: &Path) -> PathBuf {
+    let sequence = FLYOUT_TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut file_name = path
         .file_name()
         .map(std::ffi::OsStr::to_os_string)
         .unwrap_or_default();
-    file_name.push(".tmp");
+    file_name.push(format!(".tmp-{}-{sequence}", std::process::id()));
     path.with_file_name(file_name)
 }
 
