@@ -95,9 +95,9 @@ impl AppTrafficTracker {
                 // A counter that went down belongs to a restarted monitor: all of it is new.
                 // Also check if the exe_path changed for this PID — if so, treat it as a
                 // new application so traffic does not persist toward the old binary.
-                let exe_changed = previous.exe_path.is_some_and(|prev_exe| {
-                    curr_id.exe_path.as_deref() != Some(prev_exe.as_str())
-                });
+                let exe_changed = previous
+                    .exe_path
+                    .is_some_and(|prev_exe| curr_id.exe_path.as_deref() != Some(prev_exe.as_str()));
                 let delta = (
                     received.checked_sub(previous.received).unwrap_or(received),
                     sent.checked_sub(previous.sent).unwrap_or(sent),
@@ -107,11 +107,13 @@ impl AppTrafficTracker {
                     self.apps.remove(&previous.app);
                     // Insert a fresh AppTraffic for the new binary so its traffic
                     // is tracked from this sample onward.
-                    self.apps.entry(curr_id.name.to_lowercase()).or_insert_with(|| AppTraffic {
-                        identity: curr_id.clone(),
-                        rate: (0.0, 0.0),
-                        minutes: VecDeque::new(),
-                    });
+                    self.apps
+                        .entry(curr_id.name.to_lowercase())
+                        .or_insert_with(|| AppTraffic {
+                            identity: curr_id.clone(),
+                            rate: (0.0, 0.0),
+                            minutes: VecDeque::new(),
+                        });
                     // Use the new app name so deltas and the post-loop rate update
                     // apply to the fresh entry rather than the stale one.
                     curr_id.name.to_lowercase()
