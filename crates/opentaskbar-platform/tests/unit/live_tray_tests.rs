@@ -313,6 +313,34 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
 
 #[cfg(not(feature = "store"))]
 #[test]
+fn desktop_swipes_preserve_the_query_and_both_command_directions() {
+    use spy::{DesktopGesture, desktop_gesture};
+
+    assert_eq!(desktop_gesture(0x5C6, 0, 0), Some(DesktopGesture::Query));
+    // Down shows the desktop, up restores the same set of windows.
+    assert_eq!(desktop_gesture(0x579, 3, 0), Some(DesktopGesture::Post(3)));
+    assert_eq!(desktop_gesture(0x579, 2, 0), Some(DesktopGesture::Post(2)));
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
+fn desktop_swipes_reject_unrelated_messages_and_unknown_payloads() {
+    for (msg, wparam, lparam) in [
+        (0x5C6, 1, 0),
+        (0x5C6, 0, 1),
+        (0x579, 1, 0),
+        (0x579, 4, 0),
+        (0x579, 3, -1),
+        (0x579, 0x10002, 0),
+        (0x578, 3, 0),
+        (0x5C7, 0, 0),
+    ] {
+        assert_eq!(spy::desktop_gesture(msg, wparam, lparam), None);
+    }
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
 fn rapid_start_and_immediate_stop_never_deadlocks() {
     for _ in 0..3 {
         assert!(start());

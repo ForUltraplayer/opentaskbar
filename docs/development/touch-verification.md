@@ -51,6 +51,18 @@ All paths are Rust-only, from the workspace root:
 | TCH-20 | Touch on each monitor's dock | Each dock responds independently; recognizers are per-surface |
 | TCH-21 | Settings window (GPUI) touch | Classic touch-as-mouse emulation still works (documented limitation: no `WM_TOUCH` registration there) |
 
+## Precision Touchpad (separate from touchscreen input)
+
+Windows routes desktop gestures through the first `Shell_TrayWnd`. In community
+and portable builds the live tray observer must pass both the desktop state
+query and the directional commands to Explorer. A successful Win+D or a
+touchscreen test does not exercise this path.
+
+| ID | Scenario | Expected outcome |
+|---|---|---|
+| TCH-22 | Enable the Windows three-finger desktop gestures. Keep two windows open and one minimized. Swipe down and then up, first with Explorer alone and then with OpenTaskbar running. Repeat the cycle. | Down shows the desktop. Up restores both open windows and leaves the previously minimized window alone. |
+| TCH-23 | With OpenTaskbar running, use a different Windows three-finger assignment, then restore the original assignment. | The gestures follow the Windows assignment without an extra desktop toggle. |
+
 ## Known limitations
 
 - The GPUI Settings window keeps the OS touch→mouse emulation; it has no `RegisterTouchWindow` call. Touch there behaves like a mouse click.

@@ -6,6 +6,12 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### Touchpad gestures
+
+- Fixed three-finger swipes in community and portable builds. Swiping down
+  shows the desktop and swiping back up restores the windows when those
+  gestures are enabled in Windows.
+
 ### Windows Start menu
 
 - Fixed Start opening partly off-screen on scaled and mixed-resolution displays

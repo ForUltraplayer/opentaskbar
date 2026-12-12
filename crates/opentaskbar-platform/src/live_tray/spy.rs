@@ -359,6 +359,65 @@ fn mirror_explorer_rect(spy_hwnd: HWND) {
     }
 }
 
+// Observed on Windows 11 with Precision Touchpad swipes. Windows queries the
+// first Shell_TrayWnd synchronously, then posts repeated show/restore commands.
+// These are private messages. Only relay the observed scalar payloads.
+const WM_QUERY_DESKTOP: u32 = WM_USER + 0x1C6;
+const WM_DESKTOP_GESTURE: u32 = WM_USER + 0x179;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DesktopGesture {
+    Query,
+    Post(WPARAM),
+}
+
+pub(super) fn desktop_gesture(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<DesktopGesture> {
+    match (msg, wparam, lparam) {
+        (WM_QUERY_DESKTOP, 0, 0) => Some(DesktopGesture::Query),
+        (WM_DESKTOP_GESTURE, 2 | 3, 0) => Some(DesktopGesture::Post(wparam)),
+        _ => None,
+    }
+}
+
+fn forward_desktop_gesture(gesture: DesktopGesture) -> LRESULT {
+    // Re-discover the real tray after Explorer restarts. During the gap the
+    // default window response is zero and commands must not be replayed.
+    let Some(explorer) = native_tray::find() else {
+        return 0;
+    };
+    let target = explorer.hwnd as HWND;
+    let mut result = 0;
+    // SAFETY: native_tray::find excludes our own process. All parameters are
+    // scalars. Bound the synchronous input path if Explorer is unresponsive.
+    let delivered = unsafe {
+        match gesture {
+            DesktopGesture::Query => {
+                SendMessageTimeoutW(
+                    target,
+                    WM_QUERY_DESKTOP,
+                    0,
+                    0,
+                    SMTO_ABORTIFHUNG,
+                    50,
+                    &raw mut result,
+                ) != 0
+            }
+            DesktopGesture::Post(command) => {
+                PostMessageW(target, WM_DESKTOP_GESTURE, command, 0) != 0
+            }
+        }
+    };
+    if !delivered {
+        // One swipe can generate many messages while Explorer is hung.
+        static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+        WARN_ONCE.call_once(|| {
+            opentaskbar_core::log::warn("Desktop gesture delivery to Explorer failed");
+        });
+        return 0;
+    }
+    result as LRESULT
+}
+
 unsafe extern "system" fn spy_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -366,6 +425,10 @@ unsafe extern "system" fn spy_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     let taskbar_created = TASKBAR_CREATED_MSG.load(Ordering::Relaxed) as u32;
+
+    if let Some(gesture) = desktop_gesture(msg, wparam, lparam) {
+        return forward_desktop_gesture(gesture);
+    }
 
     if msg == WM_COPYDATA {
         let mut observed_event = None;
