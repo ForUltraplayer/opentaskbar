@@ -78,7 +78,7 @@ fn usage() {
     eprintln!(
         "Usage: cargo xtask gate <locale|i18n|version|portable|manifests|msi|policy|readiness> [options]"
     );
-    eprintln!("  locale     parity of the 14 frozen reference and Rust locale catalogs");
+    eprintln!("  locale     parity of the 15 frozen reference and Rust locale catalogs");
     eprintln!("  i18n       literal key validity and localized UI text arguments");
     eprintln!("  version    tag <-> Cargo workspace version <-> MSIX identity");
     eprintln!("  portable   PE architecture, sidecar DLLs and icon-worker smoke test");

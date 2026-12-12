@@ -280,7 +280,8 @@
     "AmbientModeHelp": "5 dakika girdi olmadığında ince siyah bir şeritte yalnızca saati ve pili gösterir.",
     "AnimationFpsCap": "Animasyon kare sınırı",
     "AnimationFpsCapHelp": "Yüksek yenileme hızlı OLED panellerde güç tasarrufu için kaynak tabanlı animasyonları sınırlar.",
-    "FpsUnlimited": "Sınırsız"
+    "FpsUnlimited": "Sınırsız",
+    "AiAccountsHeading": "Hesaplar"
   },
   "widgets": {
     "Widgets": "Widget’ler",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "Arka plandaki içeriğin ne kadar görüneceğini ayarlar.",
     "DynamicIslandUseTheme": "Tema rengini kullan",
     "DynamicIslandAutoHide": "Otomatik gizle",
-    "DynamicIslandAutoHideDescription": "İşaretçi adadan ayrılınca gizler; ekranın üst kenarına gelince yeniden gösterir."
+    "DynamicIslandAutoHideDescription": "İşaretçi adadan ayrılınca gizler; ekranın üst kenarına gelince yeniden gösterir.",
+    "SocialFollowerTokenLabel": "API belirteci",
+    "SocialFollowerTokenPlaceholder": "API belirtecini gir"
   },
   "common": {
     "RemoveWidget": "Widget’ı Kaldır",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "GitHub deposu",
-    "Version": "Sürüm"
+    "Version": "Sürüm",
+    "GitHubActivityRepositoryDuplicate": "Bu depo zaten eklenmiş.",
+    "GitHubActivityRepositoryLimit": "En fazla 20 depo ekleyebilirsin."
   }
 }

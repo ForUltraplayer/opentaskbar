@@ -5,6 +5,36 @@ pub(crate) const DEVELOPER_ACCOUNT_FIELDS: [&str; 2] =
     ["supabase_project_ref", "leetcode_username"];
 
 impl SettingsView {
+    pub(crate) fn account_link_row(
+        &self,
+        provider: &'static str,
+        label: String,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let action = button(
+            SharedString::from(format!("account-link-{provider}")),
+            t,
+            loc::t("AiAccountsHeading"),
+            ButtonVariant::Secondary,
+            cx.listener(move |this, _, _, cx| {
+                this.selected_account_provider = provider;
+                this.page = SettingsPage::AiAccounts;
+                cx.notify();
+            }),
+        );
+        self.setting_row(
+            None,
+            t,
+            Some("\u{E8D7}"),
+            label,
+            None,
+            action,
+            SettingRowLayout::Inline,
+        )
+        .into_any_element()
+    }
+
     pub(super) fn render_widget_text_field(
         &self,
         wid: &'static str,
@@ -158,38 +188,30 @@ impl DeveloperField {
 }
 
 impl SettingsView {
-    pub(super) fn render_developer_drawer(
+    pub(crate) fn render_developer_drawer(
         &self,
         widget: DeveloperWidget,
         t: &UiTheme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let account_provider = match widget.group() {
+            DeveloperWidget::GitHubNotifications => "github",
+            DeveloperWidget::Supabase => "dev_supabase",
+            DeveloperWidget::LeetCode => "dev_leetcode",
+            _ => widget.id(),
+        };
+        if self.page != SettingsPage::AiAccounts {
+            return vec![self.account_link_row(
+                account_provider,
+                crate::widgets::widget_name(widget.id()),
+                t,
+                cx,
+            )];
+        }
         let mut rows = Vec::new();
         // The GitHub widgets accept an existing `gh` login, so say so instead of leaving the
         // token row looking unconfigured. The PAT controls below stay available either way.
-        if widget.group() == DeveloperWidget::GitHubNotifications
-            && telemetry::github_cli_connected()
-        {
-            rows.push(
-                div()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(4.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(rgba(t.accent_soft))
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.accent))
-                            .child(loc::t("DeveloperGitHubCliConnected")),
-                    )
-                    .into_any_element(),
-            );
-        }
         if let Some(key) = widget.secret_key() {
             let label = match widget.group() {
                 DeveloperWidget::Supabase => "DeveloperAccessToken",

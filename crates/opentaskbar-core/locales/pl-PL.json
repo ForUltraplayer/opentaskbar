@@ -642,7 +642,7 @@
     "AnimationFps": "Liczba klatek animacji",
     "AnimationFpsAuto": "Auto",
     "WindowsTray": "Zasobnik systemowy Windows",
-    "AiAccountsHeading": "Konta AI",
+    "AiAccountsHeading": "Konta",
     "AiCliNotFound": "Nie znaleziono CLI AI",
     "AiCliProvider": "Dostawca CLI AI",
     "AiCliSignInLaunched": "Logowanie uruchomione w terminalu",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Konto niepołączone",
     "EmailSetupDescription": "Zaloguj się w Ustawieniach, aby zobaczyć wiadomości e-mail.",
     "EmailGoToSettings": "Przejdź do Ustawień →",
-    "EmailInboxFolder": "Odebrane"
+    "EmailInboxFolder": "Odebrane",
+    "SocialFollowerTokenLabel": "Token API",
+    "SocialFollowerTokenPlaceholder": "Wpisz token API"
   },
   "common": {
     "SearchButtonColor": "Kolor ikony wyszukiwania",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Powiadomienia o recenzjach",
     "GitHubActivityReviewAlertsDescription": "Powiadom, gdy wzrośnie liczba próśb o recenzję w tym repozytorium.",
     "GitHubActivityOpenRepository": "Otwórz repozytorium",
-    "GitHubActivityReviewAlert": "{0} pull requestów oczekuje na Twoją recenzję."
+    "GitHubActivityReviewAlert": "{0} pull requestów oczekuje na Twoją recenzję.",
+    "GitHubActivityRepositoryDuplicate": "To repozytorium jest już dodane.",
+    "GitHubActivityRepositoryLimit": "Możesz dodać maksymalnie 20 repozytoriów."
   }
 }

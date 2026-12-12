@@ -1474,7 +1474,7 @@ impl WidgetRuntime {
         if settings.is_widget_enabled("githubactivity") {
             telemetry::refresh_github_activity(
                 &self.github_activity,
-                &settings.github_activity_repository(),
+                &settings.github_activity_repositories(),
                 settings.github_activity_credential_revision(),
                 settings.github_activity_refresh_minutes(),
                 false,

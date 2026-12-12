@@ -280,7 +280,8 @@
     "AmbientModeHelp": "Toont na 5 minuten zonder invoer alleen de klok en batterij op een smalle zwarte balk.",
     "AnimationFpsCap": "Animatie-framelimiet",
     "AnimationFpsCapHelp": "Beperkt op resources gebaseerde animaties om energie te besparen op OLED-schermen met hoge verversingssnelheid.",
-    "FpsUnlimited": "Onbeperkt"
+    "FpsUnlimited": "Onbeperkt",
+    "AiAccountsHeading": "Accounts"
   },
   "widgets": {
     "Widgets": "Widgets",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "Bepaalt hoeveel van de achtergrond zichtbaar blijft.",
     "DynamicIslandUseTheme": "Themakleur gebruiken",
     "DynamicIslandAutoHide": "Automatisch verbergen",
-    "DynamicIslandAutoHideDescription": "Verberg het eiland wanneer de aanwijzer weggaat; toon het weer vanaf de bovenrand."
+    "DynamicIslandAutoHideDescription": "Verberg het eiland wanneer de aanwijzer weggaat; toon het weer vanaf de bovenrand.",
+    "SocialFollowerTokenLabel": "API-token",
+    "SocialFollowerTokenPlaceholder": "Voer een API-token in"
   },
   "common": {
     "RemoveWidget": "Widget verwijderen",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "GitHub-opslagplaats",
-    "Version": "Versie"
+    "Version": "Versie",
+    "GitHubActivityRepositoryDuplicate": "Deze repository is al toegevoegd.",
+    "GitHubActivityRepositoryLimit": "Je kunt maximaal 20 repositories toevoegen."
   }
 }

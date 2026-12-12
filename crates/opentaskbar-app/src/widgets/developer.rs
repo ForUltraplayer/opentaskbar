@@ -93,7 +93,7 @@ pub(crate) enum DeveloperClickOutcome {
 struct Feed {
     widgets: Vec<Widget>,
     account: String,
-    repository: String,
+    repositories: Vec<String>,
     credential_stamp: Option<SystemTime>,
     generation: u64,
     busy: bool,
@@ -118,10 +118,9 @@ fn account(widget: Widget, settings: &DockSettings) -> &str {
     }
 }
 
-/// Repository the repo-scoped GitHub widgets read from: the GitHub Activity
-/// repository setting (shared so one field drives all three widgets).
-fn github_repository(settings: &DockSettings) -> String {
-    settings.github_activity_repository()
+/// Repositories shared by the GitHub widgets.
+fn github_repositories(settings: &DockSettings) -> Vec<String> {
+    settings.github_activity_repositories()
 }
 
 /// Called from the dock tick and after a settings reload. Only a reload or an account
@@ -134,28 +133,37 @@ pub(crate) fn poll(settings: &DockSettings, reloaded: bool) {
             .into_iter()
             .filter(|widget| widget.group() == group && settings.is_widget_enabled(widget.id()));
         let identity = account(group, settings);
-        let repository = github_repository(settings);
+        let repositories = github_repositories(settings);
         if enabled.clone().next().is_none() && !feeds.contains_key(&group) {
             continue;
         }
         let feed = feeds.entry(group).or_default();
         let membership_changed = !enabled.clone().eq(feed.widgets.iter().copied());
         let identity_changed = feed.account != identity;
-        let repository_changed = feed.repository != repository;
+        let repositories_changed = feed.repositories != repositories;
         let credential_stamp = if reloaded || membership_changed || identity_changed {
-            group
-                .secret_key()
-                .and_then(telemetry::secret_file_path)
-                .and_then(|path| std::fs::metadata(path).ok())
-                .and_then(|metadata| metadata.modified().ok())
+            let secret_stamp = group.secret_key().and_then(|key| {
+                telemetry::secret_file_path(key)
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .and_then(|metadata| metadata.modified().ok())
+            });
+            secret_stamp.or_else(|| {
+                (group == telemetry::DeveloperWidget::GitHubNotifications)
+                    .then(|| {
+                        telemetry::secret_file_path(telemetry::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET)
+                    })
+                    .flatten()
+                    .and_then(|path| std::fs::metadata(path).ok())
+                    .and_then(|metadata| metadata.modified().ok())
+            })
         } else {
             feed.credential_stamp
         };
         let credentials_changed = credential_stamp != feed.credential_stamp;
-        if membership_changed || identity_changed || repository_changed || credentials_changed {
+        if membership_changed || identity_changed || repositories_changed || credentials_changed {
             feed.widgets = enabled.collect();
             identity.clone_into(&mut feed.account);
-            repository.clone_into(&mut feed.repository);
+            feed.repositories.clone_from(&repositories);
             feed.credential_stamp = credential_stamp;
             feed.generation = feed.generation.wrapping_add(1);
             feed.next_poll = None;
@@ -164,7 +172,7 @@ pub(crate) fn poll(settings: &DockSettings, reloaded: bool) {
                 // token's rate-limit cooldown must not park the new one.
                 feed.cooldown = None;
             }
-            if identity_changed || repository_changed || credentials_changed {
+            if identity_changed || repositories_changed || credentials_changed {
                 feed.cached.clear();
             } else {
                 feed.cached
@@ -196,10 +204,10 @@ pub(crate) fn poll(settings: &DockSettings, reloaded: bool) {
         let generation = feed.generation;
         let widgets = feed.widgets.clone();
         let account = feed.account.clone();
-        let repository = feed.repository.clone();
+        let repositories = feed.repositories.clone();
         if std::thread::Builder::new()
             .name("developer-widgets".to_owned())
-            .spawn(move || refresh(group, generation, &widgets, &account, &repository))
+            .spawn(move || refresh(group, generation, &widgets, &account, &repositories))
             .is_err()
         {
             feed.busy = false;
@@ -220,7 +228,13 @@ pub(crate) fn request_refresh(widget: Widget) {
     }
 }
 
-fn refresh(group: Widget, generation: u64, widgets: &[Widget], account: &str, repository: &str) {
+fn refresh(
+    group: Widget,
+    generation: u64,
+    widgets: &[Widget],
+    account: &str,
+    repositories: &[String],
+) {
     let active = || {
         FEEDS.lock().is_ok_and(|feeds| {
             feeds
@@ -228,7 +242,7 @@ fn refresh(group: Widget, generation: u64, widgets: &[Widget], account: &str, re
                 .is_some_and(|feed| feed.generation == generation)
         })
     };
-    let results = telemetry::fetch_developer_group(widgets, account, repository, &active);
+    let results = telemetry::fetch_developer_group(widgets, account, repositories, &active);
     let Ok(mut feeds) = FEEDS.lock() else { return };
     let Some(feed) = feeds.get_mut(&group) else {
         return;

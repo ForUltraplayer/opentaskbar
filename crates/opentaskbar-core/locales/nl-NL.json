@@ -642,7 +642,7 @@
     "AnimationFps": "Framesnelheid van animaties",
     "AnimationFpsAuto": "Auto",
     "WindowsTray": "Windows-systeemvak",
-    "AiAccountsHeading": "AI-accounts",
+    "AiAccountsHeading": "Accounts",
     "AiCliNotFound": "AI-CLI niet gevonden",
     "AiCliProvider": "AI-CLI-provider",
     "AiCliSignInLaunched": "Aanmelding gestart in je terminal",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Account niet gekoppeld",
     "EmailSetupDescription": "Meld je aan in Instellingen om je e-mails te bekijken.",
     "EmailGoToSettings": "Naar Instellingen →",
-    "EmailInboxFolder": "Postvak IN"
+    "EmailInboxFolder": "Postvak IN",
+    "SocialFollowerTokenLabel": "API-token",
+    "SocialFollowerTokenPlaceholder": "Voer een API-token in"
   },
   "common": {
     "SearchButtonColor": "Kleur van het zoekpictogram",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Reviewmeldingen",
     "GitHubActivityReviewAlertsDescription": "Melding wanneer het aantal reviewverzoeken voor deze repository toeneemt.",
     "GitHubActivityOpenRepository": "Repository openen",
-    "GitHubActivityReviewAlert": "{0} pull requests wachten op je review."
+    "GitHubActivityReviewAlert": "{0} pull requests wachten op je review.",
+    "GitHubActivityRepositoryDuplicate": "Deze repository is al toegevoegd.",
+    "GitHubActivityRepositoryLimit": "Je kunt maximaal 20 repositories toevoegen."
   }
 }

@@ -280,7 +280,8 @@
     "AmbientModeHelp": "Через 5 минут без действий показывает только часы и заряд батареи на тонкой чёрной полосе.",
     "AnimationFpsCap": "Ограничение кадров анимации",
     "AnimationFpsCapHelp": "Ограничивает анимации, использующие ресурсы, для экономии энергии на OLED-панелях с высокой частотой обновления.",
-    "FpsUnlimited": "Без ограничений"
+    "FpsUnlimited": "Без ограничений",
+    "AiAccountsHeading": "Аккаунты"
   },
   "widgets": {
     "Widgets": "Виджеты",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "Определяет степень прозрачности фона.",
     "DynamicIslandUseTheme": "Использовать цвет темы",
     "DynamicIslandAutoHide": "Автоматически скрывать",
-    "DynamicIslandAutoHideDescription": "Скрывать остров, когда указатель уходит; показывать его у верхнего края."
+    "DynamicIslandAutoHideDescription": "Скрывать остров, когда указатель уходит; показывать его у верхнего края.",
+    "SocialFollowerTokenLabel": "Токен API",
+    "SocialFollowerTokenPlaceholder": "Введите токен API"
   },
   "common": {
     "RemoveWidget": "Удалить виджет",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "Репозиторий GitHub",
-    "Version": "Версия"
+    "Version": "Версия",
+    "GitHubActivityRepositoryDuplicate": "Этот репозиторий уже добавлен.",
+    "GitHubActivityRepositoryLimit": "Можно добавить не более 20 репозиториев."
   }
 }

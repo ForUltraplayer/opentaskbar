@@ -108,6 +108,27 @@ impl FinanceField {
 }
 
 impl SettingsView {
+    pub(crate) fn render_finance_account_rows(
+        &self,
+        widget: FinanceWidget,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(key) = widget.secret_key() else {
+            return Vec::new();
+        };
+        let label = if widget == FinanceWidget::Shopify {
+            "FinanceShopifyToken"
+        } else {
+            "AiUsageApiKeyLabel"
+        };
+        vec![
+            self.render_finance_field(FinanceField::Secret { widget, key, label }, t, window, cx)
+                .into_any_element(),
+        ]
+    }
+
     pub(super) fn render_finance_drawer(
         &self,
         widget: FinanceWidget,
@@ -122,16 +143,11 @@ impl SettingsView {
         if widget == FinanceWidget::Shopify {
             rows.push(self.render_finance_field(FinanceField::ShopifyDomain, t, window, cx));
         }
-        if let Some(key) = widget.secret_key() {
-            let label = if widget == FinanceWidget::Shopify {
-                "FinanceShopifyToken"
-            } else {
-                "AiUsageApiKeyLabel"
-            };
-            rows.push(self.render_finance_field(
-                FinanceField::Secret { widget, key, label },
+        if widget.secret_key().is_some() {
+            rows.push(self.account_link_row(
+                widget.id(),
+                crate::widgets::widget_name(widget.id()),
                 t,
-                window,
                 cx,
             ));
         }

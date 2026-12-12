@@ -280,7 +280,8 @@
     "AmbientModeHelp": "입력이 없는 지 5분이 지나면 얇은 검은 막대에 시계와 배터리만 표시합니다.",
     "AnimationFpsCap": "애니메이션 프레임 제한",
     "AnimationFpsCapHelp": "고주사율 OLED 패널에서 전력을 절약하기 위해 리소스 기반 애니메이션을 제한합니다.",
-    "FpsUnlimited": "무제한"
+    "FpsUnlimited": "무제한",
+    "AiAccountsHeading": "계정"
   },
   "widgets": {
     "Widgets": "위젯",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "배경이 비치는 정도를 설정합니다.",
     "DynamicIslandUseTheme": "테마 색상 사용",
     "DynamicIslandAutoHide": "자동 숨기기",
-    "DynamicIslandAutoHideDescription": "포인터가 벗어나면 아일랜드를 숨기고 화면 위쪽 가장자리에서 다시 표시합니다."
+    "DynamicIslandAutoHideDescription": "포인터가 벗어나면 아일랜드를 숨기고 화면 위쪽 가장자리에서 다시 표시합니다.",
+    "SocialFollowerTokenLabel": "API 토큰",
+    "SocialFollowerTokenPlaceholder": "API 토큰 입력"
   },
   "common": {
     "RemoveWidget": "위젯 제거",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "GitHub 저장소",
-    "Version": "버전"
+    "Version": "버전",
+    "GitHubActivityRepositoryDuplicate": "이미 추가된 저장소입니다.",
+    "GitHubActivityRepositoryLimit": "저장소는 최대 20개까지 추가할 수 있습니다."
   }
 }

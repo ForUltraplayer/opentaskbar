@@ -13,7 +13,7 @@ const LANGS: [&str; 15] = [
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
     "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
-const EXPECTED_REFERENCE_KEYS: usize = 1045;
+const EXPECTED_REFERENCE_KEYS: usize = 1050;
 
 const REQUIRED: &[&str] = &[
     "HudNumLockOn",
@@ -401,8 +401,12 @@ const REQUIRED: &[&str] = &[
     "GitHubActivityChooseRepository",
     "GitHubActivityRepository",
     "GitHubActivityRepositoryDescription",
+    "GitHubActivityRepositoryDuplicate",
+    "GitHubActivityRepositoryLimit",
     "GitHubActivityRepositorySelected",
     "GitHubActivityInvalidRepository",
+    "SocialFollowerTokenLabel",
+    "SocialFollowerTokenPlaceholder",
     "GitHubActivityAccount",
     "GitHubActivityTokenDescription",
     "GitHubActivityTokenPlaceholder",

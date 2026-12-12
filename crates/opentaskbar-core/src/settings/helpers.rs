@@ -952,16 +952,47 @@ impl DockSettings {
 
     // ---- GitHub Activity widget ----
 
+    pub fn github_activity_repositories(&self) -> Vec<String> {
+        let configured = self
+            .extra
+            .get("GitHubActivityRepositories")
+            .and_then(Value::as_array);
+        let values: Vec<String> = configured.map_or_else(
+            || {
+                self.extra_str("GitHubActivityRepository")
+                    .map(String::from)
+                    .into_iter()
+                    .collect()
+            },
+            |values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(std::borrow::ToOwned::to_owned)
+                    .collect()
+            },
+        );
+        normalized_github_repositories(&values)
+    }
+
+    pub fn set_github_activity_repositories(&mut self, repositories: Vec<String>) {
+        let repositories = normalized_github_repositories(&repositories);
+        self.extra.insert(
+            "GitHubActivityRepositories".to_owned(),
+            Value::Array(repositories.into_iter().map(Value::String).collect()),
+        );
+        self.extra.remove("GitHubActivityRepository");
+    }
+
     pub fn github_activity_repository(&self) -> String {
-        self.extra_str("GitHubActivityRepository")
-            .and_then(normalized_github_repository)
+        self.github_activity_repositories()
+            .into_iter()
+            .next()
             .unwrap_or_default()
     }
 
     pub fn set_github_activity_repository(&mut self, repository: String) {
-        if let Some(repository) = normalized_github_repository(&repository) {
-            self.set_extra_string("GitHubActivityRepository", repository);
-        }
+        self.set_github_activity_repositories(vec![repository]);
     }
 
     pub fn github_activity_refresh_minutes(&self) -> u32 {
@@ -1492,6 +1523,28 @@ pub fn normalized_github_repository(value: &str) -> Option<String> {
         && valid_segment(owner, 39)
         && valid_segment(name, 100))
     .then(|| repository.to_owned())
+}
+
+pub const MAX_GITHUB_ACTIVITY_REPOSITORIES: usize = 20;
+
+pub fn normalized_github_repositories(values: &[String]) -> Vec<String> {
+    let mut repositories = Vec::new();
+    for value in values {
+        let Some(repository) = normalized_github_repository(value) else {
+            continue;
+        };
+        if repositories
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&repository))
+        {
+            continue;
+        }
+        repositories.push(repository);
+        if repositories.len() == MAX_GITHUB_ACTIVITY_REPOSITORIES {
+            break;
+        }
+    }
+    repositories
 }
 
 pub fn normalized_microsoft_client_id(value: &str) -> Option<String> {

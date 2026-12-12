@@ -642,7 +642,7 @@
     "AnimationFps": "Fréquence d'images d'animation",
     "AnimationFpsAuto": "Auto",
     "WindowsTray": "Zone de notification Windows",
-    "AiAccountsHeading": "Comptes IA",
+    "AiAccountsHeading": "Comptes",
     "AiCliNotFound": "CLI IA introuvable",
     "AiCliProvider": "Fournisseur CLI IA",
     "AiCliSignInLaunched": "Connexion lancée dans le terminal",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Compte non connecté",
     "EmailSetupDescription": "Connectez-vous dans les Paramètres pour afficher vos e-mails.",
     "EmailGoToSettings": "Ouvrir les Paramètres →",
-    "EmailInboxFolder": "Boîte de réception"
+    "EmailInboxFolder": "Boîte de réception",
+    "SocialFollowerTokenLabel": "Jeton d’API",
+    "SocialFollowerTokenPlaceholder": "Saisissez le jeton d’API"
   },
   "common": {
     "SearchButtonColor": "Couleur de l’icône de recherche",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Alertes de revue",
     "GitHubActivityReviewAlertsDescription": "Avertir lorsque les demandes de revue augmentent pour ce dépôt.",
     "GitHubActivityOpenRepository": "Ouvrir le dépôt",
-    "GitHubActivityReviewAlert": "{0} demandes de fusion attendent votre revue."
+    "GitHubActivityReviewAlert": "{0} demandes de fusion attendent votre revue.",
+    "GitHubActivityRepositoryDuplicate": "Ce dépôt est déjà ajouté.",
+    "GitHubActivityRepositoryLimit": "Vous pouvez ajouter jusqu’à 20 dépôts."
   }
 }

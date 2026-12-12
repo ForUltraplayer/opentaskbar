@@ -951,16 +951,70 @@ impl StarsAccumulator {
     }
 }
 
-fn fetch_github_stars(client: &Client<'_>, repository: &str, now: i64) -> Result<DeveloperData> {
-    let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
-    let data = client.graphql(
-        GITHUB,
-        STARS_REPO_QUERY,
-        json!({ "owner": owner, "name": name }),
-    )?;
+fn fetch_github_stars(
+    client: &Client<'_>,
+    repositories: &[String],
+    now: i64,
+) -> Result<DeveloperData> {
+    if repositories.is_empty() {
+        return Err(Error::Unconfigured);
+    }
     let mut acc = StarsAccumulator::default();
-    acc.add_repo(&data, now)?;
+    for repository in repositories {
+        let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
+        let data = client.graphql(
+            GITHUB,
+            STARS_REPO_QUERY,
+            json!({ "owner": owner, "name": name }),
+        )?;
+        acc.add_repo(&data, now)?;
+    }
     Ok(acc.finish(now))
+}
+
+fn fetch_github_pr_issues(client: &Client<'_>, repositories: &[String]) -> Result<DeveloperData> {
+    if repositories.is_empty() {
+        return Err(Error::Unconfigured);
+    }
+    let mut login = None;
+    let mut open_prs = 0_u64;
+    let mut open_issues = 0_u64;
+    let mut prs = Vec::new();
+    let mut issues = Vec::new();
+    for repository in repositories {
+        let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
+        let data = client.graphql(
+            GITHUB,
+            GITHUB_PR_ISSUES_QUERY,
+            json!({ "owner": owner, "name": name }),
+        )?;
+        let DeveloperData::GitHubNotifications {
+            login: current_login,
+            open_prs: current_open_prs,
+            open_issues: current_open_issues,
+            prs: current_prs,
+            issues: current_issues,
+        } = github_pr_issues(&data)?
+        else {
+            return Err(Error::InvalidResponse);
+        };
+        login.get_or_insert(current_login);
+        open_prs = open_prs.saturating_add(current_open_prs);
+        open_issues = open_issues.saturating_add(current_open_issues);
+        prs.extend(current_prs);
+        issues.extend(current_issues);
+    }
+    prs.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    issues.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    prs.truncate(8);
+    issues.truncate(8);
+    Ok(DeveloperData::GitHubNotifications {
+        login: login.ok_or(Error::Unconfigured)?,
+        open_prs,
+        open_issues,
+        prs,
+        issues,
+    })
 }
 
 fn parse_submission_calendar(value: &Value) -> BTreeMap<i64, u64> {
@@ -1130,8 +1184,15 @@ pub fn github_cli_connected() -> bool {
 pub fn resolve_developer_credential(widget: DeveloperWidget) -> Option<DeveloperCredential> {
     // LeetCode needs no credential; every other group has a secret key.
     widget.secret_key()?;
-    let saved = widget.secret_key().and_then(super::read_dpapi_secret);
     let github = widget.group() == DeveloperWidget::GitHubNotifications;
+    let saved = widget
+        .secret_key()
+        .and_then(super::read_dpapi_secret)
+        .or_else(|| {
+            github
+                .then(|| super::read_dpapi_secret(super::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET))
+                .flatten()
+        });
     pick_developer_credential(saved, || github.then(github_cli_token).flatten())
 }
 
@@ -1165,7 +1226,7 @@ pub fn developer_configured(widget: DeveloperWidget) -> bool {
 pub fn fetch_developer_group(
     widgets: &[DeveloperWidget],
     account: &str,
-    repository: &str,
+    repositories: &[String],
     active: &dyn Fn() -> bool,
 ) -> Vec<(DeveloperWidget, Result<DeveloperData>)> {
     use DeveloperWidget as Widget;
@@ -1207,16 +1268,7 @@ pub fn fetch_developer_group(
                 Widget::Resend => fetch_resend(&client, now),
                 Widget::Linear => fetch_linear(&client),
                 Widget::Supabase => fetch_supabase(&client, account),
-                Widget::GitHubNotifications => match repository_parts(repository) {
-                    Some((owner, name)) => client
-                        .graphql(
-                            GITHUB,
-                            GITHUB_PR_ISSUES_QUERY,
-                            json!({ "owner": owner, "name": name }),
-                        )
-                        .and_then(|data| github_pr_issues(&data)),
-                    None => Err(Error::Unconfigured),
-                },
+                Widget::GitHubNotifications => fetch_github_pr_issues(&client, repositories),
                 Widget::GitHubActivity => match client.graphql(
                     GITHUB,
                     ACTIVITY_QUERY,
@@ -1249,7 +1301,7 @@ pub fn fetch_developer_group(
                     }
                     }
                 },
-                Widget::GitHubOverview => fetch_github_stars(&client, repository, now),
+                Widget::GitHubOverview => fetch_github_stars(&client, repositories, now),
                 Widget::LeetCode => client
                     .graphql(
                         "leetcode.com",

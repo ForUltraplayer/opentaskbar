@@ -642,7 +642,7 @@
     "AnimationFps": "Частота кадрів анімації",
     "AnimationFpsAuto": "Авто",
     "WindowsTray": "Лоток Windows",
-    "AiAccountsHeading": "Облікові записи ШІ",
+    "AiAccountsHeading": "Облікові записи",
     "AiCliNotFound": "CLI ШІ не знайдено",
     "AiCliProvider": "Постачальник CLI ШІ",
     "AiCliSignInLaunched": "Вхід запущено в терміналі",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Обліковий запис не підключено",
     "EmailSetupDescription": "Увійдіть в Налаштуваннях, щоб переглядати листи.",
     "EmailGoToSettings": "До Налаштувань →",
-    "EmailInboxFolder": "Вхідні"
+    "EmailInboxFolder": "Вхідні",
+    "SocialFollowerTokenLabel": "Токен API",
+    "SocialFollowerTokenPlaceholder": "Введіть токен API"
   },
   "common": {
     "SearchButtonColor": "Колір значка пошуку",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Сповіщення про перевірку",
     "GitHubActivityReviewAlertsDescription": "Сповіщати, коли зростає кількість запитів на перевірку в цьому репозиторії.",
     "GitHubActivityOpenRepository": "Відкрити репозиторій",
-    "GitHubActivityReviewAlert": "Очікують вашої перевірки: {0} запитів на злиття."
+    "GitHubActivityReviewAlert": "Очікують вашої перевірки: {0} запитів на злиття.",
+    "GitHubActivityRepositoryDuplicate": "Цей репозиторій уже додано.",
+    "GitHubActivityRepositoryLimit": "Можна додати до 20 репозиторіїв."
   }
 }

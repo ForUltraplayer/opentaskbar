@@ -1910,6 +1910,9 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.page != SettingsPage::AiAccounts && matches!(wid, "social_instagram" | "social_x") {
+            return vec![self.account_link_row(wid, crate::widgets::widget_name(wid), t, cx)];
+        }
         let saved_target = match wid {
             "social_twitch" => self.settings.social_twitch_handle.trim(),
             "social_kick" => self.settings.social_kick_handle.trim(),
@@ -2062,10 +2065,25 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let secret_key = widgets::telemetry::SOCIAL_YOUTUBE_SECRET_KEY;
+        if self.page != SettingsPage::AiAccounts {
+            return vec![self.account_link_row(wid, crate::widgets::widget_name(wid), t, cx)];
+        }
+        let is_youtube = wid == widgets::telemetry::SOCIAL_YOUTUBE_ID;
+        let Some(secret_key) = widgets::telemetry::social_secret_key(wid) else {
+            return Vec::new();
+        };
         let id_placeholder_key = "SocialYoutubeChannelPlaceholder";
-        let secret_placeholder_key = "SocialYoutubeApiKeyPlaceholder";
-        let saved_target = self.settings.youtube_channel_id.trim();
+        let secret_placeholder_key = if is_youtube {
+            "SocialYoutubeApiKeyPlaceholder"
+        } else {
+            "SocialFollowerTokenPlaceholder"
+        };
+        let saved_target = match wid {
+            widgets::telemetry::SOCIAL_YOUTUBE_ID => self.settings.youtube_channel_id.trim(),
+            widgets::telemetry::SOCIAL_INSTAGRAM_ID => self.settings.social_instagram_handle.trim(),
+            widgets::telemetry::SOCIAL_X_ID => self.settings.social_x_handle.trim(),
+            _ => "",
+        };
         let has_secret = widgets::telemetry::has_dpapi_secret(secret_key);
         let configured = !saved_target.is_empty() && has_secret;
         let is_testing = self.social_testing.contains(wid);
@@ -2084,36 +2102,38 @@ impl SettingsView {
             .justify_end()
             .gap(px(6.0))
             .child(badge(t, status_label, configured))
-            .child(button_with_state(
-                SharedString::from(format!("social-test-{wid}")),
-                t,
-                loc::t("AiUsageTestConnection"),
-                ButtonVariant::Secondary,
-                configured && !is_testing,
-                cx.listener(move |this, _, _, cx| {
-                    if this.social_testing.contains(wid) {
-                        return;
-                    }
-                    let target = this.settings.youtube_channel_id.trim().to_owned();
-                    this.social_testing.insert(wid);
-                    this.social_test_status.remove(wid);
-                    cx.notify();
-                    cx.spawn(async move |this, cx| {
-                        let result = cx
-                            .background_executor()
-                            .spawn(async move {
-                                widgets::telemetry::test_social_connection(wid, &target)
-                            })
-                            .await;
-                        let _ = this.update(cx, |view, cx| {
-                            view.social_testing.remove(wid);
-                            view.social_test_status.insert(wid, result);
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                }),
-            ));
+            .when(is_youtube, |controls| {
+                controls.child(button_with_state(
+                    SharedString::from(format!("social-test-{wid}")),
+                    t,
+                    loc::t("AiUsageTestConnection"),
+                    ButtonVariant::Secondary,
+                    configured && !is_testing,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.social_testing.contains(wid) {
+                            return;
+                        }
+                        let target = this.settings.youtube_channel_id.trim().to_owned();
+                        this.social_testing.insert(wid);
+                        this.social_test_status.remove(wid);
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    widgets::telemetry::test_social_connection(wid, &target)
+                                })
+                                .await;
+                            let _ = this.update(cx, |view, cx| {
+                                view.social_testing.remove(wid);
+                                view.social_test_status.insert(wid, result);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }),
+                ))
+            });
         rows.push(
             self.setting_row(
                 None,
@@ -2147,7 +2167,7 @@ impl SettingsView {
             );
         }
 
-        if let Some(id_focus) = self.social_id_focus.get(wid).cloned() {
+        if is_youtube && let Some(id_focus) = self.social_id_focus.get(wid).cloned() {
             let raw_id = self
                 .social_id_buffers
                 .get(wid)
@@ -2380,7 +2400,7 @@ impl SettingsView {
                             this.social_test_status.remove(wid);
                             notify_docks_reload();
                             let target = this.settings.youtube_channel_id.trim().to_owned();
-                            if !target.is_empty() {
+                            if is_youtube && !target.is_empty() {
                                 this.social_testing.insert(wid);
                                 cx.notify();
                                 cx.spawn(async move |this, cx| {
@@ -2425,10 +2445,14 @@ impl SettingsView {
                 ));
 
             rows.push(self.setting_row(
-                Some("SocialYoutubeApiKeyLabel"),
+                is_youtube.then_some("SocialYoutubeApiKeyLabel"),
                 t,
                 Some("\u{E8D7}"),
-                loc::t("SocialYoutubeApiKeyLabel"),
+                loc::t(if is_youtube {
+                    "SocialYoutubeApiKeyLabel"
+                } else {
+                    "SocialFollowerTokenLabel"
+                }),
                 None,
                 secret_controls,
                 SettingRowLayout::Inline,

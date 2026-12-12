@@ -212,95 +212,103 @@ impl SettingsView {
         } else {
             loc::t("EmailNotConnected")
         };
-        let mut rows = vec![
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E8D7}"),
-                loc::t("EmailClientId"),
-                Some(client_id_description.into()),
-                client_id_button,
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E77B}"),
-                loc::t("GitHubActivityAccount"),
-                Some(account_description.into()),
-                account_controls,
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-        ];
-        for account in &self.email_accounts {
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("email-account-{}", account.id)))
-                    .child(self.setting_row(
-                        None,
-                        t,
-                        Some("\u{E715}"),
-                        account.address.clone(),
-                        Some(loc::t("EmailAvailable").into()),
-                        div(),
-                        SettingRowLayout::Inline,
-                    ))
-                    .into_any_element(),
-            );
+        let mut rows = if self.page == SettingsPage::AiAccounts {
+            vec![
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E8D7}"),
+                    loc::t("EmailClientId"),
+                    Some(client_id_description.into()),
+                    client_id_button,
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E77B}"),
+                    loc::t("GitHubActivityAccount"),
+                    Some(account_description.into()),
+                    account_controls,
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            ]
+        } else {
+            vec![self.account_link_row("email", loc::t("WidgetEmail"), t, cx)]
+        };
+        if self.page == SettingsPage::AiAccounts {
+            for account in &self.email_accounts {
+                rows.push(
+                    div()
+                        .id(SharedString::from(format!("email-account-{}", account.id)))
+                        .child(self.setting_row(
+                            None,
+                            t,
+                            Some("\u{E715}"),
+                            account.address.clone(),
+                            Some(loc::t("EmailAvailable").into()),
+                            div(),
+                            SettingRowLayout::Inline,
+                        ))
+                        .into_any_element(),
+                );
+            }
         }
 
-        let refresh_options = [5_u32, 15, 30, 60]
-            .into_iter()
-            .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
-            .collect();
-        rows.push(
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E895}"),
-                loc::t("GitHubActivityRefresh"),
-                Some(loc::t("EmailRefreshDescription").into()),
-                self.enum_dropdown(
-                    "email-refresh-interval",
+        if self.page != SettingsPage::AiAccounts {
+            let refresh_options = [5_u32, 15, 30, 60]
+                .into_iter()
+                .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
+                .collect();
+            rows.push(
+                self.setting_row(
+                    None,
                     t,
-                    refresh_options,
-                    self.settings.email_refresh_minutes(),
-                    |this, minutes, cx| {
-                        this.settings.set_email_refresh_minutes(minutes);
-                        this.auto_save(cx);
-                    },
-                    cx,
-                ),
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-        );
-        rows.push(
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E7F4}"),
-                loc::t("EmailUnreadOnly"),
-                Some(loc::t("EmailUnreadOnlyDescription").into()),
-                div(),
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-        );
-        rows.push(
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E8A5}"),
-                loc::t("EmailPreviewsUnavailable"),
-                Some(loc::t("EmailPreviewsUnavailableDescription").into()),
-                div(),
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-        );
+                    Some("\u{E895}"),
+                    loc::t("GitHubActivityRefresh"),
+                    Some(loc::t("EmailRefreshDescription").into()),
+                    self.enum_dropdown(
+                        "email-refresh-interval",
+                        t,
+                        refresh_options,
+                        self.settings.email_refresh_minutes(),
+                        |this, minutes, cx| {
+                            this.settings.set_email_refresh_minutes(minutes);
+                            this.auto_save(cx);
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E7F4}"),
+                    loc::t("EmailUnreadOnly"),
+                    Some(loc::t("EmailUnreadOnlyDescription").into()),
+                    div(),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E8A5}"),
+                    loc::t("EmailPreviewsUnavailable"),
+                    Some(loc::t("EmailPreviewsUnavailableDescription").into()),
+                    div(),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+        }
         rows
     }
 

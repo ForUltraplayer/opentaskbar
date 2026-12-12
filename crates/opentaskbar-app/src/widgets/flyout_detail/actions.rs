@@ -2461,7 +2461,7 @@ impl WidgetRuntime {
                     LiveEvent::Click(2) => {
                         telemetry::refresh_github_activity(
                             &cache,
-                            &settings.github_activity_repository(),
+                            &settings.github_activity_repositories(),
                             settings.github_activity_credential_revision(),
                             settings.github_activity_refresh_minutes(),
                             true,

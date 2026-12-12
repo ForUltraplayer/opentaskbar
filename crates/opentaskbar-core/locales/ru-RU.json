@@ -642,7 +642,7 @@
     "AnimationFps": "Частота кадров анимации",
     "AnimationFpsAuto": "Авто",
     "WindowsTray": "Лоток Windows",
-    "AiAccountsHeading": "Учётные записи ИИ",
+    "AiAccountsHeading": "Аккаунты",
     "AiCliNotFound": "CLI ИИ не найден",
     "AiCliProvider": "Поставщик CLI ИИ",
     "AiCliSignInLaunched": "Вход запущен в терминале",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Аккаунт не подключён",
     "EmailSetupDescription": "Войдите в аккаунт в Настройках, чтобы видеть письма.",
     "EmailGoToSettings": "Открыть Настройки →",
-    "EmailInboxFolder": "Входящие"
+    "EmailInboxFolder": "Входящие",
+    "SocialFollowerTokenLabel": "Токен API",
+    "SocialFollowerTokenPlaceholder": "Введите токен API"
   },
   "common": {
     "SearchButtonColor": "Цвет значка поиска",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Уведомления о проверке",
     "GitHubActivityReviewAlertsDescription": "Уведомлять при увеличении числа запросов на проверку в этом репозитории.",
     "GitHubActivityOpenRepository": "Открыть репозиторий",
-    "GitHubActivityReviewAlert": "Ожидают вашей проверки: {0} запросов на слияние."
+    "GitHubActivityReviewAlert": "Ожидают вашей проверки: {0} запросов на слияние.",
+    "GitHubActivityRepositoryDuplicate": "Этот репозиторий уже добавлен.",
+    "GitHubActivityRepositoryLimit": "Можно добавить не более 20 репозиториев."
   }
 }

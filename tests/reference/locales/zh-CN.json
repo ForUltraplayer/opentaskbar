@@ -280,7 +280,8 @@
     "AmbientModeHelp": "无操作 5 分钟后，在纤细的黑色条带上仅显示时钟和电量。",
     "AnimationFpsCap": "动画帧数限制",
     "AnimationFpsCapHelp": "限制基于资源的动画，以在高刷新率 OLED 面板上节省电量。",
-    "FpsUnlimited": "无限制"
+    "FpsUnlimited": "无限制",
+    "AiAccountsHeading": "账户"
   },
   "widgets": {
     "Widgets": "小组件",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "设置背景透出的程度。",
     "DynamicIslandUseTheme": "使用主题颜色",
     "DynamicIslandAutoHide": "自动隐藏",
-    "DynamicIslandAutoHideDescription": "指针移开时隐藏灵动岛；从屏幕顶部边缘重新显示。"
+    "DynamicIslandAutoHideDescription": "指针移开时隐藏灵动岛；从屏幕顶部边缘重新显示。",
+    "SocialFollowerTokenLabel": "API 令牌",
+    "SocialFollowerTokenPlaceholder": "输入 API 令牌"
   },
   "common": {
     "RemoveWidget": "移除小组件",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "GitHub 存储库",
-    "Version": "版本"
+    "Version": "版本",
+    "GitHubActivityRepositoryDuplicate": "此仓库已添加。",
+    "GitHubActivityRepositoryLimit": "最多可添加 20 个仓库。"
   }
 }

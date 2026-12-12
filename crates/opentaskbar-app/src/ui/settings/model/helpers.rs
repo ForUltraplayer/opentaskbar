@@ -922,6 +922,7 @@ pub(crate) enum WeatherLocationDetection {
 
 pub struct SettingsView {
     pub page: SettingsPage,
+    pub(crate) selected_account_provider: &'static str,
     pub(crate) widget_tree_open: bool,
     pub(crate) widget_category: &'static str,
     pub focus: FocusHandle,

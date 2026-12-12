@@ -642,7 +642,7 @@
     "AnimationFps": "动画帧率",
     "AnimationFpsAuto": "自动",
     "WindowsTray": "Windows 托盘",
-    "AiAccountsHeading": "AI 账户",
+    "AiAccountsHeading": "账户",
     "AiCliNotFound": "未找到 AI CLI",
     "AiCliProvider": "AI CLI 提供商",
     "AiCliSignInLaunched": "已在终端中启动登录",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "账户未连接",
     "EmailSetupDescription": "请在设置中登录账户以查看邮件。",
     "EmailGoToSettings": "前往设置 →",
-    "EmailInboxFolder": "收件箱"
+    "EmailInboxFolder": "收件箱",
+    "SocialFollowerTokenLabel": "API 令牌",
+    "SocialFollowerTokenPlaceholder": "输入 API 令牌"
   },
   "common": {
     "SearchButtonColor": "搜索图标颜色",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "评审提醒",
     "GitHubActivityReviewAlertsDescription": "此仓库的评审请求数量增加时发出通知。",
     "GitHubActivityOpenRepository": "打开仓库",
-    "GitHubActivityReviewAlert": "有 {0} 个拉取请求等待你评审。"
+    "GitHubActivityReviewAlert": "有 {0} 个拉取请求等待你评审。",
+    "GitHubActivityRepositoryDuplicate": "此仓库已添加。",
+    "GitHubActivityRepositoryLimit": "最多可添加 20 个仓库。"
   }
 }

@@ -19,6 +19,9 @@ impl SettingsView {
         let Some(meta) = widgets::telemetry::analytics_provider_meta(wid) else {
             return Vec::new();
         };
+        if self.page != SettingsPage::AiAccounts {
+            return vec![self.account_link_row(wid, meta.name.to_owned(), t, cx)];
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
         let has_dpapi = widgets::telemetry::has_dpapi_secret(meta.secret_key);
         let configured = widgets::telemetry::analytics_is_configured(wid, &self.settings);

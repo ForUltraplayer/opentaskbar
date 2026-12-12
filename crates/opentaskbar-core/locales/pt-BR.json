@@ -642,7 +642,7 @@
     "AnimationFps": "Taxa de quadros de animação",
     "AnimationFpsAuto": "Automático",
     "WindowsTray": "Área de notificação do Windows",
-    "AiAccountsHeading": "Contas de IA",
+    "AiAccountsHeading": "Contas",
     "AiCliNotFound": "CLI de IA não encontrado",
     "AiCliProvider": "Provedor de CLI de IA",
     "AiCliSignInLaunched": "Login iniciado no terminal",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Conta não conectada",
     "EmailSetupDescription": "Entre na sua conta em Configurações para ver seus e-mails.",
     "EmailGoToSettings": "Ir para Configurações →",
-    "EmailInboxFolder": "Caixa de entrada"
+    "EmailInboxFolder": "Caixa de entrada",
+    "SocialFollowerTokenLabel": "Token de API",
+    "SocialFollowerTokenPlaceholder": "Insira o token de API"
   },
   "common": {
     "SearchButtonColor": "Cor do ícone de pesquisa",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Alertas de revisão",
     "GitHubActivityReviewAlertsDescription": "Avise quando aumentarem as solicitações de revisão deste repositório.",
     "GitHubActivityOpenRepository": "Abrir repositório",
-    "GitHubActivityReviewAlert": "{0} pull requests aguardam sua revisão."
+    "GitHubActivityReviewAlert": "{0} pull requests aguardam sua revisão.",
+    "GitHubActivityRepositoryDuplicate": "Este repositório já foi adicionado.",
+    "GitHubActivityRepositoryLimit": "Você pode adicionar até 20 repositórios."
   }
 }

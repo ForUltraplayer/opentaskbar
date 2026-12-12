@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::telemetry::*;
 
-pub const GITHUB_ACTIVITY_TOKEN_SECRET: &str = "github:activity-token";
+pub const GITHUB_ACTIVITY_TOKEN_SECRET: &str = "dev_github_token";
+pub const LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET: &str = "github:activity-token";
 const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_API_VERSION: &str = "2022-11-28";
 const MAX_GITHUB_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -43,7 +44,7 @@ pub struct GitHubActivitySnapshot {
 
 #[derive(Clone, Debug)]
 pub struct GitHubActivityCache {
-    pub repository: String,
+    pub repositories: Vec<String>,
     pub refresh_minutes: u32,
     pub credential_revision: u32,
     pub snapshot: Option<GitHubActivitySnapshot>,
@@ -58,7 +59,7 @@ pub struct GitHubActivityCache {
 impl Default for GitHubActivityCache {
     fn default() -> Self {
         Self {
-            repository: String::new(),
+            repositories: Vec::new(),
             refresh_minutes: 5,
             credential_revision: 0,
             snapshot: None,
@@ -83,17 +84,17 @@ enum GitHubFetchError {
 }
 
 struct GitHubActivityRefreshRequest<'a> {
-    repository: &'a str,
+    repositories: &'a [String],
     credential_revision: u32,
     refresh_minutes: u32,
     force: bool,
 }
 
-/// Refreshes one configured repository on a worker thread. The token is read from DPAPI inside
+/// Refreshes the configured repositories on a worker thread. The token is read from DPAPI inside
 /// the worker and sent only in the Authorization header to api.github.com.
 pub fn refresh_github_activity(
     cache: &Arc<Mutex<GitHubActivityCache>>,
-    repository: &str,
+    repositories: &[String],
     credential_revision: u32,
     refresh_minutes: u32,
     force: bool,
@@ -101,7 +102,7 @@ pub fn refresh_github_activity(
     refresh_github_activity_with(
         cache,
         GitHubActivityRefreshRequest {
-            repository,
+            repositories,
             credential_revision,
             refresh_minutes,
             force,
@@ -122,22 +123,22 @@ fn refresh_github_activity_with<F, S>(
     fetch: F,
     spawn: S,
 ) where
-    F: FnOnce(String) -> Result<GitHubActivitySnapshot, GitHubFetchError> + Send + 'static,
+    F: FnOnce(Vec<String>) -> Result<GitHubActivitySnapshot, GitHubFetchError> + Send + 'static,
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
 {
-    let Some(repository) =
-        opentaskbar_core::settings::normalized_github_repository(request.repository)
-    else {
+    let repositories =
+        opentaskbar_core::settings::normalized_github_repositories(request.repositories);
+    if repositories.is_empty() {
         if let Ok(mut guard) = cache.lock() {
             clear_github_activity_cache(&mut guard);
-            guard.state = if request.repository.trim().is_empty() {
+            guard.state = if request.repositories.is_empty() {
                 GitHubActivityState::Unconfigured
             } else {
                 GitHubActivityState::RepositoryUnavailable
             };
         }
         return;
-    };
+    }
 
     let now = Instant::now();
     let generation = {
@@ -145,12 +146,12 @@ fn refresh_github_activity_with<F, S>(
             return;
         };
         let refresh_minutes = request.refresh_minutes.clamp(5, 60);
-        if guard.repository != repository
+        if guard.repositories != repositories
             || guard.credential_revision != request.credential_revision
             || guard.refresh_minutes != refresh_minutes
         {
             clear_github_activity_cache(&mut guard);
-            guard.repository.clone_from(&repository);
+            guard.repositories.clone_from(&repositories);
             guard.credential_revision = request.credential_revision;
             guard.refresh_minutes = refresh_minutes;
         }
@@ -171,13 +172,13 @@ fn refresh_github_activity_with<F, S>(
     };
 
     let worker_cache = Arc::clone(cache);
-    let worker_repository = repository;
+    let worker_repositories = repositories;
     let work = Box::new(move || {
-        let result = fetch(worker_repository.clone());
+        let result = fetch(worker_repositories.clone());
         complete_github_activity_refresh(
             &worker_cache,
             generation,
-            &worker_repository,
+            &worker_repositories,
             result,
             Instant::now(),
         );
@@ -196,14 +197,14 @@ fn refresh_github_activity_with<F, S>(
 fn complete_github_activity_refresh(
     cache: &Arc<Mutex<GitHubActivityCache>>,
     generation: u64,
-    repository: &str,
+    repositories: &[String],
     result: Result<GitHubActivitySnapshot, GitHubFetchError>,
     now: Instant,
 ) {
     let Ok(mut guard) = cache.lock() else {
         return;
     };
-    if guard.generation != generation || guard.repository != repository {
+    if guard.generation != generation || guard.repositories != repositories {
         return;
     }
     guard.loading = false;
@@ -249,15 +250,20 @@ pub fn clear_github_activity_cache(cache: &mut GitHubActivityCache) {
     cache.failures = 0;
 }
 
-fn fetch_github_activity(repository: String) -> Result<GitHubActivitySnapshot, GitHubFetchError> {
+fn fetch_github_activity(
+    repositories: Vec<String>,
+) -> Result<GitHubActivitySnapshot, GitHubFetchError> {
     let token = read_dpapi_secret(GITHUB_ACTIVITY_TOKEN_SECRET)
+        .or_else(|| read_dpapi_secret(LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET))
         .filter(|token| !token.trim().is_empty())
         .ok_or(GitHubFetchError::Unconfigured)?;
     if token.len() > 4096 || token.chars().any(char::is_control) {
         return Err(GitHubFetchError::InvalidToken);
     }
-    let repository = opentaskbar_core::settings::normalized_github_repository(&repository)
-        .ok_or(GitHubFetchError::RepositoryUnavailable)?;
+    let repositories = opentaskbar_core::settings::normalized_github_repositories(&repositories);
+    if repositories.is_empty() {
+        return Err(GitHubFetchError::RepositoryUnavailable);
+    }
     let user = request_github_json("/user", &token)?;
     let account_login = user
         .get("login")
@@ -265,10 +271,24 @@ fn fetch_github_activity(repository: String) -> Result<GitHubActivitySnapshot, G
         .filter(|login| !login.is_empty() && login.len() <= 39)
         .ok_or(GitHubFetchError::Failed)?
         .to_owned();
-    let open_pull_requests = request_search_count(&repository, "is:pr", &token)?;
-    let open_issues = request_search_count(&repository, "is:issue", &token)?;
-    let reviews_requested =
-        request_search_count(&repository, "is:pr+user-review-requested:@me", &token)?;
+    let mut open_pull_requests = 0_u32;
+    let mut open_issues = 0_u32;
+    let mut reviews_requested = 0_u32;
+    for repository in &repositories {
+        open_pull_requests =
+            open_pull_requests.saturating_add(request_search_count(repository, "is:pr", &token)?);
+        open_issues =
+            open_issues.saturating_add(request_search_count(repository, "is:issue", &token)?);
+        reviews_requested = reviews_requested.saturating_add(request_search_count(
+            repository,
+            "is:pr+user-review-requested:@me",
+            &token,
+        )?);
+    }
+    let repository = repositories
+        .first()
+        .cloned()
+        .ok_or(GitHubFetchError::RepositoryUnavailable)?;
     let latest_workflow = request_github_json(
         &format!("/repos/{repository}/actions/runs?per_page=1"),
         &token,
@@ -416,7 +436,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let cache = Arc::new(Mutex::new(GitHubActivityCache {
-            repository: "owner/repo".to_owned(),
+            repositories: vec!["owner/repo".to_owned()],
             retry_at: Some(Instant::now() + Duration::from_mins(5)),
             state: GitHubActivityState::RateLimited,
             ..GitHubActivityCache::default()
@@ -429,7 +449,7 @@ mod tests {
         refresh_github_activity_with(
             &cache,
             GitHubActivityRefreshRequest {
-                repository: "owner/repo",
+                repositories: &["owner/repo".to_owned()],
                 credential_revision: 0,
                 refresh_minutes: 5,
                 force: true,
@@ -474,7 +494,7 @@ mod tests {
     #[test]
     fn invalidating_the_repository_ignores_a_late_worker_result() {
         let mut cache = GitHubActivityCache {
-            repository: "owner/repo".to_owned(),
+            repositories: vec!["owner/repo".to_owned()],
             loading: true,
             ..GitHubActivityCache::default()
         };
@@ -484,7 +504,7 @@ mod tests {
         complete_github_activity_refresh(
             &shared,
             generation,
-            "owner/repo",
+            &["owner/repo".to_owned()],
             Ok(GitHubActivitySnapshot {
                 repository: "owner/repo".to_owned(),
                 account_login: "user".to_owned(),

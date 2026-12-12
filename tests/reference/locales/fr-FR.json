@@ -280,7 +280,8 @@
     "AmbientModeHelp": "Après 5 minutes sans saisie, affiche uniquement l'heure et la batterie sur une fine bande noire.",
     "AnimationFpsCap": "Limite d'images d'animation",
     "AnimationFpsCapHelp": "Limite les animations basées sur les ressources pour économiser l'énergie sur les panneaux OLED à taux de rafraîchissement élevé.",
-    "FpsUnlimited": "Illimité"
+    "FpsUnlimited": "Illimité",
+    "AiAccountsHeading": "Comptes"
   },
   "widgets": {
     "Widgets": "Widgets",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "Définit le niveau de transparence de l'arrière-plan.",
     "DynamicIslandUseTheme": "Utiliser la couleur du thème",
     "DynamicIslandAutoHide": "Masquer automatiquement",
-    "DynamicIslandAutoHideDescription": "Masquer l’île lorsque le pointeur la quitte ; la révéler depuis le bord supérieur."
+    "DynamicIslandAutoHideDescription": "Masquer l’île lorsque le pointeur la quitte ; la révéler depuis le bord supérieur.",
+    "SocialFollowerTokenLabel": "Jeton d’API",
+    "SocialFollowerTokenPlaceholder": "Saisissez le jeton d’API"
   },
   "common": {
     "RemoveWidget": "Supprimer le widget",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "Dépôt GitHub",
-    "Version": "Version"
+    "Version": "Version",
+    "GitHubActivityRepositoryDuplicate": "Ce dépôt est déjà ajouté.",
+    "GitHubActivityRepositoryLimit": "Vous pouvez ajouter jusqu’à 20 dépôts."
   }
 }

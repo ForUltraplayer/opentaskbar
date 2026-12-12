@@ -642,7 +642,7 @@
     "AnimationFps": "動畫幀率",
     "AnimationFpsAuto": "自動",
     "WindowsTray": "Windows 通知區域",
-    "AiAccountsHeading": "AI 帳戶",
+    "AiAccountsHeading": "帳戶",
     "AiCliNotFound": "未找到 AI CLI",
     "AiCliProvider": "AI CLI 服務提供者",
     "AiCliSignInLaunched": "已在終端中啟動登入",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "帳戶未連結",
     "EmailSetupDescription": "請在設定中登入帳戶以檢視郵件。",
     "EmailGoToSettings": "前往設定 →",
-    "EmailInboxFolder": "收件匣"
+    "EmailInboxFolder": "收件匣",
+    "SocialFollowerTokenLabel": "API 權杖",
+    "SocialFollowerTokenPlaceholder": "輸入 API 權杖"
   },
   "common": {
     "SearchButtonColor": "搜尋圖示顏色",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "評審提醒",
     "GitHubActivityReviewAlertsDescription": "此儲存庫的評審請求數量增加時發出通知。",
     "GitHubActivityOpenRepository": "開啟儲存庫",
-    "GitHubActivityReviewAlert": "有 {0} 個拉取請求等待你評審。"
+    "GitHubActivityReviewAlert": "有 {0} 個拉取請求等待你評審。",
+    "GitHubActivityRepositoryDuplicate": "此儲存庫已新增。",
+    "GitHubActivityRepositoryLimit": "最多可新增 20 個儲存庫。"
   }
 }

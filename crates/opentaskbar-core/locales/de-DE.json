@@ -642,7 +642,7 @@
     "AnimationFps": "Animationsbildrate",
     "AnimationFpsAuto": "Auto",
     "WindowsTray": "Windows-Tray",
-    "AiAccountsHeading": "KI-Konten",
+    "AiAccountsHeading": "Konten",
     "AiCliNotFound": "KI-CLI nicht gefunden",
     "AiCliProvider": "KI-CLI-Anbieter",
     "AiCliSignInLaunched": "Anmeldung im Terminal gestartet",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Konto nicht verbunden",
     "EmailSetupDescription": "Melde dich in den Einstellungen an, um deine E-Mails zu sehen.",
     "EmailGoToSettings": "Zu den Einstellungen →",
-    "EmailInboxFolder": "Posteingang"
+    "EmailInboxFolder": "Posteingang",
+    "SocialFollowerTokenLabel": "API-Token",
+    "SocialFollowerTokenPlaceholder": "API-Token eingeben"
   },
   "common": {
     "SearchButtonColor": "Farbe des Suchsymbols",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "Review-Benachrichtigungen",
     "GitHubActivityReviewAlertsDescription": "Bei neuen Review-Anfragen in diesem Repository benachrichtigen",
     "GitHubActivityOpenRepository": "Repository öffnen",
-    "GitHubActivityReviewAlert": "Für {0} Pull Requests steht eine Review aus"
+    "GitHubActivityReviewAlert": "Für {0} Pull Requests steht eine Review aus",
+    "GitHubActivityRepositoryDuplicate": "Dieses Repository ist bereits hinzugefügt.",
+    "GitHubActivityRepositoryLimit": "Du kannst bis zu 20 Repositories hinzufügen."
   }
 }

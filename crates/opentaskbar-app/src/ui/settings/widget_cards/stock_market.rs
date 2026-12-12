@@ -1,6 +1,35 @@
 use crate::ui::settings::*;
 
 impl SettingsView {
+    pub(crate) fn render_stock_market_account_rows(
+        &self,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        vec![
+            self.render_stock_market_key_row(t, window, cx),
+            self.setting_row(
+                None,
+                t,
+                Some("\u{E774}"),
+                loc::t("StockMarketConnectMarketData"),
+                Some(loc::t("StockMarketAccountDescription").into()),
+                button(
+                    "stockmarket-provider-account",
+                    t,
+                    loc::t("StockMarketOpenProvider"),
+                    ButtonVariant::Secondary,
+                    cx.listener(|_, _, _, _| {
+                        pins::launch("https://www.marketdata.app".to_owned());
+                    }),
+                ),
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
+        ]
+    }
+
     pub(crate) fn render_stock_market_key_row(
         &self,
         t: &UiTheme,
@@ -214,7 +243,7 @@ impl SettingsView {
     pub(crate) fn render_stock_market_drawer(
         &self,
         t: &UiTheme,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         widgets::telemetry::ensure_stock_symbol_catalog_loaded();
@@ -367,25 +396,12 @@ impl SettingsView {
                 SettingRowLayout::Inline,
             )
             .into_any_element(),
-            self.render_stock_market_key_row(t, window, cx),
-            self.setting_row(
-                None,
+            self.account_link_row(
+                "stockmarket",
+                crate::widgets::widget_name("stockmarket"),
                 t,
-                Some("\u{E71B}"),
-                loc::t("StockMarketConnectMarketData"),
-                Some(loc::t("StockMarketAccountDescription").into()),
-                button(
-                    "stockmarket-provider-account",
-                    t,
-                    loc::t("StockMarketOpenProvider"),
-                    ButtonVariant::Secondary,
-                    cx.listener(|_, _, _, _| {
-                        pins::launch("https://www.marketdata.app".to_owned());
-                    }),
-                ),
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
+                cx,
+            ),
         ]
     }
 

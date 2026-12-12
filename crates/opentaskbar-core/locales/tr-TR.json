@@ -642,7 +642,7 @@
     "AnimationFps": "Animasyon kare hızı",
     "AnimationFpsAuto": "Otomatik",
     "WindowsTray": "Sistem tepsisi",
-    "AiAccountsHeading": "AI hesapları",
+    "AiAccountsHeading": "Hesaplar",
     "AiCliNotFound": "AI CLI bulunamadı",
     "AiCliProvider": "AI CLI sağlayıcısı",
     "AiCliSignInLaunched": "Terminalde oturum açma başlatıldı",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "Hesap bağlı değil",
     "EmailSetupDescription": "E-postalarını görmek için Ayarlar'dan hesabına giriş yap.",
     "EmailGoToSettings": "Ayarlara Git →",
-    "EmailInboxFolder": "Gelen Kutusu"
+    "EmailInboxFolder": "Gelen Kutusu",
+    "SocialFollowerTokenLabel": "API belirteci",
+    "SocialFollowerTokenPlaceholder": "API belirtecini gir"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "İnceleme uyarıları",
     "GitHubActivityReviewAlertsDescription": "Bu depodaki inceleme isteği sayısı arttığında bildirim göster.",
     "GitHubActivityOpenRepository": "Depoyu aç",
-    "GitHubActivityReviewAlert": "{0} çekme isteği incelemenizi bekliyor."
+    "GitHubActivityReviewAlert": "{0} çekme isteği incelemenizi bekliyor.",
+    "GitHubActivityRepositoryDuplicate": "Bu depo zaten eklenmiş.",
+    "GitHubActivityRepositoryLimit": "En fazla 20 depo ekleyebilirsin."
   }
 }

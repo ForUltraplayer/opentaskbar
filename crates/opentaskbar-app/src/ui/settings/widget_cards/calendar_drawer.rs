@@ -5,12 +5,18 @@ use crate::widgets::telemetry::{self, CALENDAR_ICS_URL_SECRET_KEY, CalendarSourc
 pub(crate) const CALENDAR_SOURCE_INPUT_KEY: &str = "calendar_ics_source";
 
 impl SettingsView {
-    pub(super) fn render_calendar_drawer(
+    pub(crate) fn render_calendar_drawer(
         &self,
         t: &UiTheme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.page != SettingsPage::AiAccounts {
+            let mut rows =
+                vec![self.account_link_row("calendar", loc::t("CalendarSourceLabel"), t, cx)];
+            rows.push(self.render_calendar_all_day_row(t, cx));
+            return rows;
+        }
         let key = CALENDAR_SOURCE_INPUT_KEY;
         let draft = self
             .text_field_ref(ActiveTextField::WidgetInput(key))
@@ -80,7 +86,11 @@ impl SettingsView {
             SettingRowLayout::Inline,
         );
 
-        let all_day_row = self.setting_row(
+        vec![source_row]
+    }
+
+    fn render_calendar_all_day_row(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+        self.setting_row(
             Some("CalendarShowAllDay"),
             t,
             Some("\u{E8BF}"),
@@ -96,9 +106,8 @@ impl SettingsView {
                 cx,
             ),
             SettingRowLayout::Inline,
-        );
-
-        vec![source_row, all_day_row]
+        )
+        .into_any_element()
     }
 
     fn save_calendar_source(&mut self, value: &str, cx: &mut Context<Self>) {

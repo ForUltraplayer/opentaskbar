@@ -280,7 +280,8 @@
     "AmbientModeHelp": "入力がない状態が5分続くと、細い黒い帯に時計とバッテリーだけを表示します。",
     "AnimationFpsCap": "アニメーションのフレーム制限",
     "AnimationFpsCapHelp": "リフレッシュレートの高いOLEDパネルで電力を節約するため、リソースベースのアニメーションを制限します。",
-    "FpsUnlimited": "無制限"
+    "FpsUnlimited": "無制限",
+    "AiAccountsHeading": "アカウント"
   },
   "widgets": {
     "Widgets": "ウィジェット",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "背景の透過度を設定します。",
     "DynamicIslandUseTheme": "テーマカラーを使用",
     "DynamicIslandAutoHide": "自動的に隠す",
-    "DynamicIslandAutoHideDescription": "ポインターが離れたら島を隠し、画面上端から再表示します。"
+    "DynamicIslandAutoHideDescription": "ポインターが離れたら島を隠し、画面上端から再表示します。",
+    "SocialFollowerTokenLabel": "APIトークン",
+    "SocialFollowerTokenPlaceholder": "APIトークンを入力"
   },
   "common": {
     "RemoveWidget": "ウィジェットを削除",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "GitHub リポジトリ",
-    "Version": "バージョン"
+    "Version": "バージョン",
+    "GitHubActivityRepositoryDuplicate": "このリポジトリは追加済みです。",
+    "GitHubActivityRepositoryLimit": "リポジトリは最大20件まで追加できます。"
   }
 }

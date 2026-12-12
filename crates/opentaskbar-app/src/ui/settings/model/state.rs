@@ -285,6 +285,12 @@ impl SettingsView {
             social_id_buffers.insert(wid, initial);
             social_id_selections.insert(wid, len..len);
             social_id_focus.insert(wid, cx.focus_handle());
+            if matches!(
+                wid,
+                widgets::telemetry::SOCIAL_INSTAGRAM_ID | widgets::telemetry::SOCIAL_X_ID
+            ) {
+                social_secret_focus.insert(wid, cx.focus_handle());
+            }
         }
         let initial_theme_name = if !settings.theme_pack.trim().is_empty()
             && !theme_packs::is_built_in(&settings.theme_pack)
@@ -316,6 +322,7 @@ impl SettingsView {
             widget_tree_open: true,
             widget_category: "All",
             page: initial_page,
+            selected_account_provider: "aiusage_codex",
             focus,
             settings_window_size,
             disabled_hint_focus,

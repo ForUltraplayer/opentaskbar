@@ -642,7 +642,7 @@
     "AnimationFps": "アニメーションのフレームレート",
     "AnimationFpsAuto": "自動",
     "WindowsTray": "Windows トレイ",
-    "AiAccountsHeading": "AI アカウント",
+    "AiAccountsHeading": "アカウント",
     "AiCliNotFound": "AI CLI が見つかりません",
     "AiCliProvider": "AI CLI プロバイダー",
     "AiCliSignInLaunched": "ターミナルでサインインを開始しました",
@@ -1948,7 +1948,9 @@
     "EmailNotConnectedTitle": "アカウント未接続",
     "EmailSetupDescription": "メールを表示するには設定からサインインしてください。",
     "EmailGoToSettings": "設定へ →",
-    "EmailInboxFolder": "受信トレイ"
+    "EmailInboxFolder": "受信トレイ",
+    "SocialFollowerTokenLabel": "APIトークン",
+    "SocialFollowerTokenPlaceholder": "APIトークンを入力"
   },
   "common": {
     "SearchButtonColor": "検索アイコンの色",
@@ -2752,6 +2754,8 @@
     "GitHubActivityReviewAlerts": "レビュー通知",
     "GitHubActivityReviewAlertsDescription": "このリポジトリでレビュー依頼が増えたときに通知します。",
     "GitHubActivityOpenRepository": "リポジトリを開く",
-    "GitHubActivityReviewAlert": "レビュー待ちのプルリクエスト: {0} 件"
+    "GitHubActivityReviewAlert": "レビュー待ちのプルリクエスト: {0} 件",
+    "GitHubActivityRepositoryDuplicate": "このリポジトリは追加済みです。",
+    "GitHubActivityRepositoryLimit": "リポジトリは最大20件まで追加できます。"
   }
 }

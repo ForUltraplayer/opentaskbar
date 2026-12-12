@@ -280,7 +280,8 @@
     "AmbientModeHelp": "無操作 5 分鐘後，在纖細的黑色條帶上僅顯示時鐘和電量。",
     "AnimationFpsCap": "動畫幀數限制",
     "AnimationFpsCapHelp": "限制基於資源的動畫，以在高重新整理率 OLED 面板上節省電量。",
-    "FpsUnlimited": "無限制"
+    "FpsUnlimited": "無限制",
+    "AiAccountsHeading": "帳戶"
   },
   "widgets": {
     "Widgets": "小元件",
@@ -489,7 +490,9 @@
     "DynamicIslandOpacityDescription": "設定背景透出的程度。",
     "DynamicIslandUseTheme": "使用主題顏色",
     "DynamicIslandAutoHide": "自動隱藏",
-    "DynamicIslandAutoHideDescription": "指標移開時隱藏靈動島；從螢幕頂部邊緣重新顯示。"
+    "DynamicIslandAutoHideDescription": "指標移開時隱藏靈動島；從螢幕頂部邊緣重新顯示。",
+    "SocialFollowerTokenLabel": "API 權杖",
+    "SocialFollowerTokenPlaceholder": "輸入 API 權杖"
   },
   "common": {
     "RemoveWidget": "移除小元件",
@@ -1058,6 +1061,8 @@
   },
   "shell": {
     "GitHubRepository": "GitHub 儲存庫",
-    "Version": "版本"
+    "Version": "版本",
+    "GitHubActivityRepositoryDuplicate": "此儲存庫已新增。",
+    "GitHubActivityRepositoryLimit": "最多可新增 20 個儲存庫。"
   }
 }
