@@ -502,6 +502,7 @@ pub fn drop_targets_recycle_bin(hit_bin: bool, paths: &[String]) -> bool {
     hit_bin && !paths.is_empty() && paths.iter().all(|p| !p.trim().is_empty())
 }
 
+#[cfg(test)]
 /// Positions of the first `count` files in a `DockStack` 4-column / 2-row preview.
 pub fn folder_stack_preview_cells(count: usize) -> Vec<(usize, usize)> {
     (0..count.min(8)).map(|i| (i % 4, i / 4)).collect()
@@ -515,6 +516,7 @@ pub fn stack_badge_text(new_items: usize) -> String {
     }
 }
 
+#[cfg(test)]
 /// `MainWindow.Groups`: live member count shown on a group icon.
 pub fn group_live_count(members: &[String], running_executables: &[String]) -> usize {
     members
@@ -554,6 +556,7 @@ pub fn cubic_ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+#[cfg(test)]
 pub fn cubic_ease_in_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 {
@@ -655,6 +658,7 @@ pub const fn keyboard_escape_should_route(
     vk_down && !injected && vk == escape_vk && !win_down && !ctrl_down
 }
 
+#[cfg(test)]
 /// Where focus goes after a flyout/stack closes (reference focus-return handling).
 pub fn focus_return_target(flyout_open: bool, dock_item: Option<usize>) -> Option<usize> {
     if flyout_open { dock_item } else { None }

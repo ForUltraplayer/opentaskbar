@@ -426,7 +426,6 @@ impl SettingsView {
             update_release: None,
             widget_panel: None,
             panel_opened_at: None,
-            flyout_preview: true,
             backup_status: String::new(),
             backup_preview: None,
             weather_country,
@@ -1582,68 +1581,6 @@ impl SettingsView {
     }
 
     // ---- WidgetPanelHost -----------------------------------------------------
-    pub(crate) fn preview_flyout(&self, id: &str, owner_hwnd: usize) {
-        if !self.flyout_preview {
-            return;
-        }
-        use crate::ui::flyout::{FlyoutBlock, FlyoutSpec};
-        let is_dark = self.resolve_is_dark();
-        let (anchor_x, anchor_y) =
-            window_chrome::window_flyout_anchor(owner_hwnd).unwrap_or((0, 0));
-        let spec = FlyoutSpec {
-            atmosphere: None,
-            title: loc::t_fmt("FlyoutDemoTitle", &[id]),
-            subtitle: Some(loc::t("FlyoutDemoSubtitle")),
-            width_dips: 320.0,
-            blocks: vec![
-                FlyoutBlock::Hero {
-                    value: loc::t("UiFontPreview"),
-                    caption: Some(loc::t("FlyoutDemoCaption")),
-                    centered: false,
-                    large: true,
-                    right_meta: None,
-                },
-                FlyoutBlock::SeekSlider {
-                    id: 1,
-                    label: loc::t("Position"),
-                    position_secs: 42,
-                    duration_secs: 180,
-                    ratio: 42.0 / 180.0,
-                },
-                FlyoutBlock::Chart {
-                    label: loc::t("FlyoutDemoTrend"),
-                    series: vec![(loc::t("FlyoutDemoLive"), vec![0.2, 0.5, 0.35, 0.8, 0.6])],
-                    accent: (0x2d, 0xd4, 0xbf),
-                },
-                FlyoutBlock::IconBar {
-                    buttons: vec![(2, loc::t("Reset"), 0xE72C, false)],
-                    columns: 4,
-                },
-            ],
-        };
-        // Own modal message loop: run it off the GPUI thread to avoid nesting loops.
-        let border = crate::ui::flyout::settings_border_style(is_dark, &self.settings);
-        std::thread::spawn(move || {
-            let _ = crate::ui::flyout::show_settings_flyout(
-                owner_hwnd, is_dark, anchor_x, anchor_y, spec, border,
-            );
-        });
-    }
-
-    pub(crate) fn preview_widget_flyout(&mut self, id: &str, owner_hwnd: usize) {
-        let is_dark = self.resolve_is_dark();
-        let (anchor_x, anchor_y) =
-            window_chrome::window_flyout_anchor(owner_hwnd).unwrap_or((0, 0));
-        self.widget_runtime.tick_timers(&self.settings);
-        let spec = self.widget_runtime.live_spec(id, &self.settings, is_dark);
-        let border = crate::ui::flyout::settings_border_style(is_dark, &self.settings);
-        std::thread::spawn(move || {
-            let _ = crate::ui::flyout::show_settings_flyout(
-                owner_hwnd, is_dark, anchor_x, anchor_y, spec, border,
-            );
-        });
-    }
-
     pub(crate) fn render_widget_panel_overlay(
         &self,
         t: &UiTheme,

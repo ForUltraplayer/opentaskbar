@@ -245,7 +245,6 @@ impl DynamicIslandWindow {
             waveform_timer: false,
             minimal_text: None,
             minimal_is_lyric: false,
-            gulp_start: None,
             morph_anim: None,
             detail_transition: None,
         });

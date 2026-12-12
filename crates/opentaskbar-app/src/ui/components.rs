@@ -56,6 +56,7 @@ pub(crate) mod spacing {
     pub const MD: f32 = 6.0;
     pub const LG: f32 = 8.0;
     pub const XL: f32 = 12.0;
+    #[cfg(test)]
     pub const XXL: f32 = 16.0;
 }
 

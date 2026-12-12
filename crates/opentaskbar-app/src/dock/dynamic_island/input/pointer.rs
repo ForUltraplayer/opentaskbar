@@ -257,12 +257,6 @@ impl DynamicIslandWindow {
         }
     }
 
-    pub(crate) fn open_current_flyout(&mut self) {
-        if let Some(wid) = self.current_widget_id().map(str::to_owned) {
-            self.open_flyout_for(&wid);
-        }
-    }
-
     /// Visible capsule rect in physical screen pixels: the window rect minus the
     /// Floating margin and the auto-hide slide (the content slides, the HWND stays).
     pub(crate) fn visible_island_rect(&self) -> windows::Win32::Foundation::RECT {
@@ -378,51 +372,6 @@ impl DynamicIslandWindow {
             }
             _ => {}
         }
-    }
-
-    pub(crate) fn handle_wheel_at_screen_point(
-        &mut self,
-        delta: i16,
-        horizontal: bool,
-        shift: bool,
-        screen_x: i32,
-        screen_y: i32,
-    ) {
-        if delta == 0 {
-            return;
-        }
-        if !horizontal
-            && !shift
-            && self.island.expanded
-            && let Some((window_x, window_y, _, _)) = self.window_bounds
-            && let Some((viewport, max_scroll)) = self.detail_layout.as_ref().and_then(|layout| {
-                layout.quote_viewport.or_else(|| {
-                    layout
-                        .notch_stats
-                        .as_ref()
-                        .map(|stats| (stats.viewport, stats.max_scroll))
-                })
-            })
-        {
-            let dpi = self.dpi();
-            let (origin_x, origin_y) = self.origin_dips();
-            let x = (screen_x - window_x) as f32 / dpi - origin_x;
-            let y = (screen_y - window_y) as f32 / dpi - origin_y;
-            if rect_contains(viewport, x, y) {
-                let scroll_delta = -(f32::from(delta) / 120.0) * NOTCH_STATS_WHEEL_STEP_DIPS;
-                let next = island_detail_scroll_offset(
-                    self.detail_scroll_offset,
-                    max_scroll,
-                    scroll_delta,
-                );
-                if (next - self.detail_scroll_offset).abs() > 0.1 {
-                    self.detail_scroll_offset = next;
-                    self.render_all();
-                }
-                return;
-            }
-        }
-        self.handle_wheel(delta, horizontal, shift);
     }
 
     /// Persists island-originated edits through the same locked 3-way merge

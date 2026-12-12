@@ -244,6 +244,7 @@ impl AwakeController {
         self.session.is_active()
     }
 
+    #[cfg(test)]
     /// Whether an OS power request is currently held.
     pub fn holds_request(&self) -> bool {
         self.request.is_some()

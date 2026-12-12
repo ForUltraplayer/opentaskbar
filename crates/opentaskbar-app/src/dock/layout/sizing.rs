@@ -558,6 +558,7 @@ pub fn is_native_shell_button(token: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 /// True when the pointer's main-axis coordinate is inside the non-magnified rest span.
 pub fn is_axis_in_non_magnified_rest_span(
     edge: DockEdge,

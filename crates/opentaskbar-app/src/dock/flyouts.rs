@@ -1850,29 +1850,6 @@ impl DockState {
         }
     }
 
-    /// Ctrl+right-click on a running app exposes that app's own menu commands
-    /// through the WS-B `native_app_menu_entries` / `invoke_native_app_command`
-    /// wrappers, remapped so their ids cannot collide with our menu.
-    pub(crate) fn show_native_app_menu(&self, target_hwnd: usize) -> bool {
-        let entries = menu::native_app_menu_entries(target_hwnd);
-        if entries.is_empty() {
-            return false;
-        }
-        let (commands, items) = remap_native_app_menu_entries(entries);
-        let chosen = menu::show_popup_menu_with_anchor(
-            self.hwnd,
-            self.is_dark,
-            &items,
-            BorderStyle::from_menu_settings(self.is_dark, &self.settings),
-            self.dock_menu_anchor(),
-        )
-        .unwrap_or(0);
-        if let Some((_, original)) = commands.into_iter().find(|(id, _)| *id == chosen) {
-            menu::invoke_native_app_command(target_hwnd, original);
-        }
-        true
-    }
-
     /// The pointer's main-axis position in dock client DIPs, read live from the OS.
     fn cursor_main_dips(&self, axis: layout::DockAxis) -> Option<f32> {
         let mut pt = POINT { x: 0, y: 0 };

@@ -440,7 +440,6 @@ pub fn compact_card_button(
     )
 }
 
-#[allow(dead_code)]
 pub fn segmented_track(theme: &UiTheme, items: Vec<AnyElement>) -> Div {
     let mut track = div()
         .flex()
@@ -458,7 +457,6 @@ pub fn segmented_track(theme: &UiTheme, items: Vec<AnyElement>) -> Div {
     track
 }
 
-#[allow(dead_code)]
 pub fn segmented_item(
     id: impl Into<gpui::ElementId>,
     theme: &UiTheme,

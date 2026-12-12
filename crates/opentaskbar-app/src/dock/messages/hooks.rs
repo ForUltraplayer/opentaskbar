@@ -364,11 +364,6 @@ impl DockState {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn set_notification_badge(&mut self, launch_path: &str, count: u32) {
-        self.set_notification_badge_for(launch_path, 0, count);
-    }
-
     /// O5 portable fallback: forwards flashing / alerting background windows to the
     /// Dynamic Island as notification pills (only the primary dock owns the island).
     pub(crate) fn forward_island_alerts(&mut self) {

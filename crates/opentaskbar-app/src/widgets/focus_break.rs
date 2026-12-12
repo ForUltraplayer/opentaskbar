@@ -1,6 +1,6 @@
 //! Focus / Break session engine — `FocusWidget.cs` parity.
 //!
-//! Adds the Break phase, Asterisk chime + visual pulse, session numbering and the
+//! Adds the Break phase, Asterisk chime, session numbering and the
 //! `FocusMinutes` / `FocusBreakMinutes` / `FocusSessions` settings. `SharedFocusSession` lets the
 //! dock chip, flyout and island render the same state without duplicated timers.
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
@@ -9,7 +9,6 @@
 #![allow(clippy::needless_continue, clippy::redundant_closure_for_method_calls)]
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
@@ -34,20 +33,17 @@ impl FocusPhase {
     }
 }
 
-/// Emitted by `tick` so the caller can play the chime / trigger the pulse animation.
+/// Emitted by `tick` so the caller can play the chime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusEvent {
     None,
-    /// A phase finished; the caller should call `play_break_chime()` and pulse the chip.
+    /// A phase finished and the caller should play the break chime.
     PhaseEnded(FocusPhase),
     /// A full focus+break cycle completed (session counter incremented).
     CycleCompleted,
 }
 
-/// Duration of the reference pulse animation applied after a phase transition.
-pub const PULSE_MS: u64 = 800;
-
-/// Core session state. Pure apart from `Instant` (which is `Clone`), so it is easy to test and share.
+/// Shared focus and break session state.
 #[derive(Clone, Debug)]
 pub struct FocusSession {
     pub phase: FocusPhase,
@@ -58,7 +54,6 @@ pub struct FocusSession {
     pub sessions_target: u64,
     pub sessions_completed: u64,
     pub focus_minutes_total: u64,
-    pub last_transition: Option<Instant>,
     /// Number of the currently running/next session (1-based), matching reference UI.
     pub session_number: u64,
 }
@@ -74,7 +69,6 @@ impl Default for FocusSession {
             sessions_target: 4,
             sessions_completed: 0,
             focus_minutes_total: 0,
-            last_transition: None,
             session_number: 1,
         }
     }
@@ -154,11 +148,6 @@ impl FocusSession {
         (self.remaining_secs as f32 / self.phase_duration_secs() as f32).clamp(0.0, 1.0)
     }
 
-    pub fn pulse_active(&self, now: Instant) -> bool {
-        self.last_transition
-            .is_some_and(|at| now.duration_since(at) < Duration::from_millis(PULSE_MS))
-    }
-
     /// Advances by `secs`; may cross one or more phase boundaries. Leftover time is carried
     /// into the next phase instead of being discarded, so a long stall still advances the
     /// session correctly. Returns the first meaningful event (a `PhaseEnded` chime is never
@@ -183,7 +172,6 @@ impl FocusSession {
                     self.sessions_completed = self.sessions_completed.saturating_add(1);
                     self.phase = FocusPhase::Break;
                     self.remaining_secs = self.break_minutes.saturating_mul(60);
-                    self.last_transition = Some(Instant::now());
                     if event == FocusEvent::None {
                         event = FocusEvent::PhaseEnded(FocusPhase::Focus);
                     }
@@ -195,7 +183,6 @@ impl FocusSession {
                 FocusPhase::Break => {
                     self.phase = FocusPhase::Focus;
                     self.remaining_secs = self.focus_minutes.saturating_mul(60);
-                    self.last_transition = Some(Instant::now());
                     self.session_number =
                         (self.sessions_completed % self.sessions_target.max(1)) + 1;
                     if event == FocusEvent::None {
@@ -212,7 +199,6 @@ impl FocusSession {
             self.remaining_secs = self.phase_duration_secs();
         }
         self.running = !self.running;
-        self.last_transition = Some(Instant::now());
     }
 
     pub fn reset(&mut self) {
@@ -220,7 +206,6 @@ impl FocusSession {
         self.phase = FocusPhase::Focus;
         self.remaining_secs = self.focus_minutes.saturating_mul(60);
         self.session_number = (self.sessions_completed % self.sessions_target.max(1)) + 1;
-        self.last_transition = None;
     }
 
     pub fn set_focus_minutes(&mut self, mins: u64) {

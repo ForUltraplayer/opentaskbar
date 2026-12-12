@@ -5,9 +5,6 @@ use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metric
 
 // `DockMetrics` constants.
 pub const HEADROOM_DIPS: f32 = 24.0;
-pub const BOTTOM_GAP_DIPS: f32 = 6.0;
-pub const SIDE_INSET_DIPS: f32 = 12.0;
-pub const FULL_WIDTH_SIDE_INSET_DIPS: f32 = 6.0;
 pub const EDGE_TRIGGER_DIPS: f32 = 5.0;
 pub const HIDDEN_OFFSET_MIN_DIPS: f32 = 72.0;
 pub const MIN_CELL_SIZE_DIPS: f32 = 24.0;
@@ -17,8 +14,6 @@ pub const PREVIEW_GAP_DIPS: f32 = 18.0;
 
 // Motion / gesture timings in milliseconds (`DockMetrics`, `WidgetHoverCoordinator`,
 // `WindowThumbnailPreview`, `MainWindow.DragDrop`).
-pub const REVEAL_MS: u64 = 220;
-pub const HIDE_MS: u64 = 220;
 pub const REVEALED_GUARD_MS: u64 = 200;
 pub const WIN_KEY_GRACE_MS: u64 = 600;
 /// `LLKHF_INJECTED` in the low-level keyboard hook flags (`KBDLLHOOKSTRUCT`).
@@ -39,7 +34,6 @@ pub const PREVIEW_GRACE_MS: u64 = 100;
 pub const PREVIEW_DELAY_MS: u64 = 500;
 pub const PREVIEW_FADE_MS: u64 = 140;
 pub const ISLAND_ANIM_MS: u64 = 180;
-pub const DETAILS_PANEL_WIDTH_DIPS: f32 = 246.0;
 
 // `DockMetrics.For` size profiles at 100% scale, in `profile_index` order:
 // ExtraSmall / Small / Compact / Medium / Large / ExtraLarge.
@@ -603,12 +597,14 @@ pub fn window_rect_for_edge(
     }
 }
 
+#[cfg(test)]
 /// Returns `(start, size)` of the dock's main axis inside a physical rect.
 pub fn axis_extent(edge: DockEdge, rect: (i32, i32, i32, i32)) -> (i32, i32) {
     let (x, y, w, h) = rect;
     if is_vertical(edge) { (y, h) } else { (x, w) }
 }
 
+#[cfg(test)]
 /// Returns `(start, size)` of the dock's cross axis inside a physical rect.
 pub fn cross_extent(edge: DockEdge, rect: (i32, i32, i32, i32)) -> (i32, i32) {
     let (x, y, w, h) = rect;

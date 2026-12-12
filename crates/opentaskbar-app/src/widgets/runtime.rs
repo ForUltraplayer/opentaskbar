@@ -466,6 +466,7 @@ impl WidgetRuntime {
         }
     }
 
+    #[cfg(test)]
     /// Animation-only tick. The battery wave phase is derived from `battery_anim_start` inside
     /// `chip_spec`, so this advances no sensor, no timer and leaves the snapshot untouched.
     pub fn animation_tick(&mut self, _settings: &DockSettings) -> bool {
@@ -1956,11 +1957,6 @@ impl WidgetRuntime {
         self.pending_prayer_reminder.take()
     }
 
-    /// `true` when the user configured a prayer country/city (regardless of cache state).
-    pub fn prayer_configured(&self, settings: &DockSettings) -> bool {
-        settings.prayer_location().is_some()
-    }
-
     /// Names the finance card the Dock has open (`None` when it closes), so `tick` fetches
     /// the full list and 24 h change it shows even while the Dynamic Island is off.
     pub(crate) fn set_dock_card(&mut self, canonical_id: Option<&str>) {
@@ -2055,6 +2051,7 @@ impl WidgetRuntime {
         })
     }
 
+    #[cfg(test)]
     /// Non-blocking snapshot of cached multi-monitor brightness state.
     #[must_use]
     pub fn brightness_snapshot(&self) -> brightness::BrightnessSnapshot {
@@ -2180,47 +2177,6 @@ impl WidgetRuntime {
         }
     }
 
-    /// `KeyboardLayoutWidget`: send `WM_INPUTLANGCHANGEREQUEST` to the last *external*
-    /// foreground window (never our own dock/island/flyout windows).
-    pub fn activate_keyboard_on_last_external_window(&mut self) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId,
-        };
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return;
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == std::process::id() {
-                return;
-            }
-            // Remember the last external target so a later wheel event that lands while our own
-            // window has focus still switches the app the user was actually typing in.
-            self.keyboard_target_hwnd = Some(hwnd as usize);
-            let layouts = telemetry::installed_keyboard_layouts();
-            if layouts.len() < 2 {
-                return;
-            }
-            let active_hkl = active_keyboard_hkl(Some(hwnd as usize));
-            let active_code = active_keyboard_code();
-            let idx = layouts
-                .iter()
-                .position(|(hkl, _, _)| active_hkl != 0 && *hkl == active_hkl)
-                .or_else(|| layouts.iter().position(|(_, code, _)| code == &active_code))
-                .unwrap_or(0);
-            let (hkl, ref next_code, _) = layouts[(idx + 1) % layouts.len()];
-            telemetry::activate_keyboard_layout_for(hwnd as usize, hkl);
-            self.keyboard_override = Some((next_code.clone(), Instant::now()));
-        }
-    }
-
-    /// Exposes the shared focus session to WS-D (island expanded details) and flyouts.
-    pub fn focus_session(&self) -> SharedFocusSession {
-        self.focus.clone()
-    }
-
     /// Samples the adapter throughput into the NetSpeed sparkline history. Runs
     /// from the widget tick, and from the open NetSpeed flyout while that tick
     /// is paused behind it.
@@ -2244,21 +2200,6 @@ impl WidgetRuntime {
             self.net_up_history.pop_front();
         }
         self.net_up_history.push_back(tx);
-    }
-
-    /// Starts a speed test outside the flyout (a chip action). An automatic choice
-    /// whose servers are not ranked yet asks for the list for next time and tests
-    /// against Cloudflare now, since nothing here waits for the ranking.
-    #[cfg(test)]
-    pub(crate) fn start_speedtest(&mut self, settings: &DockSettings) {
-        let choice = speedtest::SpeedTestChoice::from_setting(
-            setting_value(settings, speedtest::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
-        );
-        let server = choice.resolve(&self.speedtest_servers).unwrap_or_else(|| {
-            self.speedtest_servers.request();
-            speedtest::SpeedTestServer::cloudflare()
-        });
-        self.speedtest.start(server);
     }
 
     /// Exposes the NetSpeed speed-test controller to the live flyout.

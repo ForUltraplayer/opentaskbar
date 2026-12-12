@@ -6,7 +6,6 @@
     clippy::duration_suboptimal_units
 )]
 use super::*;
-use crate::ui::menu::MenuIcon;
 
 /// Number of visible items in a folder stack (test helper; runtime hover uses `FolderSnapshotCache`).
 fn stack_item_count(path: &str) -> Option<usize> {
@@ -1632,89 +1631,17 @@ fn multi_window_click_activates_windows_without_picker() {
 #[test]
 fn native_app_menu_wrappers_are_wired_into_the_context_menu() {
     let src = concat!(
-        include_str!("metrics.rs"),
-        include_str!("stacks.rs"),
-        include_str!("monitors.rs"),
-        include_str!("shell_buttons.rs"),
-        include_str!("state.rs"),
-        include_str!("slots.rs"),
-        include_str!("visual.rs"),
-        include_str!("autohide.rs"),
-        include_str!("effects.rs"),
-        include_str!("sync.rs"),
-        include_str!("sync/geometry.rs"),
-        include_str!("sync/helpers.rs"),
-        include_str!("sync/icons.rs"),
-        include_str!("sync/settings.rs"),
-        include_str!("sync/visuals.rs"),
-        include_str!("flyouts.rs"),
-        include_str!("messages.rs"),
-        include_str!("messages/helpers.rs"),
-        include_str!("messages/hooks.rs"),
-        include_str!("messages/input.rs"),
-        include_str!("messages/session.rs"),
         include_str!("messages/wndproc.rs"),
-        include_str!("run.rs"),
-        include_str!("dcomp.rs"),
-        include_str!("dcomp/live_card.rs"),
-        include_str!("dcomp/system_paint.rs"),
-        include_str!("dcomp/chips/builtin_motif.rs"),
-        include_str!("dcomp/chips/caffeine.rs"),
-        include_str!("dcomp/chips/geometry.rs"),
-        include_str!("dcomp/chips/helpers.rs"),
-        include_str!("dcomp/chips/paint.rs"),
-        include_str!("dcomp/chips/text.rs"),
-        include_str!("dcomp/chips/productivity.rs"),
-        include_str!("dynamic_island.rs"),
-        include_str!("dynamic_island/input/actions.rs"),
-        include_str!("dynamic_island/input/helpers.rs"),
-        include_str!("dynamic_island/input/keyboard.rs"),
-        include_str!("dynamic_island/input/pointer.rs"),
-        include_str!("dynamic_island/input/system.rs"),
-        include_str!("dynamic_island/tooltip.rs"),
-        include_str!("layout.rs"),
-        include_str!("layout/geometry.rs"),
-        include_str!("layout/helpers.rs"),
-        include_str!("layout/policy.rs"),
-        include_str!("layout/sizing.rs"),
-        include_str!("preview.rs"),
-        include_str!("show_desktop.rs"),
-        include_str!("tray.rs"),
-        include_str!("window_picker.rs"),
-        include_str!("dcomp/chips.rs"),
-        include_str!("dcomp/glass.rs"),
-        include_str!("dcomp/model.rs"),
-        include_str!("dcomp/surfaces.rs"),
-        include_str!("dcomp/text.rs"),
-        include_str!("dynamic_island/atmosphere.rs"),
-        include_str!("dynamic_island/builtin_atmosphere.rs"),
-        include_str!("dynamic_island/geometry.rs"),
-        include_str!("dynamic_island/input.rs"),
-        include_str!("dynamic_island/model.rs"),
-        include_str!("dynamic_island/render.rs"),
-        include_str!("dynamic_island/strip.rs"),
-        include_str!("mod.rs"),
-        // The app's own menu commands are merged into the normal right-click
-        // menu by `platform::win32::show_app_context_menu`.
         include_str!("../platform/win32.rs"),
-        include_str!("../ui/menu/model.rs"),
     );
     for needle in [
         "menu::native_app_menu_entries(target)",
         "AppContextAction::NativeAppCommand(target, command)",
         "crate::ui::menu::invoke_native_app_command(target, command)",
-        "remap_native_app_menu_entries(",
+        "remap_app_native_entries(filtered,",
     ] {
         assert!(src.contains(needle), "native menu must contain {needle:?}");
     }
-    let entries = vec![
-        MenuEntry::item(1, MenuIcon::Terminal, "Restore".to_owned()),
-        MenuEntry::Separator,
-    ];
-    let (commands, items) = remap_native_app_menu_entries(entries);
-    assert_eq!(commands, vec![(NATIVE_APP_MENU_ID_BASE, 1)]);
-    assert!(matches!(items[1], MenuEntry::Separator));
-    assert!(commands[0].0 > 1000);
 }
 
 #[test]
@@ -2219,8 +2146,8 @@ fn audio_wheel_is_never_gated_and_menus_use_the_dock_anchor() {
     // Every dock context menu wrapper receives the visible-pill anchor.
     assert_eq!(
         code.matches("self.dock_menu_anchor(),").count(),
-        9,
-        "pinned tray, bin, widget, start, taskview, app, dock, native, stack"
+        8,
+        "pinned tray, bin, widget, start, taskview, app, dock, stack"
     );
     assert!(!code.contains(&["show_dock_context", "_menu(self.hwnd"].concat()));
     assert!(code.contains("open_widget_flyout_on_edge("));

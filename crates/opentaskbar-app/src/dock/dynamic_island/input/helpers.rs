@@ -66,7 +66,7 @@ impl DynamicIslandWindow {
         let offset_y = -(self.hide_progress * self.hide_slide_px()).round();
         self.dcomp.set_root_offset_x((ox * dpi).round());
         self.dcomp.set_root_offset_y((oy * dpi).round() + offset_y);
-        if self.morph_anim.is_none() && self.gulp_start.is_none() {
+        if self.morph_anim.is_none() {
             let scale = 1.0 - 0.14 * self.hide_progress;
             let alpha = (1.0 - self.hide_progress * 1.15).clamp(0.0, 1.0);
             self.apply_capsule_transform(scale, scale, alpha, true);
@@ -370,7 +370,6 @@ impl DynamicIslandWindow {
             TIMER_ANIM,
             TIMER_HIDE_ANIM,
             TIMER_TRANSITION,
-            TIMER_GULP,
             TIMER_WAVEFORM,
             TIMER_ATMOSPHERE,
             TIMER_HOVER_EXPAND,
@@ -388,15 +387,6 @@ impl DynamicIslandWindow {
         self.hide_last_tick = None;
         if let Some(slide) = self.slide_anim.take() {
             self.slide_offset_px = slide.to_px;
-        }
-        if self.gulp_start.take().is_some() {
-            self.chrome_node.set_transform(1.0, 1.0, 0.0, 0.0);
-            if self.presentation == Presentation::Full {
-                self.viewport_node.set_transform(1.0, 1.0, 0.0, 0.0);
-            }
-            if let Some(n) = &self.overlay_node {
-                n.set_transform(1.0, 1.0, 0.0, 0.0);
-            }
         }
         self.entrance = None;
         if self.morph_anim.take().is_some() {

@@ -262,6 +262,7 @@ pub fn discover(root: &Path) -> Vec<ThemePack> {
     packs
 }
 
+#[cfg(test)]
 /// Contents of `widgets/pack.json` (design-token overrides), or an empty object when
 /// the theme has no readable widget pack.
 pub fn read_widget_tokens(theme: &ThemePack) -> Value {

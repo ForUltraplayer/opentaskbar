@@ -163,6 +163,7 @@ unsafe fn family_name(
     }
 }
 
+#[cfg(test)]
 /// Comma-separated family list for CSS/GPUI style fallback chains.
 pub fn ui_family_list() -> String {
     family_list_with(

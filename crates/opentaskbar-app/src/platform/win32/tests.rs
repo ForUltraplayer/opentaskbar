@@ -653,6 +653,34 @@ fn island_widget_menu_exposes_details_and_pin_in_both_states() {
 }
 
 #[test]
+fn native_commands_keep_their_original_ids_and_internal_separators() {
+    use super::{APP_NATIVE_MENU_ID_BASE, remap_app_native_entries};
+    let mut next_id = APP_NATIVE_MENU_ID_BASE;
+    let mut commands = std::collections::HashMap::new();
+    let items = remap_app_native_entries(
+        vec![
+            MenuEntry::item(1, MenuIcon::Terminal, "Restore"),
+            MenuEntry::Separator,
+            MenuEntry::item(2, MenuIcon::None, "Options"),
+        ],
+        &mut next_id,
+        &mut commands,
+    );
+    let [
+        MenuEntry::Item { id: first, .. },
+        MenuEntry::Separator,
+        MenuEntry::Item { id: second, .. },
+    ] = items.as_slice()
+    else {
+        panic!("expected two commands separated by a divider");
+    };
+    assert_eq!(*first, APP_NATIVE_MENU_ID_BASE);
+    assert!(*first > 1000);
+    assert_eq!(commands.get(first), Some(&1));
+    assert_eq!(commands.get(second), Some(&2));
+}
+
+#[test]
 fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     use super::{
         APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_NEW_WINDOW,

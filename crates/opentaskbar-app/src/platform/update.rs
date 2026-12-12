@@ -69,6 +69,7 @@ fn version_parts(text: &str) -> Option<[u64; 4]> {
     Some(parts)
 }
 
+#[cfg(test)]
 fn is_newer_for(candidate: &str, current: Version) -> bool {
     Version::parse(candidate).is_some_and(|version| version.is_update_for(current))
 }
@@ -243,6 +244,7 @@ fn parse_releases_list_with_date(
         .map(|(_, _, release)| release)
 }
 
+#[cfg(test)]
 /// Parses a GitHub release JSON document and returns it only when it is newer.
 pub fn parse_release(json: &str) -> Option<Release> {
     parse_release_for(json, Version::current())

@@ -218,12 +218,6 @@ pub fn build_app_groups_flyout_spec(
     )
 }
 
-/// Copies UTF-8 text to the Windows clipboard through the shared platform
-/// Win32 implementation (`opentaskbar_platform::clipboard`).
-pub fn copy_text_to_clipboard_fast(text: &str) {
-    let _ = opentaskbar_platform::clipboard::set_text(text);
-}
-
 /// Copies diagnostics text to the Windows clipboard through the shared
 /// platform Win32 implementation (no child process).
 pub fn copy_to_clipboard(text: &str) {
@@ -239,21 +233,6 @@ pub fn radio_label(on: bool, loading: bool) -> String {
     } else {
         loc::t("QuickOff")
     }
-}
-
-/// Applies a settings-controlled alias ID so rename/alias entries are resolved consistently.
-pub fn resolved_widget_id(id: &str, settings: &DockSettings) -> String {
-    let canonical = canonical_widget_id(id).to_owned();
-    let aliases = setting_value(settings, "WidgetAliases");
-    aliases
-        .and_then(|v| v.as_object().cloned())
-        .and_then(|m| {
-            m.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(id))
-                .and_then(|(_, v)| v.as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or(canonical)
 }
 
 pub fn parse_ai_usage_ring(value: &serde_json::Value) -> Option<AiUsageRing> {
@@ -453,6 +432,7 @@ pub fn shortcut_uri(id: u32) -> &'static str {
     }
 }
 
+#[cfg(test)]
 /// Number of reference Control Center shortcut tiles in the Quick Settings flyout.
 pub const QUICK_SETTINGS_SHORTCUT_COUNT: u32 = 17;
 
@@ -492,12 +472,6 @@ impl WidgetRuntime {
     /// Exposes the hover coordinator's public API (WS-D already reaches it via the pub field).
     pub fn hover(&self) -> &WidgetHoverCoordinator {
         &self.hover
-    }
-
-    /// Builds the dynamic-island expanded details payload for the media widget.
-    pub fn island_media_details(&self) -> MediaDetails {
-        let snap = self.media_snapshot();
-        media_ext::get_details(&snap, self.audio_vol, self.audio_muted)
     }
 
     pub(crate) fn island_detail_row(

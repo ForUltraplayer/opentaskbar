@@ -1473,6 +1473,7 @@ impl WidgetOption {
         loc::t(category_i18n_key(self.descriptor.category))
     }
 
+    #[cfg(test)]
     pub fn matches_search(&self, query: &str) -> bool {
         let q = query.trim().to_ascii_lowercase();
         let localized_name = super::widget_name(self.descriptor.id);

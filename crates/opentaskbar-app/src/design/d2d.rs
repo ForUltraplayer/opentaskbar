@@ -840,16 +840,6 @@ mod dc_renderer {
             self.revision_keys.clear();
         }
 
-        pub fn draw_bgra(
-            &mut self,
-            d2d: &DcD2d,
-            width: u32,
-            height: u32,
-            straight_bgra: &[u8],
-            dst: D2D_RECT_F,
-        ) {
-            self.draw_impl(d2d, width, height, straight_bgra, dst, false);
-        }
         /// Discard identities before replacing the owning immutable flyout specification.
         pub fn end_revision(&mut self) {
             self.revision_keys.clear();
@@ -861,17 +851,6 @@ mod dc_renderer {
             height: u32,
             straight_bgra: &[u8],
             dst: D2D_RECT_F,
-        ) {
-            self.draw_impl(d2d, width, height, straight_bgra, dst, true);
-        }
-        fn draw_impl(
-            &mut self,
-            d2d: &DcD2d,
-            width: u32,
-            height: u32,
-            straight_bgra: &[u8],
-            dst: D2D_RECT_F,
-            stable: bool,
         ) {
             let expected = match (width as usize)
                 .checked_mul(height as usize)
@@ -886,14 +865,10 @@ mod dc_renderer {
                 self.target_gen = target_gen;
             }
             let pixels = &straight_bgra[..expected];
-            let hash = if stable {
-                *self
-                    .revision_keys
-                    .entry(pixels.as_ptr() as usize)
-                    .or_insert_with(|| bgra_content_hash(width, height, pixels))
-            } else {
-                bgra_content_hash(width, height, pixels)
-            };
+            let hash = *self
+                .revision_keys
+                .entry(pixels.as_ptr() as usize)
+                .or_insert_with(|| bgra_content_hash(width, height, pixels));
             let key = (hash, width, height);
             self.clock = self.clock.wrapping_add(1);
             if let Some((stamp, _, bitmap)) = self.entries.get_mut(&key) {

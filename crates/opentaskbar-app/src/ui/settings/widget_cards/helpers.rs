@@ -3,66 +3,6 @@
 use crate::ui::components::{WIDGET_ICON_GLYPH, WIDGET_ICON_SLOT};
 use crate::ui::settings::*;
 
-/// Circular progress ring drawn via GPUI `canvas` + `PathBuilder`, matching DComp's arc meters.
-pub fn progress_ring(
-    size_px: f32,
-    stroke_px: f32,
-    ratio: f32,
-    track_color: u32,
-    fill_color: u32,
-) -> impl IntoElement {
-    let clamped = ratio.clamp(0.0, 1.0);
-    gpui::canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let rad = ((f32::from(bounds.size.width).min(f32::from(bounds.size.height))
-                - stroke_px)
-                * 0.5)
-                .max(1.0);
-            let arc = |start: f32, end: f32| {
-                let mut pb = gpui::PathBuilder::stroke(px(stroke_px));
-                pb.move_to(gpui::point(
-                    px(cx + start.cos() * rad),
-                    px(cy + start.sin() * rad),
-                ));
-                pb.arc_to(
-                    gpui::point(px(rad), px(rad)),
-                    px(0.0),
-                    (end - start).abs() > std::f32::consts::PI,
-                    true,
-                    gpui::point(px(cx + end.cos() * rad), px(cy + end.sin() * rad)),
-                );
-                pb.build()
-            };
-            let top = -std::f32::consts::FRAC_PI_2;
-            let bot = std::f32::consts::FRAC_PI_2;
-            if let Ok(path) = arc(top, bot) {
-                window.paint_path(path, rgba(track_color));
-            }
-            if let Ok(path) = arc(bot, top + std::f32::consts::TAU) {
-                window.paint_path(path, rgba(track_color));
-            }
-            if clamped >= 0.995 {
-                if let Ok(path) = arc(top, bot) {
-                    window.paint_path(path, rgba(fill_color));
-                }
-                if let Ok(path) = arc(bot, top + std::f32::consts::TAU) {
-                    window.paint_path(path, rgba(fill_color));
-                }
-            } else if clamped > 0.005 {
-                let end = top + clamped * std::f32::consts::TAU;
-                if let Ok(path) = arc(top, end) {
-                    window.paint_path(path, rgba(fill_color));
-                }
-            }
-        },
-    )
-    .size(px(size_px))
-    .flex_shrink_0()
-}
-
 /// Brand vector widget ids, in the order the lazy logo cache is indexed by.
 const BRAND_LOGO_IDS: [&str; 25] = [
     "aiusage_claude",

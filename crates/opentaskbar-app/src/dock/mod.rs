@@ -125,7 +125,7 @@ use crate::ui::flyout::{
     FlyoutBlock, FlyoutEdge, FlyoutIcon, FlyoutOptions, FlyoutSpec, LiveEvent, LiveOutcome,
     LiveUpdateHandle,
 };
-use crate::ui::menu::{self, BorderStyle, MenuEntry};
+use crate::ui::menu::{self, BorderStyle};
 use crate::ui::settings as settings_ui;
 use crate::widgets::{self, HOVER_INTENT_MS, HoverChange, HoverPhase, WidgetRuntime, registry};
 
@@ -300,9 +300,6 @@ const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).
 const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
-/// Integration menu ids live above every dock/app menu id so a native command
-/// can never be mistaken for a dock context action.
-const NATIVE_APP_MENU_ID_BASE: u32 = 7000;
 const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
 /// Folder-stack flyout: footer "Open in File Explorer" button and item rows.
 const STACK_FLYOUT_OPEN_FOLDER_ID: u32 = 1;

@@ -490,26 +490,6 @@ pub fn show_popup_menu_with_anchor(
     show_popup_menu_with_sections(owner_hwnd, is_dark, entries, &[], border, anchor)
 }
 
-/// Like [`show_popup_menu_with_anchor`], with an optional asynchronous icon loader.
-pub fn show_popup_menu_with_anchor_and_icons(
-    owner_hwnd: usize,
-    is_dark: bool,
-    entries: &[MenuEntry],
-    border: BorderStyle,
-    anchor: Option<MenuAnchor>,
-    icon_loader: Option<MenuIconLoader>,
-) -> Option<u32> {
-    show_popup_menu_with_sections_and_icons(
-        owner_hwnd,
-        is_dark,
-        entries,
-        &[],
-        border,
-        anchor,
-        icon_loader,
-    )
-}
-
 unsafe extern "system" fn menu_wnd_proc(
     hwnd: HWND,
     msg: u32,

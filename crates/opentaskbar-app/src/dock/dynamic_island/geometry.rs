@@ -74,7 +74,6 @@ pub const FLOATING_MARGIN_DIPS: f32 = 12.0;
 pub const FLOATING_EXPANDED_RADIUS_DIPS: f32 = 24.0;
 /// Symmetric header geometry.
 pub const HEADER_PAD_X_DIPS: f32 = 10.0;
-pub const NAV_BUTTON_DIPS: f32 = 28.0;
 pub const EXPAND_BUTTON_DIPS: f32 = 24.0;
 pub const CONTROL_GAP_DIPS: f32 = 4.0;
 pub const DOT_DIPS: f32 = 6.0;
@@ -113,8 +112,6 @@ pub const TIMER_HOVER_EXPAND: usize = 6;
 pub const TIMER_AUTO_CLOSE: usize = 7;
 /// 15 Hz waveform, armed only while a visible waveform slot has a playing session.
 pub const TIMER_WAVEFORM: usize = 8;
-/// Short "gulp" bounce after files were dropped on the island.
-pub const TIMER_GULP: usize = 9;
 /// Advances both the entrance fade and the expand/collapse morph.
 pub const TIMER_TRANSITION: usize = 10;
 /// ~30 Hz atmospheric particle/sky layer for Weather & Clock when visible and animated.
@@ -166,8 +163,6 @@ pub fn compute_auto_close_delay_ms(
 }
 /// An expiring overlay under the pointer is checked again after this delay.
 pub const OVERLAY_HOVER_RECHECK_MS: u32 = 800;
-pub const GULP_DURATION_SECS: f32 = 0.32;
-pub const GULP_SCALE: f32 = 0.08;
 pub const MORPH_DURATION_SECS: f32 = 0.20;
 pub const CLOSE_AFTER_MORPH_MS: u32 = (MORPH_DURATION_SECS * 1000.0) as u32 + 24;
 /// Lower-priority overlays waiting behind the active one.

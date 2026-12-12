@@ -318,17 +318,6 @@ pub struct BorderStyle {
 }
 
 impl BorderStyle {
-    /// Palette hairline used by call sites that do not have `DockSettings`.
-    pub fn default_for(is_dark: bool) -> Self {
-        Self {
-            rgb: design::active_palette(is_dark).border_rgb,
-            width_dips: 1.0,
-            glass_mode: true,
-            glass_tint_alpha: clear_crystal_tint_alpha(0.9, is_dark),
-            glass_config: SpatialGlassConfig::default_glass(is_dark, 0.9),
-        }
-    }
-
     /// Popup menus follow the `menu_border_*` and `menu_background` settings.
     pub fn from_menu_settings(is_dark: bool, settings: &DockSettings) -> Self {
         let mut style = Self::from_settings(

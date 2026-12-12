@@ -826,62 +826,6 @@ impl DynamicIslandWindow {
         let _ = win32::extract_dropped_files(hdrop);
     }
 
-    pub(crate) fn start_gulp(&mut self) {
-        if !effective_animations_enabled(self.settings.animations_enabled, self.settings.focus_mode)
-        {
-            return;
-        }
-        self.gulp_start = Some(Instant::now());
-        let interval_ms = self.anim_interval_ms().max(8);
-        // SAFETY: `self.hwnd` is this island's live window.
-        unsafe {
-            SetTimer(self.hwnd as HWND, TIMER_GULP, interval_ms, None);
-        }
-    }
-
-    /// Quick squeeze then a small overshoot around the capsule center.
-    pub(crate) fn step_gulp(&mut self) {
-        let Some(start) = self.gulp_start else {
-            // SAFETY: `self.hwnd` is this island's live window.
-            unsafe {
-                KillTimer(self.hwnd as HWND, TIMER_GULP);
-            }
-            return;
-        };
-        let t = start.elapsed().as_secs_f32() / GULP_DURATION_SECS;
-        let done = t >= 1.0
-            || !effective_animations_enabled(
-                self.settings.animations_enabled,
-                self.settings.focus_mode,
-            );
-        let scale = if done {
-            1.0
-        } else {
-            1.0 - GULP_SCALE * (std::f32::consts::TAU * t).sin() * (1.0 - t)
-        };
-        let dpi = self.dpi();
-        let tx = self.capsule_width() * dpi * (1.0 - scale) * 0.5;
-        let ty = self.height_dips() * dpi * (1.0 - scale) * 0.5;
-        self.chrome_node.set_transform(scale, scale, tx, ty);
-        match self.presentation {
-            Presentation::Full => self.viewport_node.set_transform(scale, scale, tx, ty),
-            Presentation::Overlay => {
-                if let Some(node) = &self.overlay_node {
-                    node.set_transform(scale, scale, tx, ty);
-                }
-            }
-            Presentation::Minimal => {}
-        }
-        if done {
-            self.gulp_start = None;
-            // SAFETY: `self.hwnd` is this island's live window.
-            unsafe {
-                KillTimer(self.hwnd as HWND, TIMER_GULP);
-            }
-        }
-        self.dcomp.commit_if_dirty();
-    }
-
     pub(crate) fn details_resting_origin_px(&self) -> (f32, f32) {
         let dpi = self.dpi();
         if let Some(layout) = &self.detail_layout {

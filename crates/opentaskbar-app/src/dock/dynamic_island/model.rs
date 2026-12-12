@@ -611,7 +611,6 @@ pub struct DynamicIslandWindow {
     pub(crate) waveform_timer: bool,
     pub(crate) minimal_text: Option<String>,
     pub(crate) minimal_is_lyric: bool,
-    pub(crate) gulp_start: Option<Instant>,
     /// Active expand/collapse (maximize/minimize) morph animation `(start, expanding)`.
     pub(crate) morph_anim: Option<(Instant, bool)>,
     /// Active expanded page/slot transition `(start, direction)`: the detail
@@ -741,6 +740,7 @@ impl IslandState {
             .clamp(0.0, 1.0)
     }
 
+    #[cfg(test)]
     pub fn animation_done(&self, now: Instant) -> bool {
         self.animation_started.is_some_and(|started| {
             now.saturating_duration_since(started) >= Duration::from_millis(ISLAND_ANIM_MS)

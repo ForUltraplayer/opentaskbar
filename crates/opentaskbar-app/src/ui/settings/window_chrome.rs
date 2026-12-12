@@ -514,22 +514,6 @@ pub fn acquire_settings_instance() -> Option<SettingsInstanceLock> {
     None
 }
 
-/// Returns `(center_x, anchor_y)` in screen pixels for the given HWND so flyout previews
-/// open centered over the Settings window on its current monitor.
-pub fn window_flyout_anchor(hwnd: usize) -> Option<(i32, i32)> {
-    if hwnd == 0 {
-        return None;
-    }
-    let mut rect: RECT = unsafe { std::mem::zeroed() };
-    // SAFETY: querying the live window rectangle into a stack-allocated `RECT`.
-    if unsafe { GetWindowRect(hwnd as HWND, &mut rect) } == 0 {
-        return None;
-    }
-    let cx = (rect.left + rect.right) / 2;
-    let anchor_y = rect.top + ((rect.bottom - rect.top) * 3) / 4;
-    Some((cx, anchor_y))
-}
-
 /// Primary monitor work area in DIP, derived from GPUI's logical display bounds and the
 /// physical monitor/work rectangles (so taskbars and docks are excluded).
 pub fn primary_work_area(

@@ -1718,6 +1718,7 @@ pub fn ai_opencode_column_width(width_dips: f32) -> f32 {
     ((width_dips - start_x - 8.0 - col_gap * 2.0) / 3.0).max(1.0)
 }
 
+#[cfg(test)]
 pub fn chip_selection_colors(pal: &design::Palette, is_dark: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     let fill_a = if is_dark { 0.26 } else { 0.22 };
     let stroke_a = if is_dark { 0.52 } else { 0.48 };

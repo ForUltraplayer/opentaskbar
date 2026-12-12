@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 
 use opentaskbar_core::{i18n as loc, log};
 
+#[cfg(test)]
 use crate::design;
 use crate::platform::http;
-use crate::ui::flyout::FlyoutBlock;
-use crate::ui::flyout::FlyoutButton;
+#[cfg(test)]
+use crate::ui::flyout::{FlyoutBlock, FlyoutButton};
 
 /// `NetSpeedWidget.StreamCount`.
 pub const STREAM_COUNT: usize = 6;
@@ -55,12 +56,18 @@ const CLOUDFLARE_SETTING: &str = "cloudflare";
 pub const LIBRESPEED_SERVER_LIST_URL: &str = "https://librespeed.org/backend-servers/servers.php";
 /// The list is a few KB; anything far larger is not the list.
 const SERVER_LIST_MAX_BYTES: usize = 256 * 1024;
+#[cfg(test)]
 /// NetSpeed flyout click ids owned by the speed test.
 pub const SPEEDTEST_START_ID: u32 = 1;
+#[cfg(test)]
 pub const SPEEDTEST_CANCEL_ID: u32 = 2;
+#[cfg(test)]
 pub const SPEEDTEST_RUN_AGAIN_ID: u32 = 4;
+#[cfg(test)]
 pub const SPEEDTEST_SECTION_ID: u32 = 3;
+#[cfg(test)]
 pub const SPEEDTEST_DETAILS_ID: u32 = 6;
+#[cfg(test)]
 /// Servers a choice list holds at most (the public list has about two dozen).
 const SERVER_PICKER_LIMIT: usize = 64;
 /// Connect budget of one ranking attempt. A busy link drops connection
@@ -244,6 +251,7 @@ pub enum SpeedTestChoice {
 }
 
 impl SpeedTestChoice {
+    #[cfg(test)]
     /// The choice saved in the widget setting; automatic when none or unreadable.
     pub fn from_setting(value: Option<&serde_json::Value>) -> Self {
         match value {
@@ -535,17 +543,13 @@ impl SpeedTestServerList {
             .find(|entry| entry.ping_ms.is_some() && entry.server.entry.is_some())
     }
 
-    /// The ping of `server`, once the list is ranked and it answered.
-    pub fn ping_of(&self, server: &SpeedTestServer) -> Option<u32> {
-        ranked_ping(self.ranked(), server)
-    }
-
     /// The closest reachable server.
     pub fn best(&self) -> Option<&SpeedTestServer> {
         self.best_ranked().map(|entry| &entry.server)
     }
 }
 
+#[cfg(test)]
 /// Automatic, Cloudflare, the saved server, then `fetched`, each once (the
 /// settings picker).
 pub fn server_choices(
@@ -566,6 +570,7 @@ pub fn server_choices(
     choices
 }
 
+#[cfg(test)]
 /// How the user has unfolded the speed-test section of an open flyout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpeedTestPanel {
@@ -573,6 +578,7 @@ pub struct SpeedTestPanel {
     pub details_open: bool,
 }
 
+#[cfg(test)]
 /// What the NetSpeed flyout shows of the test besides its state and result.
 pub struct SpeedTestView<'a> {
     pub panel: SpeedTestPanel,
@@ -584,6 +590,7 @@ pub struct SpeedTestView<'a> {
     pub is_dark: bool,
 }
 
+#[cfg(test)]
 impl SpeedTestView<'_> {
     /// The server the test uses, as the flyout names it: an automatic choice
     /// names the server it picked once the servers are ranked.
@@ -966,6 +973,7 @@ pub fn format_ping(ping_ms: Option<u32>) -> String {
     ping_ms.map_or("—".to_owned(), |ms| format!("{ms} ms"))
 }
 
+#[cfg(test)]
 /// Speed-test section of the NetSpeed flyout. Folded it is one row with the
 /// state or the last result; unfolded it adds the server in use, the result
 /// with its details, and the start / cancel / run-again button.
@@ -1062,6 +1070,7 @@ pub fn speedtest_blocks(
     blocks
 }
 
+#[cfg(test)]
 /// Latency and duration of the run.
 fn result_details(result: &SpeedTestResult) -> FlyoutBlock {
     FlyoutBlock::MetricTiles(vec![

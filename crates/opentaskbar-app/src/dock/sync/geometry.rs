@@ -656,10 +656,6 @@ impl DockState {
         (pill_left, pill_top, pill_w, pill_h)
     }
 
-    pub(crate) fn live_apps_width_dips(&self) -> f32 {
-        self.live_apps_width_dips_at(Instant::now())
-    }
-
     pub(crate) fn live_apps_width_dips_at(&self, now: Instant) -> f32 {
         if self.slots.is_empty() {
             return 0.0;

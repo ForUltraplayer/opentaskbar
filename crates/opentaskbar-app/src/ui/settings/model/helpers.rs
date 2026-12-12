@@ -23,7 +23,6 @@ pub const SIDEBAR_BREAKPOINT: f32 = 900.0;
 pub const SETTINGS_COMPACT_CONTENT_BREAKPOINT: f32 = 720.0;
 pub const SIDEBAR_WIDTH: f32 = 244.0;
 pub const SIDEBAR_ICON_RAIL_WIDTH: f32 = 56.0;
-pub const WIDGET_COLUMNS_BREAKPOINT: f32 = 520.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsLayoutMode {
@@ -633,19 +632,6 @@ pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<g
     size(px(w.floor()), px(h.floor()))
 }
 
-pub fn extra_number(settings: &DockSettings, key: &str, fallback: i32) -> i32 {
-    settings
-        .extra
-        .get(key)
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .unwrap_or(fallback)
-}
-
-pub fn set_extra_number(settings: &mut DockSettings, key: &str, value: i32) {
-    settings.extra.insert(key.to_owned(), json!(value));
-}
-
 /// Looks up a localized label and uses the supplied fallback if the key is missing.
 pub fn t_or(key: &str, fallback: &str) -> String {
     let value = loc::t(key);
@@ -1078,10 +1064,9 @@ pub struct SettingsView {
     pub update_status: String,
     pub update_release: Option<update::Release>,
     // Search (reference SettingsWindow.Search.cs parity)
-    // WidgetPanelHost (Escape / focus return / 300 ms suppress / preview toggle)
+    // WidgetPanelHost (Escape / focus return / 300 ms suppress)
     pub widget_panel: Option<&'static str>,
     pub panel_opened_at: Option<Instant>,
-    pub flyout_preview: bool,
     // Settings features
     pub backup_status: String,
     pub backup_preview: Option<BackupPreview>,
