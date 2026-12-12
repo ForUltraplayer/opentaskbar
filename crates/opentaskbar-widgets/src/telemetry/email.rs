@@ -196,9 +196,6 @@ pub struct EmailConnectedAccount {
 enum EmailFetchError {
     ClientIdChanged,
     NotConnected,
-    AuthenticationRequired,
-    PermissionDenied,
-    RateLimited,
     Failed,
 }
 
@@ -346,11 +343,6 @@ fn complete_email_activity_refresh(
             guard.state = match error {
                 EmailFetchError::ClientIdChanged => EmailActivityState::ClientIdChanged,
                 EmailFetchError::NotConnected => EmailActivityState::NotConnected,
-                EmailFetchError::AuthenticationRequired => {
-                    EmailActivityState::AuthenticationRequired
-                }
-                EmailFetchError::PermissionDenied => EmailActivityState::PermissionDenied,
-                EmailFetchError::RateLimited => EmailActivityState::RateLimited,
                 EmailFetchError::Failed => EmailActivityState::Failed,
             };
             guard.failures = guard.failures.saturating_add(1);
@@ -487,10 +479,6 @@ pub fn outlook_connected_accounts(
 
 pub fn outlook_credentials_present() -> bool {
     has_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
-}
-
-pub fn outlook_stored_account_count() -> Option<usize> {
-    read_email_vault().ok()?.map(|vault| vault.accounts.len())
 }
 
 pub fn disconnect_outlook_accounts() -> bool {

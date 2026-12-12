@@ -1154,12 +1154,6 @@ fn pick_developer_credential(
         })
 }
 
-/// True when the group can authenticate without user input, so the dock keeps polling
-/// GitHub widgets that rely on the GitHub CLI.
-pub fn developer_configured(widget: DeveloperWidget) -> bool {
-    resolve_developer_credential(widget).is_some()
-}
-
 /// Fetches one provider group, respecting a provider-wide cooldown after any rate-limited
 /// response. The caller can cancel between HTTPS requests.
 pub fn fetch_developer_group(

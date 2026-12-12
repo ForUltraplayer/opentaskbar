@@ -1981,15 +1981,20 @@ fn finance_widgets_expose_category_glyph_and_drawer_targets() {
     // Pack 7 retired every fin_* widget: no finance setting rows are
     // rendered or searchable, and none of them expose a card drawer.
     // Retired ids fall back to the generic widget glyph.
-    for widget in crate::widgets::telemetry::FinanceWidget::ALL {
-        assert_eq!(
-            widget_glyph(widget.id()),
-            crate::ui::settings::FALLBACK_WIDGET_GLYPH
-        );
+    for id in [
+        "fin_total_revenue",
+        "fin_stripe",
+        "fin_polar",
+        "fin_lemon_squeezy",
+        "fin_paddle",
+        "fin_gumroad",
+        "fin_dodo",
+        "fin_shopify",
+    ] {
+        assert_eq!(widget_glyph(id), crate::ui::settings::FALLBACK_WIDGET_GLYPH);
         assert!(
-            !crate::ui::settings::widget_has_card_drawer(widget.id()),
-            "retired finance widget `{}` must not expose a card drawer",
-            widget.id()
+            !crate::ui::settings::widget_has_card_drawer(id),
+            "retired finance widget `{id}` must not expose a card drawer"
         );
     }
 }

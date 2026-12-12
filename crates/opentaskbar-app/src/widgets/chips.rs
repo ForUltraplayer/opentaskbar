@@ -407,9 +407,6 @@ impl WidgetRuntime {
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::chip(widget, settings, is_dark);
         }
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return super::finance::chip(widget, settings, is_dark);
-        }
         if custom_widgets::is_custom(id) {
             let pal = design::active_palette(is_dark);
             let details = custom_widgets::details(id);
@@ -1525,9 +1522,6 @@ impl WidgetRuntime {
             };
             return format!("{} · {status}", analytics.name);
         }
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return super::finance::tooltip(widget, settings);
-        }
         if let Some(ai) = telemetry::ai_provider_meta(id) {
             let status = if telemetry::ai_provider_detected(ai.id) {
                 loc::t("AiUsageAccountConnected")
@@ -2342,10 +2336,6 @@ impl WidgetRuntime {
         }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             super::developer::request_refresh(widget);
-            return true;
-        }
-        if telemetry::FinanceWidget::from_id(id).is_some() {
-            super::finance::poll(settings, true);
             return true;
         }
         match id {

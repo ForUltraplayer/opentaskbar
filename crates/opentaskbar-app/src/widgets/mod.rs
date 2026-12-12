@@ -43,7 +43,7 @@ pub mod widget_icons;
 pub mod widget_screenshot;
 
 pub use opentaskbar_widgets::{
-    color_math, diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
+    diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
 };
 
 pub mod media_ext {
@@ -179,7 +179,6 @@ mod crypto;
 mod currency;
 pub(crate) mod developer;
 mod email;
-pub(crate) mod finance;
 mod flyout_detail;
 mod format;
 mod git_status;

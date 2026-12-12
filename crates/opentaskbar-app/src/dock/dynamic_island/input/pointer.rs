@@ -1482,8 +1482,8 @@ impl DynamicIslandWindow {
         self.render_all();
     }
 
-    /// Middle-click quick action on a Dynamic Island chip (e.g. instant hardware mic mute on
-    /// Privacy Guard, output mute on Audio, play/pause on Media, manual refresh on Weather/Prayer).
+    /// Middle-click quick action on a Dynamic Island chip (e.g. output mute on Audio,
+    /// play/pause on Media, manual refresh on Weather/Prayer).
     pub(crate) fn handle_mbutton_up(&mut self, x_px: f32, y_px: f32) {
         if self.current_presentation() != Presentation::Full {
             return;

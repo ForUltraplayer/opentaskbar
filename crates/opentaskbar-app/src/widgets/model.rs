@@ -269,15 +269,6 @@ pub struct WidgetRuntime {
     /// Accumulated mouse-wheel delta for brightness stepping (`120` = one configured step).
     pub(crate) brightness_wheel_remainder: i32,
     pub(crate) last_brightness_poll: Option<Instant>,
-    /// Cached hardware microphone + ConsentStore active mic/cam app snapshot (polled every ~2.5 s
-    /// strictly while the Privacy Guard widget is enabled).
-    pub(crate) privacy: telemetry::PrivacySnapshot,
-    pub(crate) privacy_last_poll: Option<Instant>,
-    /// In-flight async privacy poll: the ConsentStore walk runs on a
-    /// worker thread (never the UI thread); the tick folds the result in
-    /// when it lands. `privacy_in_flight` is the single-flight claim.
-    pub(crate) privacy_rx: Option<std::sync::mpsc::Receiver<telemetry::PrivacySnapshot>>,
-    pub(crate) privacy_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Rolling 10-sample throughput history (bytes/sec) for the NetSpeed sparkline chip.
     pub(crate) net_down_history: VecDeque<u64>,
     pub(crate) net_up_history: VecDeque<u64>,
@@ -559,10 +550,6 @@ impl WidgetRuntime {
             brightness_live_update: Arc::new(Mutex::new(None)),
             brightness_wheel_remainder: 0,
             last_brightness_poll: None,
-            privacy: telemetry::PrivacySnapshot::default(),
-            privacy_last_poll: None,
-            privacy_rx: None,
-            privacy_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             net_down_history: VecDeque::new(),
             net_up_history: VecDeque::new(),
             flyout_samples_widget: None,

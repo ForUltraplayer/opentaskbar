@@ -45,9 +45,6 @@ impl WidgetRuntime {
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return crate::widgets::developer::flyout(widget, settings);
         }
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return crate::widgets::finance::flyout(widget, settings, is_dark);
-        }
         if let Some(spec) = custom_widgets::flyout(id) {
             return spec;
         }
@@ -74,10 +71,6 @@ impl WidgetRuntime {
             "markets" => {
                 let snap = self.markets_snapshot();
                 Self::markets_spec(&snap, self.active_market_symbol(settings), is_dark)
-            }
-            "privacy" => {
-                self.refresh_privacy_now();
-                self.privacy_flyout(is_dark)
             }
             "kick" => self.kick_flyout(settings, is_dark),
             "clock" => {

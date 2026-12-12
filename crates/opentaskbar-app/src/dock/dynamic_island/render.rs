@@ -975,14 +975,6 @@ impl DynamicIslandWindow {
                 .is_some_and(|id| registry::canonical_widget_id(id) == "calendar")
     }
 
-    /// True while the active page is the Privacy Guard widget in Full presentation.
-    pub(crate) fn is_privacy_page_active(&self) -> bool {
-        self.current_presentation() == Presentation::Full
-            && self
-                .current_widget_id()
-                .is_some_and(|id| registry::canonical_widget_id(id) == "privacy")
-    }
-
     /// True while the expanded detail card is showing the dedicated Media layout,
     /// which already includes artwork, controls, and timeline so the header chip
     /// would only duplicate it.
@@ -1114,10 +1106,6 @@ impl DynamicIslandWindow {
             && let Some(mood) = crate::widgets::calendar::current_mood(&self.settings)
         {
             Some(AtmosphereScene::Calendar { mood })
-        } else if self.is_privacy_page_active() {
-            Some(AtmosphereScene::Privacy {
-                mood: self.runtime.get().privacy_mood(),
-            })
         } else {
             None
         }
@@ -1190,16 +1178,6 @@ impl DynamicIslandWindow {
                 || self.settings.dynamic_island_background == SurfaceBackground::TrueBlack;
             (
                 Some(crate::dock::dynamic_island::calendar_ambient_palette(
-                    mood,
-                    dark_family,
-                )),
-                false,
-            )
-        } else if let Some(AtmosphereScene::Privacy { mood }) = scene {
-            let dark_family = self.is_dark
-                || self.settings.dynamic_island_background == SurfaceBackground::TrueBlack;
-            (
-                Some(crate::dock::dynamic_island::privacy_ambient_palette(
                     mood,
                     dark_family,
                 )),

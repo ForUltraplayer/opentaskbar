@@ -82,12 +82,6 @@ impl WidgetHoverCoordinator {
         self.captured.is_some()
     }
 
-    pub fn captured_slider(&self) -> Option<(&str, u32)> {
-        self.captured
-            .as_ref()
-            .map(|(id, slider)| (id.as_str(), *slider))
-    }
-
     /// Records the latest cursor position (physical pixels) for verification.
     pub fn set_cursor(&mut self, x: i32, y: i32) {
         self.last_cursor = POINT { x, y };

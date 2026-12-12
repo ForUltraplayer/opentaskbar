@@ -109,10 +109,6 @@ impl DockState {
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);
-        // Not forced: a reload (including rapid slider drags) must respect the
-        // 10-minute finance TTL. A changed provider fingerprint still polls
-        // immediately, and manual refresh keeps its own forced path.
-        crate::widgets::finance::poll(&next, false);
         crate::widgets::calendar::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();

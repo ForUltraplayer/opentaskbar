@@ -390,9 +390,6 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "crypto"
                 | "gitstatus"
                 | "githubactivity"
-                | "uptime"
-                | "colorpicker"
-                | "privacy"
         )
 }
 

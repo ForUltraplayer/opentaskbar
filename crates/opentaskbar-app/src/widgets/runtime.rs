@@ -105,20 +105,8 @@ impl Drop for WirelessRefreshGuard {
     }
 }
 
-/// Releases the privacy poll's single-flight claim on worker exit, including
-/// panic unwind, so a wedged snapshot can never block later polls.
-pub struct PrivacyFlightGuard {
-    pub(crate) in_flight: Arc<AtomicBool>,
-}
-
-impl Drop for PrivacyFlightGuard {
-    fn drop(&mut self) {
-        self.in_flight.store(false, Ordering::Release);
-    }
-}
-
 /// Releases a boolean single-flight claim on worker exit, including panic
-/// unwind. Same contract as [`PrivacyFlightGuard`], for the stats top-process
+/// unwind, for the stats top-process
 /// sweep and the SystemInfo read whose `*_loading`/`in_flight` flags would
 /// otherwise wedge forever after one panic.
 pub struct BoolFlightGuard {
@@ -283,7 +271,6 @@ const REL_BRIGHTNESS: u64 = 1 << 17;
 const REL_SOCIAL_YOUTUBE: u64 = 1 << 18;
 const REL_MARKETS: u64 = 1 << 19;
 const REL_KICK: u64 = 1 << 22;
-const REL_FINANCE: u64 = 1 << 24;
 const REL_SOCIAL_TWITCH: u64 = 1 << 28;
 const REL_SOCIAL_KICK: u64 = 1 << 29;
 const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
@@ -683,13 +670,6 @@ impl WidgetRuntime {
         {
             mask |= REL_ANALYTICS;
         }
-        if settings.is_widget_enabled(telemetry::FinanceWidget::TotalRevenue.id())
-            || telemetry::FinanceWidget::PROVIDERS
-                .iter()
-                .any(|provider| settings.is_widget_enabled(provider.id()))
-        {
-            mask |= REL_FINANCE;
-        }
         mask
     }
 
@@ -941,11 +921,6 @@ impl WidgetRuntime {
             if let Ok(mut slot) = self.analytics_live_update.lock() {
                 *slot = None;
             }
-        }
-        if released & REL_FINANCE != 0 {
-            // Static cache: invalidation bumps generations so an in-flight
-            // fetch for the just-disabled provider is dropped on completion.
-            telemetry::invalidate_finance_cache(telemetry::FinanceWidget::TotalRevenue);
         }
         if released & REL_SOCIAL_YOUTUBE != 0
             && let Ok(mut guard) = self.social.lock()
@@ -1201,7 +1176,6 @@ impl WidgetRuntime {
         let now = self.last_tick;
         self.sync_lazy_subsystems(settings);
         super::developer::poll(settings, false);
-        super::finance::poll(settings, false);
         super::calendar::poll(settings, false);
 
         if settings.is_widget_enabled("quicknotes")
@@ -1325,29 +1299,6 @@ impl WidgetRuntime {
             self.last_brightness_poll = Some(now);
             self.brightness
                 .refresh_async(false, Some(self.brightness_live_notify_cb()));
-        }
-        if settings.is_widget_enabled("privacy") {
-            // Fold in a finished async poll first, then kick the next one
-            // when due. The ConsentStore walk itself never runs here.
-            if let Some(rx) = &self.privacy_rx {
-                match rx.try_recv() {
-                    Ok(snapshot) => {
-                        self.privacy = snapshot;
-                        self.privacy_rx = None;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        self.privacy_rx = None;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                }
-            }
-            if self
-                .privacy_last_poll
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(2500))
-            {
-                self.privacy_last_poll = Some(now);
-                self.spawn_privacy_poll();
-            }
         }
         if need_media {
             telemetry::refresh_media_session(&self.media_session, false);
@@ -2076,42 +2027,6 @@ impl WidgetRuntime {
     /// Triggers a manual refresh of Binance + ER-API quotes, respecting the 15 s cooldown.
     pub fn request_markets_manual_refresh(&self) -> bool {
         telemetry::request_markets_refresh(&self.markets, true, &self.markets_live_update)
-    }
-
-    /// Current cached Privacy Guard mood for Dynamic Island atmospheric scenes.
-    pub fn privacy_mood(&self) -> telemetry::PrivacyMood {
-        self.privacy.mood
-    }
-
-    /// Starts an immediate hardware microphone / ConsentStore refresh on the
-    /// privacy worker. The result folds into `self.privacy` on the next
-    /// tick; a poll already in flight satisfies the request.
-    pub fn refresh_privacy_now(&mut self) {
-        self.privacy_last_poll = Some(Instant::now());
-        self.spawn_privacy_poll();
-    }
-
-    /// Single-flight async privacy poll. The RAII guard releases the claim
-    /// on every exit path (including panic), and a spawn failure clears the
-    /// claim at once so the next tick can retry.
-    fn spawn_privacy_poll(&mut self) {
-        if self.privacy_rx.is_some() || self.privacy_in_flight.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.privacy_rx = Some(rx);
-        let in_flight = Arc::clone(&self.privacy_in_flight);
-        let spawned = std::thread::Builder::new()
-            .name("widget-privacy".into())
-            .spawn(move || {
-                let _guard = PrivacyFlightGuard { in_flight };
-                let snapshot = telemetry::poll_privacy_snapshot();
-                let _ = tx.send(snapshot);
-            });
-        if spawned.is_err() {
-            self.privacy_rx = None;
-            self.privacy_in_flight.store(false, Ordering::Release);
-        }
     }
 
     /// `AudioWidget` wheel handler: 120 delta = ±`step_pct`% with fractional remainder carried

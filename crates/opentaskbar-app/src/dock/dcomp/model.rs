@@ -446,19 +446,6 @@ pub enum WidgetChipSpec {
         /// Mirrors `BrightnessShowPercent` setting (`false` => centered sun icon only).
         show_percent: bool,
     },
-    /// Studio Mic Mute & Privacy Guard chip: atmospheric 3-mood studio hardware chip
-    /// (`Muted` emerald acoustic lock, `LiveActive` broadcast ON-AIR crimson,
-    /// `ReadyStandby` midnight cobalt-steel).
-    Privacy {
-        mood: crate::widgets::telemetry::PrivacyMood,
-        mic_present: bool,
-        mic_muted: bool,
-        mic_volume: u32,
-        mic_active_count: usize,
-        cam_active_count: usize,
-        primary_label: String,
-        secondary_label: String,
-    },
     /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
     QuickSettings { pills: [(String, bool); 3] },
     /// Screenshot widget: left-aligned crop icon + 3 compact mode triggers (`Region`, `Window`, `Full screen`).
@@ -693,7 +680,6 @@ impl WidgetChipSpec {
                 mood,
                 ..
             } => Some(SurfaceAtmosphere::Calendar(*mood)),
-            Self::Privacy { mood, .. } => Some(SurfaceAtmosphere::Privacy(*mood)),
             Self::Kick {
                 configured: true,
                 live_count,
@@ -742,7 +728,6 @@ impl WidgetChipSpec {
                 | Self::Analytics { .. }
                 | Self::Markets { .. }
                 | Self::Calendar { .. }
-                | Self::Privacy { .. }
                 | Self::Kick { .. }
                 | Self::Twitch { .. }
                 | Self::Social { .. }
@@ -1090,32 +1075,6 @@ impl WidgetChipSpec {
                     out.push(line("WidgetDetailStatus", value));
                 }
                 out
-            }
-            Self::Privacy {
-                mic_present,
-                mic_muted,
-                mic_active_count,
-                cam_active_count,
-                ..
-            } => {
-                let mic_value = if !*mic_present {
-                    loc::t("PrivacyGuardNoMic")
-                } else if *mic_muted {
-                    loc::t("PrivacyGuardStatusMuted")
-                } else if *mic_active_count > 0 {
-                    loc::t_fmt("PrivacyGuardActiveCount", &[&mic_active_count.to_string()])
-                } else {
-                    loc::t("PrivacyGuardStatusIdle")
-                };
-                let cam_value = if *cam_active_count > 0 {
-                    loc::t_fmt("PrivacyGuardActiveCount", &[&cam_active_count.to_string()])
-                } else {
-                    loc::t("PrivacyGuardStatusOff")
-                };
-                vec![
-                    line("PrivacyGuardMicrophone", mic_value),
-                    line("PrivacyGuardCamera", cam_value),
-                ]
             }
             Self::QuickSettings { pills } => {
                 const KEYS: [&str; 3] = ["WiFi", "Bluetooth", "NightLight"];

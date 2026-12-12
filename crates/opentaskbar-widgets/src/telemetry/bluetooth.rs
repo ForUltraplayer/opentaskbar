@@ -462,61 +462,6 @@ fn bluetooth_pnp_rows(
     found
 }
 
-/// Releases the cache's `loading` flag on every exit path (including panics).
-pub struct LoadingGuard<'a>(&'a Arc<Mutex<BluetoothBatteryCache>>);
-
-impl Drop for LoadingGuard<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut g) = self.0.lock() {
-            g.loading = false;
-        }
-    }
-}
-
-/// Non-blocking PnP Bluetooth battery refresh (kept for callers that have no native
-/// provider). The result is applied with a generation guard and `loading` is always
-/// released.
-pub fn refresh_bluetooth_battery(cache: &Arc<Mutex<BluetoothBatteryCache>>, force: bool) {
-    let generation = if let Ok(mut g) = cache.lock() {
-        let stale = g.last_fetch.is_none_or(|t| t.elapsed().as_secs() >= 60);
-        if !g.loading && (force || stale) {
-            g.loading = true;
-            Some(g.generation + 1)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let Some(generation) = generation else {
-        return;
-    };
-    let worker_cache = Arc::clone(cache);
-    let spawned = std::thread::Builder::new()
-        .name("opentaskbar-bt-bat".into())
-        .spawn(move || {
-            let _loading = LoadingGuard(&worker_cache);
-            match query_bluetooth_battery_pnp() {
-                Ok(found) => {
-                    if let Ok(mut g) = worker_cache.lock() {
-                        apply_bluetooth_snapshot(&mut g, generation, found);
-                    }
-                }
-                Err(_) => {
-                    // Keep the previous rows but stop presenting them as live, unless a newer
-                    // refresh generation has already been applied.
-                    if let Ok(mut g) = worker_cache.lock() {
-                        apply_bluetooth_error(&mut g, generation);
-                    }
-                }
-            }
-        })
-        .is_ok();
-    if !spawned && let Ok(mut g) = cache.lock() {
-        g.loading = false;
-    }
-}
-
 // --- Storage ---
 
 #[cfg(test)]

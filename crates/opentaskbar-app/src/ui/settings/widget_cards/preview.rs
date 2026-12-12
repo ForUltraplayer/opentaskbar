@@ -3156,17 +3156,6 @@ impl SettingsView {
                     )
                 }
             }
-            // The Privacy Guard widget is retired; its spec can only arrive from
-            // shared fixtures, so a plain two-line chip is enough to render it.
-            WidgetChipSpec::Privacy {
-                primary_label,
-                secondary_label,
-                ..
-            } => chip(
-                vcol(0.0)
-                    .child(txt_w(11.0, gpui::FontWeight::SEMIBOLD, fg, primary_label))
-                    .child(txt(9.0, sub, secondary_label)),
-            ),
         }
     }
 }
