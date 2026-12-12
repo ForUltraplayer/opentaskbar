@@ -794,6 +794,7 @@ fn fingerprint(spec: &str) -> Option<u64> {
     Some(combine_fingerprint(len, modified, idx))
 }
 
+#[cfg(test)]
 fn cache_path(spec: &str) -> PathBuf {
     cache_path_for_size(spec, ICON_PX)
 }
@@ -2021,6 +2022,7 @@ fn rank_mrt_asset_candidates_scored(
 }
 
 /// Ranks MRT-qualified PNG file paths matching `base_stem` (e.g. `Square44x44Logo`), best first.
+#[cfg(test)]
 fn rank_mrt_asset_candidates(
     base_stem: &str,
     candidates: &[PathBuf],

@@ -338,14 +338,6 @@ impl LocalWidgetData {
         Ok(())
     }
 
-    pub fn delete_clipboard_entry(&mut self, id: u64) -> io::Result<()> {
-        remove_record(
-            &mut self.clipboard_history_entries,
-            id,
-            "clipboard history entry",
-        )
-    }
-
     pub fn clear_clipboard_history(&mut self) {
         self.clipboard_history_entries.clear();
     }
@@ -428,10 +420,6 @@ impl LocalWidgetData {
         }
         Ok(())
     }
-}
-
-pub fn load_local_widget_data() -> io::Result<LocalWidgetData> {
-    load_from(&crate::paths::local_widget_data_path())
 }
 
 pub fn load_from(path: &Path) -> io::Result<LocalWidgetData> {
@@ -600,12 +588,6 @@ pub fn update_from<T>(
     Ok(result)
 }
 
-pub fn update_local_widget_data<T>(
-    edit: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
-) -> io::Result<T> {
-    update_from(&crate::paths::local_widget_data_path(), edit)
-}
-
 fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     data.validate()?;
     let serialized = serde_json::to_vec_pretty(data)
@@ -630,10 +612,6 @@ fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
         drop(fs::remove_file(&tmp));
     }
     result
-}
-
-pub fn save_local_widget_data(data: &LocalWidgetData) -> io::Result<()> {
-    save_to(&crate::paths::local_widget_data_path(), data)
 }
 
 fn valid_title(title: String) -> io::Result<String> {

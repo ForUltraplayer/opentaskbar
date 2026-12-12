@@ -393,10 +393,6 @@ pub enum AiUsageRing {
 pub mod dock_metrics {
     use super::{DockGapUnit, DockHeightMode, DockSize};
 
-    pub const HEADROOM: f32 = 24.0;
-    pub const BOTTOM_GAP: f32 = 6.0;
-    pub const SIDE_INSET: f32 = 12.0;
-    pub const FULL_WIDTH_SIDE_INSET: f32 = 6.0;
     pub const MAX_ICON_PADDING: f32 = 12.0;
     /// User range of `DockScale`, applied on top of the size preset.
     pub const MIN_DOCK_SCALE: f64 = 0.5;
@@ -414,7 +410,6 @@ pub mod dock_metrics {
     pub const DEFAULT_MONITOR_EXTENT: f32 = 1920.0;
     /// `DockMetrics.WidgetDesignHeight`.
     pub const WIDGET_DESIGN_HEIGHT: f32 = 46.0;
-    pub const WIDGET_MIN_CARD_HEIGHT: f32 = 34.0;
 
     /// `DockSizeProfile`.
     #[derive(Clone, Copy, Debug, PartialEq)]

@@ -38,14 +38,12 @@ use windows_sys::Win32::Security::Cryptography::{
     CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 
-const CLIENT_ID: &str = "KbZUR41cY7W6zRSdpSUJ7I7mLYBKOCmB";
 const API_BASE: &str = "https://api2.cursor.sh";
 const MAX_FILE_BYTES: usize = 1 << 16;
 const ENTROPY: &[u8] = b"OpenTaskbar.CursorAuth.v1";
 
 static FILE_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 static SIGNING_OUT: AtomicBool = AtomicBool::new(false);
-static REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static PENDING_LOGIN: Mutex<Option<SignInStart>> = Mutex::new(None);
 
 /// One in-progress PKCE login.
@@ -99,11 +97,6 @@ fn tmp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".{}.tmp", guid_n_token()));
     PathBuf::from(name)
-}
-
-/// Test hook: replaces the token file location.
-pub fn set_token_path(path: PathBuf) {
-    let _ = FILE_OVERRIDE.set(path);
 }
 
 // ---------------------------------------------------------------------------------------------

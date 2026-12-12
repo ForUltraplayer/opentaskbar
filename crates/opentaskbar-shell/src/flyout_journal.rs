@@ -11,8 +11,7 @@
 //! Writes always target a `*.tmp` file and are atomically renamed, so a killed
 //! process cannot leave a half-written journal behind.
 //!
-//! The core is pure std. `read_valid()` / `is_current()` additionally verify on
-//! Windows that a recycled HWND still belongs to the recorded PID.
+//! The core is pure std.
 #![allow(clippy::borrow_as_ptr)] // windows-rs out-params intentionally take `&mut`/`&` receivers
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 
@@ -20,11 +19,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-
-#[cfg(windows)]
-use windows_sys::Win32::Foundation::HWND;
-#[cfg(windows)]
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
 
 /// Original position recorded for a flyout and the PID that owned it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,18 +182,9 @@ pub fn read_tag(tag: &str) -> Option<(i32, i32)> {
         .map(|(_, left, top)| (left, top))
 }
 
-/// Separate file for the reference-style flyout intent lines. Keeping it apart from
-/// `flyout-positions.txt` preserves the native watchdog's four-field format.
-fn kind_journal_path() -> PathBuf {
-    journal_path().with_file_name("flyout-kind-journal.txt")
-}
-
 /// Persists the flyout kind/generation/sequence lines atomically (`*.tmp` + rename).
-pub fn write_kind_records(records: &[FlyoutKindRecord]) {
-    write_kind_records_to(&kind_journal_path(), records);
-}
-
-/// Testable/injectable variant of [`write_kind_records`].
+/// The path is kept apart from `flyout-positions.txt` to preserve the native
+/// watchdog's four-field format.
 pub fn write_kind_records_to(path: &Path, records: &[FlyoutKindRecord]) {
     let Some(parent) = path.parent() else {
         return;
@@ -232,12 +217,6 @@ pub fn write_kind_records_to(path: &Path, records: &[FlyoutKindRecord]) {
 }
 
 /// Reads the reference-style flyout intent lines, skipping malformed ones.
-#[must_use]
-pub fn read_kind_records() -> Vec<FlyoutKindRecord> {
-    read_kind_records_from(&kind_journal_path())
-}
-
-/// Testable/injectable variant of [`read_kind_records`].
 #[must_use]
 pub fn read_kind_records_from(path: &Path) -> Vec<FlyoutKindRecord> {
     let Ok(raw) = fs::read_to_string(path) else {
@@ -460,30 +439,6 @@ pub fn clear() {
 
 fn clear_from(path: &Path) {
     let _ = fs::remove_file(path);
-}
-
-/// True when the HWND is alive and still owned by the recorded PID.
-#[cfg(windows)]
-pub fn is_current(position: &FlyoutPosition) -> bool {
-    if position.handle == 0 || position.pid == 0 {
-        return false;
-    }
-    let hwnd = position.handle as HWND;
-    // SAFETY: `IsWindow` and `GetWindowThreadProcessId` are safe for any HWND value.
-    unsafe {
-        if IsWindow(hwnd) == 0 {
-            return false;
-        }
-        let mut current_pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut current_pid);
-        current_pid == position.pid
-    }
-}
-
-/// Returns only still-valid flyout positions (same owning PID).
-#[cfg(windows)]
-pub fn read_valid() -> Vec<FlyoutPosition> {
-    read().into_iter().filter(is_current).collect()
 }
 
 #[cfg(test)]

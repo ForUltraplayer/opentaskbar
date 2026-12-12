@@ -297,14 +297,6 @@ pub fn resolve_message(message_key: &str, arguments: &[&str]) -> String {
     crate::i18n::substitute_placeholders(message_key, arguments)
 }
 
-/// Writes one structured failure record (localization key + resolved text).
-pub fn report_error(message_key: &str, arguments: &[&str]) {
-    error(format!(
-        "Failure key={message_key} | message={}",
-        resolve_message(message_key, arguments)
-    ));
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/log_tests.rs"]
 mod tests;

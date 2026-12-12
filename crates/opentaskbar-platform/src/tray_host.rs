@@ -826,34 +826,6 @@ fn merge_registry_icon(
     }
 }
 
-/// Resolves a pin list to hostable executables. Callers normally pass the
-/// registry-resolved list, but if that came back empty we still read the saved
-/// settings so raw paths pinned this session are hosted on the next start.
-fn host_targets(pin_keys: &[String]) -> Vec<String> {
-    if !pin_keys.is_empty() {
-        return resolve_pinned_executables(pin_keys);
-    }
-    let settings =
-        opentaskbar_core::settings::load_from(&opentaskbar_core::settings::settings_path());
-    resolve_pinned_executables(&settings.user_pinned_background_apps)
-}
-
-/// Starts (or reconciles) real `Shell_NotifyIcon` hosting for the given pin
-/// keys. Raw exe paths, legacy `guid:` / `path:` keys and `path:...|uid` are all
-/// resolved against the registry snapshot before reaching the host. Explorer's
-/// tray is left untouched; only dock-pinned apps get a second icon.
-pub fn start_host(pin_keys: &[String]) -> bool {
-    let executables = host_targets(pin_keys);
-    super::tray_icon_host::start(&executables)
-}
-
-/// Updates the hosted icon set in place (adds/removes individual icons) without
-/// restarting the host thread.
-pub fn reconcile_host(pin_keys: &[String]) {
-    let executables = host_targets(pin_keys);
-    super::tray_icon_host::reconcile(&executables);
-}
-
 /// Removes all hosted icons and stops the host thread.
 pub fn stop_host() {
     super::tray_icon_host::stop();

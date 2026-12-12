@@ -1592,9 +1592,6 @@ pub fn parse_steelseries_hid(reply: &[u8], id: &str, name: &str) -> Option<Batte
 // 9. BLE GATT BatteryLife / DevPkeyIsPresent / AepId filter
 // ---------------------------------------------------------------------------------------------
 
-pub const BLE_BATTERY_SERVICE: u16 = 0x180F;
-pub const BLE_BATTERY_LEVEL_CHAR: u16 = 0x2A19;
-
 /// True when a PnP association id looks like a BLE AEP id (`..._aep_...` / `BTHENUM` GATT).
 pub fn is_ble_aep_id(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();

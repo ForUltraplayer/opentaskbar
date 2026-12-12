@@ -237,18 +237,6 @@ pub fn scan_wifi() -> WifiScan {
     }
 }
 
-/// Scans every available Wi-Fi network once, discarding the access status.
-#[must_use]
-pub fn wifi_networks() -> Vec<WifiNetwork> {
-    scan_wifi().networks
-}
-
-/// Attempts to join one visible open network (no credential).
-#[must_use]
-pub fn connect_wifi(ssid: &str) -> bool {
-    connect_wifi_with_password(ssid, None)
-}
-
 /// Attempts to join one visible network, supplying `password` through
 /// `ConnectWithPasswordCredentialAsync` for secured networks.
 #[must_use]

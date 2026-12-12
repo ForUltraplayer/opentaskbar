@@ -30,9 +30,6 @@ pub mod geometry {
     pub const DETAILS_PADDING_X_DIPS: f32 = 14.0;
     pub const DETAILS_PADDING_TOP_DIPS: f32 = 2.0;
     pub const DETAILS_PADDING_BOTTOM_DIPS: f32 = 12.0;
-    /// Navigation column widths from the island header grid (38/38/56/38 DIP).
-    pub const LEFT_CONTROLS_DIPS: f32 = 38.0;
-    pub const RIGHT_CONTROLS_DIPS: f32 = 38.0 + 56.0 + 38.0;
     /// `WidthForCurrentPage()` adds 176 DIP of chrome to the widget estimate.
     pub const CHROME_ALLOWANCE_DIPS: f32 = 176.0;
     pub const EXPANDED_PREFERRED_MIN_DIPS: f32 = 540.0;

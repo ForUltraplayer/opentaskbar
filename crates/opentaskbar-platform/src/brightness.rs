@@ -1464,18 +1464,6 @@ impl MockBrightnessBackend {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.enumerate_count
     }
-
-    /// Configures an error to return from subsequent `set_brightness` calls (`None` restores success).
-    pub fn set_write_error(&self, error: Option<BrightnessError>) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.write_error = error;
-    }
-
-    /// Configures an optional artificial delay inside `set_brightness` for concurrency tests.
-    pub fn set_write_delay(&self, delay: Duration) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.write_delay = delay;
-    }
 }
 
 impl BrightnessBackend for MockBrightnessBackend {

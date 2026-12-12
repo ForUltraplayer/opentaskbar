@@ -542,21 +542,6 @@ fn broadcast_taskbar_created(source: &str) {
     }
 }
 
-/// Called when Explorer broadcasts `TaskbarCreated`: re-assert the reservation
-/// and hide state through the same bounded reconcile path used by recovery.
-pub fn handle_taskbar_created(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
-    opentaskbar_core::log::event(
-        "TaskbarCreated",
-        &[
-            ("seq", opentaskbar_core::log::next_sequence().to_string()),
-            ("state", "reconcile".to_owned()),
-        ],
-    );
-    let _ = (dock_hwnd, auto_hide, desired_total_px);
-    // Two passes, cache/identity reset and degraded-budget reset in one place.
-    let _ = session::reconcile_after_taskbar_created();
-}
-
 /// Clears the stale work-area reservation registered against a taskbar that no
 /// longer exists. Called by `TaskbarCreated` before the fresh registration.
 pub fn clear_appbar_registration() {
@@ -787,23 +772,6 @@ pub fn release_held_keys() {
     }
 }
 
-/// Preferred Start entry point: `SC_TASKLIST` posted to Explorer's tray HWND.
-/// `open_start_via_syscommand` verifies the result with `find_start_window()`
-/// and runs the injected `VK_LWIN` chord fallback itself when the post does
-/// not open Start, so the fallback is used for every real open attempt.
-/// Without an owner, the return value indicates whether injection was scheduled.
-pub fn open_start_menu_with_owner(owner_hwnd: usize) -> bool {
-    if owner_hwnd != 0 {
-        return crate::flyout_reposition::open_start_via_syscommand(owner_hwnd);
-    }
-    schedule_chord([VK_LWIN])
-}
-
-/// Backwards-compatible wrapper for callers that do not have an owner HWND.
-pub fn open_start_menu() {
-    let _ = open_start_menu_with_owner(0);
-}
-
 const SEARCH_CHORD: [u16; 2] = [VK_LWIN, b'S' as u16];
 const SEARCH_MODIFIER_WAIT: Duration = Duration::from_millis(250);
 const SEARCH_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -901,11 +869,6 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
             log::warn("Windows Search did not become visible.");
         }
     });
-}
-
-/// Backwards-compatible entry point for callers without a window.
-pub fn open_search() {
-    open_search_with_owner(0);
 }
 
 pub fn open_task_view() {

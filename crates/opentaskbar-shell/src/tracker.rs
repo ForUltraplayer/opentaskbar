@@ -1001,26 +1001,6 @@ pub fn close_window(hwnd_val: usize) -> bool {
     unsafe { IsWindow(hwnd) != 0 && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 }
 }
 
-/// Forcefully terminates the process owning `hwnd_val`.
-pub fn terminate_window_process(hwnd_val: usize) {
-    if hwnd_val == 0 {
-        return;
-    }
-    // SAFETY: queries PID and terminates only the target window's process.
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd_val as HWND, &mut pid);
-        if pid == 0 || pid == std::process::id() {
-            return;
-        }
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !handle.is_null() {
-            let _ = TerminateProcess(handle, 1);
-            CloseHandle(handle);
-        }
-    }
-}
-
 /// Cycles forward or backward through an app's open windows (e.g. mouse wheel on dock icon).
 pub fn cycle_windows(hwnds: &[usize], forward: bool) {
     if hwnds.is_empty() {
@@ -1040,38 +1020,6 @@ pub fn cycle_windows(hwnds: &[usize], forward: bool) {
     activate_window(next);
 }
 
-/// Cycles or toggles activation for a group of windows belonging to one app.
-/// Returns `true` if a live window was activated/toggled, or `false` if all HWNDs were stale
-/// (so the caller can launch a fresh instance instead of doing nothing, fixing issue #173).
-pub fn activate_or_toggle(hwnds: &[usize]) -> bool {
-    let live: Vec<usize> = hwnds
-        .iter()
-        .copied()
-        .filter(|&h| {
-            let hwnd = h as HWND;
-            unsafe { h != 0 && IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 }
-        })
-        .collect();
-    if live.is_empty() {
-        return false;
-    }
-    // SAFETY: standard Win32 activation calls on verified live windows.
-    unsafe {
-        let fg = GetForegroundWindow() as usize;
-        if live.len() == 1 {
-            let hwnd = live[0] as HWND;
-            if fg == live[0] && IsIconic(hwnd) == 0 {
-                ShowWindow(hwnd, SW_MINIMIZE);
-            } else {
-                activate_window(live[0]);
-            }
-            return true;
-        }
-        cycle_windows(&live, true);
-        true
-    }
-}
-
 /// The window a dock click treats as active. `GetForegroundWindow` is briefly
 /// NULL while activation moves between windows (seen right after restoring a
 /// minimized window); the last known foreground app is still the active one then.
@@ -1080,9 +1028,12 @@ pub const fn toggle_foreground(live: usize, last_known: usize) -> usize {
     if live == 0 { last_known } else { live }
 }
 
-/// Same as [`activate_or_toggle`], but drops windows whose HWND was recycled into a different
-/// process since the snapshot was captured. `last_foreground` stands in for a NULL foreground
-/// (see [`toggle_foreground`]); pass 0 when no such history exists.
+/// Cycles or toggles activation for a group of windows belonging to one app, dropping windows
+/// whose HWND was recycled into a different process since the snapshot was captured.
+/// Returns `true` if a live window was activated/toggled, or `false` if all HWNDs were stale
+/// (so the caller can launch a fresh instance instead of doing nothing, fixing issue #173).
+/// `last_foreground` stands in for a NULL foreground (see [`toggle_foreground`]);
+/// pass 0 when no such history exists.
 pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: usize) -> bool {
     let live: Vec<usize> = windows
         .iter()

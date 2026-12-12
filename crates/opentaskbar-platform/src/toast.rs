@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
-use opentaskbar_core::i18n as loc;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::HSTRING;
@@ -165,14 +164,6 @@ pub fn show_info_toast(message: &str) -> bool {
     )
 }
 
-/// Compatibility entry point for callers that already have a release tag/URL.
-pub fn show_update_toast_for_release(version_tag: &str, release_url: &str) -> bool {
-    let title = loc::t("UpdateAvailableTitle");
-    let body = loc::t_fmt("UpdateToastBody", &[version_tag]);
-    let action = loc::t_fmt("UpdateDownload", &[version_tag]);
-    show_update_toast(&title, &body, &action, release_url)
-}
-
 // ---- Toast lifecycle / activation ----
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
@@ -201,7 +192,6 @@ pub struct ActiveToast {
 struct ToastStateStore {
     active: Vec<ActiveToast>,
     update_subscribers: Vec<Sender<()>>,
-    registered: bool,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
