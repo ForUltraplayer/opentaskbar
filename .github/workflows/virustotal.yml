@@ -1,0 +1,282 @@
+name: VirusTotal Deployer
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to scan (blank = latest published release)'
+        required: false
+        type: string
+      force_rescan:
+        description: 'Request a fresh VirusTotal analysis even if a report already exists'
+        required: false
+        type: boolean
+        default: false
+      wait_for_analysis:
+        description: 'Wait for VirusTotal analyses to finish before writing the report'
+        required: false
+        type: boolean
+        default: true
+      update_release_notes:
+        description: 'Append or update the VirusTotal table in the GitHub Release notes'
+        required: false
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      tag_name:
+        description: 'Release tag to scan (blank = latest published release)'
+        required: false
+        type: string
+        default: ''
+      force_rescan:
+        description: 'Request a fresh VirusTotal analysis even if a report already exists'
+        required: false
+        type: boolean
+        default: false
+      wait_for_analysis:
+        description: 'Wait for VirusTotal analyses to finish before writing the report'
+        required: false
+        type: boolean
+        default: true
+      update_release_notes:
+        description: 'Append or update the VirusTotal table in the GitHub Release notes'
+        required: false
+        type: boolean
+        default: true
+      fail_on_error:
+        description: 'Fail the workflow if VirusTotal submission or release-note update fails'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      VIRUSTOTAL_API_KEY:
+        required: false
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: virustotal-${{ inputs.tag_name || github.event.release.tag_name || 'latest' }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Authorize repository owner
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require repository owner
+        shell: bash
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [[ "$ACTOR" != "$OWNER" || "$TRIGGERING_ACTOR" != "$OWNER" ]]; then
+            echo "Only the repository owner may run this workflow" >&2
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy release assets to VirusTotal
+    needs: authorize
+    if: ${{ !cancelled() && (needs.authorize.result == 'success' || needs.authorize.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+    steps:
+      - name: Resolve configuration and target release
+        id: config
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          RELEASE_EVENT_TAG_NAME: ${{ github.event.release.tag_name }}
+          INPUT_FORCE_RESCAN: ${{ inputs.force_rescan }}
+          INPUT_WAIT_FOR_ANALYSIS: ${{ inputs.wait_for_analysis }}
+          INPUT_UPDATE_RELEASE_NOTES: ${{ inputs.update_release_notes }}
+          INPUT_FAIL_ON_ERROR: ${{ inputs.fail_on_error }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${VIRUSTOTAL_API_KEY:-}" ]]; then
+            {
+              echo "### VirusTotal Deployer"
+              echo ""
+              echo "Skipped: \`VIRUSTOTAL_API_KEY\` is not configured in the \`release\` environment secrets."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          force_rescan="${INPUT_FORCE_RESCAN:-false}"
+          wait_for_analysis="${INPUT_WAIT_FOR_ANALYSIS:-true}"
+          update_release_notes="${INPUT_UPDATE_RELEASE_NOTES:-true}"
+          fail_on_error="${INPUT_FAIL_ON_ERROR:-false}"
+
+          tag="${INPUT_TAG_NAME:-}"
+          if [[ -z "$tag" ]]; then
+            tag="${RELEASE_EVENT_TAG_NAME:-}"
+          fi
+          if [[ -z "$tag" ]]; then
+            if ! tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName); then
+              echo "::warning::Could not resolve the latest published GitHub Release tag."
+              if [[ "$fail_on_error" == "true" ]]; then
+                exit 1
+              fi
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if [[ -z "$tag" || ! "$tag" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "::error::Resolved release tag is empty or contains disallowed characters."
+            if [[ "$fail_on_error" == "true" ]]; then
+              exit 1
+            fi
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo "skip=false"
+            echo "tag_name=$tag"
+            echo "force_rescan=$force_rescan"
+            echo "wait_for_analysis=$wait_for_analysis"
+            echo "update_release_notes=$update_release_notes"
+            echo "fail_on_error=$fail_on_error"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.config.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download release binary assets and checksums
+        id: download
+        if: steps.config.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.config.outputs.tag_name }}
+          FAIL_ON_ERROR: ${{ steps.config.outputs.fail_on_error }}
+        run: |
+          set -euo pipefail
+          assets_dir="$RUNNER_TEMP/virustotal-assets"
+          rm -rf "$assets_dir"
+          mkdir -p "$assets_dir"
+
+          if ! gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$assets_dir" \
+            --clobber \
+            -p '*.exe' \
+            -p '*.msi' \
+            -p '*.zip' \
+            -p '*.msix' \
+            -p 'checksums.txt'; then
+            echo "::warning::Failed to download release assets for $TAG."
+            if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+              exit 1
+            fi
+            echo "downloaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "assets_dir=$assets_dir" >> "$GITHUB_OUTPUT"
+          echo "downloaded=true" >> "$GITHUB_OUTPUT"
+
+      - name: Scan release assets with VirusTotal
+        id: scan
+        if: steps.download.outputs.downloaded == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.config.outputs.tag_name }}
+          ASSETS_DIR: ${{ steps.download.outputs.assets_dir }}
+          FORCE_RESCAN: ${{ steps.config.outputs.force_rescan }}
+          WAIT_FOR_ANALYSIS: ${{ steps.config.outputs.wait_for_analysis }}
+          FAIL_ON_ERROR: ${{ steps.config.outputs.fail_on_error }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/virustotal
+
+          args=(
+            --assets-dir "$ASSETS_DIR"
+            --tag "$TAG"
+            --report-json artifacts/virustotal/virustotal-report.json
+            --report-md artifacts/virustotal/virustotal-report.md
+          )
+          if [[ "$FORCE_RESCAN" == "true" ]]; then
+            args+=(--force-rescan)
+          fi
+          if [[ "$WAIT_FOR_ANALYSIS" == "true" ]]; then
+            args+=(--wait-for-analysis)
+          else
+            args+=(--no-wait-for-analysis)
+          fi
+          if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+            args+=(--fail-on-error)
+          else
+            args+=(--no-fail-on-error)
+          fi
+
+          python3 .github/scripts/virustotal_deploy.py "${args[@]}"
+
+      - name: Upload VirusTotal report artifact
+        if: ${{ !cancelled() && steps.download.outputs.downloaded == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: virustotal-report-${{ steps.config.outputs.tag_name }}
+          path: |
+            artifacts/virustotal/virustotal-report.json
+            artifacts/virustotal/virustotal-report.md
+          retention-days: 90
+          if-no-files-found: ignore
+
+      - name: Update GitHub Release notes with VirusTotal report
+        if: steps.download.outputs.downloaded == 'true' && steps.config.outputs.update_release_notes == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.config.outputs.tag_name }}
+          FAIL_ON_ERROR: ${{ steps.config.outputs.fail_on_error }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s artifacts/virustotal/virustotal-report.md ]]; then
+            echo "::warning::VirusTotal Markdown report is missing or empty; skipping release notes update."
+            exit 0
+          fi
+
+          existing_file="$RUNNER_TEMP/release-notes-existing.md"
+          merged_file="$RUNNER_TEMP/release-notes-merged.md"
+
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$existing_file"; then
+            echo "::warning::Could not read existing release notes for $TAG."
+            if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+              exit 1
+            fi
+            exit 0
+          fi
+
+          python3 .github/scripts/virustotal_deploy.py \
+            --report-md artifacts/virustotal/virustotal-report.md \
+            --merge-release-notes "$existing_file" \
+            --output-release-notes "$merged_file"
+
+          if ! gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$merged_file"; then
+            echo "::warning::Could not update GitHub Release notes for $TAG."
+            if [[ "$FAIL_ON_ERROR" == "true" ]]; then
+              exit 1
+            fi
+            exit 0
+          fi
