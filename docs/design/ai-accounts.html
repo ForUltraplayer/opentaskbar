@@ -72,8 +72,34 @@
       .button-primary:hover { border-color: #7192ca; background: #394f72; }
       .button-quiet { color: #c3d5ff; border-color: #3b4c68; background: var(--accent-wash); }
 
-      .provider-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .provider-list .integration-list { min-width: 0; }
+      .provider-layout { display: grid; grid-template-columns: minmax(190px, .72fr) minmax(0, 1.28fr); gap: 12px; align-items: start; }
+      .provider-list { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+      .provider-option { display: grid; width: 100%; grid-template-columns: 32px minmax(0, 1fr) 14px; align-items: center; gap: 10px; min-height: 54px; padding: 9px 11px; border: 0; color: var(--text); background: transparent; cursor: pointer; text-align: left; }
+      .provider-option + .provider-option { border-top: 1px solid var(--line-soft); }
+      .provider-option:hover { background: #202429; }
+      .provider-option[aria-pressed="true"] { background: var(--accent-wash); box-shadow: inset 2px 0 var(--accent); }
+      .provider-option span:nth-child(2) { overflow: hidden; font-size: 12px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+      .provider-option .chevron { justify-self: end; }
+      .auth-panel { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+      .auth-panel h3 { margin: 0; font-size: 15px; font-weight: 620; }
+      .auth-intro { margin: 5px 0 14px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+      .method-options { display: grid; gap: 7px; margin: 0; padding: 0; border: 0; }
+      .method-options legend { margin-bottom: 8px; color: #d7d9dd; font-size: 12px; font-weight: 580; }
+      .method-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 9px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #191c20; cursor: pointer; }
+      .method-choice:has(input:checked) { border-color: #536e9b; background: #202a38; }
+      .method-choice input { margin: 2px 0 0; accent-color: var(--accent); }
+      .method-choice strong { display: block; font-size: 11px; font-weight: 590; }
+      .method-choice small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+      .method-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+      .method-detail[hidden] { display: none; }
+      .source-box { margin: 10px 0; padding: 10px; border: 1px solid var(--line-soft); border-radius: 7px; background: #171a1e; }
+      .source-box strong { display: block; margin-bottom: 5px; color: #d7d9dd; font-size: 10px; font-weight: 580; }
+      .source-box code { color: #c5d6fa; font-family: Consolas, "Cascadia Code", monospace; font-size: 10px; white-space: pre-line; overflow-wrap: anywhere; }
+      .consent-dialog { width: min(460px, calc(100% - 32px)); padding: 20px; border: 1px solid #414852; border-radius: 12px; color: var(--text); background: #202328; box-shadow: 0 18px 50px #0009; }
+      .consent-dialog::backdrop { background: #080a0db8; }
+      .consent-dialog h2 { font-size: 16px; }
+      .consent-dialog p { color: var(--muted); font-size: 12px; line-height: 1.55; }
+      .consent-actions { display: flex; justify-content: end; gap: 8px; margin-top: 18px; }
       .connection-card { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 13px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
       .connection-copy { min-width: 0; }
       .connection-copy strong { display: block; font-size: 12px; font-weight: 600; }
@@ -92,7 +118,11 @@
 
       @media (max-width: 680px) {
         .shell { padding: 24px 18px 40px; }
-        .provider-list { grid-template-columns: 1fr; }
+        .provider-layout { grid-template-columns: 1fr; }
+        .provider-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .provider-option + .provider-option { border-top: 0; }
+        .provider-option:nth-child(even) { border-left: 1px solid var(--line-soft); }
+        .provider-option:nth-child(n + 3) { border-top: 1px solid var(--line-soft); }
       }
       @media (max-width: 440px) {
         .shell { padding-inline: 14px; }
@@ -100,6 +130,10 @@
         .integration-summary { grid-template-columns: 32px minmax(0, 1fr) 14px; gap: 9px; padding-inline: 10px; }
         .row-action { display: none; }
         .integration-body { padding-left: 51px; padding-right: 10px; }
+        .provider-list { grid-template-columns: 1fr; }
+        .provider-option:nth-child(even) { border-left: 0; }
+        .provider-option:nth-child(n + 2) { border-top: 1px solid var(--line-soft); }
+        .auth-panel { padding: 13px; }
         .connection-card { grid-template-columns: 32px minmax(0, 1fr); }
         .connection-card .button { grid-column: 2; justify-self: start; }
         .setting-row { grid-template-columns: 1fr; gap: 10px; padding: 12px; }
@@ -123,48 +157,52 @@
         </header>
 
         <section class="section" aria-labelledby="ai-heading">
-          <div class="section-head"><h2 id="ai-heading">Yapay zekâ</h2><p class="section-hint">Bir sağlayıcıyı seçerek bağlantı yöntemini yönetin.</p></div>
-          <div class="provider-list">
-            <div class="integration-list">
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">C</span><span class="integration-title"><strong>Claude Code</strong><small>Oturum veya API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-claude">API anahtarı</label><div class="field-line"><input class="text-field" id="key-claude" type="password" placeholder="ANTHROPIC_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div><div class="field-line method-links"><button class="button" type="button">CLI ile giriş</button></div><p class="field-help">Bu bağlantıyı kullanan Claude widget’ları hesabınıza buradan erişir.</p></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">Cx</span><span class="integration-title"><strong>Codex</strong><small>Oturum veya API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-codex">API anahtarı</label><div class="field-line"><input class="text-field" id="key-codex" type="password" placeholder="CODEX_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div><div class="field-line method-links"><button class="button" type="button">CLI ile giriş</button></div></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">OC</span><span class="integration-title"><strong>OpenCode Go</strong><small>Oturum veya API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-opencode">API anahtarı</label><div class="field-line"><input class="text-field" id="key-opencode" type="password" placeholder="OPENCODE_GO_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div><div class="field-line method-links"><button class="button" type="button">CLI ile giriş</button></div></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">Co</span><span class="integration-title"><strong>GitHub Copilot</strong><small>Oturum veya API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-copilot">API anahtarı</label><div class="field-line"><input class="text-field" id="key-copilot" type="password" placeholder="GITHUB_TOKEN" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div><div class="field-line method-links"><button class="button" type="button">CLI ile giriş</button></div></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">DS</span><span class="integration-title"><strong>DeepSeek</strong><small>API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-deepseek">API anahtarı</label><div class="field-line"><input class="text-field" id="key-deepseek" type="password" placeholder="DEEPSEEK_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
-              </details>
+          <div class="provider-layout">
+            <div class="provider-list" role="group" aria-label="Sağlayıcı seç">
+              <button class="provider-option" type="button" data-provider="claude" aria-pressed="false"><span class="mark" aria-hidden="true">C</span><span>Claude Code</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="codex" aria-pressed="true"><span class="mark" aria-hidden="true">Cx</span><span>Codex</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="opencode" aria-pressed="false"><span class="mark" aria-hidden="true">OC</span><span>OpenCode Go</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="copilot" aria-pressed="false"><span class="mark" aria-hidden="true">Co</span><span>GitHub Copilot</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="deepseek" aria-pressed="false"><span class="mark" aria-hidden="true">DS</span><span>DeepSeek</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="ollama" aria-pressed="false"><span class="mark" aria-hidden="true">Ol</span><span>Ollama</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="kimi" aria-pressed="false"><span class="mark" aria-hidden="true">Ki</span><span>Kimi</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="openrouter" aria-pressed="false"><span class="mark" aria-hidden="true">OR</span><span>OpenRouter</span><span class="chevron" aria-hidden="true">›</span></button>
+              <button class="provider-option" type="button" data-provider="cursor" aria-pressed="false"><span class="mark" aria-hidden="true">Cu</span><span>Cursor</span><span class="chevron" aria-hidden="true">›</span></button>
             </div>
-            <div class="integration-list">
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">Ol</span><span class="integration-title"><strong>Ollama</strong><small>API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-ollama">API anahtarı</label><div class="field-line"><input class="text-field" id="key-ollama" type="password" placeholder="OLLAMA_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">Ki</span><span class="integration-title"><strong>Kimi</strong><small>API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-kimi">API anahtarı</label><div class="field-line"><input class="text-field" id="key-kimi" type="password" placeholder="MOONSHOT_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">OR</span><span class="integration-title"><strong>OpenRouter</strong><small>API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-openrouter">API anahtarı</label><div class="field-line"><input class="text-field" id="key-openrouter" type="password" placeholder="OPENROUTER_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
-              </details>
-              <details class="integration">
-                <summary class="integration-summary"><span class="mark" aria-hidden="true">Cu</span><span class="integration-title"><strong>Cursor</strong><small>Oturum veya API anahtarı</small></span><span class="row-action">Yönet</span><span class="chevron" aria-hidden="true">⌄</span></summary>
-                <div class="integration-body"><label class="field-label" for="key-cursor">API anahtarı</label><div class="field-line"><input class="text-field" id="key-cursor" type="password" placeholder="CURSOR_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div><div class="field-line method-links"><button class="button" type="button">Cursor oturumunu yönet</button></div></div>
-              </details>
-            </div>
+
+            <section class="auth-panel" aria-labelledby="selected-provider">
+              <h3 id="selected-provider">Codex</h3>
+              <p class="auth-intro">Bu hesap için nasıl giriş yapmak istediğinizi seçin. Yalnızca seçtiğiniz yöntemin adımları gösterilir.</p>
+              <fieldset class="method-options">
+                <legend>Giriş yöntemi</legend>
+                <label class="method-choice" data-method-option="api"><input type="radio" name="auth-method" value="api"/><span><strong>API anahtarı</strong><small>Anahtarı kendiniz girin.</small></span></label>
+                <label class="method-choice" data-method-option="local"><input type="radio" name="auth-method" value="local"/><span><strong>Bu cihazdaki oturumu bul</strong><small>Var olan oturum dosyasını izninizle okuyun.</small></span></label>
+                <label class="method-choice" data-method-option="cli"><input type="radio" name="auth-method" value="cli"/><span><strong>CLI ile giriş</strong><small>Sağlayıcının komut satırı oturumunu başlatın.</small></span></label>
+                <label class="method-choice" data-method-option="provider"><input type="radio" name="auth-method" value="provider"/><span><strong>Sağlayıcı hesabıyla giriş</strong><small>Sağlayıcının resmi giriş akışını açın.</small></span></label>
+              </fieldset>
+
+              <div class="method-detail" data-method-detail="api" hidden>
+                <label class="field-label" for="provider-api-key">API anahtarı</label>
+                <div class="field-line"><input class="text-field" id="provider-api-key" type="password" placeholder="CODEX_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div>
+                <p class="field-help">Anahtar bu cihazda güvenli saklanır ve yalnızca seçtiğiniz sağlayıcıya gönderilen isteklerde kullanılır.</p>
+              </div>
+              <div class="method-detail" data-method-detail="local" hidden>
+                <p class="field-help">Oturum aranacak konum:</p>
+                <div class="source-box"><strong>Bu cihazda okunacak kaynak</strong><code data-local-source></code></div>
+                <p class="field-help">Dosya, yalnızca aşağıdaki izin adımını onaylarsanız okunur. Belirteç OpenTaskbar’a gönderilmez.</p>
+                <div class="field-line method-links"><button class="button button-primary" type="button" data-request-consent>İzin ver ve oturumu bul</button></div>
+              </div>
+              <div class="method-detail" data-method-detail="cli" hidden>
+                <p class="field-help">Sağlayıcının resmi CLI giriş akışı kullanılacak. Giriş tamamlanınca OpenTaskbar bu cihazdaki oturumu bulur.</p>
+                <div class="source-box"><strong>Başlatılacak komut</strong><code data-cli-command></code></div>
+                <div class="field-line method-links"><button class="button button-primary" type="button">CLI ile giriş</button></div>
+              </div>
+              <div class="method-detail" data-method-detail="provider" hidden>
+                <p class="field-help">Sağlayıcının kendi resmi hesap giriş akışı açılır. Tamamlanan oturum bu cihazda kullanılır.</p>
+                <div class="field-line method-links"><button class="button button-primary" type="button">Sağlayıcı hesabıyla giriş</button></div>
+              </div>
+              <p id="auth-feedback" class="field-help" role="status" aria-live="polite"></p>
+            </section>
           </div>
         </section>
 
@@ -185,7 +223,7 @@
             </div>
           </details>
         </section>
-        <p class="preview-note">Tasarım önizlemesi. Düğmeler hesap kaydetmez veya GitHub’a bağlanmaz.</p>
+        <p class="preview-note">Tasarım önizlemesi. Bu HTML dosyası API anahtarı kaydetmez, CLI başlatmaz veya yerel dosya okumaz.</p>
       </section>
 
       <section id="github-widget-view" class="view" hidden>
@@ -231,22 +269,84 @@
       </section>
     </main>
 
+    <dialog class="consent-dialog" id="local-consent" aria-labelledby="consent-title" aria-describedby="consent-description">
+      <h2 id="consent-title">Codex oturum dosyası okunsun mu?</h2>
+      <p id="consent-description">OpenTaskbar’ın <code data-consent-source></code> konumundaki oturum bilgilerini okumasına izin veriyor musunuz? Bu izin yalnızca seçtiğiniz sağlayıcı için geçerlidir. Belirteç bize gönderilmez; sağlayıcıya istek göndermek için kullanılır.</p>
+      <div class="consent-actions"><button class="button" type="button" data-cancel-consent>Vazgeç</button><button class="button button-primary" type="button" data-accept-consent>İzin ver</button></div>
+    </dialog>
+
     <script>
       const tabs = [...document.querySelectorAll("[data-view]")];
+      const providerButtons = [...document.querySelectorAll("[data-provider]")];
+      const providerTitle = document.querySelector("#selected-provider");
+      const authChoices = [...document.querySelectorAll("[name=auth-method]")];
+      const authDetails = [...document.querySelectorAll("[data-method-detail]")];
+      const localSource = document.querySelector("[data-local-source]");
+      const cliCommand = document.querySelector("[data-cli-command]");
+      const consentDialog = document.querySelector("#local-consent");
+      const consentSource = document.querySelector("[data-consent-source]");
+      const authFeedback = document.querySelector("#auth-feedback");
       const views = {
         accounts: document.querySelector("#accounts-view"),
         "github-widget": document.querySelector("#github-widget-view"),
       };
+      const providers = {
+        claude: { name: "Claude Code", apiKey: "ANTHROPIC_API_KEY", local: "~/.claude/.credentials.json\nANTHROPIC_API_KEY ortam değişkeni", cli: "claude auth login" },
+        codex: { name: "Codex", apiKey: "CODEX_API_KEY", local: "~/.codex/auth.json\nCODEX_API_KEY ortam değişkeni", cli: "codex login" },
+        opencode: { name: "OpenCode Go", apiKey: "OPENCODE_GO_API_KEY", local: "~/.opencode/auth.json\nOPENCODE_GO_API_KEY / OPENCODE_API_KEY ortam değişkenleri", cli: "opencode auth login" },
+        copilot: { name: "GitHub Copilot", apiKey: "GITHUB_TOKEN", local: "GitHub Copilot uygulama verileri\nGitHub CLI oturumu (gh auth token)\nGITHUB_TOKEN / GH_TOKEN ortam değişkenleri", cli: "gh auth login" },
+        deepseek: { name: "DeepSeek", apiKey: "DEEPSEEK_API_KEY" },
+        ollama: { name: "Ollama", apiKey: "OLLAMA_API_KEY" },
+        kimi: { name: "Kimi", apiKey: "MOONSHOT_API_KEY" },
+        openrouter: { name: "OpenRouter", apiKey: "OPENROUTER_API_KEY" },
+        cursor: { name: "Cursor", apiKey: "CURSOR_API_KEY", local: "Cursor oturum depolaması\nCURSOR_API_KEY ortam değişkeni", provider: true },
+      };
+      let selectedProvider = "codex";
+
+      function selectProvider(id) {
+        const provider = providers[id];
+        selectedProvider = id;
+        providerTitle.textContent = provider.name;
+        for (const button of providerButtons) button.setAttribute("aria-pressed", String(button.dataset.provider === id));
+        for (const choice of document.querySelectorAll("[data-method-option]")) {
+          const method = choice.dataset.methodOption;
+          choice.hidden = method === "local" ? !provider.local : method === "cli" ? !provider.cli : method === "provider" ? !provider.provider : false;
+        }
+        for (const choice of authChoices) choice.checked = false;
+        for (const detail of authDetails) detail.hidden = true;
+        const apiInput = document.querySelector("#provider-api-key");
+        apiInput.placeholder = provider.apiKey;
+        localSource.textContent = provider.local ?? "";
+        cliCommand.textContent = provider.cli ?? "";
+        authFeedback.textContent = "";
+      }
+
+      function selectMethod(method) {
+        for (const detail of authDetails) detail.hidden = detail.dataset.methodDetail !== method;
+        authFeedback.textContent = "";
+      }
 
       function showView(name) {
         for (const [viewName, view] of Object.entries(views)) view.hidden = viewName !== name;
         for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === name));
       }
 
+      for (const button of providerButtons) button.addEventListener("click", () => selectProvider(button.dataset.provider));
+      for (const choice of authChoices) choice.addEventListener("change", () => selectMethod(choice.value));
       for (const tab of tabs) tab.addEventListener("click", () => showView(tab.dataset.view));
       for (const button of document.querySelectorAll("[data-go-accounts]")) {
         button.addEventListener("click", () => showView("accounts"));
       }
+      document.querySelector("[data-request-consent]").addEventListener("click", () => {
+        consentSource.textContent = providers[selectedProvider].local;
+        consentDialog.showModal();
+      });
+      document.querySelector("[data-cancel-consent]").addEventListener("click", () => consentDialog.close());
+      document.querySelector("[data-accept-consent]").addEventListener("click", () => {
+        consentDialog.close();
+        authFeedback.textContent = "Önizleme: izin adımı gösterildi; bu sayfa yerel dosya okumadı.";
+      });
+      selectProvider(selectedProvider);
     </script>
   </body>
 </html>
