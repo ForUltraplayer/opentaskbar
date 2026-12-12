@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>AI hesapları · OpenTaskbar tasarım önizlemesi</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        --canvas: #17191c;
+        --panel: #1c1f23;
+        --panel-raised: #22262b;
+        --line: #30353c;
+        --line-soft: #292e34;
+        --text: #f0f1f3;
+        --muted: #a3a8b0;
+        --subtle: #777e88;
+        --accent: #83aaff;
+        --accent-wash: #27354c;
+        --danger: #e16d70;
+        --radius: 12px;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        min-width: 320px;
+        min-height: 100vh;
+        margin: 0;
+        color: var(--text);
+        background: var(--canvas);
+      }
+
+      button, input { font: inherit; }
+
+      button:focus-visible, input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .shell { width: min(1120px, 100%); margin: 0 auto; padding: 42px 40px 64px; }
+
+      .page-head {
+        display: flex;
+        align-items: end;
+        justify-content: space-between;
+        gap: 28px;
+        padding-bottom: 28px;
+        border-bottom: 1px solid var(--line-soft);
+      }
+
+      .eyebrow {
+        margin: 0 0 8px;
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 650;
+        letter-spacing: .11em;
+        text-transform: uppercase;
+      }
+
+      h1 { margin: 0; font-size: clamp(26px, 4vw, 34px); font-weight: 650; letter-spacing: -.035em; }
+      .intro { max-width: 600px; margin: 9px 0 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
+
+      .search {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: min(260px, 100%);
+        min-height: 38px;
+        padding: 0 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        color: var(--muted);
+        background: #15171a;
+      }
+
+      .search svg { flex: none; }
+      .search input { width: 100%; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 13px; }
+      .search input::placeholder { color: var(--subtle); }
+
+      .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 0 17px; }
+      .filters { display: flex; flex-wrap: wrap; gap: 7px; }
+      .filter {
+        min-height: 32px;
+        padding: 0 12px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        color: var(--muted);
+        background: transparent;
+        cursor: pointer;
+        font-size: 12px;
+        transition: color .15s ease, background .15s ease, border-color .15s ease;
+      }
+      .filter:hover { color: var(--text); background: var(--panel-raised); }
+      .filter[aria-pressed="true"] { border-color: #3b4c68; color: #c3d5ff; background: var(--accent-wash); }
+      .count { color: var(--subtle); font-size: 12px; white-space: nowrap; }
+
+      .provider-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+      .provider {
+        min-width: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--panel);
+      }
+      .provider[hidden] { display: none; }
+
+      .provider-head { display: flex; align-items: center; gap: 12px; padding: 16px 17px 14px; }
+      .mark {
+        display: grid;
+        width: 34px;
+        height: 34px;
+        flex: none;
+        place-items: center;
+        border: 1px solid #3b4a63;
+        border-radius: 9px;
+        color: #a9c4ff;
+        background: #252f40;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: -.03em;
+      }
+      .provider-title { min-width: 0; }
+      h2 { overflow: hidden; margin: 0; font-size: 14px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+      .provider-kind { margin: 4px 0 0; color: var(--subtle); font-size: 11px; }
+      .provider-content { border-top: 1px solid var(--line-soft); }
+      .method { display: grid; grid-template-columns: minmax(105px, .8fr) minmax(0, 1.2fr); align-items: center; gap: 14px; min-height: 62px; padding: 11px 17px; }
+      .method + .method { border-top: 1px solid var(--line-soft); }
+      .method-label { display: flex; align-items: center; gap: 9px; color: #d7d9dd; font-size: 12px; font-weight: 560; }
+      .method-label svg { flex: none; color: var(--muted); }
+      .method-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 7px; min-width: 0; }
+
+      .button {
+        min-height: 34px;
+        padding: 0 11px;
+        border: 1px solid #3a4048;
+        border-radius: 7px;
+        color: var(--text);
+        background: #25292e;
+        cursor: pointer;
+        font-size: 11px;
+        font-weight: 560;
+        white-space: nowrap;
+        transition: background .15s ease, border-color .15s ease;
+      }
+      .button:hover { border-color: #505762; background: #2b3037; }
+      .button-primary { border-color: #5674a8; color: #d5e1ff; background: #304361; }
+      .button-primary:hover { border-color: #7192ca; background: #394f72; }
+      .button-quiet { min-height: 30px; padding-inline: 9px; color: var(--muted); background: transparent; }
+      .api-controls { flex-wrap: nowrap; }
+      .api-input {
+        width: min(100%, 205px);
+        min-width: 0;
+        height: 34px;
+        padding: 0 10px;
+        border: 1px solid #343941;
+        border-radius: 7px;
+        color: var(--text);
+        background: #15171a;
+        font-size: 11px;
+      }
+      .api-input::placeholder { color: #8f959e; opacity: 1; }
+      .preview-note { margin: 18px 0 0; color: var(--subtle); font-size: 11px; line-height: 1.5; }
+
+      @media (max-width: 760px) {
+        .shell { padding: 30px 24px 48px; }
+        .page-head { align-items: stretch; flex-direction: column; gap: 18px; }
+        .search { width: 100%; }
+        .provider-grid { grid-template-columns: 1fr; }
+      }
+
+      @media (max-width: 420px) {
+        .shell { padding: 24px 16px 36px; }
+        .toolbar { align-items: start; flex-direction: column; gap: 10px; }
+        .method { grid-template-columns: 1fr; gap: 9px; padding-block: 12px; }
+        .method-controls { justify-content: start; }
+        .api-controls { flex-wrap: wrap; }
+        .api-input { flex: 1 1 100%; width: 100%; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">OpenTaskbar · Tasarım önizlemesi</p>
+          <h1>AI hesapları</h1>
+          <p class="intro">Yapay zekâ sağlayıcılarının oturumlarını ve API anahtarlarını tek yerden yönetin.</p>
+        </div>
+        <label class="search">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="6.9" cy="6.9" r="4.7" stroke="currentColor" stroke-width="1.4"/><path d="m10.4 10.4 3.1 3.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <input id="provider-search" type="search" placeholder="Sağlayıcı ara" autocomplete="off" />
+        </label>
+      </header>
+
+      <section class="toolbar" aria-label="Sağlayıcı filtreleri">
+        <div class="filters" role="group" aria-label="Bağlantı türüne göre filtrele">
+          <button class="filter" type="button" data-filter="all" aria-pressed="true">Tümü</button>
+          <button class="filter" type="button" data-filter="session" aria-pressed="false">Oturumla giriş</button>
+          <button class="filter" type="button" data-filter="api" aria-pressed="false">API anahtarı</button>
+        </div>
+        <span id="provider-count" class="count" aria-live="polite">9 sağlayıcı</span>
+      </section>
+
+      <section id="provider-grid" class="provider-grid" aria-label="AI sağlayıcıları">
+        <article class="provider" data-name="Claude Code Claude" data-kind="session">
+          <header class="provider-head"><span class="mark" aria-hidden="true">C</span><div class="provider-title"><h2>Claude Code</h2><p class="provider-kind">Oturum ve API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><div class="method-label"><span>CLI ile giriş</span></div><div class="method-controls"><button class="button" type="button">CLI ile giriş</button></div></div>
+            <div class="method"><label class="method-label" for="key-claude">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-claude" type="password" placeholder="ANTHROPIC_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="Codex" data-kind="session">
+          <header class="provider-head"><span class="mark" aria-hidden="true">Cx</span><div class="provider-title"><h2>Codex</h2><p class="provider-kind">Oturum ve API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><div class="method-label"><span>CLI ile giriş</span></div><div class="method-controls"><button class="button" type="button">CLI ile giriş</button></div></div>
+            <div class="method"><label class="method-label" for="key-codex">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-codex" type="password" placeholder="CODEX_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="OpenCode Go OpenCode" data-kind="session">
+          <header class="provider-head"><span class="mark" aria-hidden="true">OC</span><div class="provider-title"><h2>OpenCode Go</h2><p class="provider-kind">Oturum ve API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><div class="method-label"><span>CLI ile giriş</span></div><div class="method-controls"><button class="button" type="button">CLI ile giriş</button></div></div>
+            <div class="method"><label class="method-label" for="key-opencode">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-opencode" type="password" placeholder="OPENCODE_GO_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="GitHub Copilot Copilot" data-kind="session">
+          <header class="provider-head"><span class="mark" aria-hidden="true">Co</span><div class="provider-title"><h2>GitHub Copilot</h2><p class="provider-kind">Oturum ve API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><div class="method-label"><span>CLI ile giriş</span></div><div class="method-controls"><button class="button" type="button">CLI ile giriş</button></div></div>
+            <div class="method"><label class="method-label" for="key-copilot">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-copilot" type="password" placeholder="GITHUB_TOKEN" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="DeepSeek" data-kind="api">
+          <header class="provider-head"><span class="mark" aria-hidden="true">DS</span><div class="provider-title"><h2>DeepSeek</h2><p class="provider-kind">API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><label class="method-label" for="key-deepseek">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-deepseek" type="password" placeholder="DEEPSEEK_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="Ollama" data-kind="api">
+          <header class="provider-head"><span class="mark" aria-hidden="true">Ol</span><div class="provider-title"><h2>Ollama</h2><p class="provider-kind">API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><label class="method-label" for="key-ollama">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-ollama" type="password" placeholder="OLLAMA_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="Kimi Moonshot" data-kind="api">
+          <header class="provider-head"><span class="mark" aria-hidden="true">Ki</span><div class="provider-title"><h2>Kimi</h2><p class="provider-kind">API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><label class="method-label" for="key-kimi">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-kimi" type="password" placeholder="MOONSHOT_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="OpenRouter" data-kind="api">
+          <header class="provider-head"><span class="mark" aria-hidden="true">OR</span><div class="provider-title"><h2>OpenRouter</h2><p class="provider-kind">API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><label class="method-label" for="key-openrouter">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-openrouter" type="password" placeholder="OPENROUTER_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+
+        <article class="provider" data-name="Cursor" data-kind="session">
+          <header class="provider-head"><span class="mark" aria-hidden="true">Cu</span><div class="provider-title"><h2>Cursor</h2><p class="provider-kind">Oturum ve API anahtarı</p></div></header>
+          <div class="provider-content">
+            <div class="method"><div class="method-label"><span>Hesap</span></div><div class="method-controls"><button class="button" type="button">Bağlantıyı test et</button><button class="button button-quiet" type="button">Kullanım sayfası</button></div></div>
+            <div class="method"><div class="method-label"><span>Hesap oturumu</span></div><div class="method-controls"><button class="button" type="button">Oturumu yönet</button></div></div>
+            <div class="method"><label class="method-label" for="key-cursor">API anahtarı</label><div class="method-controls api-controls"><input class="api-input" id="key-cursor" type="password" placeholder="CURSOR_API_KEY" autocomplete="off"/><button class="button button-primary" type="button">Kaydet</button></div></div>
+          </div>
+        </article>
+      </section>
+      <p class="preview-note">Bu sayfa etkileşimli bir tasarım önizlemesidir. Hesap bilgilerini kaydetmez veya sağlayıcılara bağlanmaz.</p>
+    </main>
+
+    <script>
+      const cards = [...document.querySelectorAll(".provider")];
+      const filters = [...document.querySelectorAll("[data-filter]")];
+      const search = document.querySelector("#provider-search");
+      const count = document.querySelector("#provider-count");
+      let activeFilter = "all";
+
+      function updateProviders() {
+        const query = search.value.trim().toLocaleLowerCase("tr-TR");
+        let visible = 0;
+        for (const card of cards) {
+          const matchesName = card.dataset.name.toLocaleLowerCase("tr-TR").includes(query);
+          const matchesFilter = activeFilter === "all" || card.dataset.kind === activeFilter;
+          card.hidden = !(matchesName && matchesFilter);
+          if (!card.hidden) visible += 1;
+        }
+        count.textContent = `${visible} sağlayıcı`;
+      }
+
+      for (const filter of filters) {
+        filter.addEventListener("click", () => {
+          activeFilter = filter.dataset.filter;
+          for (const item of filters) item.setAttribute("aria-pressed", String(item === filter));
+          updateProviders();
+        });
+      }
+      search.addEventListener("input", updateProviders);
+    </script>
+  </body>
+</html>
