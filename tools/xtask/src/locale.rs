@@ -539,6 +539,7 @@ const REQUIRED: &[&str] = &[
     "CalendarFullDateFormat",
     "ClockDayAndShortDateFormat",
     "ClockDateLayoutDateFirst",
+    "DisabledReasonWindowsAnimationsOff",
 ];
 
 /// High-visibility labels that are already translated everywhere and must

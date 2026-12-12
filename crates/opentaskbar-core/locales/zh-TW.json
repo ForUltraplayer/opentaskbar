@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "請在上方選擇「分離島」Dock 樣式以更改此設定。",
     "DisabledReasonIconContainerNone": "請在上方選擇圖示容器樣式以更改此設定。",
     "DisabledReasonOpacityNeedsSurface": "請在上方選擇表面背景以更改此不透明度。",
+    "DisabledReasonWindowsAnimationsOff": "Windows 動畫效果已關閉。請在 Windows 協助工具設定中啟用動畫效果以使用神奇效果。",
     "OpenRecycleBin": "開啟資源回收筒",
     "AddStack": "新增資料夾堆疊",
     "RemoveStack": "移除堆疊",

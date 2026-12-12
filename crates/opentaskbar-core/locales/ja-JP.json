@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "上で「分割アイランド」ドックスタイルを選択すると変更できます。",
     "DisabledReasonIconContainerNone": "上でアイコンコンテナのスタイルを選択すると変更できます。",
     "DisabledReasonOpacityNeedsSurface": "この不透明度を変更するには、上でサーフェスの背景を選択してください。",
+    "DisabledReasonWindowsAnimationsOff": "Windows のアニメーション効果が無効になっています。ジニー効果を使用するには、Windows のアクセシビリティ設定でアニメーション効果を有効にしてください。",
     "OpenRecycleBin": "ごみ箱を開く",
     "AddStack": "フォルダー スタックを追加…",
     "RemoveStack": "スタックをドックから削除",

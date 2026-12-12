@@ -3762,7 +3762,15 @@ impl WidgetRuntime {
                                 .iter()
                                 .find(|w| group_member_matches_running_window(path, w))
                             {
-                                opentaskbar_shell::tracker::activate_window(win.hwnd);
+                                if !crate::dock::post_genie_window_action(
+                                    None,
+                                    crate::dock::GenieWindowAction::Activate {
+                                        hwnd: win.hwnd,
+                                        pid: win.pid,
+                                    },
+                                ) {
+                                    opentaskbar_shell::tracker::activate_window(win.hwnd);
+                                }
                             } else {
                                 pins::launch_app(path.clone(), None, false);
                             }

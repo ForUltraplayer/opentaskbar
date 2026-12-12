@@ -874,8 +874,9 @@ pub struct DockState {
     /// Sanitized once per settings snapshot; animation frames only read this copy.
     pub(crate) icon_animations: opentaskbar_core::settings::IconAnimationSettings,
     pub(super) genie: Option<super::genie::Transition>,
-    /// Per-window snapshots for the restore genie (bounded to a few entries).
-    pub(super) genie_cache: Vec<super::genie::CachedImage>,
+    /// Reusable per-dock Genie overlay (swap chain + DComp visual) to avoid
+    /// allocating/destroying a full-screen surface on every click.
+    pub(super) genie_overlay: Option<super::genie::PooledOverlay>,
     /// Cached WS-1 effective geometry/density for this monitor.
     pub(crate) effective: EffectiveMetrics,
     pub(crate) pins: Vec<PinnedApp>,
@@ -1501,7 +1502,7 @@ impl DockState {
         let tooltip_node = dcomp.create_node()?;
         tooltip_node.hide();
 
-        let preview = PreviewPopup::new(move || unsafe {
+        let preview = PreviewPopup::new(hwnd, move || unsafe {
             let _ = PostMessageW(hwnd as HWND, WM_APP_PREVIEW_LEAVE, 0, 0);
         });
 
@@ -1529,7 +1530,7 @@ impl DockState {
             settings_unreadable: None,
             icon_animations,
             genie: None,
-            genie_cache: Vec::new(),
+            genie_overlay: None,
             effective,
             pins,
             slots: initial_slots,

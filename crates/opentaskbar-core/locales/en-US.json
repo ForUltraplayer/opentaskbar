@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Choose the Split Islands dock style above to change this.",
     "DisabledReasonIconContainerNone": "Choose an icon container style above to change this.",
     "DisabledReasonOpacityNeedsSurface": "Choose a surface background above to change this opacity.",
+    "DisabledReasonWindowsAnimationsOff": "Windows animation effects are turned off. Enable Animation effects in Windows Accessibility settings to use Genie.",
     "OpenRecycleBin": "Open Recycle Bin",
     "AddStack": "Add folder stack…",
     "RemoveStack": "Remove stack from dock",

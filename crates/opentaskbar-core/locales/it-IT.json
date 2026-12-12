@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Scegli lo stile dock Isole separate sopra per modificare questa impostazione.",
     "DisabledReasonIconContainerNone": "Scegli sopra uno stile contenitore icone per modificare questa impostazione.",
     "DisabledReasonOpacityNeedsSurface": "Scegli sopra uno sfondo superficie per modificare questa opacità.",
+    "DisabledReasonWindowsAnimationsOff": "Gli effetti di animazione di Windows sono disattivati. Attiva gli effetti di animazione nelle impostazioni di accessibilità di Windows per usare l’effetto Genio.",
     "OpenRecycleBin": "Apri Cestino",
     "AddStack": "Aggiungi raccolta",
     "RemoveStack": "Rimuovi raccolta",

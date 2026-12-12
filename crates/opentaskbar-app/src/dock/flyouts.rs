@@ -2131,11 +2131,25 @@ impl DockState {
             .filter(|window| group_member_matches_window(path, window))
             .map(|window| (window.hwnd, window.pid))
             .collect();
-        if !live.is_empty()
-            && tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd)
-        {
-            self.note_external_foreground();
-            return;
+        if !live.is_empty() {
+            let slot_idx = live
+                .first()
+                .and_then(|(hwnd, _)| self.find_slot_index_for_hwnd(*hwnd))
+                .or_else(|| {
+                    self.slots.iter().position(|slot| {
+                        group_member_matches_slot(path, slot, &self.pins, &self.running_windows)
+                    })
+                });
+            let handled = if let Some(idx) = slot_idx {
+                self.activate_dock_windows(idx, &live)
+            } else {
+                let ok = tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd);
+                self.note_external_foreground();
+                ok
+            };
+            if handled {
+                return;
+            }
         }
         pins::launch_app(path.to_owned(), live.first().map(|w| w.0), false);
     }

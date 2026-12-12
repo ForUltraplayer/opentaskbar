@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Wähle oben den Dock-Stil „Geteilte Inseln“, um dies zu ändern.",
     "DisabledReasonIconContainerNone": "Wähle oben einen Symbolcontainerdarstil, um dies zu ändern.",
     "DisabledReasonOpacityNeedsSurface": "Wähle oben einen Oberflächenhintergrund, um diese Deckkraft zu ändern.",
+    "DisabledReasonWindowsAnimationsOff": "Windows-Animationseffekte sind deaktiviert. Aktivieren Sie Animationseffekte in den Windows-Barrierefreiheitseinstellungen, um den Genie-Effekt zu nutzen.",
     "OpenRecycleBin": "Papierkorb öffnen",
     "AddStack": "Ordner-Stapel hinzufügen",
     "RemoveStack": "Stapel entfernen",

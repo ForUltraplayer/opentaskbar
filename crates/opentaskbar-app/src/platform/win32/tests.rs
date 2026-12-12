@@ -683,15 +683,16 @@ fn native_commands_keep_their_original_ids_and_internal_separators() {
 #[test]
 fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     use super::{
-        APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_NEW_WINDOW,
-        APP_MENU_RENAME_GROUP, APP_MENU_TERMINATE, APP_MENU_TOGGLE_PIN, APP_NATIVE_MENU_ID_BASE,
-        JUMPLIST_ID_BASE, build_app_context_menu_sections, remap_app_native_entries,
+        APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_MINIMIZE,
+        APP_MENU_NEW_WINDOW, APP_MENU_RENAME_GROUP, APP_MENU_RESTORE, APP_MENU_TERMINATE,
+        APP_MENU_TOGGLE_PIN, APP_NATIVE_MENU_ID_BASE, JUMPLIST_ID_BASE,
+        build_app_context_menu_sections, remap_app_native_entries,
     };
     use std::collections::HashMap;
 
-    // Running & unpinned with no app-specific items: top is empty, bottom has exact 6 items.
+    // Running & visible & unpinned with no app-specific items: top is empty, bottom has 7 items.
     let (top_empty, bottom_running) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false, false);
     assert!(top_empty.is_empty());
     let bottom_ids: Vec<u32> = bottom_running
         .iter()
@@ -707,13 +708,27 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             APP_MENU_ADMIN,
             APP_MENU_TOGGLE_PIN,
             APP_MENU_CREATE_GROUP,
+            APP_MENU_MINIMIZE,
             APP_MENU_CLOSE,
             APP_MENU_TERMINATE,
         ]
     );
+    // Minimized running app offers Restore instead of Minimize.
+    let (_, bottom_minimized) =
+        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, true, false);
+    assert!(
+        bottom_minimized
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_RESTORE))
+    );
+    assert!(
+        !bottom_minimized
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_MINIMIZE))
+    );
     // A group slot offers Rename group instead of Create group.
     let (_, bottom_group) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, true);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true);
     assert!(
         bottom_group.iter().any(
             |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_RENAME_GROUP)
@@ -730,16 +745,16 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
         MenuEntry::Item { label, .. } if *label == loc::t("PinApplication")
     ));
     assert!(matches!(
-        &bottom_running[5],
+        &bottom_running[6],
         MenuEntry::Item {
             destructive: true,
             ..
         }
     ));
 
-    // Not running & pinned: bottom has exact 4 items (no Close / Terminate) and shows Unpin.
+    // Not running & pinned: bottom has exact 4 items (no Minimize / Close / Terminate) and shows Unpin.
     let (_, bottom_stopped) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false, false);
     let stopped_ids: Vec<u32> = bottom_stopped
         .iter()
         .map(|entry| match entry {
@@ -786,7 +801,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             )],
         ),
     ];
-    let (top, _) = build_app_context_menu_sections(jump, native, true, true, false);
+    let (top, _) = build_app_context_menu_sections(jump, native, true, true, false, false);
     assert_eq!(top.len(), 4);
     assert!(matches!(&top[0], MenuEntry::Item { label, .. } if label == "Store"));
     assert!(matches!(&top[1], MenuEntry::Submenu { label, .. } if label == "Recently Played"));

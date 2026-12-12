@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Kies hierboven de dockstijl Gesplitste eilanden om dit te wijzigen.",
     "DisabledReasonIconContainerNone": "Kies hierboven een pictogramcontainerstijl om dit te wijzigen.",
     "DisabledReasonOpacityNeedsSurface": "Kies hierboven een oppervlakteachtergrond om deze dekking te wijzigen.",
+    "DisabledReasonWindowsAnimationsOff": "Windows-animatie-effecten zijn uitgeschakeld. Schakel animatie-effecten in via de toegankelijkheidsinstellingen van Windows om het Genie-effect te gebruiken.",
     "OpenRecycleBin": "Prullenbak openen",
     "AddStack": "Map toevoegen aan dock",
     "RemoveStack": "Map verwijderen",

@@ -251,6 +251,7 @@ struct RegisteredCard {
 
 pub struct PreviewPopup {
     hwnd: HWND,
+    owner_dock_hwnd: usize,
     dpi: f32,
     card_w_dips: f32,
     card_h_dips: f32,
@@ -333,7 +334,10 @@ pub(super) fn register_dwm_thumbnail(dest_hwnd: HWND, item: &PreviewItem, bounds
 }
 
 impl PreviewPopup {
-    pub fn new(on_pointer_leave: impl FnMut() + 'static) -> Option<Rc<RefCell<Self>>> {
+    pub fn new(
+        owner_dock_hwnd: usize,
+        on_pointer_leave: impl FnMut() + 'static,
+    ) -> Option<Rc<RefCell<Self>>> {
         let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
         register_popup_class("OpenTaskBarPreview", preview_wnd_proc, hinstance, 0);
         let class_name = wide("OpenTaskBarPreview");
@@ -370,6 +374,7 @@ impl PreviewPopup {
         let dpi = win32::dpi_scale(hwnd as usize);
         let popup = Rc::new(RefCell::new(Self {
             hwnd,
+            owner_dock_hwnd,
             dpi,
             card_w_dips: CARD_W_DIPS,
             card_h_dips: CARD_H_DIPS,
@@ -961,6 +966,43 @@ impl PreviewPopup {
     /// (and its DWM thumbnail) on screen.
     fn close_card_and_reflow(&mut self, idx: usize) {
         let target = &self.cards[idx].item;
+        let minimized = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(target.hwnd as HWND) != 0
+        };
+        if !minimized
+            && target.is_current()
+            && super::genie::is_genie_globally_enabled()
+            && super::run::post_genie_window_action(
+                Some(self.owner_dock_hwnd),
+                super::run::GenieWindowAction::Close {
+                    hwnd: target.hwnd,
+                    pid: target.pid,
+                },
+            )
+        {
+            self.hovered_card = None;
+            self.hovered_close = None;
+            if self.cards.len() <= 1 {
+                self.hide();
+                return;
+            }
+            let remaining: Vec<PreviewItem> = self
+                .cards
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != idx)
+                .map(|(_, c)| c.item.clone())
+                .collect();
+            let key = self.owner_key.clone().unwrap_or_default();
+            let mut rc: RECT = unsafe { std::mem::zeroed() };
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc);
+            }
+            let center_x = (rc.left + rc.right) / 2;
+            let bottom_y = rc.bottom;
+            self.show(&key, &remaining, center_x, bottom_y, self.is_dark);
+            return;
+        }
         if !tracker::close_window_verified(target.hwnd, target.pid) {
             let target = target.clone();
             self.hide();
@@ -1023,7 +1065,15 @@ impl PreviewPopup {
         } else {
             let target = self.cards[idx].item.clone();
             self.hide();
-            if target.is_current() {
+            if target.is_current()
+                && !super::run::post_genie_window_action(
+                    Some(self.owner_dock_hwnd),
+                    super::run::GenieWindowAction::Activate {
+                        hwnd: target.hwnd,
+                        pid: target.pid,
+                    },
+                )
+            {
                 tracker::activate_window(target.hwnd);
             }
         }

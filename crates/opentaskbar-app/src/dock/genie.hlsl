@@ -3,6 +3,8 @@ cbuffer Warp : register(b0) {
     float2 target;
     float progress;
     float edge;
+    float dpi;
+    float3 _pad;
 };
 
 Texture2D<float4> snapshot : register(t0);
@@ -36,7 +38,8 @@ float4 pixel(float4 position : SV_Position) : SV_Target {
     // Use a fixed distance field rather than the current texture position. This
     // keeps the S-curve in place while successive rows of the window pass through.
     float pinch = reach * (1.0 - smoothstep(0.0, 1.0, axialDistance / fullSpan));
-    float mouthHalf = lerp(clamp((high.x - low.x) * 0.045, 5.0, 19.0), 0.5,
+    float scale = max(dpi, 0.5);
+    float mouthHalf = lerp(clamp((high.x - low.x) * 0.045, 5.0 * scale, 19.0 * scale), 0.5 * scale,
                            smoothstep(0.84, 1.0, progress));
     float acrossLow = lerp(low.x, destination.x - mouthHalf, pinch);
     float acrossHigh = lerp(high.x, destination.x + mouthHalf, pinch);

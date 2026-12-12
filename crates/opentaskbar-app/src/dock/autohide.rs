@@ -571,6 +571,7 @@ impl DockState {
         }
         let pointer_busy = self.tracking_mouse
             || self.any_drag_active()
+            || self.genie.is_some()
             || self
                 .preview
                 .as_deref()

@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Escolha o estilo de dock Ilhas separadas acima para alterar isto.",
     "DisabledReasonIconContainerNone": "Escolha um estilo de contêiner de ícones acima para alterar isto.",
     "DisabledReasonOpacityNeedsSurface": "Escolha um fundo de superfície acima para alterar esta opacidade.",
+    "DisabledReasonWindowsAnimationsOff": "Os efeitos de animação do Windows estão desativados. Ative os efeitos de animação nas configurações de acessibilidade do Windows para usar o efeito Gênio.",
     "OpenRecycleBin": "Abrir Lixeira",
     "AddStack": "Adicionar pilha de pastas",
     "RemoveStack": "Remover pilha",

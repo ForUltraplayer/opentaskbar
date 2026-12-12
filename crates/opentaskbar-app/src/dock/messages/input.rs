@@ -1782,8 +1782,9 @@ impl DockState {
             && let Some(slot) = self.slots.get(idx)
             && !slot.windows.is_empty()
         {
-            let hwnds = slot.hwnds();
-            tracker::cycle_windows(&hwnds, delta < 0);
+            let identities: Vec<(usize, u32)> =
+                slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
+            let _ = self.cycle_dock_windows_with_genie(idx, &identities, delta < 0);
         }
     }
 

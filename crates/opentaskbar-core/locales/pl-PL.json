@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Wybierz powyżej styl doku Rozdzielone wyspy, aby to zmienić.",
     "DisabledReasonIconContainerNone": "Wybierz powyżej styl kontenera ikon, aby to zmienić.",
     "DisabledReasonOpacityNeedsSurface": "Wybierz powyżej tło powierzchni, aby zmienić to krycie.",
+    "DisabledReasonWindowsAnimationsOff": "Efekty animacji systemu Windows są wyłączone. Włącz efekty animacji w ustawieniach ułatwień dostępu systemu Windows, aby używać efektu Dżina.",
     "OpenRecycleBin": "Otwórz Kosz",
     "AddStack": "Dodaj folder do doku",
     "RemoveStack": "Usuń folder",

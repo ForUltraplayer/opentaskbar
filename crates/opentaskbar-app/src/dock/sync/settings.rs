@@ -13,7 +13,7 @@ pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         if self.settings != next {
-            self.cancel_genie(!next.genie_effect || !next.animations_enabled || next.focus_mode);
+            self.cancel_genie(true);
         }
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();

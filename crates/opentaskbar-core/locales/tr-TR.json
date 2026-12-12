@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Bunu değiştirmek için yukarıdan Ayrık Adalar dock stilini seçin.",
     "DisabledReasonIconContainerNone": "Bunu değiştirmek için yukarıdan bir simge kapsayıcısı stili seçin.",
     "DisabledReasonOpacityNeedsSurface": "Bu opaklığı değiştirmek için yukarıdan bir yüzey arka planı seçin.",
+    "DisabledReasonWindowsAnimationsOff": "Windows animasyon efektleri kapalı. Genie efektini kullanmak için Windows Erişilebilirlik ayarlarından animasyon efektlerini açın.",
     "OpenRecycleBin": "Geri Dönüşüm Kutusu’nu aç",
     "AddStack": "Klasör yığını ekle…",
     "RemoveStack": "Yığını dock’tan kaldır",

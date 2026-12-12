@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Choisissez le style de dock « Îlots séparés » ci-dessus pour modifier ce réglage.",
     "DisabledReasonIconContainerNone": "Choisissez ci-dessus un style de conteneur d’icônes pour modifier ce réglage.",
     "DisabledReasonOpacityNeedsSurface": "Choisissez ci-dessus un arrière-plan de surface pour modifier cette opacité.",
+    "DisabledReasonWindowsAnimationsOff": "Les effets d’animation Windows sont désactivés. Activez les effets d’animation dans les paramètres d’accessibilité de Windows pour utiliser l’effet Génie.",
     "OpenRecycleBin": "Ouvrir la Corbeille",
     "AddStack": "Ajouter une pile de dossiers",
     "RemoveStack": "Supprimer la pile",

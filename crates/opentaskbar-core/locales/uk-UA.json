@@ -1942,6 +1942,7 @@
     "DisabledReasonSplitIslands": "Виберіть вище стиль дока «Розділені острови», щоб змінити це.",
     "DisabledReasonIconContainerNone": "Виберіть вище стиль контейнера значків, щоб змінити це.",
     "DisabledReasonOpacityNeedsSurface": "Виберіть вище тло поверхні, щоб змінити цю непрозорість.",
+    "DisabledReasonWindowsAnimationsOff": "Ефекти анімації Windows вимкнено. Увімкніть ефекти анімації в налаштуваннях спеціальних можливостей Windows, щоб використовувати ефект Джина.",
     "OpenRecycleBin": "Відкрити Кошик",
     "AddStack": "Додати папку до док-панелі",
     "RemoveStack": "Видалити папку",
