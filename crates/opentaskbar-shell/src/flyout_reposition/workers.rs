@@ -424,7 +424,12 @@ const START_PANEL_MAX_WALK_DEPTH: u8 = 4;
 const START_PANEL_MAX_WALK_NODES: usize = 128;
 const PANEL_HOST_OVERHANG: i32 = 64;
 
-fn visible_start_panel_rect(automation: &IUIAutomation, hwnd: usize, host: RECT) -> Option<RECT> {
+fn visible_start_panel_rect(
+    automation: &IUIAutomation,
+    hwnd: usize,
+    host: RECT,
+    dpi: u32,
+) -> Option<RECT> {
     // SAFETY: hwnd is checked by the caller and all returned COM interfaces are scoped locally.
     let root = unsafe { automation.ElementFromHandle(WinHwnd(hwnd as *mut _)) }.ok()?;
     let walker = unsafe { automation.ControlViewWalker() }.ok()?;
@@ -498,24 +503,38 @@ fn visible_start_panel_rect(automation: &IUIAutomation, hwnd: usize, host: RECT)
             }
         }
     }
-    best.map(|(rect, _)| start_panel_group(rect, &side_panes))
+    let group = start_panel_group(best?.0, &side_panes, dpi);
+    // UIA and GetWindowRect are separate cross-process reads. Discard samples
+    // spanning a host move, including during a late companion-pane recheck.
+    let after = window_rect(hwnd)?;
+    ((host.left, host.top, host.right, host.bottom)
+        == (after.left, after.top, after.right, after.bottom))
+        .then_some(group)
 }
 
 /// Widest gap between the Start panel and a side pane shown next to it.
 const SIDE_PANE_MAX_GAP: i32 = 64;
+/// Adjacent XAML shadows can overlap slightly (9 physical pixels at 125%).
+const SIDE_PANE_MAX_OVERLAP_DIPS: i32 = 8;
 
 /// Union of the Start panel with side panes laid out beside it, such as the
 /// phone companion. Windows positions the panel and these panes as one group,
 /// so placement must move the whole group or the panel ends up clipped.
-fn start_panel_group(panel: RECT, candidates: &[RECT]) -> RECT {
+fn start_panel_group(panel: RECT, candidates: &[RECT], dpi: u32) -> RECT {
     let panel_height = panel.bottom.saturating_sub(panel.top);
+    let min_gap = -scale_dips(SIDE_PANE_MAX_OVERLAP_DIPS, dpi);
     candidates.iter().fold(panel, |group, pane| {
         let height = pane.bottom.saturating_sub(pane.top);
         let vertical_overlap = pane.bottom.min(panel.bottom) - pane.top.max(panel.top);
-        let gap = (pane.left - panel.right).max(panel.left - pane.right);
+        // Nested containers and stale pre-move rectangles overlap the panel.
+        // Unioning them feeds each canvas displacement back into the group width.
+        let gap = pane
+            .left
+            .saturating_sub(panel.right)
+            .max(panel.left.saturating_sub(pane.right));
         let beside = height.saturating_mul(2) >= panel_height
             && vertical_overlap.saturating_mul(2) >= height
-            && gap <= SIDE_PANE_MAX_GAP
+            && (min_gap..=SIDE_PANE_MAX_GAP).contains(&gap)
             && (pane.left < panel.left || pane.right > panel.right);
         if !beside {
             return group;
@@ -577,18 +596,15 @@ fn regrouped_panel(
     automation: &IUIAutomation,
     hwnd: usize,
     locked: LockedCanvasPanel,
+    dpi: u32,
+    centered: bool,
 ) -> Option<LockedCanvasPanel> {
     let host = window_rect(hwnd)?;
-    let group = visible_start_panel_rect(automation, hwnd, host)?;
-    let width = group.right.saturating_sub(group.left);
-    if width.abs_diff(locked.width) <= START_GROUP_WIDTH_TOLERANCE {
+    let group = visible_start_panel_rect(automation, hwnd, host, dpi)?;
+    if !panel_rests_on_canvas_bottom(host, group, dpi) {
         return None;
     }
-    Some(locked.with_group_width(
-        width,
-        host.right.saturating_sub(host.left),
-        start_menu_centered(),
-    ))
+    locked.regroup(host, group, centered)
 }
 
 type Position = (i32, i32);
@@ -707,6 +723,7 @@ fn fallback_canvas_panel(host: RECT, dpi: u32, centered: bool) -> LockedCanvasPa
     let local_y = (host_height - height - gap).max(0);
     LockedCanvasPanel {
         local_x,
+        guard_x: if centered { local_x } else { 0 },
         local_y,
         width,
         height,
@@ -719,6 +736,7 @@ struct CachedCanvasPanel {
     pid: u32,
     work: Anchor,
     dpi: u32,
+    centered: bool,
     panel: LockedCanvasPanel,
 }
 
@@ -729,6 +747,7 @@ fn remember_clean_canvas_panel(
     pid: u32,
     work: Anchor,
     dpi: u32,
+    centered: bool,
     panel: LockedCanvasPanel,
 ) {
     if hwnd == 0 || pid == 0 {
@@ -740,6 +759,7 @@ fn remember_clean_canvas_panel(
             pid,
             work,
             dpi,
+            centered,
             panel,
         });
     }
@@ -750,13 +770,18 @@ fn cached_clean_canvas_panel(
     pid: u32,
     work: Anchor,
     dpi: u32,
+    centered: bool,
 ) -> Option<LockedCanvasPanel> {
     CLEAN_CANVAS_PANEL
         .lock()
         .ok()
         .and_then(|slot| *slot)
         .filter(|entry| {
-            entry.hwnd == hwnd && entry.pid == pid && entry.work == work && entry.dpi == dpi
+            entry.hwnd == hwnd
+                && entry.pid == pid
+                && entry.work == work
+                && entry.dpi == dpi
+                && entry.centered == centered
         })
         .map(|entry| entry.panel)
 }
@@ -781,7 +806,7 @@ fn cached_canvas_target(
         return None;
     }
     let dpi = dpi_for(entry.hwnd);
-    if dpi != entry.dpi {
+    if dpi != entry.dpi || entry.centered != start_menu_centered() {
         return None;
     }
     // The cached panel origin is relative to a monitor-sized Start canvas. A
@@ -883,41 +908,69 @@ fn host_at_resting_origin(host: RECT, work: Anchor) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LockedCanvasPanel {
     local_x: i32,
+    // A second plausible horizontal offset constrains the move when UIA
+    // and the Windows alignment disagree. It never drives relative corrections.
+    guard_x: i32,
     local_y: i32,
     width: i32,
     height: i32,
 }
 
 impl LockedCanvasPanel {
-    fn from_host_and_panel(host: RECT, panel: RECT, centered: bool) -> Self {
+    fn from_host_and_panel(host: RECT, panel: RECT, centered: bool, at_rest: bool) -> Self {
         let width = panel.right.saturating_sub(panel.left);
+        let measured_x = panel.left.saturating_sub(host.left);
         // A centred group's offset follows from its width alone, which stays
         // right even when UIA still reports positions from before a move.
         let local_x = if centered {
             canvas_local_x(host.right.saturating_sub(host.left), width, 0, false)
         } else {
-            panel.left.saturating_sub(host.left)
+            measured_x
+        };
+        // A left-aligned menu may start at the canvas edge even if UIA
+        // picked an inset container. A centred menu can be asymmetric, but
+        // after a move UIA can still report the old screen coordinates.
+        let guard_x = match (centered, at_rest) {
+            (false, _) => 0,
+            (true, true) => measured_x,
+            (true, false) => local_x,
         };
         Self {
             local_x,
+            guard_x,
             local_y: panel.top.saturating_sub(host.top),
             width,
             height: panel.bottom.saturating_sub(panel.top),
         }
     }
 
-    /// Same panel with a new group width; a centred group re-centres in the canvas.
-    fn with_group_width(self, width: i32, canvas_width: i32, centered: bool) -> Self {
-        let local_x = if centered {
-            canvas_local_x(canvas_width, width, 0, false)
-        } else {
-            self.local_x
-        };
-        Self {
-            local_x,
-            width,
-            ..self
+    fn regroup(self, host: RECT, group: RECT, centered: bool) -> Option<Self> {
+        let width = group.right.saturating_sub(group.left);
+        if width.abs_diff(self.width) <= START_GROUP_WIDTH_TOLERANCE {
+            return None;
         }
+        // Never rebase a left-aligned panel on a post-move UIA position.
+        // For centred groups only the width determines the new ideal offset.
+        let mut panel = Self { width, ..self };
+        if centered {
+            panel.local_x = canvas_local_x(host.right.saturating_sub(host.left), width, 0, false);
+            panel.guard_x = group.left.saturating_sub(host.left);
+        }
+        Some(panel)
+    }
+
+    /// Keep both possible panel positions visible. If Windows sized Start
+    /// wider than this monitor, pin the leftmost edge and allow right overflow.
+    fn horizontal_host_bounds(self, work: Anchor) -> (i32, i32) {
+        let min = work.left.saturating_sub(self.local_x.min(self.guard_x));
+        if self.width > work.width() {
+            return (min, min);
+        }
+        let max = work
+            .right
+            .saturating_sub(self.width)
+            .saturating_sub(self.local_x.max(self.guard_x));
+        (min, max)
     }
 
     fn target_host_origin(self, placement: StartPlacement, dpi: u32) -> Position {
@@ -929,10 +982,16 @@ impl LockedCanvasPanel {
             placement.edge,
             dpi,
         );
-        (
-            x.saturating_sub(self.local_x),
-            y.saturating_sub(self.local_y),
-        )
+        let work = placement.work;
+        let (min_x, max_x) = self.horizontal_host_bounds(work);
+        let host_x = x
+            .saturating_sub(self.local_x)
+            .clamp(min_x, max_x.max(min_x));
+        let host_y = y
+            .min(work.bottom.saturating_sub(self.height))
+            .max(work.top)
+            .saturating_sub(self.local_y);
+        (host_x, host_y)
     }
 }
 
@@ -971,19 +1030,14 @@ fn panel_target_within_work_bounds(
     if !target_within_work_bounds(work, target) || panel.width <= 0 || panel.height <= 0 {
         return false;
     }
-    let panel_left = target.0.saturating_add(panel.local_x);
+    let (min_x, max_x) = panel.horizontal_host_bounds(work);
     let panel_top = target.1.saturating_add(panel.local_y);
-    let panel_right = panel_left.saturating_add(panel.width);
     let panel_bottom = panel_top.saturating_add(panel.height);
     // Windows sizes Start for the primary monitor, so on a smaller secondary
     // monitor the panel can exceed the work area. Placement then pins its
     // top-left edge inside the work area and the rest may overhang.
-    let max_right = work.right.max(work.left.saturating_add(panel.width));
     let max_bottom = work.bottom.max(work.top.saturating_add(panel.height));
-    panel_left >= work.left.saturating_sub(PANEL_HOST_OVERHANG)
-        && panel_top >= work.top.saturating_sub(PANEL_HOST_OVERHANG)
-        && panel_right <= max_right.saturating_add(PANEL_HOST_OVERHANG)
-        && panel_bottom <= max_bottom.saturating_add(PANEL_HOST_OVERHANG)
+    (min_x..=max_x).contains(&target.0) && panel_top >= work.top && panel_bottom <= max_bottom
 }
 
 fn start_target(
@@ -992,6 +1046,7 @@ fn start_target(
     hwnd: usize,
     host: RECT,
     placement: StartPlacement,
+    centered: bool,
 ) -> Result<(Position, Option<LockedCanvasPanel>), &'static str> {
     let width = host.right - host.left;
     let height = host.bottom - host.top;
@@ -1019,7 +1074,7 @@ fn start_target(
     // Windows 11's UIA panel rect can report an inflated `panel.left - host.left`.
     // Reuse the clean panel geometry previously measured at the resting origin.
     if !host_at_resting_origin(host, work)
-        && let Some(clean) = cached_clean_canvas_panel(hwnd, placement.pid, work, dpi)
+        && let Some(clean) = cached_clean_canvas_panel(hwnd, placement.pid, work, dpi, centered)
     {
         let target = clean.target_host_origin(placement, dpi);
         if !panel_target_within_work_bounds(work, target, clean) {
@@ -1029,25 +1084,19 @@ fn start_target(
     }
 
     let uia = automation.ok_or("no-automation")?;
-    let panel = visible_start_panel_rect(uia, hwnd, host).ok_or("no-panel")?;
-    // UIA and GetWindowRect are separate cross-process reads. Reject a sample
-    // if the HWND moved during measurement or the panel is detached from its canvas.
-    let after = window_rect(hwnd).ok_or("no-rect-after")?;
-    if (host.left, host.top, host.right, host.bottom)
-        != (after.left, after.top, after.right, after.bottom)
-    {
-        return Err("host-moved");
-    }
+    let panel = visible_start_panel_rect(uia, hwnd, host, dpi).ok_or("no-panel")?;
     if !panel_within_host_bounds(host, panel) {
         return Err("panel-outside-host");
     }
     if !panel_rests_on_canvas_bottom(host, panel, dpi) {
         return Err("panel-unsettled");
     }
-    let measured = LockedCanvasPanel::from_host_and_panel(host, panel, start_menu_centered());
-    if host_at_resting_origin(host, work) {
-        remember_clean_canvas_panel(hwnd, placement.pid, work, dpi, measured);
-    }
+    let measured = LockedCanvasPanel::from_host_and_panel(
+        host,
+        panel,
+        centered,
+        host_at_resting_origin(host, work),
+    );
     let target = measured.target_host_origin(placement, dpi);
     if !panel_target_within_work_bounds(work, target, measured) {
         return Err("target-out-of-bounds");
@@ -1096,8 +1145,7 @@ fn finish_start_placement(
     true
 }
 
-/// After the bounded positioning pass, only monitor liveness and Search.
-/// The Start host is never moved again until a new open session is scheduled.
+/// Track companion-pane changes during the bounded opening interval, then only liveness.
 fn monitor_while_open(
     hwnd: usize,
     token: u64,
@@ -1125,6 +1173,7 @@ fn monitor_while_open(
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()
     });
     let group_automation = if canvas { automation.clone() } else { None };
+    let centered = canvas && start_menu_centered();
     let group_check_until = Instant::now() + START_PLACEMENT_TIMEOUT;
     let mut next_group_check = Instant::now() + START_GROUP_RECHECK_INTERVAL;
     let mut deadline = Instant::now() + START_PLACEMENT_TIMEOUT;
@@ -1171,6 +1220,7 @@ fn monitor_while_open(
                         hwnd,
                         host,
                         StartPlacement { work, ..placement },
+                        centered,
                     ) {
                         Ok((target, measured)) => {
                             uia_misses = 0;
@@ -1191,11 +1241,7 @@ fn monitor_while_open(
                                 uia_misses = uia_misses.saturating_add(1);
                                 if uia_misses >= START_UIA_FALLBACK_MISSES {
                                     locked_panel = window_rect(hwnd).map(|host| {
-                                        fallback_canvas_panel(
-                                            host,
-                                            dpi_for(hwnd),
-                                            start_menu_centered(),
-                                        )
+                                        fallback_canvas_panel(host, dpi_for(hwnd), centered)
                                     });
                                     automation = None;
                                 }
@@ -1217,15 +1263,27 @@ fn monitor_while_open(
                 } else {
                     correction
                 };
+                // A single opening frame must never seed the next fast open.
+                if matches!(correction, Correction::Move(_) | Correction::Aligned)
+                    && locked_panel.is_none()
+                    && let Some(panel) = observed_panel
+                {
+                    if observed_host.is_some_and(|host| host_at_resting_origin(host, work)) {
+                        remember_clean_canvas_panel(
+                            hwnd,
+                            pid,
+                            work,
+                            dpi_for(hwnd),
+                            centered,
+                            panel,
+                        );
+                    }
+                    locked_panel = Some(panel);
+                    automation = None;
+                }
                 match correction {
                     Correction::Wait => {}
                     Correction::Move((x, y)) => {
-                        if locked_panel.is_none() && observed_panel.is_some() {
-                            // Lock the verified pre-move panel geometry and drop UIA so
-                            // post-move verification uses absolute host coordinates.
-                            locked_panel = observed_panel;
-                            automation = None;
-                        }
                         let can_move = {
                             let _queue = reposition_queue(FlyoutKind::Start);
                             !cancelled(FlyoutKind::Start, token, writer_token)
@@ -1322,18 +1380,21 @@ fn monitor_while_open(
                                 return;
                             }
                             positioning = false;
+                            if !aligned {
+                                locked_panel = None;
+                            }
                             automation = None;
                         }
                     }
                 }
             }
 
-            if now < group_check_until && now >= next_group_check {
+            if !positioning && now < group_check_until && now >= next_group_check {
                 next_group_check = now + START_GROUP_RECHECK_INTERVAL;
+                let dpi = dpi_for(hwnd);
                 if let (Some(uia), Some(locked)) = (group_automation.as_ref(), locked_panel)
-                    && let Some(regrouped) = regrouped_panel(uia, hwnd, locked)
+                    && let Some(regrouped) = regrouped_panel(uia, hwnd, locked, dpi, centered)
                 {
-                    let dpi = dpi_for(hwnd);
                     let target =
                         regrouped.target_host_origin(StartPlacement { work, ..placement }, dpi);
                     if panel_target_within_work_bounds(work, target, regrouped) {
@@ -1350,7 +1411,7 @@ fn monitor_while_open(
                             locked_panel = Some(regrouped);
                             canvas_moved = true;
                             remember_moved_canvas(hwnd, pid, original);
-                            remember_clean_canvas_panel(hwnd, pid, work, dpi, regrouped);
+                            remember_clean_canvas_panel(hwnd, pid, work, dpi, centered, regrouped);
                         }
                         log::result(
                             "StartAnchor",
@@ -1874,6 +1935,7 @@ mod correction_tests {
 
         let panel = LockedCanvasPanel {
             local_x: 860,
+            guard_x: 860,
             local_y: 100,
             width: 840,
             height: 1200,
@@ -1924,14 +1986,188 @@ mod correction_tests {
         let inner_list = rect(-150, 1151, 890, 1361);
         let distant = rect(1400, 1027, 1744, 1993);
         let short_strip = rect(907, 1900, 1100, 1950);
-        let group = start_panel_group(panel, &[inner_list, companion, distant, short_strip]);
+        let group = start_panel_group(panel, &[inner_list, companion, distant, short_strip], 120);
         assert_eq!(group.left, panel.left);
         assert_eq!(group.right, companion.right);
         assert_eq!((group.top, group.bottom), (panel.top, panel.bottom));
         assert_eq!(
-            start_panel_group(panel, &[inner_list, distant]).right,
+            start_panel_group(panel, &[inner_list, distant], 120).right,
             panel.right
         );
+    }
+
+    #[test]
+    fn only_adjacent_side_panes_extend_the_group_on_either_side() {
+        let panel = rect(500, 100, 1358, 990);
+        for gap in [-9, -8, 0, 1, 32, 64, 65] {
+            let left = rect(200 - gap, 120, 500 - gap, 970);
+            let right = rect(1358 + gap, 120, 1658 + gap, 970);
+            let group = start_panel_group(panel, &[left, panel, right], 96);
+            let expected = if (-8..=64).contains(&gap) {
+                (left.left, right.right)
+            } else {
+                (panel.left, panel.right)
+            };
+            assert_eq!((group.left, group.right), expected, "gap={gap}");
+        }
+    }
+
+    fn bottom_placement(anchor: Anchor, bottom: i32) -> StartPlacement {
+        StartPlacement {
+            anchor,
+            edge: DockEdge::Bottom,
+            work: Anchor {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom,
+            },
+            original: (0, 0),
+            pid: 1,
+            canvas: true,
+        }
+    }
+
+    #[test]
+    fn overlapping_uia_rects_cannot_feed_the_100_percent_regroup_loop() {
+        let placement = bottom_placement(
+            Anchor {
+                left: 556,
+                top: 1550,
+                right: 594,
+                bottom: 1590,
+            },
+            1546,
+        );
+        let host = rect(0, 0, 2560, 1546);
+        let panel = rect(548, 648, 1406, 1538);
+        let locked = LockedCanvasPanel::from_host_and_panel(host, panel, false, true);
+        // The old target used 146 - 548, cutting off an edge-aligned menu.
+        assert!(!panel_target_within_work_bounds(
+            placement.work,
+            (-402, 0),
+            locked
+        ));
+        let target = locked.target_host_origin(placement, 96);
+        assert!(target.0 >= placement.work.left);
+        assert!(panel_target_within_work_bounds(
+            placement.work,
+            target,
+            locked
+        ));
+
+        // Replay the old host origins with an overlapping container whose
+        // right edge stays at 1103 while the main panel travels left.
+        for (x, inflated_width) in [(-402, 957), (-451, 1006), (-476, 1031), (-488, 1043)] {
+            let moved = rect(panel.left + x, panel.top, panel.right + x, panel.bottom);
+            let stale = rect(548, 648, 1103, 1538);
+            assert_eq!(stale.right - moved.left, inflated_width);
+            let group = start_panel_group(moved, &[moved, stale, panel], 96);
+            assert_eq!((group.left, group.right), (moved.left, moved.right));
+            assert_eq!(
+                locked.regroup(rect(x, 0, x + 2560, 1546), group, false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn left_and_centered_start_stay_visible_at_150_percent_through_regroup() {
+        let placement = bottom_placement(
+            Anchor {
+                left: 194,
+                top: 1525,
+                right: 251,
+                bottom: 1585,
+            },
+            1519,
+        );
+        let host = rect(0, 0, 2560, 1519);
+        let fallback = fallback_canvas_panel(host, 144, false);
+        assert!(fallback.target_host_origin(placement, 144).0 >= placement.work.left);
+        // Include a large inset from a left-aligned container, a true centred
+        // group, and a group whose measured left differs from its ideal centre.
+        for (centered, local_x, width) in [(false, 182, 1339), (true, 577, 1406), (true, 0, 1406)] {
+            let initial = rect(local_x, 170, local_x + 1000, 1507);
+            let locked = LockedCanvasPanel::from_host_and_panel(host, initial, centered, true);
+            let (x, y) = locked.target_host_origin(placement, 144);
+            assert!(panel_target_within_work_bounds(
+                placement.work,
+                (x, y),
+                locked
+            ));
+            assert!(x + local_x >= placement.work.left);
+            let moved_host = rect(x, y, x + 2560, y + 1519);
+            let left = x + local_x;
+            let main = rect(left, y + 170, left + 1000, y + 1507);
+            let pane = rect(main.right + 12, main.top, left + width, main.bottom);
+            let group = start_panel_group(main, &[main, pane], 144);
+            let regrouped = locked
+                .regroup(moved_host, group, centered)
+                .expect("phone pane joined");
+            assert_eq!(regrouped.width, width);
+            let target = regrouped.target_host_origin(placement, 144);
+            if !centered {
+                assert!(!panel_target_within_work_bounds(
+                    placement.work,
+                    (-170, target.1),
+                    regrouped
+                ));
+            }
+            assert!(panel_target_within_work_bounds(
+                placement.work,
+                target,
+                regrouped
+            ));
+            assert!(target.0 + local_x >= placement.work.left);
+            assert!(target.0 + local_x + width <= placement.work.right);
+            if centered && local_x == 577 {
+                // A negative canvas origin is valid when the group really is centred.
+                assert_eq!(target.0, -565);
+                assert_eq!(target.0 + local_x, 12);
+            } else {
+                assert!(target.0 >= placement.work.left);
+            }
+            assert_eq!(regrouped.regroup(moved_host, group, centered), None);
+        }
+    }
+
+    #[test]
+    fn visible_bounds_have_no_shadow_allowance_and_relax_margins_before_clipping() {
+        let placement = bottom_placement(
+            Anchor {
+                left: 194,
+                top: 1525,
+                right: 251,
+                bottom: 1585,
+            },
+            1519,
+        );
+        let work = placement.work;
+        for (width, height) in [(2559, 1518), (2560, 1519), (2700, 1650)] {
+            let panel = LockedCanvasPanel {
+                local_x: 200,
+                guard_x: 200,
+                local_y: 100,
+                width,
+                height,
+            };
+            let target = panel.target_host_origin(placement, 144);
+            assert!(panel_target_within_work_bounds(work, target, panel));
+            assert!(!panel_target_within_work_bounds(work, (-201, -100), panel));
+            assert!(!panel_target_within_work_bounds(work, (-200, -101), panel));
+            assert!(!panel_target_within_work_bounds(work, (-198, -100), panel));
+            assert!(!panel_target_within_work_bounds(work, (-200, -98), panel));
+        }
+        let oversized = LockedCanvasPanel::from_host_and_panel(
+            rect(0, 0, 3840, 2083),
+            rect(18, 970, 2718, 2070),
+            false,
+            true,
+        );
+        let target = oversized.target_host_origin(placement, 144);
+        assert_eq!(target.0, work.left);
+        assert!(panel_target_within_work_bounds(work, target, oversized));
     }
 
     #[test]
@@ -1958,7 +2194,7 @@ mod correction_tests {
         // UIA still reports the group where the previous open moved it.
         let host = rect(-1373, -2, 2467, 2089);
         let group = rect(-166, 968, 1242, 2081);
-        let panel = LockedCanvasPanel::from_host_and_panel(host, group, true);
+        let panel = LockedCanvasPanel::from_host_and_panel(host, group, true, false);
         // Windows centres the 1408 px group in the 3840 px canvas.
         assert_eq!(panel.local_x, (3840 - 1408) / 2);
         let target = panel.target_host_origin(placement, 120);
@@ -1967,15 +2203,24 @@ mod correction_tests {
         // The companion appears after a panel-only measurement: re-centre the group.
         let panel_only = LockedCanvasPanel {
             local_x: 1383,
+            guard_x: 1383,
             local_y: 970,
             width: 1073,
             height: 1113,
         };
-        let regrouped = panel_only.with_group_width(1408, 3840, true);
+        let regrouped = panel_only
+            .regroup(host, group, true)
+            .expect("companion joined");
         assert_eq!(regrouped.local_x, panel.local_x);
         assert_eq!((regrouped.local_y, regrouped.height), (970, 1113));
         // Left-aligned Start keeps its offset; the pane only extends to the right.
-        assert_eq!(panel_only.with_group_width(1408, 3840, false).local_x, 1383);
+        assert_eq!(
+            panel_only
+                .regroup(host, group, false)
+                .expect("companion joined")
+                .local_x,
+            1383
+        );
     }
 
     #[test]
@@ -2003,6 +2248,7 @@ mod correction_tests {
         };
         let panel = LockedCanvasPanel {
             local_x: 1383,
+            guard_x: 1383,
             local_y: 970,
             width: 1073,
             height: 1113,
@@ -2056,7 +2302,7 @@ mod correction_tests {
             pid: 0,
             canvas: true,
         };
-        let locked = LockedCanvasPanel::from_host_and_panel(host, panel, false);
+        let locked = LockedCanvasPanel::from_host_and_panel(host, panel, true, true);
         let first_target = locked.target_host_origin(placement, 96);
         assert_eq!(first_target.0, -632);
 
@@ -2182,6 +2428,7 @@ mod correction_tests {
         for local_x in [851, 12] {
             let panel = LockedCanvasPanel {
                 local_x,
+                guard_x: local_x,
                 local_y: 477,
                 width: 858,
                 height: 890,
@@ -2234,11 +2481,13 @@ mod correction_tests {
         let dpi = 96;
         let clean = LockedCanvasPanel {
             local_x: 851,
+            guard_x: 851,
             local_y: 477,
             width: 858,
             height: 890,
         };
-        remember_clean_canvas_panel(hwnd, pid, work, dpi, clean);
+        remember_clean_canvas_panel(hwnd, pid, work, dpi, true, clean);
+        assert_eq!(cached_clean_canvas_panel(hwnd, pid, work, dpi, false), None);
 
         // Simulate second open where host is still shifted to x=-651.
         let shifted_host = RECT {
@@ -2263,7 +2512,7 @@ mod correction_tests {
         };
         // Even without UIA, start_target reuses the clean cached panel and produces
         // the exact same target (-651) instead of drifting to -1046.
-        let (target, measured) = start_target(None, None, hwnd, shifted_host, placement)
+        let (target, measured) = start_target(None, None, hwnd, shifted_host, placement, true)
             .expect("cached clean panel must resolve target on pre-shifted host");
         assert_eq!(measured, Some(clean));
         assert_eq!(target.0, -651);
