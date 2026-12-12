@@ -11,12 +11,14 @@ use opentaskbar_core::wide;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromRect,
+    COMPLEXREGION, GetMonitorInfoW, GetWindowRgnBox, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITORINFOEXW, MonitorFromRect, SIMPLEREGION,
 };
 use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetSystemMetrics, GetWindowRect,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN, SetWindowPos,
@@ -329,7 +331,15 @@ pub(crate) fn find_control_center_window() -> Option<usize> {
         .is_some_and(|r| rect_area(r) > 0)
         .then_some(hwnd as usize)
 }
-pub(crate) fn work_area(anchor: Anchor) -> Anchor {
+/// The region is in window-local device pixels, even for a shifted canvas.
+pub(crate) fn window_region(hwnd: usize) -> Option<RECT> {
+    let mut bounds = RECT::default();
+    // SAFETY: the output is writable and a stale HWND returns ERROR.
+    let kind = unsafe { GetWindowRgnBox(hwnd as HWND, &mut bounds) };
+    matches!(kind, SIMPLEREGION | COMPLEXREGION).then_some(bounds)
+}
+
+fn monitor_work_area(anchor: Anchor) -> Option<(HMONITOR, Anchor)> {
     let rect = RECT {
         left: anchor.left,
         top: anchor.top,
@@ -345,13 +355,34 @@ pub(crate) fn work_area(anchor: Anchor) -> Anchor {
             && GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast()) == TRUE
         {
             let work = info.monitorInfo.rcWork;
-            return Anchor {
+            let area = Anchor {
                 left: work.left,
                 top: work.top,
                 right: work.right,
                 bottom: work.bottom,
             };
+            return area.is_valid().then_some((monitor, area));
         }
+        None
+    }
+}
+
+/// The dock and the Start host may have different DPIs. The button is a
+/// physical screen rect, so resolve both values from its own monitor.
+pub(crate) fn start_display(anchor: Anchor) -> Option<(Anchor, u32)> {
+    let (monitor, work) = monitor_work_area(anchor)?;
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: monitor comes from MonitorFromRect and both outputs are writable.
+    let status = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    (status == 0 && x > 0).then_some((work, x))
+}
+
+pub(crate) fn work_area(anchor: Anchor) -> Anchor {
+    if let Some((_, work)) = monitor_work_area(anchor) {
+        return work;
+    }
+    // SAFETY: these system metrics take no pointers.
+    unsafe {
         let width = GetSystemMetrics(SM_CXSCREEN);
         let height = GetSystemMetrics(SM_CYSCREEN);
         Anchor {

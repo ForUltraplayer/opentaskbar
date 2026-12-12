@@ -109,12 +109,22 @@ anchor monitörünün `rcWork` alanına sığdırır. Uygulama flyout'ları, ba�
 shell flyout'ları bu hesabı kullanır. Yeni bir dock yönelimi gerçek anchor dikdörtgenini sağladığı
 sürece bu API'nin eksen varsayımını değiştirmez.
 
-Windows Başlat menüsünde taşınan HWND tam ekran boyutlu bir XAML yüzeyidir. Görünen panelin boyutu
-Windows UI Automation ile ölçülene kadar bu özel uyarlama `642 × 724 DIP` tahminini kullanır;
-`StartAnchor` kaydı `panel_source=nominal` alanıyla bu durumu açıkça belirtir. Merkez hizalı Windows
-görev çubuğunda panel monitör çalışma alanının ortasına yerleşir; sol hizalı düzende Başlat anchor'ı
-kullanılır. Dikey dock'un tam 90 derece görsel dönüşü dock renderer'ında ayrıca tamamlanmalıdır;
-yerleşim API'si fiziksel anchor dikdörtgeniyle bu değişikliği destekler.
+Windows Başlat menüsü ayrı bir pencere veya monitör boyutunda bir XAML yüzeyi olarak açılabilir.
+Yüzeyi tanımak için kaynak monitörün çalışma alanı ile pencerenin iki boyutu karşılaştırılır.
+`GetWindowRgnBox` çizim bölgesini pencereye göre fiziksel piksel cinsinden verir. Bölge yoksa
+açılışın dengelenmesi beklendikten sonra UI Automation ile ölçülen panel ve yan panellerin
+ekran koordinatları pencereye göre hesaplanır. Ölçüm alınamazsa tahmini panel boyutuyla
+taşıma yapılmaz. Doğrulanamayan bir ön konumlandırma geri alınır.
+
+Hedef, düğmenin bulunduğu monitörün güncel `rcWork` alanı ve DPI değeriyle hesaplanır.
+Boşluk için yer kalmazsa önce kenar payı azaltılır. Panelin kendisi bir eksende alandan
+büyükse o eksende başlangıç kenarı korunur. Windows'un panel boyutu değiştirilmez.
+`StartAnchor` kaydındaki `pos` taşıyıcının başlangıcıdır ve negatif olabilir. `visible` ise
+panelin ölçülen sol üst köşesini ve boyutlarını gösterir. Açılış sırasında panel değişirse
+aynı sınırlı doğrulama tekrarlanır. Kapanışta taşıyıcı kaynak monitöre geri döner.
+
+Dikey dock'un tam 90 derece görsel dönüşü dock renderer'ında ayrıca tamamlanmalıdır.
+Yerleşim API'si fiziksel anchor dikdörtgeniyle bu değişikliği destekler.
 
 ---
 

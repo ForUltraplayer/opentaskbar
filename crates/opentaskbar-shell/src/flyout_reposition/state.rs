@@ -21,6 +21,14 @@ struct MovedCanvas {
 
 static MOVED_CANVAS: Mutex<Option<MovedCanvas>> = Mutex::new(None);
 
+/// A synchronous pre-position can move the host to another monitor before
+/// the worker discovers it. Keep the first source origin across that handoff.
+pub(crate) fn moved_canvas_origin(hwnd: usize, pid: u32) -> Option<(i32, i32)> {
+    (*MOVED_CANVAS.lock().ok()?)
+        .filter(|canvas| canvas.hwnd == hwnd && canvas.pid == pid)
+        .map(|canvas| canvas.original)
+}
+
 /// Records a moved full-screen Start canvas so it can be restored to its
 /// resting work-area origin once Start is actually cloaked/hidden.
 pub(crate) fn remember_moved_canvas(hwnd: usize, pid: u32, original: (i32, i32)) {

@@ -6,6 +6,12 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### Windows Start menu
+
+- Fixed Start opening partly off-screen on scaled and mixed-resolution displays
+  (#487). The dock now measures the visible Start region, fits it to the button's
+  monitor and verifies placement again when the panel changes during opening.
+
 ### Packaging and distribution
 
 - Release assets switched to fixed short names: `OpenTaskbar-{x64,x86}.exe`,

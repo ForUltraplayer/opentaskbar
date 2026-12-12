@@ -228,7 +228,15 @@ pub(crate) fn visible_start_panel_target(
         bottom_alignment: PopupAlignment::Center,
     })
     .rect;
-    (rect.left, rect.top)
+    // A native Start panel cannot be resized. Sacrifice the outer margin
+    // before clipping controls, independently on each axis. On a smaller
+    // display keep as much of the panel as possible, starting at the origin.
+    (
+        rect.left
+            .min(work.right.saturating_sub(width).max(work.left)),
+        rect.top
+            .min(work.bottom.saturating_sub(height).max(work.top)),
+    )
 }
 
 /// Start host-window origin relative to the dock Start button.
