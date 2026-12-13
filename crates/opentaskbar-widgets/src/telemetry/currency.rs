@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
 const ECB_HOST: &str = "data-api.ecb.europa.eu";
+const YAHOO_FX_HOST: &str = "query1.finance.yahoo.com";
 const FX_OPEN_HOST: &str = "open.er-api.com";
 const FX_OPEN_PATH: &str = "/v6/latest/EUR";
 const MAX_FX_OPEN_BYTES: usize = 256 * 1024;
@@ -200,9 +201,32 @@ pub fn refresh_currency_batch(
                     unresolved = worker_claimed;
                 }
             }
-            // Any pair not published by ECB (e.g. RUB, AZN, AED, SAR, UAH) resolves via
-            // open.er-api.com (160+ active ISO 4217 currencies) in a single 3 KB fetch.
-            let open_er = if unresolved.is_empty() {
+            // Any pair not published by ECB (e.g. RUB/TRY, AZN/TRY, AED/USD) first fetches
+            // 1-month daily USD-pivoted history from Yahoo Finance so the hoverable chart and
+            // daily change % work, then falls back to open.er-api.com spot rates if needed.
+            let yahoo_series = if unresolved.is_empty() {
+                BTreeMap::new()
+            } else {
+                let mut yahoo_codes = BTreeSet::new();
+                for (base, quote, _, _) in &unresolved {
+                    if base != "USD" {
+                        yahoo_codes.insert(base.clone());
+                    }
+                    if quote != "USD" {
+                        yahoo_codes.insert(quote.clone());
+                    }
+                }
+                fetch_yahoo_usd_series_batch(&yahoo_codes)
+            };
+            let mut still_unresolved = Vec::new();
+            for item in unresolved {
+                if let Some(snapshot) = build_yahoo_fx_snapshot(&yahoo_series, &item.0, &item.1) {
+                    resolved.push((item, CurrencyFetchOutcome::Available(snapshot)));
+                } else {
+                    still_unresolved.push(item);
+                }
+            }
+            let open_er = if still_unresolved.is_empty() {
                 None
             } else {
                 fetch_open_er_snapshot().ok()
@@ -211,7 +235,7 @@ pub fn refresh_currency_batch(
             for ((base, quote, generation, cache), outcome) in resolved {
                 complete_currency_fetch(&cache, generation, &base, &quote, Ok(outcome), done_at);
             }
-            for (base, quote, generation, cache) in unresolved {
+            for (base, quote, generation, cache) in still_unresolved {
                 let result = if let Some(fx) = open_er.as_ref() {
                     Ok(build_open_er_snapshot(fx, &base, &quote).map_or(
                         CurrencyFetchOutcome::Unavailable,
@@ -466,6 +490,17 @@ fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchO
     {
         return Ok(CurrencyFetchOutcome::Available(snapshot));
     }
+    let mut yahoo_codes = BTreeSet::new();
+    for code in [base, quote] {
+        let upper = code.trim().to_ascii_uppercase();
+        if upper != "USD" && valid_currency_code(&upper) {
+            yahoo_codes.insert(upper);
+        }
+    }
+    let yahoo_series = fetch_yahoo_usd_series_batch(&yahoo_codes);
+    if let Some(snapshot) = build_yahoo_fx_snapshot(&yahoo_series, base, quote) {
+        return Ok(CurrencyFetchOutcome::Available(snapshot));
+    }
     if let Ok(fx) = fetch_open_er_snapshot() {
         return Ok(build_open_er_snapshot(&fx, base, quote).map_or(
             CurrencyFetchOutcome::Unavailable,
@@ -526,6 +561,118 @@ impl CurrencyPairCaches {
     pub fn is_empty(&self) -> bool {
         self.caches.is_empty()
     }
+}
+
+pub(super) fn parse_yahoo_fx_chart_json(body: &str) -> Option<BTreeMap<String, f64>> {
+    if body.len() > MAX_FX_OPEN_BYTES {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    let result = parsed.get("chart")?.get("result")?.as_array()?.first()?;
+    let timestamps = result.get("timestamp")?.as_array()?;
+    let closes = result
+        .get("indicators")?
+        .get("quote")?
+        .as_array()?
+        .first()?
+        .get("close")?
+        .as_array()?;
+    let mut series = BTreeMap::new();
+    for (ts_val, close_val) in timestamps.iter().zip(closes.iter()) {
+        let Some(ts) = ts_val.as_i64().filter(|v| *v > 0) else {
+            continue;
+        };
+        let Some(close) = close_val.as_f64().filter(|v| v.is_finite() && *v > 0.0) else {
+            continue;
+        };
+        series.insert(format_unix_iso_date(ts), close);
+    }
+    (!series.is_empty()).then_some(series)
+}
+
+fn fetch_yahoo_usd_series_batch(codes: &BTreeSet<String>) -> EcbRates {
+    let mut out = EcbRates::new();
+    for code in codes {
+        let path = format!("/v8/finance/chart/{code}=X?range=1mo&interval=1d");
+        let headers = [
+            ("User-Agent", "Mozilla/5.0"),
+            ("Accept", "application/json"),
+        ];
+        if let Some((200, body)) = winhttp_get_catalog(YAHOO_FX_HOST, &path, &headers)
+            && let Some(series) = parse_yahoo_fx_chart_json(&body)
+        {
+            out.insert(code.clone(), series);
+        }
+    }
+    out
+}
+
+pub(super) fn build_yahoo_fx_snapshot(
+    rates: &EcbRates,
+    base: &str,
+    quote: &str,
+) -> Option<CurrencyQuoteSnapshot> {
+    let (base, quote) = normalize_currency_pair(base, quote)?;
+    let usd_rate = |code: &str, date: &str| -> Option<f64> {
+        if code == "USD" {
+            Some(1.0)
+        } else {
+            rates.get(code)?.get(date).copied()
+        }
+    };
+    let candidate_dates: BTreeSet<&str> = if base == "USD" {
+        rates.get(&quote)?.keys().map(String::as_str).collect()
+    } else if quote == "USD" {
+        rates.get(&base)?.keys().map(String::as_str).collect()
+    } else {
+        let b = rates.get(&base)?;
+        let q = rates.get(&quote)?;
+        b.keys()
+            .filter(|d| q.contains_key(*d))
+            .map(String::as_str)
+            .collect()
+    };
+    let mut derived: Vec<(String, f64)> = Vec::new();
+    for date in candidate_dates {
+        if let (Some(b), Some(q)) = (usd_rate(&base, date), usd_rate(&quote, date))
+            && let Some(rate) = checked_exchange_rate(q, b)
+        {
+            derived.push((date.to_owned(), rate));
+        }
+    }
+    if derived.is_empty() {
+        return None;
+    }
+    let start = derived.len().saturating_sub(HISTORY_POINTS);
+    let recent = &derived[start..];
+    let current = recent.last()?;
+    let change_percent = recent
+        .len()
+        .checked_sub(2)
+        .and_then(|idx| recent.get(idx))
+        .and_then(|prev| {
+            let pct = ((current.1 - prev.1) / prev.1) * 100.0;
+            pct.is_finite().then_some(pct)
+        });
+    let history = recent
+        .iter()
+        .map(|(date, value)| CurrencyRatePoint {
+            date: date.clone(),
+            value: Some(*value),
+        })
+        .collect();
+    Some(CurrencyQuoteSnapshot {
+        base,
+        quote,
+        published_on: current.0.clone(),
+        latest_reference_date: current.0.clone(),
+        retrieved_at_unix_ms: current_unix_millis(),
+        rate: current.1,
+        change_percent,
+        history,
+        eur_to_quote: None,
+        gbp_to_quote: None,
+    })
 }
 
 fn open_er_disk_cache_path() -> std::path::PathBuf {
@@ -1045,5 +1192,35 @@ mod open_er_tests {
     #[test]
     fn open_er_rejects_error_payloads() {
         assert!(parse_open_er_json(r#"{"result":"error"}"#).is_err());
+    }
+
+    #[test]
+    fn yahoo_fx_builds_multi_day_cross_history_and_change() {
+        use super::{EcbRates, build_yahoo_fx_snapshot, parse_yahoo_fx_chart_json};
+        let rub_json = r#"{
+            "chart": {"result": [{
+                "timestamp": [1796947200, 1797033600, 1797120000],
+                "indicators": {"quote": [{"close": [82.0, 82.5, 83.0]}]}
+            }]}
+        }"#;
+        let try_json = r#"{
+            "chart": {"result": [{
+                "timestamp": [1796947200, 1797033600, 1797120000],
+                "indicators": {"quote": [{"close": [50.0, 51.0, 51.5]}]}
+            }]}
+        }"#;
+        let mut map = EcbRates::new();
+        map.insert(
+            "RUB".to_owned(),
+            parse_yahoo_fx_chart_json(rub_json).unwrap(),
+        );
+        map.insert(
+            "TRY".to_owned(),
+            parse_yahoo_fx_chart_json(try_json).unwrap(),
+        );
+        let snap = build_yahoo_fx_snapshot(&map, "RUB", "TRY").expect("RUB/TRY history");
+        assert_eq!(snap.history.len(), 3);
+        assert!((snap.rate - (51.5 / 83.0)).abs() < 1e-9);
+        assert!(snap.change_percent.is_some());
     }
 }
