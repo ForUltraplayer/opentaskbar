@@ -23,7 +23,7 @@ use opentaskbar_core::settings::{
     SurfaceBackground, TemperatureUnit, VanishEffect, WidgetDensityMode, apply_full_profile,
     canonical_widget_setting_id, dock_metrics, effective_bottom_gap, effective_bottom_gap_for,
     effective_height, effective_height_for, effective_top_gap, effective_top_gap_for,
-    effective_width, is_supported_widget_id, load_from, normalize_legacy_json,
+    effective_width, is_supported_widget_id, load_from, location_slug, normalize_legacy_json,
     resolve_widget_density, save_to, widget_density_for, widget_shrink_priority,
 };
 
@@ -758,6 +758,139 @@ fn git_instance_lists_migrate_from_variant_spellings() {
     );
     assert!(
         !normalized.contains("github_activity_extra_usernames"),
+        "{normalized}"
+    );
+}
+#[test]
+fn weather_and_prayer_extra_locations_round_trip_cap_and_remove() {
+    let mut parsed = DockSettings {
+        weather_city: "Istanbul".to_owned(),
+        prayer_country: "TR".to_owned(),
+        prayer_city: "Istanbul".to_owned(),
+        ..Default::default()
+    };
+    // Primary duplicates, case duplicates and slug collisions are dropped;
+    // at most 4 locations exist in total.
+    parsed.set_weather_extra_cities(&[
+        "istanbul".to_owned(),
+        "Ankara".to_owned(),
+        "ANKARA".to_owned(),
+        "New York".to_owned(),
+        "New-York".to_owned(),
+        "Berlin".to_owned(),
+        "London".to_owned(),
+    ]);
+    assert_eq!(
+        parsed.weather_extra_cities(),
+        ["Ankara", "New York", "Berlin"]
+    );
+    assert_eq!(
+        parsed.weather_instance_ids(),
+        [
+            "weather",
+            "weather@ankara",
+            "weather@new_york",
+            "weather@berlin"
+        ]
+    );
+    assert_eq!(
+        parsed
+            .weather_city_for_widget("weather@new_york")
+            .as_deref(),
+        Some("New York")
+    );
+    assert_eq!(
+        parsed.weather_city_for_widget("weather").as_deref(),
+        Some("Istanbul")
+    );
+    assert!(parsed.remove_weather_instance("weather@ankara"));
+    assert_eq!(parsed.weather_extra_cities(), ["New York", "Berlin"]);
+    assert!(!parsed.remove_weather_instance("weather"));
+
+    parsed.set_prayer_extra_locations(&[
+        ("TR".to_owned(), "Istanbul".to_owned()),
+        ("de".to_owned(), " Berlin ".to_owned()),
+        ("DE".to_owned(), "berlin".to_owned()),
+        ("US".to_owned(), "New York".to_owned()),
+        ("FR".to_owned(), "Paris".to_owned()),
+        ("GB".to_owned(), "London".to_owned()),
+    ]);
+    assert_eq!(
+        parsed.prayer_extra_locations(),
+        [
+            ("DE".to_owned(), "Berlin".to_owned()),
+            ("US".to_owned(), "New York".to_owned()),
+            ("FR".to_owned(), "Paris".to_owned())
+        ]
+    );
+    assert_eq!(
+        parsed.prayer_instance_ids(),
+        [
+            "prayer",
+            "prayer@de_berlin",
+            "prayer@us_new_york",
+            "prayer@fr_paris"
+        ]
+    );
+    assert_eq!(
+        parsed.prayer_location_for_widget("prayer@de_berlin"),
+        Some(("DE".to_owned(), "Berlin".to_owned()))
+    );
+    assert!(parsed.remove_prayer_instance("prayer@de_berlin"));
+    assert_eq!(parsed.prayer_extra_locations().len(), 2);
+    assert!(!parsed.remove_prayer_instance("prayer"));
+
+    // Slug rules: reused by both widgets, empty for non-ASCII-only names.
+    assert_eq!(location_slug("  New   York! "), "new_york");
+    assert_eq!(location_slug("İzmir"), "izmir");
+    assert_eq!(location_slug("北京"), "");
+    assert_eq!(weather_instance_id_at_fallback(), "weather@weather_1");
+}
+
+fn weather_instance_id_at_fallback() -> String {
+    // A non-ASCII-only city falls back to the positional slug.
+    let mut settings = DockSettings {
+        weather_city: "Istanbul".to_owned(),
+        ..Default::default()
+    };
+    settings.set_weather_extra_cities(&["北京".to_owned()]);
+    settings.weather_instance_ids()[1].clone()
+}
+
+#[test]
+fn weather_and_prayer_extras_migrate_from_variant_spellings() {
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "weather_city": "Istanbul",
+            "weather_extra_cities": ["Ankara"],
+            "PrayerCountry": "TR",
+            "prayer_city": "Istanbul",
+            "prayer_extra_locations": "DE|Berlin,FR|Paris"
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.weather_extra_cities(), ["Ankara"]);
+    assert_eq!(
+        parsed.prayer_extra_locations(),
+        [
+            ("DE".to_owned(), "Berlin".to_owned()),
+            ("FR".to_owned(), "Paris".to_owned())
+        ]
+    );
+    assert!(parsed.extra.contains_key("WeatherExtraCities"));
+    assert!(parsed.extra.contains_key("PrayerExtraLocations"));
+    assert!(!parsed.extra.contains_key("weather_extra_cities"));
+
+    let normalized = normalize_legacy_json(
+        r#"{"weather_extra_cities": ["Ankara"], "prayer_extra_locations": ["DE|Berlin"]}"#,
+    );
+    assert!(
+        normalized.contains("\"WeatherExtraCities\""),
+        "{normalized}"
+    );
+    assert!(
+        normalized.contains("\"PrayerExtraLocations\""),
         "{normalized}"
     );
 }

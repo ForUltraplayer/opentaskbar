@@ -669,16 +669,11 @@ impl WidgetRuntime {
             }
             "clock" => clock_chip_spec(settings),
             "weather" => {
-                let snap = self
-                    .weather
-                    .lock()
-                    .ok()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
+                let snap = self.weather_snapshot_for_widget(raw_id, settings);
                 let available = !snap.temp_c.is_empty();
                 let (formatted_temp, _, formatted_range) = weather_display(&snap, settings);
                 let place = if snap.city.is_empty() {
-                    settings.weather_city.clone()
+                    settings.weather_city_for_widget(raw_id).unwrap_or_default()
                 } else {
                     snap.city
                 };
@@ -766,9 +761,9 @@ impl WidgetRuntime {
                 }
             }
             "prayer" => {
-                let configured = settings.prayer_location().is_some();
-                let moment = self.prayer_moment(settings);
-                let cache = self.prayer_cache(settings);
+                let configured = self.prayer_chip_location(raw_id, settings).is_some();
+                let moment = self.prayer_moment_for(raw_id, settings);
+                let cache = self.prayer_cache_for(raw_id, settings);
                 let (next_name, next_time, countdown, city) = match (&moment, &cache) {
                     (Some(m), Some(c)) => {
                         let day = &c.days[m.next_day_index];
@@ -782,7 +777,9 @@ impl WidgetRuntime {
                             ),
                             Some(telemetry::prayer_remaining_text(settings, m.remaining_min)),
                             if c.city.is_empty() {
-                                settings.prayer_city.clone()
+                                self.prayer_chip_location(raw_id, settings)
+                                    .map(|(_, city)| city)
+                                    .unwrap_or_default()
                             } else {
                                 c.city.clone()
                             },
@@ -792,17 +789,19 @@ impl WidgetRuntime {
                         String::new(),
                         String::new(),
                         None,
-                        settings.prayer_city.clone(),
+                        self.prayer_chip_location(raw_id, settings)
+                            .map(|(_, city)| city)
+                            .unwrap_or_default(),
                     ),
                 };
                 let available = moment.is_some();
                 let status = if !configured {
                     Some(loc::t("PrayerChooseCity").to_owned())
-                } else if !available && self.prayer_fetching() {
+                } else if !available && self.prayer_fetching_for(raw_id, settings) {
                     Some(loc::t("PrayerStatusFetching").to_owned())
                 } else if !available {
                     let key = self
-                        .prayer_error_status_key()
+                        .prayer_error_status_key_for(raw_id, settings)
                         .unwrap_or("PrayerUnavailable");
                     Some(loc::t(key).to_owned())
                 } else {
@@ -1610,6 +1609,58 @@ impl WidgetRuntime {
                 Some(account) => format!("{} · {}", account.address, email_unread_text(account)),
                 None => loc::t(display.state_key),
             };
+        }
+        // Per-location chips (`weather@<slug>`, `prayer@<slug>`) keep their own
+        // instance id here, so resolve them before the literal-id match below.
+        if opentaskbar_core::settings::split_location_instance(id).is_some() {
+            match canonical_widget_id(id) {
+                "weather" => {
+                    let snap = self.weather_snapshot_for_widget(id, settings);
+                    let city = settings.weather_city_for_widget(id).unwrap_or_default();
+                    return if !snap.temp_c.is_empty() {
+                        let (temp, _, _) = weather_display(&snap, settings);
+                        format!("{} · {} · {}", snap.city, temp, snap.condition)
+                    } else {
+                        loc::t_fmt("WeatherTooltip", &[&city])
+                    };
+                }
+                "prayer" => {
+                    if let Some(moment) = self.prayer_moment_for(id, settings)
+                        && let Some(cache) = self.prayer_cache_for(id, settings)
+                    {
+                        let offset = cache.days[moment.next_day_index].event(moment.next).1;
+                        let time = telemetry::format_prayer_time(
+                            moment.next_utc_min,
+                            offset,
+                            settings.clock_24_hour,
+                        );
+                        let remaining =
+                            telemetry::prayer_remaining_text(settings, moment.remaining_min);
+                        let city = if cache.city.is_empty() {
+                            self.prayer_chip_location(id, settings)
+                                .map(|(_, c)| c)
+                                .unwrap_or_default()
+                        } else {
+                            cache.city.clone()
+                        };
+                        return format!(
+                            "{} · {} · {remaining} · {city}",
+                            moment.next.localized(),
+                            time
+                        );
+                    }
+                    return if self.prayer_chip_location(id, settings).is_some() {
+                        if self.prayer_fetching_for(id, settings) {
+                            loc::t("PrayerStatusFetching").to_owned()
+                        } else {
+                            loc::t("PrayerUnavailable").to_owned()
+                        }
+                    } else {
+                        loc::t("PrayerChooseCity").to_owned()
+                    };
+                }
+                _ => {}
+            }
         }
         match id {
             "clock" => telemetry::local_clock_info().full_date,
@@ -2455,10 +2506,18 @@ impl WidgetRuntime {
                 true
             }
             "weather" => {
+                let city = settings
+                    .weather_city_for_widget(widget_id)
+                    .unwrap_or_default();
+                let place = if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
+                    settings.weather_place.as_ref()
+                } else {
+                    None
+                };
                 telemetry::refresh_weather(
-                    &self.weather,
-                    &settings.weather_city,
-                    settings.weather_place.as_ref(),
+                    &self.weather_cache_for_widget(widget_id, settings),
+                    &city,
+                    place,
                     true,
                 );
                 self.weather_retry_at =
@@ -2506,7 +2565,7 @@ impl WidgetRuntime {
                 );
                 true
             }
-            "prayer" => self.request_prayer_manual_refresh(settings),
+            "prayer" => self.request_prayer_manual_refresh_for(widget_id, settings),
             "worldclock" => {
                 // With a picked watchlist every city has its own chip, so there
                 // is nothing to cycle; cycling only drives the single chip used

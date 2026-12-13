@@ -1198,7 +1198,7 @@ impl WidgetRuntime {
             return self.build_analytics_island_detail(analytics, settings);
         }
         if id == "prayer" {
-            let configured = settings.prayer_location().is_some();
+            let configured = self.prayer_chip_location(widget_id, settings).is_some();
             let actions = vec![act(
                 "refresh",
                 loc::t(if configured {
@@ -1208,8 +1208,8 @@ impl WidgetRuntime {
                 }),
                 true,
             )];
-            if let Some(moment) = self.prayer_moment(settings)
-                && let Some(cache) = self.prayer_cache(settings)
+            if let Some(moment) = self.prayer_moment_for(widget_id, settings)
+                && let Some(cache) = self.prayer_cache_for(widget_id, settings)
             {
                 let day = &cache.days[moment.next_day_index];
                 let time = |p| {
@@ -1230,7 +1230,7 @@ impl WidgetRuntime {
                 "—".to_owned(),
                 loc::t(if !configured {
                     "PrayerChooseCity"
-                } else if self.prayer_fetching() {
+                } else if self.prayer_fetching_for(widget_id, settings) {
                     "PrayerStatusFetching"
                 } else {
                     "PrayerUnavailable"
@@ -1330,15 +1330,12 @@ impl WidgetRuntime {
                 make_spec(headline, subtitle, rows, Vec::new())
             }
             "weather" => {
-                let snap = self
-                    .weather
-                    .lock()
-                    .ok()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
+                let snap = self.weather_snapshot_for_widget(widget_id, settings);
                 let (temp, feels, range) = weather_display(&snap, settings);
                 let city = if snap.city.is_empty() {
-                    settings.weather_city.clone()
+                    settings
+                        .weather_city_for_widget(widget_id)
+                        .unwrap_or_default()
                 } else {
                     snap.city.clone()
                 };
@@ -2792,8 +2789,8 @@ impl WidgetRuntime {
                 true
             }
             ("prayer", "refresh") => {
-                if settings.prayer_location().is_some() {
-                    self.request_prayer_manual_refresh(settings);
+                if self.prayer_chip_location(widget_id, settings).is_some() {
+                    self.request_prayer_manual_refresh_for(widget_id, settings);
                 } else {
                     crate::dock::spawn_settings_for_widget("prayer");
                 }
@@ -2820,10 +2817,18 @@ impl WidgetRuntime {
                 true
             }
             ("weather", "refresh") => {
+                let city = settings
+                    .weather_city_for_widget(widget_id)
+                    .unwrap_or_default();
+                let place = if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
+                    settings.weather_place.as_ref()
+                } else {
+                    None
+                };
                 telemetry::refresh_weather(
-                    &self.weather,
-                    &settings.weather_city,
-                    settings.weather_place.as_ref(),
+                    &self.weather_cache_for_widget(widget_id, settings),
+                    &city,
+                    place,
                     true,
                 );
                 self.weather_retry_at = Some(Instant::now() + Duration::from_secs(30 * 60));

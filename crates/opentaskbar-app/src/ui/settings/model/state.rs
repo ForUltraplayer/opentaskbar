@@ -211,7 +211,13 @@ impl SettingsView {
             .filter_map(widgets::telemetry::DeveloperWidget::secret_key)
             .chain(DEVELOPER_ACCOUNT_FIELDS)
             .chain([widgets::TWITCH_CHANNELS_SETTING])
-            .chain([CALENDAR_SOURCE_INPUT_KEY, widgets::KICK_CHANNELS_SETTING])
+            .chain([
+                CALENDAR_SOURCE_INPUT_KEY,
+                widgets::KICK_CHANNELS_SETTING,
+                "weather-extra-city",
+                "prayer-extra-country",
+                "prayer-extra-city",
+            ])
         {
             widget_input_focus
                 .entry(key)

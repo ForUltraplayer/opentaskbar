@@ -2218,6 +2218,128 @@ fn git_instance_chips_render_from_seeded_snapshots() {
         "gitstatus:1 flyout must show its own branch"
     );
 }
+#[test]
+fn dock_expands_one_weather_and_prayer_chip_per_extra_location() {
+    let mut settings = DockSettings::default();
+    let weather = descriptor_for("weather").expect("weather descriptor");
+    let prayer = descriptor_for("prayer").expect("prayer descriptor");
+    let ids = |settings: &DockSettings| {
+        registry::expand_widget_instances(vec![weather, prayer], settings)
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>()
+    };
+    // No extras: byte-identical legacy single chips.
+    assert_eq!(ids(&settings), ["weather", "prayer"]);
+
+    settings.weather_city = "Istanbul".to_owned();
+    settings.set_weather_extra_cities(&["Ankara".to_owned(), "New York".to_owned()]);
+    settings.prayer_country = "TR".to_owned();
+    settings.prayer_city = "Istanbul".to_owned();
+    settings.set_prayer_extra_locations(&[("DE".to_owned(), "Berlin".to_owned())]);
+    assert_eq!(
+        ids(&settings),
+        [
+            "weather",
+            "weather@ankara",
+            "weather@new_york",
+            "prayer",
+            "prayer@de_berlin"
+        ]
+    );
+    assert_eq!(canonical_widget_id("weather@ankara"), "weather");
+    assert_eq!(canonical_widget_id("prayer@de_berlin"), "prayer");
+}
+
+#[test]
+fn weather_and_prayer_instance_chips_read_their_own_location() {
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings {
+        weather_city: "Istanbul".to_owned(),
+        prayer_country: "TR".to_owned(),
+        prayer_city: "Istanbul".to_owned(),
+        ..DockSettings::default()
+    };
+    settings.set_weather_extra_cities(&["Ankara".to_owned()]);
+    settings.set_prayer_extra_locations(&[("DE".to_owned(), "Berlin".to_owned())]);
+
+    *runtime.weather.lock().unwrap() = telemetry::WeatherCache {
+        city: "Istanbul".to_owned(),
+        temp_c: "10".to_owned(),
+        temp_c_val: Some(10.0),
+        condition: "Clear".to_owned(),
+        ..telemetry::WeatherCache::default()
+    };
+    let extra_cache = runtime.weather_cache_for_city(&settings, "Ankara");
+    *extra_cache.lock().unwrap() = telemetry::WeatherCache {
+        city: "Ankara".to_owned(),
+        temp_c: "20".to_owned(),
+        temp_c_val: Some(20.0),
+        condition: "Rain".to_owned(),
+        ..telemetry::WeatherCache::default()
+    };
+
+    let WidgetChipSpec::Weather { temp, place, .. } =
+        runtime.chip_spec("weather@ankara", &settings, true)
+    else {
+        panic!("expected weather chip");
+    };
+    assert_eq!(place, "Ankara");
+    assert_eq!(temp, "20°C");
+    assert!(
+        runtime
+            .build_hover_tooltip("weather@ankara", None, &settings)
+            .contains("Ankara")
+    );
+
+    // Prayer: the extra location has its own runtime cache; the primary has none.
+    let day_min = (telemetry::now_unix_sec().expect("system time") / 86400 + 1) * 1440;
+    let day = |start: i64| {
+        let (y, m, d) = telemetry::civil_date_from_utc_offset(start * 60, 0);
+        telemetry::PrayerDay {
+            d: telemetry::civil_date_string(y, m, d).expect("valid date"),
+            u: [300, 360, 720, 900, 1080, 1200].map(|v| start + v),
+            o: [0; 6],
+        }
+    };
+    let key = telemetry::PrayerRefreshKey::new("DE", "Berlin", settings.prayer_method_id());
+    let extra_runtime = runtime.prayer_extra_runtime(&key);
+    extra_runtime.lock().unwrap().cache = Some(telemetry::PrayerCache {
+        v: telemetry::PRAYER_CACHE_VERSION,
+        cc: key.country.clone(),
+        city: key.city.clone(),
+        m: key.method,
+        tz: "UTC".to_owned(),
+        days: [day(day_min), day(day_min + 1440)],
+    });
+    let WidgetChipSpec::Prayer {
+        available, city, ..
+    } = runtime.chip_spec("prayer@de_berlin", &settings, true)
+    else {
+        panic!("expected prayer chip");
+    };
+    assert!(available, "extra prayer chip must use its own cache");
+    assert_eq!(city, "Berlin");
+    let WidgetChipSpec::Prayer { available, .. } = runtime.chip_spec("prayer", &settings, true)
+    else {
+        panic!("expected prayer chip");
+    };
+    assert!(
+        !available,
+        "primary prayer chip must not borrow the extra cache"
+    );
+
+    // Removing an instance chip drops only that extra location.
+    let mut edited = settings.clone();
+    assert!(edited.remove_weather_instance("weather@ankara"));
+    assert_eq!(edited.weather_extra_cities(), Vec::<String>::new());
+    assert!(edited.remove_prayer_instance("prayer@de_berlin"));
+    assert_eq!(
+        edited.prayer_extra_locations(),
+        Vec::<(String, String)>::new()
+    );
+    assert!(!edited.remove_weather_instance("weather"));
+}
 
 #[test]
 fn currency_click_opens_single_pair_flyout() {

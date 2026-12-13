@@ -1135,6 +1135,24 @@ pub fn expand_widget_instances(
                         .filter_map(|id| instance_descriptor("githubactivity", id)),
                 );
             }
+            "weather" => {
+                out.extend(
+                    settings
+                        .weather_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("weather", id)),
+                );
+            }
+            "prayer" => {
+                out.extend(
+                    settings
+                        .prayer_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("prayer", id)),
+                );
+            }
             "worldclock" if !settings.worldclock_cities.is_empty() => {
                 out.extend(
                     super::telemetry::tracked_world_cities(settings)

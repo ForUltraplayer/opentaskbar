@@ -340,10 +340,14 @@ impl WidgetRuntime {
     }
 
     pub(crate) fn prayer_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
+        self.prayer_flyout_for("prayer", settings)
+    }
+
+    pub(crate) fn prayer_flyout_for(&self, id: &str, settings: &DockSettings) -> FlyoutSpec {
         let mut blocks = Vec::new();
         let mut buttons = Vec::new();
-        if let Some(cache) = self.prayer_cache(settings)
-            && let Some(moment) = self.prayer_moment(settings)
+        if let Some(cache) = self.prayer_cache_for(id, settings)
+            && let Some(moment) = self.prayer_moment_for(id, settings)
         {
             let day = &cache.days[moment.next_day_index];
             let format = |period| {
@@ -383,20 +387,15 @@ impl WidgetRuntime {
                 });
             }
         }
-        if settings.prayer_location().is_some() {
-            let status = if self.prayer_fetching() {
+        if self.prayer_chip_location(id, settings).is_some() {
+            let status = if self.prayer_fetching_for(id, settings) {
                 Some("PrayerStatusFetching")
-            } else if self.prayer_error_status_key().is_some() && !blocks.is_empty() {
+            } else if self.prayer_error_status_key_for(id, settings).is_some() && !blocks.is_empty()
+            {
                 Some("PrayerStatusCached")
             } else if blocks.is_empty() {
                 Some("PrayerUnavailable")
-            } else if self
-                .prayer
-                .lock()
-                .ok()
-                .and_then(|g| g.cooldown_until)
-                .is_some_and(|at| at > std::time::Instant::now())
-            {
+            } else if self.prayer_in_cooldown_for(id, settings) {
                 Some("PrayerStatusCooldown")
             } else {
                 None
@@ -411,9 +410,15 @@ impl WidgetRuntime {
         }
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
-            atmosphere: self.prayer_period(settings).map(SurfaceAtmosphere::Prayer),
+            atmosphere: self
+                .prayer_period_for_widget(id, settings)
+                .map(SurfaceAtmosphere::Prayer),
             title: widget_name("prayer"),
-            subtitle: Some(settings.prayer_city.clone()),
+            subtitle: Some(
+                self.prayer_chip_location(id, settings)
+                    .map(|(_, city)| city)
+                    .unwrap_or_default(),
+            ),
             width_dips: 320.0,
             blocks,
         }

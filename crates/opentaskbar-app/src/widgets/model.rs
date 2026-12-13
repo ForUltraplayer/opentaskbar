@@ -1,6 +1,14 @@
 #![allow(clippy::struct_excessive_bools)]
 use crate::widgets::*;
 
+/// Per-extra-city weather caches, keyed by trimmed lower-cased city name.
+pub(crate) type WeatherExtraCaches =
+    std::collections::HashMap<String, Arc<Mutex<telemetry::WeatherCache>>>;
+
+/// Per-extra-location prayer runtimes, keyed by selection fingerprint.
+pub(crate) type PrayerExtraRuntimes =
+    std::collections::HashMap<String, Arc<Mutex<telemetry::PrayerRuntime>>>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkPickerFocus {
     Wifi,
@@ -332,6 +340,10 @@ pub struct WidgetRuntime {
     /// Live-update handle of the open Kick flyout (`None` once dismissed).
     pub(crate) kick_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     pub(crate) weather: Arc<Mutex<telemetry::WeatherCache>>,
+    /// Per-extra-city weather caches keyed by trimmed lower-cased city name.
+    /// The primary city keeps using `weather` above (byte-identical legacy path).
+    pub(crate) weather_extra: Arc<Mutex<WeatherExtraCaches>>,
+    pub(crate) weather_extra_retry: std::collections::HashMap<String, Instant>,
     pub(crate) weather_last_city: String,
     pub(crate) weather_fail_count: u32,
     pub(crate) weather_retry_at: Option<Instant>,
@@ -359,6 +371,9 @@ pub struct WidgetRuntime {
     /// `None`/default until the widget is enabled and configured, so no thread,
     /// timer, cache read or allocation happens before that.
     pub(crate) prayer: std::sync::LazyLock<Arc<Mutex<telemetry::PrayerRuntime>>>,
+    /// Per-extra-location prayer runtimes keyed by selection fingerprint.
+    pub(crate) prayer_extra: std::sync::LazyLock<Arc<Mutex<PrayerExtraRuntimes>>>,
+    pub(crate) prayer_extra_retry: std::collections::HashMap<String, Instant>,
     /// Live-update handle of the open Prayer flyout (`is_closed()` once dismissed).
     pub(crate) prayer_live_update:
         std::sync::LazyLock<Arc<Mutex<Option<flyout::LiveUpdateHandle>>>>,
@@ -625,6 +640,8 @@ impl WidgetRuntime {
             kick: Arc::new(Mutex::new(telemetry::KickCache::default())),
             kick_live_update: Arc::new(Mutex::new(None)),
             weather: Arc::new(Mutex::new(telemetry::WeatherCache::default())),
+            weather_extra: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            weather_extra_retry: std::collections::HashMap::new(),
             weather_last_city: String::new(),
             weather_fail_count: 0,
             weather_retry_at: None,
@@ -645,6 +662,8 @@ impl WidgetRuntime {
             github_activity_alert_review_count: None,
             email_activity: Arc::new(Mutex::new(telemetry::EmailActivityCache::default())),
             prayer: std::sync::LazyLock::new(Default::default),
+            prayer_extra: std::sync::LazyLock::new(Default::default),
+            prayer_extra_retry: std::collections::HashMap::new(),
             prayer_live_update: std::sync::LazyLock::new(Default::default),
             prayer_last_key: None,
             pending_prayer_reminder: None,

@@ -391,6 +391,42 @@ pub fn prayer_cache_path() -> PathBuf {
     opentaskbar_core::paths::shared_app_data_dir().join("prayer_cache.json")
 }
 
+/// Deterministic per-location cache file name (FNV-1a hash of the fingerprint),
+/// e.g. `prayer_cache_0123abcd4567ef89.json`.
+pub fn prayer_cache_path_for_fingerprint(fingerprint: &str) -> PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in fingerprint.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    opentaskbar_core::paths::shared_app_data_dir().join(format!("prayer_cache_{hash:016x}.json"))
+}
+
+/// Reads a per-location cache file first, falling back to the legacy single-file
+/// cache when its fingerprint matches (back-compat for the primary location).
+pub fn load_prayer_cache_for(cc: &str, city: &str, method: u8) -> Option<PrayerCache> {
+    let fingerprint = PrayerCache::fingerprint(cc, city, method);
+    let path = prayer_cache_path_for_fingerprint(&fingerprint);
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Some(cache) = parse_prayer_cache(&raw)
+        && cache.own_fingerprint() == fingerprint
+    {
+        return Some(cache);
+    }
+    load_prayer_cache(cc, city, method)
+}
+
+/// Writes a per-location cache file (never clobbers the legacy single file).
+pub fn store_prayer_cache_for(cache: &PrayerCache) -> bool {
+    let Some(json) = cache.minified() else {
+        return false;
+    };
+    atomic_prayer_write(
+        &prayer_cache_path_for_fingerprint(&cache.own_fingerprint()),
+        json.as_bytes(),
+    )
+}
+
 /// Writes the minified cache atomically: temp sibling, flush, close, replace; the temp
 /// sibling is removed after a failed replace.
 pub fn store_prayer_cache(cache: &PrayerCache) -> bool {
@@ -961,12 +997,29 @@ pub struct PrayerRuntime {
     pub reminder_baseline: bool,
     pub reminder_lead: Option<u8>,
     pub error: Option<PrayerFetchError>,
+    /// Extra-location runtimes persist to a per-location file instead of the
+    /// legacy single `prayer_cache.json` (which stays the primary's file).
+    pub store: PrayerStore,
+}
+
+/// Where a [`PrayerRuntime`] persists its cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrayerStore {
+    /// Legacy single `prayer_cache.json` (the primary location).
+    #[default]
+    Legacy,
+    /// Per-location `prayer_cache_<hash>.json` (extra locations).
+    PerLocation,
 }
 
 impl PrayerRuntime {
     /// Loads the matching two-day pair from disk for a selection (startup consumption).
     pub fn load_from_disk(&mut self, key: &PrayerRefreshKey) {
-        self.cache = load_prayer_cache(&key.country, &key.city, key.method);
+        self.cache = if self.store == PrayerStore::PerLocation {
+            load_prayer_cache_for(&key.country, &key.city, key.method)
+        } else {
+            load_prayer_cache(&key.country, &key.city, key.method)
+        };
         self.error = None;
     }
 
@@ -1211,7 +1264,11 @@ pub fn request_prayer_refresh_with<F>(
                             return;
                         }
                         if let Ok(cache) = &result {
-                            store_prayer_cache(cache);
+                            if guard.store == PrayerStore::PerLocation {
+                                store_prayer_cache_for(cache);
+                            } else {
+                                store_prayer_cache(cache);
+                            }
                         }
                         let committed = commit_prayer_result(&mut guard, generation, result);
                         let queued = committed && guard.queued_manual;

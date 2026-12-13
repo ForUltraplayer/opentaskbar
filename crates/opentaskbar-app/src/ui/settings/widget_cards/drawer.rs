@@ -169,7 +169,7 @@ impl SettingsView {
                 self.render_social_follower_drawer(wid, t, window, cx)
             }
             "calendar" => self.render_calendar_drawer(t, window, cx),
-            "prayer" => self.render_prayer_picker(t, cx),
+            "prayer" => self.render_prayer_picker(t, window, cx),
             "email" => self.render_email_drawer(t, window, cx),
             "worldclock" => self.render_worldclock_watchlist(t, cx),
             "clock" => vec![
@@ -287,6 +287,7 @@ impl SettingsView {
             ],
             "weather" => {
                 let mut weather_rows = self.render_weather_picker(t, cx);
+                weather_rows.extend(self.render_weather_extra_cities(t, window, cx));
                 weather_rows.push(self.setting_row(
                     Some("WeatherCompactMode"),
                     t,
@@ -1951,6 +1952,91 @@ impl SettingsView {
                 loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]),
                 None,
                 controls,
+                SettingRowLayout::Inline,
+            ));
+        }
+        rows
+    }
+
+    /// Additional weather cities: one text row per extra city (each its own
+    /// `weather@<slug>` chip) plus an input + add button (at most 4 locations).
+    fn render_weather_extra_cities(
+        &self,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        const KEY: &str = "weather-extra-city";
+        let extras = self.settings.weather_extra_cities();
+        let can_add = extras.len() + 1 < opentaskbar_core::settings::MAX_WEATHER_LOCATIONS;
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(self.render_widget_text_field(
+                KEY,
+                loc::t("WeatherCityProvince"),
+                false,
+                t,
+                window,
+                cx,
+            ))
+            .child(button_with_state(
+                "btn-weather-add-city",
+                t,
+                loc::t("Apply"),
+                ButtonVariant::Secondary,
+                can_add,
+                cx.listener(move |this, _, _, cx| {
+                    let raw = this
+                        .text_field_ref(ActiveTextField::WidgetInput(KEY))
+                        .0
+                        .trim()
+                        .to_owned();
+                    if raw.is_empty() || raw.len() > 80 {
+                        return;
+                    }
+                    let mut cities = this.settings.weather_extra_cities();
+                    let before = cities.len();
+                    cities.push(raw);
+                    this.settings.set_weather_extra_cities(&cities);
+                    if this.settings.weather_extra_cities().len() > before {
+                        this.widget_input_buffers.remove(KEY);
+                        this.widget_input_selections.remove(KEY);
+                        this.auto_save(cx);
+                        cx.notify();
+                    }
+                }),
+            ));
+        let mut rows = vec![self.setting_row(
+            None,
+            t,
+            Some("\u{E710}"),
+            loc::t("WeatherExtraCities"),
+            None,
+            controls,
+            SettingRowLayout::Inline,
+        )];
+        for (idx, city) in extras.iter().enumerate() {
+            let city_val = city.clone();
+            rows.push(self.setting_row(
+                None,
+                t,
+                Some("\u{E823}"),
+                city.clone(),
+                None,
+                button(
+                    SharedString::from(format!("btn-weather-remove-city-{idx}")),
+                    t,
+                    loc::t("WidgetRemove"),
+                    ButtonVariant::Secondary,
+                    cx.listener(move |this, _, _, cx| {
+                        let mut cities = this.settings.weather_extra_cities();
+                        cities.retain(|c| !c.eq_ignore_ascii_case(&city_val));
+                        this.settings.set_weather_extra_cities(&cities);
+                        this.auto_save(cx);
+                    }),
+                ),
                 SettingRowLayout::Inline,
             ));
         }

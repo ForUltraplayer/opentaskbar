@@ -160,19 +160,26 @@ fn media_detail(runtime: &mut WidgetRuntime, inputs: &DetailInputs<'_>) -> Islan
     }
 }
 
-fn prayer_detail(runtime: &mut WidgetRuntime, inputs: &DetailInputs<'_>) -> IslandPrayerDetail {
+fn prayer_detail(
+    runtime: &mut WidgetRuntime,
+    id: &str,
+    inputs: &DetailInputs<'_>,
+) -> IslandPrayerDetail {
     let settings = inputs.settings;
     let dark_family =
         inputs.is_dark || settings.dynamic_island_background == SurfaceBackground::TrueBlack;
     let pal = design::active_palette(dark_family);
     let mut detail = IslandPrayerDetail {
-        city: settings.prayer_city.clone(),
+        city: runtime
+            .prayer_chip_location(id, settings)
+            .map(|(_, city)| city)
+            .unwrap_or_default(),
         accent: pal.accent,
-        configured: settings.prayer_location().is_some(),
+        configured: runtime.prayer_chip_location(id, settings).is_some(),
         ..Default::default()
     };
-    if let Some(moment) = runtime.prayer_moment(settings)
-        && let Some(_cache) = runtime.prayer_cache(settings)
+    if let Some(moment) = runtime.prayer_moment_for(id, settings)
+        && let Some(_cache) = runtime.prayer_cache_for(id, settings)
     {
         detail.day = loc::t(if moment.next_day_index == 0 {
             "Today"
@@ -303,18 +310,17 @@ fn clock_detail(
     }
 }
 
-fn weather_detail(runtime: &mut WidgetRuntime, settings: &DockSettings) -> IslandWeatherDetail {
-    let snap = runtime
-        .weather
-        .lock()
-        .ok()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+fn weather_detail(
+    runtime: &mut WidgetRuntime,
+    id: &str,
+    settings: &DockSettings,
+) -> IslandWeatherDetail {
+    let snap = runtime.weather_snapshot_for_widget(id, settings);
     let unit = widgets::weather_unit(settings);
     let (temp_text, feels_text, range_text) = widgets::weather_display(&snap, settings);
     let available = !snap.temp_c.is_empty();
     let city_text = if snap.city.is_empty() {
-        settings.weather_city.clone()
+        settings.weather_city_for_widget(id).unwrap_or_default()
     } else {
         snap.city.clone()
     };
@@ -497,10 +503,10 @@ fn build_model(
     let is_weather = canonical_id == "weather";
     let show_stats = inputs.notch_stats && spec.stats.is_some();
     let media = is_media.then(|| media_detail(runtime, inputs));
-    let prayer = is_prayer.then(|| prayer_detail(runtime, inputs));
+    let prayer = is_prayer.then(|| prayer_detail(runtime, id, inputs));
     let mut clock_note_ids = Vec::new();
     let clock = is_clock.then(|| clock_detail(runtime, inputs, &mut clock_note_ids));
-    let weather = is_weather.then(|| weather_detail(runtime, settings));
+    let weather = is_weather.then(|| weather_detail(runtime, id, settings));
     let pack7 = runtime.pack7_island_detail(id, settings);
     let (width, height, header) = (
         inputs.width_dips,

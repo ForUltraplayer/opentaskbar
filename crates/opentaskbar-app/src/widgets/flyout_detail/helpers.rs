@@ -52,7 +52,7 @@ impl WidgetRuntime {
         }
         match canonical_widget_id(id) {
             "worldclock" => self.build_worldclock_spec(id, settings, is_dark),
-            "prayer" => self.prayer_flyout(settings),
+            "prayer" => self.prayer_flyout_for(id, settings),
             "twitch" => self.twitch_flyout(settings),
             "social_youtube" => self.social_youtube_flyout(settings),
             "social_twitch" => {

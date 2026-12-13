@@ -878,6 +878,246 @@ impl DockSettings {
         parse_currency_instance_id(id)
     }
 
+    // ---- Weather extra cities ----
+
+    /// Additional Weather cities, each shown as its own `weather@<slug>` chip.
+    /// The primary city stays in `weather_city`/`weather_place`, so an older
+    /// file opens as exactly one weather chip. Entries equal to the primary,
+    /// duplicates and slug collisions are dropped; at most
+    /// [`MAX_WEATHER_LOCATIONS`] locations exist in total.
+    pub fn weather_extra_cities(&self) -> Vec<String> {
+        let primary = self.weather_city.trim();
+        let mut out: Vec<String> = Vec::new();
+        let mut slugs: Vec<String> = Vec::new();
+        for entry in self.extra_string_list("WeatherExtraCities") {
+            if entry.eq_ignore_ascii_case(primary) {
+                continue;
+            }
+            let slug = location_slug(&entry);
+            if !slug.is_empty() && slugs.contains(&slug) {
+                continue;
+            }
+            slugs.push(slug);
+            out.push(entry);
+            if out.len() + 1 >= MAX_WEATHER_LOCATIONS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_weather_extra_cities(&mut self, cities: &[String]) {
+        let primary = self.weather_city.trim().to_owned();
+        let mut kept: Vec<String> = Vec::new();
+        let mut slugs: Vec<String> = Vec::new();
+        for city in cities {
+            let city = city.trim();
+            if city.is_empty() || city.eq_ignore_ascii_case(&primary) {
+                continue;
+            }
+            if kept.iter().any(|c| c.eq_ignore_ascii_case(city)) {
+                continue;
+            }
+            let slug = location_slug(city);
+            if !slug.is_empty() && slugs.contains(&slug) {
+                continue;
+            }
+            slugs.push(slug);
+            kept.push(city.to_owned());
+        }
+        self.set_extra_string_list(
+            "WeatherExtraCities",
+            kept.into_iter().take(MAX_WEATHER_LOCATIONS - 1).collect(),
+        );
+    }
+
+    /// Every configured weather city, primary first.
+    pub fn weather_cities(&self) -> Vec<String> {
+        let mut cities = vec![self.weather_city.trim().to_owned()];
+        cities.extend(self.weather_extra_cities());
+        cities
+    }
+
+    /// Dock widget IDs: primary keeps `weather`, extras use `weather@<slug>`.
+    pub fn weather_instance_ids(&self) -> Vec<String> {
+        std::iter::once("weather".to_owned())
+            .chain(
+                self.weather_extra_cities()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, city)| weather_instance_id_at(city, index)),
+            )
+            .collect()
+    }
+
+    /// City a weather chip shows: primary for `weather`, the extra named by a
+    /// `weather@<slug>` instance ID otherwise.
+    pub fn weather_city_for_widget(&self, id: &str) -> Option<String> {
+        if split_location_instance(id).is_none() {
+            return Some(self.weather_city.trim().to_owned());
+        }
+        // Unknown slug: fall back to the primary so a stale chip still renders.
+        Some(
+            self.weather_extra_cities()
+                .iter()
+                .enumerate()
+                .find(|(index, city)| {
+                    weather_instance_id_at(city, *index).eq_ignore_ascii_case(id.trim())
+                })
+                .map_or_else(
+                    || self.weather_city.trim().to_owned(),
+                    |(_, city)| city.clone(),
+                ),
+        )
+    }
+
+    /// Removes the extra city behind a `weather@<slug>` chip.
+    pub fn remove_weather_instance(&mut self, id: &str) -> bool {
+        if split_location_instance(id).is_none() {
+            return false;
+        }
+        let extras = self.weather_extra_cities();
+        let kept: Vec<String> = extras
+            .iter()
+            .enumerate()
+            .filter(|(index, city)| {
+                !weather_instance_id_at(city, *index).eq_ignore_ascii_case(id.trim())
+            })
+            .map(|(_, city)| city.clone())
+            .collect();
+        if kept.len() == extras.len() {
+            return false;
+        }
+        self.set_weather_extra_cities(&kept);
+        true
+    }
+
+    // ---- Prayer extra locations ----
+
+    /// Additional prayer locations (`(country, city)`), each its own
+    /// `prayer@<slug>` chip. Method stays global. At most
+    /// [`MAX_PRAYER_LOCATIONS`] locations exist in total.
+    pub fn prayer_extra_locations(&self) -> Vec<(String, String)> {
+        let primary = self
+            .prayer_location()
+            .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        let mut out: Vec<(String, String)> = Vec::new();
+        for entry in self.extra_string_list("PrayerExtraLocations") {
+            let Some(location) = parse_prayer_location_token(&entry) else {
+                continue;
+            };
+            if primary.as_ref() == Some(&location) {
+                continue;
+            }
+            if out.iter().any(|existing| {
+                existing.0 == location.0 && existing.1.eq_ignore_ascii_case(&location.1)
+            }) {
+                continue;
+            }
+            out.push(location);
+            if out.len() + 1 >= MAX_PRAYER_LOCATIONS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_prayer_extra_locations(&mut self, locations: &[(String, String)]) {
+        let primary = self
+            .prayer_location()
+            .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (country, city) in locations {
+            let Some(location) = parse_prayer_location_token(&format!(
+                "{}|{}",
+                country.trim(),
+                city.trim().replace('|', " ")
+            )) else {
+                continue;
+            };
+            if primary.as_ref() == Some(&location) {
+                continue;
+            }
+            if kept.iter().any(|existing| {
+                existing.0 == location.0 && existing.1.eq_ignore_ascii_case(&location.1)
+            }) {
+                continue;
+            }
+            kept.push(location);
+        }
+        self.set_extra_string_list(
+            "PrayerExtraLocations",
+            kept.into_iter()
+                .take(MAX_PRAYER_LOCATIONS - 1)
+                .map(|(c, city)| format!("{c}|{city}"))
+                .collect(),
+        );
+    }
+
+    /// Every configured prayer location, primary first (when configured).
+    pub fn prayer_locations(&self) -> Vec<(String, String)> {
+        let mut locations: Vec<(String, String)> = Vec::new();
+        if let Some((country, city)) = self.prayer_location() {
+            locations.push((country.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        }
+        locations.extend(self.prayer_extra_locations());
+        locations
+    }
+
+    /// Dock widget IDs: primary keeps `prayer`, extras use `prayer@<slug>`.
+    pub fn prayer_instance_ids(&self) -> Vec<String> {
+        std::iter::once("prayer".to_owned())
+            .chain(
+                self.prayer_extra_locations()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (country, city))| prayer_instance_id_at(country, city, index)),
+            )
+            .collect()
+    }
+
+    /// Location a prayer chip shows: primary for `prayer`, the extra named by
+    /// a `prayer@<slug>` instance ID otherwise.
+    pub fn prayer_location_for_widget(&self, id: &str) -> Option<(String, String)> {
+        if split_location_instance(id).is_none() {
+            return self
+                .prayer_location()
+                .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()));
+        }
+        self.prayer_extra_locations()
+            .iter()
+            .enumerate()
+            .find(|(index, (country, city))| {
+                prayer_instance_id_at(country, city, *index).eq_ignore_ascii_case(id.trim())
+            })
+            .map(|(_, location)| location.clone())
+            .or_else(|| {
+                self.prayer_location()
+                    .map(|(c, city)| (c.trim().to_ascii_uppercase(), city.trim().to_owned()))
+            })
+    }
+
+    /// Removes the extra location behind a `prayer@<slug>` chip.
+    pub fn remove_prayer_instance(&mut self, id: &str) -> bool {
+        if split_location_instance(id).is_none() {
+            return false;
+        }
+        let extras = self.prayer_extra_locations();
+        let kept: Vec<(String, String)> = extras
+            .iter()
+            .enumerate()
+            .filter(|(index, (country, city))| {
+                !prayer_instance_id_at(country, city, *index).eq_ignore_ascii_case(id.trim())
+            })
+            .map(|(_, location)| location.clone())
+            .collect();
+        if kept.len() == extras.len() {
+            return false;
+        }
+        self.set_prayer_extra_locations(&kept);
+        true
+    }
+
     fn currency_code(&self, key: &str, default: &str) -> String {
         self.extra_str(key).map_or_else(
             || default.to_owned(),
@@ -1918,6 +2158,93 @@ fn normalized_currency_code(value: &str) -> Option<String> {
 
 /// Upper bound of currency pairs (primary included), and so of currency dock chips.
 pub const MAX_CURRENCY_PAIRS: usize = 6;
+
+/// Upper bounds of Weather / Prayer locations (primary included).
+pub const MAX_WEATHER_LOCATIONS: usize = 4;
+pub const MAX_PRAYER_LOCATIONS: usize = 4;
+
+/// Deterministic instance slug: lowercase, keep `[a-z0-9_]`, collapse every
+/// other run to one `_`, trim `_`. Non-ASCII names with no ASCII letters
+/// slugify to empty; callers fall back to a positional slug.
+pub fn location_slug(text: &str) -> String {
+    let mut slug = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            // Keep only the ASCII part of the lowercase form (e.g. `İ` -> `i`,
+            // its combining dot is dropped rather than becoming a separator).
+            for lower in ch.to_lowercase() {
+                if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+                    slug.push(lower);
+                }
+            }
+        } else if ch == '_' {
+            if !slug.is_empty() && !slug.ends_with('_') {
+                slug.push('_');
+            }
+        } else if !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    slug.trim_matches('_').to_owned()
+}
+
+/// Splits `weather@<slug>` / `prayer@<slug>` (also any `@` instance) into
+/// `(base, slug)`; `None` for a plain ID without `@`.
+pub fn split_location_instance(id: &str) -> Option<(&str, &str)> {
+    let (base, slug) = id.trim().split_once('@')?;
+    (!base.is_empty() && !slug.trim().is_empty()).then_some((base, slug.trim()))
+}
+
+/// Dock widget ID of an extra weather city, e.g. `weather@new_york`.
+pub fn weather_instance_id(city: &str) -> String {
+    weather_instance_id_at(city, 0)
+}
+
+pub(crate) fn weather_instance_id_at(city: &str, position: usize) -> String {
+    let slug = location_slug(city);
+    let slug = if slug.is_empty() {
+        format!("weather_{}", position + 1)
+    } else {
+        slug
+    };
+    format!("weather@{slug}")
+}
+
+/// Parses `weather@<slug>` into its slug.
+pub fn parse_weather_instance_id(id: &str) -> Option<String> {
+    let (base, slug) = split_location_instance(id)?;
+    base.eq_ignore_ascii_case("weather")
+        .then(|| slug.to_owned())
+}
+
+/// Dock widget ID of an extra prayer location, e.g. `prayer@tr_istanbul`.
+pub fn prayer_instance_id(country: &str, city: &str) -> String {
+    prayer_instance_id_at(country, city, 0)
+}
+
+pub(crate) fn prayer_instance_id_at(country: &str, city: &str, position: usize) -> String {
+    let slug = location_slug(&format!("{}_{}", country.trim(), city.trim()));
+    let slug = if slug.is_empty() {
+        format!("prayer_{}", position + 1)
+    } else {
+        slug
+    };
+    format!("prayer@{slug}")
+}
+
+/// Parses `prayer@<slug>` into its slug.
+pub fn parse_prayer_instance_id(id: &str) -> Option<String> {
+    let (base, slug) = split_location_instance(id)?;
+    base.eq_ignore_ascii_case("prayer").then(|| slug.to_owned())
+}
+
+fn parse_prayer_location_token(token: &str) -> Option<(String, String)> {
+    let (country, city) = token.trim().split_once('|')?;
+    let country = country.trim();
+    let city = city.trim();
+    (country.len() == 2 && country.chars().all(|c| c.is_ascii_alphabetic()) && !city.is_empty())
+        .then(|| (country.to_ascii_uppercase(), city.to_owned()))
+}
 
 const CURRENCY_INSTANCE_PREFIX: &str = "currency:";
 

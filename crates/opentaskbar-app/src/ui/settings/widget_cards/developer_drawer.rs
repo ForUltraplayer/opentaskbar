@@ -33,7 +33,7 @@ impl SettingsView {
         .into_any_element()
     }
 
-    pub(super) fn render_widget_text_field(
+    pub(crate) fn render_widget_text_field(
         &self,
         wid: &'static str,
         placeholder: String,

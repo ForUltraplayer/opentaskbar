@@ -112,10 +112,8 @@ pub(crate) fn card_backdrop(
         "media" => (runtime.media_ambient_palette(), None),
         "weather" => {
             let kind = runtime
-                .weather
-                .lock()
-                .map(|snapshot| snapshot.kind)
-                .unwrap_or_default();
+                .weather_snapshot_for_widget(widget_id, settings)
+                .kind;
             (
                 Some(weather_ambient_palette(kind, minutes_of_day)),
                 Some(AtmosphereScene::Weather {
@@ -128,7 +126,7 @@ pub(crate) fn card_backdrop(
             Some(clock_sky_palette(minutes_of_day)),
             Some(AtmosphereScene::Clock { minutes_of_day }),
         ),
-        "prayer" => match runtime.prayer_period(settings) {
+        "prayer" => match runtime.prayer_period_for_widget(widget_id, settings) {
             Some(period) => (
                 Some(prayer_ambient_palette(period, dark_family)),
                 Some(AtmosphereScene::Prayer { period }),

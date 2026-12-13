@@ -132,6 +132,7 @@ impl SettingsView {
     pub(crate) fn render_prayer_picker(
         &self,
         t: &UiTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let countries = country_city::countries();
@@ -421,6 +422,104 @@ impl SettingsView {
                 lead,
                 SettingRowLayout::Inline,
             ));
+        }
+
+        // Additional prayer locations: country + city inputs and an add button
+        // (at most 4 locations in total; the method stays global).
+        {
+            const COUNTRY_KEY: &str = "prayer-extra-country";
+            const CITY_KEY: &str = "prayer-extra-city";
+            let extras = self.settings.prayer_extra_locations();
+            let can_add = extras.len() + 1 < opentaskbar_core::settings::MAX_PRAYER_LOCATIONS;
+            let controls = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(self.render_widget_text_field(
+                    COUNTRY_KEY,
+                    loc::t("PrayerCountryLabel"),
+                    false,
+                    t,
+                    window,
+                    cx,
+                ))
+                .child(self.render_widget_text_field(
+                    CITY_KEY,
+                    loc::t("PrayerCityLabel"),
+                    false,
+                    t,
+                    window,
+                    cx,
+                ))
+                .child(button_with_state(
+                    "btn-prayer-add-location",
+                    t,
+                    loc::t("Apply"),
+                    ButtonVariant::Secondary,
+                    can_add,
+                    cx.listener(move |this, _, _, cx| {
+                        let country = this
+                            .text_field_ref(ActiveTextField::WidgetInput(COUNTRY_KEY))
+                            .0
+                            .trim()
+                            .to_owned();
+                        let city = this
+                            .text_field_ref(ActiveTextField::WidgetInput(CITY_KEY))
+                            .0
+                            .trim()
+                            .to_owned();
+                        if !(country.len() == 2 && country.chars().all(|c| c.is_ascii_alphabetic()))
+                            || city.is_empty()
+                            || city.len() > 80
+                        {
+                            return;
+                        }
+                        let mut locations = this.settings.prayer_extra_locations();
+                        let before = locations.len();
+                        locations.push((country, city));
+                        this.settings.set_prayer_extra_locations(&locations);
+                        if this.settings.prayer_extra_locations().len() > before {
+                            this.widget_input_buffers.remove(COUNTRY_KEY);
+                            this.widget_input_selections.remove(COUNTRY_KEY);
+                            this.widget_input_buffers.remove(CITY_KEY);
+                            this.widget_input_selections.remove(CITY_KEY);
+                            this.auto_save(cx);
+                            cx.notify();
+                        }
+                    }),
+                ));
+            rows.push(self.setting_row(
+                None,
+                t,
+                Some("\u{E710}"),
+                loc::t("PrayerExtraLocations"),
+                None,
+                controls,
+                SettingRowLayout::Inline,
+            ));
+            for (idx, (country, city)) in extras.iter().enumerate() {
+                let location_val = (country.clone(), city.clone());
+                rows.push(self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E823}"),
+                    format!("{country} · {city}"),
+                    None,
+                    button(
+                        SharedString::from(format!("btn-prayer-remove-location-{idx}")),
+                        t,
+                        loc::t("WidgetRemove"),
+                        ButtonVariant::Secondary,
+                        cx.listener(move |this, _, _, cx| {
+                            let mut locations = this.settings.prayer_extra_locations();
+                            locations.retain(|loc| loc != &location_val);
+                            this.settings.set_prayer_extra_locations(&locations);
+                            this.auto_save(cx);
+                        }),
+                    ),
+                    SettingRowLayout::Inline,
+                ));
+            }
         }
 
         rows

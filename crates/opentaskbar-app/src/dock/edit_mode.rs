@@ -195,7 +195,10 @@ pub(super) fn save_widget_order(settings: &mut DockSettings, order: &[String]) {
 }
 
 fn remove_widget(settings: &mut DockSettings, id: &str) {
-    if settings.remove_currency_instance(id) {
+    if settings.remove_currency_instance(id)
+        || settings.remove_weather_instance(id)
+        || settings.remove_prayer_instance(id)
+    {
         return;
     }
     // Removing an extra Git Status / GitHub Activity chip drops only that

@@ -1800,17 +1800,17 @@ impl WidgetRuntime {
                     *slot = Some(handle.clone());
                 }
                 flyout::set_next_live_update_handle(Some(handle));
-                let init = self.prayer_flyout(settings);
+                let init = self.prayer_flyout_for(background_id, settings);
                 show_live!("prayer", init, |ev| match ev {
                     LiveEvent::Click(2) => {
                         crate::dock::spawn_settings_for_widget("prayer");
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(1) => {
-                        self.request_prayer_manual_refresh(settings);
-                        LiveOutcome::Update(self.prayer_flyout(settings))
+                        self.request_prayer_manual_refresh_for(background_id, settings);
+                        LiveOutcome::Update(self.prayer_flyout_for(background_id, settings))
                     }
-                    _ => LiveOutcome::Update(self.prayer_flyout(settings)),
+                    _ => LiveOutcome::Update(self.prayer_flyout_for(background_id, settings)),
                 });
                 if let Ok(mut slot) = self.prayer_live_update.lock() {
                     *slot = None;
@@ -2282,13 +2282,21 @@ impl WidgetRuntime {
             }
             // Exact `WeatherWidget.BuildFlyoutContent`
             "weather" => {
-                let snap = self.weather.lock().map(|g| g.clone()).unwrap_or_default();
+                let snap = self.weather_snapshot_for_widget(background_id, settings);
                 let spec = Self::weather_spec(&snap, settings, is_dark);
                 if show_primary!(spec) == Some(1) {
+                    let city = settings
+                        .weather_city_for_widget(background_id)
+                        .unwrap_or_default();
+                    let place = if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
+                        settings.weather_place.as_ref()
+                    } else {
+                        None
+                    };
                     telemetry::refresh_weather(
-                        &self.weather,
-                        &settings.weather_city,
-                        settings.weather_place.as_ref(),
+                        &self.weather_cache_for_widget(background_id, settings),
+                        &city,
+                        place,
                         true,
                     );
                     self.weather_retry_at =

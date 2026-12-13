@@ -713,6 +713,11 @@ impl WidgetRuntime {
             self.weather_last_city = String::new();
             self.weather_fail_count = 0;
             self.weather_retry_at = None;
+            self.weather_extra
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+            self.weather_extra_retry.clear();
             self.weather_width = weather_width_dips(false);
         }
         if released & REL_CURRENCY != 0 {
@@ -870,6 +875,10 @@ impl WidgetRuntime {
             if let Ok(mut slot) = self.prayer_live_update.lock() {
                 *slot = None;
             }
+            if let Ok(mut map) = self.prayer_extra.lock() {
+                map.clear();
+            }
+            self.prayer_extra_retry.clear();
             self.prayer = std::sync::LazyLock::new(Default::default);
             self.prayer_live_update = std::sync::LazyLock::new(Default::default);
             self.prayer_last_key = None;
@@ -1370,6 +1379,38 @@ impl WidgetRuntime {
                     Some(now + std::time::Duration::from_secs(120))
                 };
             }
+            // Extra cities: same per-location retry shape, bounded by the cap.
+            let extras = settings.weather_extra_cities();
+            if !extras.is_empty() {
+                let wanted: std::collections::HashSet<String> =
+                    extras.iter().map(|c| c.to_lowercase()).collect();
+                self.weather_extra
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .retain(|key, _| wanted.contains(key));
+                self.weather_extra_retry
+                    .retain(|key, _| wanted.contains(key));
+                for city in extras {
+                    let key = city.to_lowercase();
+                    let due = self
+                        .weather_extra_retry
+                        .get(&key)
+                        .is_none_or(|at| now >= *at);
+                    if due {
+                        let cache = self.weather_cache_for_city(settings, &city);
+                        let had_data = cache.lock().is_ok_and(|g| !g.temp_c.is_empty());
+                        telemetry::refresh_weather(&cache, &city, None, false);
+                        self.weather_extra_retry.insert(
+                            key,
+                            now + std::time::Duration::from_secs(if had_data {
+                                30 * 60
+                            } else {
+                                120
+                            }),
+                        );
+                    }
+                }
+            }
         }
         if settings.is_widget_enabled("twitch") {
             // `refresh_twitch` is a no-op while unconfigured, cooling down, or inside the
@@ -1521,6 +1562,59 @@ impl WidgetRuntime {
                     );
                     self.prayer_retry_at = Some(now + std::time::Duration::from_secs(120));
                 }
+            }
+        }
+        // Extra prayer locations: each polls its own runtime, failures stay local.
+        if settings.is_widget_enabled("prayer")
+            && let Some(now_sec) = telemetry::now_unix_sec()
+        {
+            let extras = settings.prayer_extra_locations();
+            if !extras.is_empty() {
+                let mut wanted = std::collections::HashSet::new();
+                for (country, city) in extras {
+                    let key = telemetry::PrayerRefreshKey::new(
+                        &country,
+                        &city,
+                        settings.prayer_method_id(),
+                    );
+                    let fingerprint = key.fingerprint();
+                    wanted.insert(fingerprint.clone());
+                    let runtime = self.prayer_extra_runtime(&key);
+                    let due = self
+                        .prayer_extra_retry
+                        .get(&fingerprint)
+                        .is_none_or(|at| now >= *at);
+                    let needs = due && {
+                        let guard = runtime
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        !guard.in_flight
+                            && guard.cache.as_ref().is_none_or(|cache| {
+                                telemetry::prayer_city_today(
+                                    Some(&cache.tz),
+                                    now_sec,
+                                    cache.isha_offset(),
+                                )
+                                .is_none_or(|today| today != cache.days[0].d)
+                            })
+                    };
+                    if needs {
+                        telemetry::request_prayer_refresh(
+                            &runtime,
+                            key,
+                            false,
+                            &self.prayer_live_update,
+                        );
+                        self.prayer_extra_retry
+                            .insert(fingerprint, now + std::time::Duration::from_secs(120));
+                    }
+                }
+                self.prayer_extra
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .retain(|key, _| wanted.contains(key));
+                self.prayer_extra_retry
+                    .retain(|key, _| wanted.contains(key));
             }
         }
         if self.prayer_last_key.is_some() && settings.prayer_location().is_none() {
@@ -1850,6 +1944,200 @@ impl WidgetRuntime {
         } else {
             width
         }
+    }
+
+    /// Cache handle for one configured weather city: the primary Arc for the
+    /// primary city, a lazily-created per-city cache for an extra.
+    pub(crate) fn weather_cache_for_city(
+        &self,
+        settings: &DockSettings,
+        city: &str,
+    ) -> Arc<Mutex<telemetry::WeatherCache>> {
+        let city = city.trim();
+        if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
+            return Arc::clone(&self.weather);
+        }
+        let key = city.to_lowercase();
+        let mut map = self
+            .weather_extra
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(telemetry::WeatherCache::default())))
+            .clone()
+    }
+
+    /// Weather cache for a chip/page id (`weather` primary, `weather@<slug>` extra).
+    pub(crate) fn weather_cache_for_widget(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> Arc<Mutex<telemetry::WeatherCache>> {
+        let city = settings.weather_city_for_widget(id).unwrap_or_default();
+        self.weather_cache_for_city(settings, &city)
+    }
+
+    /// Snapshot for a chip/page id; the primary path is the legacy single cache.
+    pub(crate) fn weather_snapshot_for_widget(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> telemetry::WeatherCache {
+        self.weather_cache_for_widget(id, settings)
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Extra-location prayer runtime for a key, created (and disk-loaded) once.
+    pub(crate) fn prayer_extra_runtime(
+        &self,
+        key: &telemetry::PrayerRefreshKey,
+    ) -> Arc<Mutex<telemetry::PrayerRuntime>> {
+        let fingerprint = key.fingerprint();
+        let mut map = self
+            .prayer_extra
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.entry(fingerprint)
+            .or_insert_with(|| {
+                let mut runtime = telemetry::PrayerRuntime {
+                    store: telemetry::PrayerStore::PerLocation,
+                    ..telemetry::PrayerRuntime::default()
+                };
+                runtime.load_from_disk(key);
+                Arc::new(Mutex::new(runtime))
+            })
+            .clone()
+    }
+
+    /// Location one prayer chip shows (`prayer` primary, `prayer@<slug>` extra).
+    pub(crate) fn prayer_chip_location(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> Option<(String, String)> {
+        settings.prayer_location_for_widget(id)
+    }
+
+    pub(crate) fn prayer_cache_for(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> Option<telemetry::PrayerCache> {
+        if opentaskbar_core::settings::split_location_instance(id).is_none() {
+            return self.prayer_cache(settings);
+        }
+        let (country, city) = self.prayer_chip_location(id, settings)?;
+        let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
+        let runtime = self.prayer_extra_runtime(&key);
+        let guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .cache
+            .as_ref()
+            .filter(|c| c.is_valid() && c.own_fingerprint() == key.fingerprint())
+            .cloned()
+    }
+
+    pub(crate) fn prayer_moment_for(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> Option<telemetry::PrayerMoment> {
+        if opentaskbar_core::settings::split_location_instance(id).is_none() {
+            return self.prayer_moment(settings);
+        }
+        let now_sec = telemetry::now_unix_sec()?;
+        let cache = self.prayer_cache_for(id, settings)?;
+        let (country, city) = self.prayer_chip_location(id, settings)?;
+        let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
+        let runtime = self.prayer_extra_runtime(&key);
+        let guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+        telemetry::compute_prayer_moment(&cache, now_sec, guard.prior_isha_utc_min)
+    }
+
+    pub(crate) fn prayer_period_for_widget(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> Option<telemetry::PrayerPeriod> {
+        self.prayer_moment_for(id, settings).map(|m| m.period)
+    }
+
+    pub(crate) fn prayer_fetching_for(&self, id: &str, settings: &DockSettings) -> bool {
+        if opentaskbar_core::settings::split_location_instance(id).is_none() {
+            return self.prayer_fetching();
+        }
+        let Some((country, city)) = self.prayer_chip_location(id, settings) else {
+            return false;
+        };
+        let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
+        self.prayer_extra_runtime(&key)
+            .lock()
+            .is_ok_and(|g| g.in_flight)
+    }
+
+    pub(crate) fn prayer_error_status_key_for(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> Option<&'static str> {
+        if opentaskbar_core::settings::split_location_instance(id).is_none() {
+            return self.prayer_error_status_key();
+        }
+        let (country, city) = self.prayer_chip_location(id, settings)?;
+        let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
+        self.prayer_extra_runtime(&key)
+            .lock()
+            .ok()
+            .and_then(|g| g.error.map(|e| e.status_key()))
+    }
+
+    pub(crate) fn prayer_in_cooldown_for(&self, id: &str, settings: &DockSettings) -> bool {
+        let in_cooldown = |runtime: &Arc<Mutex<telemetry::PrayerRuntime>>| {
+            runtime
+                .lock()
+                .ok()
+                .and_then(|g| g.cooldown_until)
+                .is_some_and(|at| at > Instant::now())
+        };
+        if opentaskbar_core::settings::split_location_instance(id).is_none() {
+            return in_cooldown(&self.prayer);
+        }
+        let Some((country, city)) = self.prayer_chip_location(id, settings) else {
+            return false;
+        };
+        let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
+        in_cooldown(&self.prayer_extra_runtime(&key))
+    }
+
+    /// Manual refresh for the chip's own location (primary delegates to the legacy path).
+    pub(crate) fn request_prayer_manual_refresh_for(
+        &mut self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> bool {
+        if opentaskbar_core::settings::split_location_instance(id).is_none() {
+            return self.request_prayer_manual_refresh(settings);
+        }
+        if !settings.is_widget_enabled("prayer") {
+            return false;
+        }
+        let Some((country, city)) = self.prayer_chip_location(id, settings) else {
+            return false;
+        };
+        let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
+        let runtime = self.prayer_extra_runtime(&key);
+        let accepted = {
+            let mut guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+            let generation = guard.generation;
+            guard.accept_manual_refresh(generation)
+        };
+        if accepted {
+            telemetry::request_prayer_refresh(&runtime, key, true, &self.prayer_live_update);
+        }
+        accepted
     }
 
     /// Normalized prayer request key, or `None` while the widget is disabled (Focus Mode

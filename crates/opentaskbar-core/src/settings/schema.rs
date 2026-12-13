@@ -316,20 +316,22 @@ pub const TYPED_AUTHORITY_KEYS: [&str; 5] = [
     "WorldclockCities",
 ];
 
-/// `extra` string-list keys behind the multi-instance finance chips (one dock
-/// chip per configured pair/symbol). Unlike the typed-authority keys these
-/// have no typed field — the canonical PascalCase key itself is the authority
-/// — but older files may carry them under case/snake variant spellings (or as
-/// one comma-separated string), which the exact-key readers miss. Load adopts
-/// the first plausible variant value onto the canonical key and drops the
-/// copies, so a pre-multi-instance configuration keeps its chips instead of
-/// silently reverting to the primary instrument only.
-pub const INSTANCE_LIST_KEYS: [&str; 5] = [
+/// `extra` string-list keys behind the multi-instance chips (one dock chip
+/// per configured pair/symbol/city/repo/user). Unlike the typed-authority
+/// keys these have no typed field — the canonical PascalCase key itself is
+/// the authority — but older files may carry them under case/snake variant
+/// spellings (or as one comma-separated string), which the exact-key readers
+/// miss. Load adopts the first plausible variant value onto the canonical
+/// key and drops the copies, so a pre-multi-instance configuration keeps its
+/// chips instead of silently reverting to the primary instance only.
+pub const INSTANCE_LIST_KEYS: [&str; 7] = [
     "CurrencyExtraPairs",
     "CryptoWatchlist",
     "StockMarketExtraSymbols",
     "GitStatusExtraRepoPaths",
     "GitHubActivityExtraUsernames",
+    "WeatherExtraCities",
+    "PrayerExtraLocations",
 ];
 
 /// Settings keys retired with their features: formerly typed fields that no runtime
@@ -1058,6 +1060,12 @@ impl DockSettings {
         // Multi-instance finance lists under variant spellings (or as one
         // comma-separated string) adopt onto their canonical `extra` keys.
         migrate_instance_lists(&mut self.extra);
+        // Weather/Prayer extras: rewrite through the setters so entries equal
+        // to the primary, duplicates and over-cap entries are pruned on load.
+        let weather_extras = self.weather_extra_cities();
+        self.set_weather_extra_cities(&weather_extras);
+        let prayer_extras = self.prayer_extra_locations();
+        self.set_prayer_extra_locations(&prayer_extras);
 
         // A `GoogleClientId` stored under a variant spelling landed in `extra`
         // beside (or instead of) the canonical key; adopt the first plausible
