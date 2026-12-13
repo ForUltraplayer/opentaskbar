@@ -44,22 +44,25 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IsIconic, IsWindow, LoadCursorW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow,
-    WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, IsIconic, IsWindow, LWA_ALPHA, LoadCursorW, PostMessageW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor,
+    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_CLOSE, WM_ERASEBKGND,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::platform::win32;
 
 // Aero Peek without DWM cloaking: current Windows denies `DWMWA_CLOAK` for
 // windows owned by other processes and no longer exports the undocumented
-// `DwmActivateLivePreview`. Hovering a dock icon or preview card only raises
-// non-minimized targets with `SWP_NOACTIVATE` (never calling `SW_RESTORE` or
-// stealing foreground focus), and leaving the preview restores the previous
-// foreground window's z-order without activating it. One peek is active at a
-// time (single hovered popup), so the target/previous pair is thread-local.
+// `DwmActivateLivePreview`. Raising the source window cannot cross the
+// foreground window's z-order band from a background process, so peek shows
+// a click-through DWM thumbnail copy of the target at its real rect (see
+// `LivePeek`) — no activation, no z-order changes, minimized windows
+// included. One peek is active at a time (single hovered popup), so the
+// peek state is thread-local.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PeekState {
     target: usize,
@@ -96,10 +99,9 @@ const fn plan_peek_activation(
     if !is_valid || target == 0 {
         return PeekActivationPlan::Skip;
     }
-    // Minimized targets peek too: the caller shows them with
-    // `SW_SHOWNOACTIVATE` (no activation) and re-minimizes on deactivate,
-    // matching native Aero Peek without stealing focus or permanently
-    // restoring the window.
+    // Minimized targets peek too: the caller routes them through the same
+    // thumbnail-copy peek (placed at their restore rect), so the plan does
+    // not branch on iconic state.
     if current.target != 0 && current.target == target {
         return PeekActivationPlan::RaiseNoActivate {
             next_state: current,
@@ -124,17 +126,6 @@ const fn plan_peek_activation(
     }
 }
 
-const fn plan_peek_deactivation(state: PeekState, foreground: usize) -> Option<usize> {
-    if state.previous == 0 || state.previous == state.target {
-        return None;
-    }
-    if foreground == state.previous {
-        Some(state.previous)
-    } else {
-        None
-    }
-}
-
 const fn hover_peek_action(
     live_preview_enabled: bool,
     prev_card: Option<usize>,
@@ -151,79 +142,176 @@ const fn hover_peek_action(
     }
 }
 
-thread_local! {
-    /// HWND a peek temporarily un-minimized via `SW_SHOWNOACTIVATE`, or 0.
-    /// Tracked separately from `PEEK_FRONT` so a click commit can drop the
-    /// marker without re-minimizing the window it is about to activate.
-    static PEEK_TEMP_RESTORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// Click-through DWM copy of the peek target, shown just below the preview
+/// cards in the z-order. Raising the source HWND cannot reliably cross the
+/// foreground window's z-order band from a background process (verified
+/// empirically: `SetWindowPos` succeeds but the order does not change), and
+/// cross-process `DWMWA_CLOAK` is denied — a live thumbnail copy is the
+/// remaining mechanism that peeks without activation or z-order changes.
+struct LivePeek {
+    hwnd: HWND,
+    thumb: isize,
 }
 
-/// Re-minimizes the window an earlier peek temporarily restored, unless it
-/// is `except` (still the peek target). Guarded so a window the user has
-/// since activated (now foreground) or closed is left alone.
-fn end_temp_restore(except: usize) {
-    let restored = PEEK_TEMP_RESTORED.with(std::cell::Cell::get);
-    if restored == 0 || restored == except {
-        return;
-    }
-    PEEK_TEMP_RESTORED.with(|cell| cell.set(0));
-    let hwnd = restored as HWND;
-    // SAFETY: `IsWindow`/`IsIconic`/`GetForegroundWindow` only inspect the
-    // handle; `SW_MINIMIZE` re-minimizes without activating any window.
-    unsafe {
-        if IsWindow(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() as usize != restored
-        {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+impl Drop for LivePeek {
+    fn drop(&mut self) {
+        if self.thumb != 0 {
+            // SAFETY: `thumb` was registered by this thread for `hwnd`.
+            unsafe {
+                let _ = DwmUnregisterThumbnail(self.thumb);
+            }
+        }
+        if !self.hwnd.is_null() {
+            // SAFETY: `hwnd` was created by this thread for the peek copy.
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
         }
     }
 }
 
-/// Discards tracked peek state without rolling back z-order (used when an
-/// explicit click commits to activating a previewed window).
+thread_local! {
+    static PEEK_WINDOW: std::cell::RefCell<Option<LivePeek>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Screen rect `(left, top, right, bottom)` a peek copy is placed at:
+/// the restore rect for minimized windows, the live rect otherwise.
+/// `None` for empty/inverted rects.
+fn peek_source_rect(
+    iconic: bool,
+    rect: (i32, i32, i32, i32),
+    normal: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let (left, top, right, bottom) = if iconic { normal } else { rect };
+    (right > left && bottom > top).then_some((left, top, right, bottom))
+}
+
+/// Shows (or replaces) the peek copy for `item`. Returns whether a copy is
+/// visible afterwards. The copy window is inserted just below the preview
+/// popup in the topmost band so the cards stay clickable above it.
+fn show_live_peek(popup: HWND, item: &PreviewItem) -> bool {
+    hide_live_peek();
+    let source = item.hwnd as HWND;
+    if source.is_null() || !item.is_current() {
+        return false;
+    }
+    // SAFETY: `source` was just validated by `is_current`/`IsWindow` checks
+    // in the caller; these queries only inspect it.
+    let iconic = unsafe { IsIconic(source) } != 0;
+    // The foreground window is already visible; nothing to peek.
+    if unsafe { GetForegroundWindow() } == source {
+        return false;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid out-pointer for the query.
+    if unsafe { GetWindowRect(source, &raw mut rect) } == 0 {
+        return false;
+    }
+    let mut normal = rect;
+    if iconic {
+        let mut placement = WINDOWPLACEMENT::default();
+        placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+        // SAFETY: `placement` is a valid out-pointer sized via `length`.
+        if unsafe { GetWindowPlacement(source, &raw mut placement) } == 0 {
+            return false;
+        }
+        normal = placement.rcNormalPosition;
+    }
+    let Some((left, top, right, bottom)) = peek_source_rect(
+        iconic,
+        (rect.left, rect.top, rect.right, rect.bottom),
+        (normal.left, normal.top, normal.right, normal.bottom),
+    ) else {
+        return false;
+    };
+    let width = right - left;
+    let height = bottom - top;
+
+    // SAFETY: the system STATIC class requires no user data. Layered +
+    // transparent passes mouse input through, including across processes.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOPMOST
+                | WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT,
+            wide("STATIC").as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            left,
+            top,
+            width,
+            height,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut peek = LivePeek { hwnd, thumb: 0 };
+    // SAFETY: the hidden window belongs to this thread and is layered.
+    if unsafe { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) } == 0 {
+        return false;
+    }
+    peek.thumb = register_dwm_thumbnail(
+        hwnd,
+        item,
+        RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        },
+    );
+    // SAFETY: popup and peek are live windows on this thread. Only show the
+    // copy once DWM has registered it, inserted just below the popup.
+    if peek.thumb == 0
+        || unsafe {
+            SetWindowPos(
+                hwnd,
+                popup,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        } == 0
+    {
+        return false;
+    }
+    PEEK_WINDOW.with(|cell| *cell.borrow_mut() = Some(peek));
+    true
+}
+
+fn hide_live_peek() {
+    PEEK_WINDOW.with(|cell| {
+        let _ = cell.borrow_mut().take();
+    });
+}
+
+/// Discards tracked peek state (used when an explicit click commits to
+/// activating a previewed window; the click path then hides the popup,
+/// which ends any visible peek copy).
 fn clear_live_preview_state() {
     PEEK_FRONT.with(|cell| {
         *cell.borrow_mut() = PeekState::default();
     });
-    PEEK_TEMP_RESTORED.with(|cell| cell.set(0));
-}
-
-fn raise_window_noactivate(hwnd: HWND) {
-    // SAFETY: `IsWindow` and `IsIconic` safely inspect any non-null Win32 handle.
-    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
-        return;
-    }
-    // SAFETY: HWND_TOP without move/size changes only z-order; NOACTIVATE
-    // preserves the current foreground window while making `hwnd` visible
-    // above the other ordinary windows.
-    let raised = unsafe {
-        SetWindowPos(
-            hwnd,
-            HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-    };
-    if raised == 0 {
-        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-        opentaskbar_core::log::warn(format!(
-            "Peek raise failed hwnd={hwnd:?} GetLastError={err}"
-        ));
-    }
 }
 
 /// Ends any active Aero Peek without stealing focus (used by popup hide and
 /// the window picker activation path).
 pub fn deactivate_live_preview() {
-    end_temp_restore(0);
-    let state = PEEK_FRONT.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-    // SAFETY: `GetForegroundWindow` takes no arguments.
-    let foreground = unsafe { GetForegroundWindow() as usize };
-    if let Some(previous) = plan_peek_deactivation(state, foreground) {
-        raise_window_noactivate(previous as HWND);
-    }
+    hide_live_peek();
+    PEEK_FRONT.with(|cell| {
+        *cell.borrow_mut() = PeekState::default();
+    });
 }
 
 /// Honours the user's `HKCU\Software\Microsoft\Windows\DWM\EnableAeroPeek`
@@ -719,15 +807,9 @@ impl PreviewPopup {
         }
     }
 
-    /// Aero Peek by raising the real target window without activating it.
-    ///
-    /// Cross-process cloaking returns `ACCESS_DENIED` on current Windows, so
-    /// instead move the target to the top of its z-order band while leaving
-    /// the foreground window untouched, then put this topmost popup back on
-    /// top. Minimized targets are shown with `SW_SHOWNOACTIVATE` (never
-    /// activated) and re-minimized when the peek ends, matching native Aero
-    /// Peek. `deactivate_peek` raises the window that was foreground when
-    /// the peek began without activating it, restoring the previous order.
+    /// Aero Peek via a click-through DWM thumbnail copy of the target (see
+    /// `LivePeek`): the real window is never raised, restored or activated,
+    /// so minimized and background windows peek without stealing focus.
     pub fn activate_peek(&mut self, item: &PreviewItem) -> bool {
         let target = item.hwnd;
         let target_hwnd = target as HWND;
@@ -748,36 +830,7 @@ impl PreviewPopup {
                 PEEK_FRONT.with(|cell| {
                     *cell.borrow_mut() = next_state;
                 });
-                if is_minimized {
-                    // Put any earlier peek-restored window back first, then
-                    // show this minimized target without activating it.
-                    end_temp_restore(target);
-                    // SAFETY: `target_hwnd` was just validated by `IsWindow`;
-                    // `SW_SHOWNOACTIVATE` restores without stealing focus.
-                    unsafe {
-                        let _ = ShowWindow(target_hwnd, SW_SHOWNOACTIVATE);
-                    }
-                    PEEK_TEMP_RESTORED.with(|cell| cell.set(target));
-                } else {
-                    end_temp_restore(target);
-                }
-                raise_window_noactivate(target_hwnd);
-                // The peeked window may itself be in the topmost band; ensure the
-                // thumbnail popup remains above it so the card under the pointer can
-                // still be clicked/closed.
-                // SAFETY: move/size are suppressed and activation is disabled.
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-                true
+                show_live_peek(self.hwnd, item)
             }
         }
     }

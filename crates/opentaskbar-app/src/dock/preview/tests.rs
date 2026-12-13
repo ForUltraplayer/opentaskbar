@@ -434,37 +434,64 @@ fn hover_transitions_only_update_peek_when_hovered_card_changes() {
 }
 
 #[test]
-fn peek_deactivation_restores_z_order_only_without_stealing_focus() {
-    let active = PeekState {
-        target: 0x1001,
-        previous: 0x2002,
-    };
-    // Foreground never changed during SWP_NOACTIVATE peek -> restore z-order of `previous`.
-    assert_eq!(plan_peek_deactivation(active, 0x2002), Some(0x2002));
-    // If foreground moved to the peeked window or any third window, never override it.
-    assert_eq!(plan_peek_deactivation(active, 0x1001), None);
-    assert_eq!(plan_peek_deactivation(active, 0x5005), None);
-    // No-op when idle or when peeking the already-foreground window.
-    assert_eq!(plan_peek_deactivation(PeekState::default(), 0x2002), None);
+fn peek_uses_restore_rect_only_for_minimized_windows() {
+    // Visible windows peek at their live rect; the restore rect is ignored.
     assert_eq!(
-        plan_peek_deactivation(
-            PeekState {
-                target: 0x2002,
-                previous: 0x2002
-            },
-            0x2002
-        ),
+        peek_source_rect(false, (10, 20, 110, 220), (0, 0, 50, 50)),
+        Some((10, 20, 110, 220))
+    );
+    // Minimized windows have no on-screen bounds; peek at the restore rect.
+    assert_eq!(
+        peek_source_rect(true, (-32000, -32000, -31800, -31700), (30, 40, 330, 540)),
+        Some((30, 40, 330, 540))
+    );
+    // Empty or inverted rects never produce a peek window.
+    assert_eq!(
+        peek_source_rect(false, (10, 20, 10, 220), (0, 0, 0, 0)),
         None
+    );
+    assert_eq!(peek_source_rect(true, (0, 0, 9, 9), (5, 5, 5, 9)), None);
+}
+
+#[test]
+fn peek_copy_is_click_through_and_never_activates_the_source() {
+    let src = include_str!("../preview.rs");
+    let show_fn = src
+        .split("fn show_live_peek(")
+        .nth(1)
+        .expect("show_live_peek")
+        .split("fn hide_live_peek(")
+        .next()
+        .unwrap_or_default();
+    for needle in [
+        "WS_EX_LAYERED",
+        "WS_EX_TRANSPARENT",
+        "WS_EX_NOACTIVATE",
+        "SetLayeredWindowAttributes",
+        "register_dwm_thumbnail",
+        "GetWindowPlacement",
+    ] {
+        assert!(
+            show_fn.contains(needle),
+            "peek copy must use {needle} for click-through, non-activating display"
+        );
+    }
+    assert!(
+        !show_fn.contains("activate_window") && !show_fn.contains("SW_RESTORE"),
+        "peek copy must never activate or restore the source window"
+    );
+    assert!(
+        show_fn.contains("ShowWindow") == false,
+        "peek copy visibility comes from SetWindowPos below the popup, not ShowWindow on the source"
     );
 }
 
 #[test]
 fn click_commit_clears_peek_state_preventing_pre_peek_z_order_rollback() {
-    let previous = 0x2002;
     PEEK_FRONT.with(|cell| {
         *cell.borrow_mut() = PeekState {
             target: 0x1001,
-            previous,
+            previous: 0x2002,
         };
     });
 
@@ -472,7 +499,6 @@ fn click_commit_clears_peek_state_preventing_pre_peek_z_order_rollback() {
     clear_live_preview_state();
     let remaining = PEEK_FRONT.with(|cell| *cell.borrow());
     assert_eq!(remaining, PeekState::default());
-    assert_eq!(plan_peek_deactivation(remaining, previous), None);
 }
 
 #[test]
