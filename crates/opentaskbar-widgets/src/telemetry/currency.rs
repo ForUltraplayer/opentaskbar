@@ -75,6 +75,154 @@ impl Default for CurrencyCache {
 }
 
 pub(super) type EcbRates = BTreeMap<String, BTreeMap<String, f64>>;
+/// Refreshes all configured currency pairs in a single batched ECB request and hydrates
+/// empty caches immediately from the last verified on-disk ECB snapshot when available.
+pub fn refresh_currency_batch(
+    entries: &[(
+        String,
+        String,
+        std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
+    )],
+    refresh_minutes: u32,
+    force: bool,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    // Instant startup hydration from the last verified on-disk ECB CSV (stale-while-revalidate).
+    let disk_rates = entries
+        .iter()
+        .any(|(_, _, cache)| cache.lock().is_ok_and(|g| g.snapshot.is_none()))
+        .then(load_disk_ecb_rates)
+        .flatten();
+
+    let now = Instant::now();
+    let interval = std::time::Duration::from_secs(u64::from(refresh_minutes.clamp(15, 120)) * 60);
+    let mut claimed: Vec<(
+        String,
+        String,
+        u64,
+        std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
+    )> = Vec::new();
+    let mut codes = BTreeSet::new();
+
+    for (raw_base, raw_quote, cache) in entries {
+        let Some((base, quote)) = normalize_currency_pair(raw_base, raw_quote) else {
+            if let Ok(mut guard) = cache.lock() {
+                invalidate_currency_cache(&mut guard);
+                guard.status = CurrencyStatus::Unavailable;
+            }
+            continue;
+        };
+        let Ok(mut guard) = cache.lock() else {
+            continue;
+        };
+        if guard.base != base || guard.quote != quote {
+            invalidate_currency_cache(&mut guard);
+            guard.base.clone_from(&base);
+            guard.quote.clone_from(&quote);
+        }
+        if guard.snapshot.is_none()
+            && let Some(rates) = disk_rates.as_ref()
+            && let Some(snapshot) = build_currency_snapshot(rates, &base, &quote)
+        {
+            guard.status = if snapshot.published_on < snapshot.latest_reference_date {
+                CurrencyStatus::Stale
+            } else {
+                CurrencyStatus::Available
+            };
+            guard.snapshot = Some(snapshot);
+        }
+        let retry_due = guard.retry_at.is_some_and(|retry_at| now >= retry_at);
+        let refresh_due = guard.retry_at.is_none()
+            && guard
+                .last_success
+                .is_none_or(|last_success| now.duration_since(last_success) >= interval);
+        if guard.loading || (!force && !retry_due && !refresh_due) {
+            continue;
+        }
+        guard.loading = true;
+        if guard.snapshot.is_none() {
+            guard.status = CurrencyStatus::Loading;
+        }
+        let generation = guard.generation;
+        drop(guard);
+        if base != "EUR" {
+            codes.insert(base.clone());
+        }
+        if quote != "EUR" {
+            codes.insert(quote.clone());
+        }
+        claimed.push((base, quote, generation, std::sync::Arc::clone(cache)));
+    }
+
+    if claimed.is_empty() {
+        return;
+    }
+
+    let path = ecb_batch_path(&codes);
+    let worker_claimed = claimed.clone();
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-currency".to_owned())
+        .spawn(move || {
+            let fetched = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
+                .ok_or_else(|| "ECB request failed".to_owned())
+                .and_then(|(status, body)| {
+                    if status != 200 {
+                        return Err(format!("ECB returned HTTP {status}"));
+                    }
+                    let rates = parse_ecb_rates_csv(&body)?;
+                    save_disk_ecb_csv(&body);
+                    Ok(rates)
+                });
+            let done_at = Instant::now();
+            match fetched {
+                Ok(rates) => {
+                    for (base, quote, generation, cache) in worker_claimed {
+                        let outcome = build_currency_snapshot(&rates, &base, &quote).map_or(
+                            CurrencyFetchOutcome::Unavailable,
+                            CurrencyFetchOutcome::Available,
+                        );
+                        complete_currency_fetch(
+                            &cache,
+                            generation,
+                            &base,
+                            &quote,
+                            Ok(outcome),
+                            done_at,
+                        );
+                    }
+                }
+                Err(error) => {
+                    for (base, quote, generation, cache) in worker_claimed {
+                        complete_currency_fetch(
+                            &cache,
+                            generation,
+                            &base,
+                            &quote,
+                            Err(error.clone()),
+                            done_at,
+                        );
+                    }
+                }
+            }
+        })
+        .is_ok();
+
+    if !spawned {
+        for (base, quote, generation, cache) in claimed {
+            complete_currency_fetch(
+                &cache,
+                generation,
+                &base,
+                &quote,
+                Err("currency worker could not start".to_owned()),
+                now,
+            );
+        }
+    }
+}
+
 /// Requests ECB rates off the dock thread and publishes only if the configured pair is still
 /// current when the response arrives.
 pub fn refresh_currency(
@@ -349,18 +497,52 @@ impl CurrencyPairCaches {
     }
 }
 
-fn ecb_pair_path(base: &str, quote: &str) -> String {
-    let mut series = Vec::with_capacity(2);
-    for code in [base, quote] {
-        let code = code.trim().to_ascii_uppercase();
-        if code != "EUR" && valid_currency_code(&code) && !series.contains(&code) {
-            series.push(code);
-        }
+fn ecb_disk_cache_path() -> std::path::PathBuf {
+    opentaskbar_core::paths::shared_app_data_dir()
+        .join("rust-cache")
+        .join("ecb-rates.csv")
+}
+
+fn load_disk_ecb_rates() -> Option<EcbRates> {
+    let path = ecb_disk_cache_path();
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > MAX_ECB_RESPONSE_BYTES as u64 {
+        return None;
     }
-    let key = series.join("+");
+    let body = std::fs::read_to_string(&path).ok()?;
+    parse_ecb_rates_csv(&body).ok()
+}
+
+fn save_disk_ecb_csv(body: &str) {
+    if body.len() > MAX_ECB_RESPONSE_BYTES {
+        return;
+    }
+    let path = ecb_disk_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("csv.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn ecb_batch_path(codes: &BTreeSet<String>) -> String {
+    let key = codes.iter().cloned().collect::<Vec<_>>().join("+");
     format!(
         "/service/data/EXR/D.{key}.EUR.SP00.A?lastNObservations={OBSERVATIONS_PER_SERIES}&format=csvdata&detail=dataonly"
     )
+}
+
+fn ecb_pair_path(base: &str, quote: &str) -> String {
+    let mut series = BTreeSet::new();
+    for code in [base, quote] {
+        let code = code.trim().to_ascii_uppercase();
+        if code != "EUR" && valid_currency_code(&code) {
+            series.insert(code);
+        }
+    }
+    ecb_batch_path(&series)
 }
 
 fn ecb_catalog_path() -> &'static str {

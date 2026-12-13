@@ -71,18 +71,10 @@ impl super::WidgetRuntime {
         }
     }
 
-    /// Refreshes every configured pair. Each pair keeps its own status and retry backoff,
-    /// while the ECB download itself is shared (`telemetry::EcbRatesMemo`), so N pairs cost
-    /// one request per refresh window. Caches of removed pairs are dropped.
+    /// Refreshes every configured pair in one batched ECB request while hydrating empty caches
+    /// immediately from the last verified on-disk snapshot. Caches of removed pairs are dropped.
     pub(crate) fn refresh_currency_pairs(&self, settings: &DockSettings, force: bool) {
         let refresh_minutes = settings.currency_refresh_minutes();
-        telemetry::refresh_currency(
-            &self.currency,
-            &settings.currency_base(),
-            &settings.currency_quote(),
-            refresh_minutes,
-            force,
-        );
         let extra = settings.currency_extra_pairs();
         let ids: Vec<String> = extra
             .iter()
@@ -93,11 +85,17 @@ impl super::WidgetRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pairs.retain_ids(&ids);
-        let caches: Vec<_> = ids.iter().map(|id| pairs.cache_for(id)).collect();
-        drop(pairs);
-        for ((base, quote), cache) in extra.iter().zip(caches) {
-            telemetry::refresh_currency(&cache, base, quote, refresh_minutes, force);
+        let mut batch = Vec::with_capacity(1 + extra.len());
+        batch.push((
+            settings.currency_base(),
+            settings.currency_quote(),
+            Arc::clone(&self.currency),
+        ));
+        for ((base, quote), id) in extra.iter().zip(&ids) {
+            batch.push((base.clone(), quote.clone(), pairs.cache_for(id)));
         }
+        drop(pairs);
+        telemetry::refresh_currency_batch(&batch, refresh_minutes, force);
     }
 }
 
