@@ -61,12 +61,12 @@ impl Drop for LanguageGuard {
 fn format_replaces_placeholders() {
     // Use an explicit culture: the global active language is mutable and other tests
     // exercise `set_language`, so `t()` here would make this test order-dependent.
-    let template = tr(DEFAULT_LANGUAGE, "CountdownEditingHelp");
-    let formatted = t_fmt_culture(DEFAULT_LANGUAGE, "CountdownEditingHelp", &["1", "1440"]);
+    let template = tr(DEFAULT_LANGUAGE, "PrayerReminderTitleLead");
+    let formatted = t_fmt_culture(DEFAULT_LANGUAGE, "PrayerReminderTitleLead", &["1", "1440"]);
     assert!(formatted.contains('1'));
     assert!(formatted.contains("1440"));
     assert!(!formatted.contains("{0}"));
-    assert!(template.contains("minutes"));
+    assert!(template.contains("min"));
 }
 
 #[test]
@@ -125,7 +125,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "ContentAlignStart",
         "ContentAlignCenter",
         "ContentAlignEnd",
-        "PreviewDisabledHint",
         "QuickNoNetworks",
         "QuickWifiLocationRequired",
         "QuickOpenLocationSettings",
@@ -138,36 +137,10 @@ fn contract_keys_resolve_in_every_catalog() {
         // Rust workspace feature keys (C3 prefixes).
         "SpeedTestDownload",
         "SpeedTestUpload",
-        "SpeedTestJitter",
-        "SpeedTestResult",
-        "SpeedTestRunning",
-        "FocusBreakTitle",
-        "FocusBreakStart",
-        "FocusBreakSkip",
-        "FocusBreakCountdown",
-        "FocusBreakComplete",
         "FocusSession",
-        "RadioWifi",
-        "RadioBluetooth",
-        "RadioOn",
-        "RadioOff",
         "FullBackupInspect",
-        "FullBackupContents",
-        "ThemeEditorTitle",
-        "ThemeEditorSave",
         "ThemeEditorReset",
-        "ThemeEditorToken",
-        "ThemeEditorAdvanced",
-        "ThemeEditorAutosave",
-        "SeekTo",
-        "SeekLabel",
         "SeekDuration",
-        "SeekUnavailable",
-        "HardwareUnavailable",
-        "StartMenuOpen",
-        "StartMenuClose",
-        "StartMenuToggle",
-        "ProfileHiddenApps",
         // Keys replacing the last user-visible English literals.
         "PlacementInWidgets",
         "WidgetPrayer",
@@ -178,7 +151,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "PrayerMaghrib",
         "PrayerIsha",
         "PrayerNext",
-        "PrayerCurrent",
         "PrayerRemaining",
         "PrayerUnavailable",
         "PrayerChooseCity",
@@ -198,17 +170,14 @@ fn contract_keys_resolve_in_every_catalog() {
         "PrayerStatusCached",
         "PrayerA11yNext",
         "PrayerA11yCurrent",
-        "PrayerDismiss",
         "OpenLocation",
         "GpuEngine",
         // Searchable location pickers and opt-in geolocation.
         "DropdownSearchPlaceholder",
         "DropdownNoResults",
-        "WeatherLocationUsed",
         "WeatherDetectLocation",
         "SettingDescWeatherDetectLocation",
         // Theme gallery / shell-style slice T1.
-        "QuickThemeSwitcher",
         "ShellStyleLabel",
         "IslandGapLabel",
         "ClipboardCollection",
@@ -219,7 +188,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "ClipboardEnableHistory",
         "ClipboardClearConfirm",
         "ClipboardUnknownSource",
-        "ClipboardPinned",
         "ClipboardRetention",
         "ClipboardRetentionDescription",
         "ClipboardMaxItemsDescription",
@@ -235,7 +203,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "ClipboardManageExcludedApps",
         "WidgetCategoryFinance",
         "WidgetCurrency",
-        "WidgetCurrencyDescription",
         "CurrencyBase",
         "CurrencyQuote",
         "CurrencyPairDescription",
@@ -258,7 +225,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "CurrencyFailed",
         "CurrencyStale",
         "WidgetCrypto",
-        "WidgetCryptoDescription",
         "CryptoWatchlist",
         "CryptoWatchlistDescription",
         "CryptoWatchlistSelected",
@@ -298,7 +264,6 @@ fn contract_keys_resolve_in_every_catalog() {
         "AnalyticsSiteDomainLabel",
         // Social widget (YouTube).
         "WidgetSocialYouTube",
-        "WidgetSocialYouTubeDescription",
         "SocialSubscribers",
         "SocialTotalViews",
         "SocialVideos",
@@ -332,5 +297,4 @@ fn catalogs_have_no_cp437_mojibake() {
         tr("tr-TR", "UpdateAvailableTitle"),
         "OpenTaskbar Güncellemesi"
     );
-    assert!(tr("tr-TR", "WidgetMediaDescription").starts_with("Çalan medya için"));
 }

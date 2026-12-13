@@ -194,7 +194,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | Журнал панелі завдань, резервування AppBar, перепозиціювання спливних вікон, watchdog |
 | `opentaskbar-app` | DirectComposition-док і UI налаштувань GPUI, каталог віджетів, платформенний шар Win32 |
 
-Додані ресурси живуть у `resources/fonts/`, `resources/assets/` і `resources/themes/`; корінь також містить `packaging/msix/`, `tests/reference/locales/` і `tools/watchdog/`. Посібники користувача — у `docs/guides/`, інженерні нотатки — у `docs/development/`. CI живе в `.github/workflows/`: `ci.yml` (fmt, clippy, тести, збірка релізу), `rust-ci.yml` (watchdog/x86 і гейти локалі) і `release.yml` (пакування з атестацією SLSA та необов’язковим скануванням VirusTotal).
+Додані ресурси живуть у `resources/fonts/`, `resources/assets/` і `resources/themes/`; корінь також містить `packaging/msix/`, і `tools/watchdog/`. Посібники користувача — у `docs/guides/`, інженерні нотатки — у `docs/development/`. CI живе в `.github/workflows/`: `ci.yml` (fmt, clippy, тести, збірка релізу), `rust-ci.yml` (watchdog/x86 і гейти локалі) і `release.yml` (пакування з атестацією SLSA та необов’язковим скануванням VirusTotal).
 
 ### Прапорці можливостей
 

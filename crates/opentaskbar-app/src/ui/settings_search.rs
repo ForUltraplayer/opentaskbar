@@ -19,6 +19,8 @@ use opentaskbar_core::settings::{
 use super::settings::SettingsPage;
 use crate::widgets;
 
+mod keywords;
+
 #[derive(Clone)]
 pub(crate) struct SettingsSearchEntry {
     pub(crate) page: SettingsPage,
@@ -1463,6 +1465,8 @@ fn search_entries<'a>(
     }
 
     let mut haystack = String::with_capacity(128);
+    let mut expanded = String::new();
+    let lang = loc::language();
     let mut results = Vec::new();
     for entry in entries {
         if widgets_only && entry.page != SettingsPage::Widgets {
@@ -1480,6 +1484,16 @@ fn search_entries<'a>(
         }
         haystack.push(' ');
         normalize_into(entry.keywords, &mut haystack);
+        // Localized synonyms for the frequent English keyword terms, so a
+        // query in the active language also matches synonym-only terms.
+        expanded.clear();
+        for token in entry.keywords.split_whitespace() {
+            keywords::expand_token(lang, token, &mut expanded);
+        }
+        if !expanded.is_empty() {
+            haystack.push(' ');
+            normalize_into(&expanded, &mut haystack);
+        }
         if terms.iter().all(|term| haystack.contains(term.as_str())) {
             results.push(entry);
             if !widgets_only && results.len() >= 80 {

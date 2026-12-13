@@ -344,13 +344,9 @@ fn marker_counts<'a>(value: &str, markers: &'a [(String, Vec<String>)]) -> Vec<(
 /// product names and conventional technical terms.
 const SHARED_VALUE_KEYS: &[&str] = &[
     "WiFi",
-    "RadioWifi",
     "Bluetooth",
-    "RadioBluetooth",
     "Windows",
     "OpenTerminal",
-    "LauncherWifi",
-    "LauncherWindowsUpdate",
     "GitHub",
     "SearchLabelGitHub",
     "WidgetDevResend",
@@ -372,30 +368,21 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "AnimationFpsAuto",
     "AnimationFpsAutoWithCap",
     "AnimationFpsValue",
-    "DimensionWithUnit",
     "PixelsValue",
-    "AiUsagePlan",
     "BackupErrorWithPath",
     "SettingsSaveErrorWithReason",
     "SettingsSearchResultLocation",
     "AiUsageStatusWithSource",
     "AiUsageEnvActiveWithVariable",
-    "AiUsageApiKeyPlaceholderWithVariable",
     "RestoreIgnoredCount",
     "BorderStyleRowLabel",
-    "WeatherCityWithUnit",
     "StatsCpuRamSummary",
     "HotkeyConflictPair",
     "HotkeyConflictWithDetail",
     "MillisecondsSuffix",
     "MinutesSuffix",
-    "TodoIcalUrlPlaceholder",
-    "DateFormatMmDdYyyy",
     "DateFormatDdMmYyyy",
     "DateFormatYyyyMmDd",
-    "DateFormatDdMmYy",
-    "DateFormatDdMmYyyyDots",
-    "WeatherWindSpeedMph",
     "SpeedTestServerLine",
     "SystemInfoGpuDriver",
     "WidgetSocialYouTube",
@@ -406,13 +393,6 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "DeveloperWeekShort",
     "StickyNoteCountOne",
     "StickyNoteCount",
-    "WidgetFinStripe",
-    "WidgetFinPolar",
-    "WidgetFinLemonSqueezy",
-    "WidgetFinPaddle",
-    "WidgetFinGumroad",
-    "WidgetFinDodo",
-    "WidgetFinShopify",
     "WidgetKick",
     "KickChannelsPlaceholder",
     "KickOfflineSection",
@@ -441,7 +421,7 @@ fn is_format_or_term(key: &str, value: &str) -> bool {
 /// Flags values that still look like another language (typically untranslated English).
 /// Existing catalogs still contain a large legacy debt of values identical to en-US.
 /// New ones must not be added, but the debt is reported as a warning with a baseline count.
-const UNTRANSLATED_BASELINE: usize = 685;
+const UNTRANSLATED_BASELINE: usize = 383;
 
 fn check_language_mix(
     catalogs: &[(String, Vec<(String, String)>)],
@@ -528,6 +508,21 @@ fn check_language_mix(
                         "es-ES",
                         "dock.LauncherHotkeyDescription",
                         "Atajo de teclado para abrir la búsqueda y el lanzador de aplicaciones."
+                    )
+                    | (
+                        "es-ES",
+                        "settings.SettingDescWindowsTaskbar",
+                        "Restaura la barra de tareas nativa de Windows si está oculta."
+                    )
+                    | (
+                        "pt-BR",
+                        "widgets.CryptoAssetUnavailable",
+                        "Este par Spot está indisponível"
+                    )
+                    | (
+                        "pt-BR",
+                        "widgets.StockMarketExchangeDescription",
+                        "Bolsa exibida para este código."
                     )
             ) {
                 continue;
@@ -733,8 +728,11 @@ mod tests {
 
     #[test]
     fn shared_terms_accept_grouped_catalog_keys() {
-        assert!(is_format_or_term("telemetry.RadioWifi", "Wi-Fi"));
-        assert!(is_format_or_term("other.DateFormatDdMmYy", "DD/MM/YY"));
+        assert!(is_format_or_term("other.WiFi", "Wi-Fi"));
+        assert!(is_format_or_term(
+            "other.DateFormatDdMmYyyy",
+            "DD/MM/YYYY (31/12/2026)"
+        ));
         assert!(!is_format_or_term(
             "settings.UntranslatedDescription",
             "Save changes"

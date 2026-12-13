@@ -6,10 +6,9 @@
 //! two-letter language code, then `en-US`, then the key itself. Product names,
 //! keyboard shortcuts, URI schemes and OS identifiers stay untranslated.
 //!
-//! The catalogs intentionally mirror the `Services/Localization/Languages` files.
-//! Not every key is consumed by the Rust dock yet (theme packs, launcher, legacy-only
-//! dialogs, etc.); unused keys are kept for parity and for the en-US fallback chain,
-//! so they must not be pruned just because no Rust call site references them.
+//! The catalogs only carry keys referenced from Rust code. Keys without a call
+//! site are pruned so dead translations do not accumulate; key-set parity across
+//! the 15 languages is enforced by `cargo xtask gate locale`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};

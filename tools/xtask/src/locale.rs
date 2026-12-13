@@ -1,5 +1,5 @@
-//! Locale key-parity gate over the 15 frozen reference catalogs and the
-//! 15 embedded Rust catalogs (formerly `scripts/check-locale-parity.ps1`).
+//! Locale key-parity gate over the 15 embedded Rust catalogs
+//! (formerly `scripts/check-locale-parity.ps1`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,7 +13,6 @@ const LANGS: [&str; 15] = [
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
     "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
-const EXPECTED_REFERENCE_KEYS: usize = 1050;
 
 const REQUIRED: &[&str] = &[
     "HudNumLockOn",
@@ -32,8 +31,6 @@ const REQUIRED: &[&str] = &[
     "DisplayIslandEnabled",
     "DisplayIslandEnabledDesc",
     "DisplayIslandPositionDesc",
-    "DisplayIslandWidgets",
-    "DisplayIslandWidgetsDesc",
     "DisplayOpenSettings",
     "DisplaySingleMonitorHint",
     "DisplayDisconnectedNote",
@@ -52,7 +49,6 @@ const REQUIRED: &[&str] = &[
     "ClipboardEnableHistory",
     "ClipboardClearConfirm",
     "ClipboardUnknownSource",
-    "ClipboardPinned",
     "ClipboardRetention",
     "ClipboardRetentionDescription",
     "ClipboardMaxItemsDescription",
@@ -78,7 +74,6 @@ const REQUIRED: &[&str] = &[
     "ContentAlignStart",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "FocusSessionsLabel",
@@ -88,36 +83,10 @@ const REQUIRED: &[&str] = &[
     // New Rust workspace feature keys.
     "SpeedTestDownload",
     "SpeedTestUpload",
-    "SpeedTestJitter",
-    "SpeedTestResult",
-    "SpeedTestRunning",
-    "FocusBreakTitle",
-    "FocusBreakStart",
-    "FocusBreakSkip",
-    "FocusBreakCountdown",
-    "FocusBreakComplete",
     "FocusSession",
-    "RadioWifi",
-    "RadioBluetooth",
-    "RadioOn",
-    "RadioOff",
     "FullBackupInspect",
-    "FullBackupContents",
-    "ThemeEditorTitle",
-    "ThemeEditorSave",
     "ThemeEditorReset",
-    "ThemeEditorToken",
-    "ThemeEditorAdvanced",
-    "ThemeEditorAutosave",
-    "SeekTo",
-    "SeekLabel",
     "SeekDuration",
-    "SeekUnavailable",
-    "HardwareUnavailable",
-    "StartMenuOpen",
-    "StartMenuClose",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
     "PlacementInWidgets",
     "OpenLocation",
     "GpuEngine",
@@ -126,7 +95,6 @@ const REQUIRED: &[&str] = &[
     "Documents",
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
     "WeatherDetectLocation",
     "SettingDescWeatherDetectLocation",
     // Developer widgets.
@@ -148,7 +116,6 @@ const REQUIRED: &[&str] = &[
     "DeveloperInProgress",
     "DeveloperProjectRef",
     "DeveloperRequestsDay",
-    "DeveloperUnread",
     "DeveloperWeek",
     "DeveloperStreak",
     "DeveloperOpenPulls",
@@ -174,44 +141,10 @@ const REQUIRED: &[&str] = &[
     "DeveloperDecimal",
     // Finance / Revenue widgets.
     "WidgetCategoryFinance",
-    "WidgetFinTotalRevenue",
-    "WidgetFinStripe",
-    "WidgetFinPolar",
-    "WidgetFinLemonSqueezy",
-    "WidgetFinPaddle",
-    "WidgetFinGumroad",
-    "WidgetFinDodo",
-    "WidgetFinShopify",
-    "FinanceConfigure",
-    "FinanceAccessDenied",
-    "FinanceRateLimited",
-    "FinanceInvalidDomain",
-    "FinanceCached",
-    "FinanceLive",
-    "FinanceNet30d",
-    "FinanceNet14d",
-    "FinanceDailyAvg",
-    "FinanceTransactions",
-    "FinanceTrend14d",
-    "FinanceDailyBreakdown",
-    "FinanceProviderBreakdown",
-    "FinanceMonthlyGoal",
-    "FinanceGoalProgress",
-    "FinanceMonthPace",
-    "FinancePaceShort",
-    "FinanceConnectedProviders",
-    "FinanceNoProvidersConnected",
-    "FinanceCountK",
-    "FinanceCountM",
-    "FinanceCountB",
-    "FinanceDecimal",
-    "FinanceToday",
-    "FinanceDaysAgo",
     // Prayer Times widget.
     "WidgetPrayer",
     "PrayerChooseCity",
     "PrayerReminders",
-    "SectionGlassEffect",
     "GlassBlurLabel",
     "GlassSaturationLabel",
     "GlassEdgeGlowLabel",
@@ -231,11 +164,7 @@ const REQUIRED: &[&str] = &[
     "OledAutoOnNightLightHelp",
     "AmbientMode",
     "AmbientModeHelp",
-    "AnimationFpsCap",
-    "AnimationFpsCapHelp",
-    "FpsUnlimited",
     // Theme gallery / shell-style slice T1.
-    "QuickThemeSwitcher",
     "ShellStyleLabel",
     "IslandGapLabel",
     // Local Quick Notes and Todo widgets.
@@ -265,7 +194,6 @@ const REQUIRED: &[&str] = &[
     "TodoMarkIncomplete",
     "TodoDeleteConfirm",
     "WidgetFileDrop",
-    "WidgetFileDropDesc",
     "FileDropCountOne",
     "FileDropCountMany",
     "FileDropDropHere",
@@ -289,7 +217,6 @@ const REQUIRED: &[&str] = &[
     "LocalWidgetInputInvalid",
     "LocalWidgetRetry",
     "WidgetCrypto",
-    "WidgetCryptoDescription",
     "CryptoWatchlist",
     "CryptoWatchlistDescription",
     "CryptoWatchlistSelected",
@@ -339,7 +266,6 @@ const REQUIRED: &[&str] = &[
     "StockMarketConnectButton",
     "StockMarketTicker",
     "StockMarketTickerDescription",
-    "StockMarketTickerChoose",
     "StockMarketExchange",
     "StockMarketExchangeDescription",
     "StockMarketRefreshDescription",
@@ -397,7 +323,6 @@ const REQUIRED: &[&str] = &[
     "GitHubActivityRepositoryDescription",
     "GitHubActivityRepositoryDuplicate",
     "GitHubActivityRepositoryLimit",
-    "GitHubActivityRepositorySelected",
     "GitHubActivityInvalidRepository",
     "SocialFollowerTokenLabel",
     "SocialFollowerTokenPlaceholder",
@@ -415,7 +340,6 @@ const REQUIRED: &[&str] = &[
     "GitHubActivityOpenRepository",
     "GitHubActivityReviewAlert",
     "WidgetEmail",
-    "WidgetEmailDescription",
     "EmailUnread",
     "EmailUnreadCount",
     "EmailConnectedAccounts",
@@ -448,7 +372,6 @@ const REQUIRED: &[&str] = &[
     "EmailConfigureClientId",
     "EmailBrowserAuthSuccess",
     "EmailBrowserAuthFailure",
-    "EmailOtherAccounts",
     // Developer analytics widgets (Plausible, DataFast, Dub).
     "WidgetCategoryDeveloper",
     "WidgetDevPlausible",
@@ -463,20 +386,17 @@ const REQUIRED: &[&str] = &[
     "AnalyticsSiteDomainLabel",
     // Brightness widget (Monitorian-style multi-monitor brightness).
     "WidgetBrightness",
-    "WidgetBrightnessDescription",
     "BrightnessLinkAll",
     "BrightnessDdcUnavailable",
     "BrightnessUnison",
     // World Clock widget.
     "WidgetWorldClock",
-    "WidgetWorldClockDescription",
     "WorldClockYesterday",
     "WorldClockWatchlist",
     "WorldClockWatchlistDesc",
     "WorldClockResetDefaults",
     // Social widget (YouTube).
     "WidgetSocialYouTube",
-    "WidgetSocialYouTubeDescription",
     "SocialSubscribers",
     "SocialStatusConnected",
     "SocialStatusConfigure",
@@ -497,7 +417,6 @@ const REQUIRED: &[&str] = &[
     "UriProtocolStoreManaged",
     // Keep Awake widget.
     "WidgetAwake",
-    "WidgetAwakeDescription",
     "AwakeChipLabel",
     "AwakeStayAwake",
     "AwakeTurnOff",
@@ -525,7 +444,6 @@ const REQUIRED: &[&str] = &[
     "AwakeMiddleClickHint",
     // Markets widget.
     "WidgetMarkets",
-    "WidgetMarketsDescription",
     "MarketsPrimarySymbol",
     "SettingDescMarketsPrimarySymbol",
     "MarketsRefreshNote",
@@ -559,7 +477,6 @@ const HIGH_VISIBILITY: &[&str] = &[
     "EmailUnreadOnly",
     "EmailPreviewsUnavailable",
     "EmailOpenInbox",
-    "EmailOtherAccounts",
     "SettingsPageDisplaysDescription",
     "DisplayLayoutHeading",
     "DisplaySelectedHeading",
@@ -580,13 +497,11 @@ const HIGH_VISIBILITY: &[&str] = &[
     "SearchNoResults",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "WidgetDensityCompact",
     "WidgetDensityFull",
     "AiUsageRingLabel",
-    "SectionGlassEffect",
     "GlassBlurLabel",
     "GlassSaturationLabel",
     "GlassEdgeGlowLabel",
@@ -605,44 +520,17 @@ const HIGH_VISIBILITY: &[&str] = &[
     "OledAutoOnNightLightHelp",
     "AmbientMode",
     "AmbientModeHelp",
-    "AnimationFpsCap",
-    "AnimationFpsCapHelp",
-    "FpsUnlimited",
     "PlacementInWidgets",
     "OpenLocation",
     "GpuEngine",
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
-    "WidgetPanelHint",
-    "WidgetPreviewFlyout",
     "WidgetFlyoutTrigger",
     "WidgetFlyoutTriggerClick",
     "WidgetFlyoutTriggerHover",
-    "SpeedTestResult",
-    "SpeedTestRunning",
-    "FocusBreakTitle",
-    "FocusBreakStart",
-    "FocusBreakSkip",
-    "FocusBreakCountdown",
-    "FocusBreakComplete",
-    "RadioOn",
-    "RadioOff",
     "FullBackupInspect",
-    "FullBackupContents",
-    "ThemeEditorTitle",
-    "ThemeEditorSave",
     "ThemeEditorReset",
-    "ThemeEditorAdvanced",
-    "SeekTo",
     "SeekDuration",
-    "SeekUnavailable",
-    "HardwareUnavailable",
-    "StartMenuOpen",
-    "StartMenuClose",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
-    "ErrorUpdateDockRunning",
     "ContentAlignmentDescription",
     "ErrorPinAppUnavailable",
     "ErrorPinBackgroundTargetEmpty",
@@ -673,7 +561,6 @@ const HIGH_VISIBILITY: &[&str] = &[
     "StockMarketConnectButton",
     "StockMarketTicker",
     "StockMarketTickerDescription",
-    "StockMarketTickerChoose",
     "StockMarketExchange",
     "StockMarketExchangeDescription",
     "StockMarketRefreshDescription",
@@ -690,7 +577,6 @@ const HIGH_VISIBILITY: &[&str] = &[
     "AnalyticsSiteDomainLabel",
     // Brightness widget labels rendered on the dock chip, flyout and island.
     "WidgetBrightness",
-    "WidgetBrightnessDescription",
     "BrightnessLinkAll",
     "BrightnessDdcUnavailable",
     "BrightnessUnison",
@@ -707,20 +593,20 @@ const HIGH_VISIBILITY: &[&str] = &[
 /// each translated catalog (units, placeholders, format examples, product names).
 // Mirrored in `crates/opentaskbar-core/tests/i18n_parity.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 14] = [
-    ("de-DE", 145),
-    ("es-ES", 111),
-    ("fr-FR", 145),
-    ("it-IT", 133),
-    ("ja-JP", 81),
-    ("ko-KR", 80),
-    ("nl-NL", 165),
-    ("pl-PL", 112),
-    ("pt-BR", 128),
-    ("ru-RU", 71),
-    ("tr-TR", 57),
-    ("uk-UA", 71),
-    ("zh-CN", 71),
-    ("zh-TW", 67),
+    ("de-DE", 104),
+    ("es-ES", 81),
+    ("fr-FR", 109),
+    ("it-IT", 102),
+    ("ja-JP", 58),
+    ("ko-KR", 57),
+    ("nl-NL", 126),
+    ("pl-PL", 82),
+    ("pt-BR", 98),
+    ("ru-RU", 50),
+    ("tr-TR", 39),
+    ("uk-UA", 52),
+    ("zh-CN", 48),
+    ("zh-TW", 44),
 ];
 
 /// Nested catalog: category → key → value.
@@ -971,22 +857,14 @@ fn validate_msix_languages(root: &Path) -> Result<(), String> {
 
 pub fn run() -> Result<String, Vec<String>> {
     let root = repo_root();
-    let reference_dir = root.join("tests/reference/locales");
     let rust_dir = root.join("crates/opentaskbar-core/locales");
     let mut failures = Vec::new();
     if let Err(error) = validate_msix_languages(&root) {
         failures.push(error);
     }
-    let mut reference = BTreeMap::new();
     let mut rust = BTreeMap::new();
 
     for &lang in &LANGS {
-        match read_catalog(&reference_dir.join(format!("{lang}.json"))) {
-            Ok(catalog) => {
-                reference.insert(lang, catalog);
-            }
-            Err(error) => failures.push(error),
-        }
         match read_catalog(&rust_dir.join(format!("{lang}.json"))) {
             Ok(catalog) => {
                 rust.insert(lang, catalog);
@@ -995,10 +873,6 @@ pub fn run() -> Result<String, Vec<String>> {
         }
     }
 
-    let Some(reference_en) = reference.get("en-US") else {
-        failures.push("Reference en-US catalog is unavailable".to_owned());
-        return Err(failures);
-    };
     let Some(rust_en) = rust.get("en-US") else {
         failures.push("Rust en-US catalog is unavailable".to_owned());
         return Err(failures);
@@ -1011,41 +885,12 @@ pub fn run() -> Result<String, Vec<String>> {
         failures.push("Rust en-US catalog is empty".to_owned());
     }
 
-    validate_schema(&root, &reference, &mut failures);
     validate_schema(&root, &rust, &mut failures);
 
-    if catalog_paths(reference_en).len() != EXPECTED_REFERENCE_KEYS {
-        failures.push(format!(
-            "Reference en-US has {} keys; expected {EXPECTED_REFERENCE_KEYS}",
-            catalog_paths(reference_en).len()
-        ));
-    }
-
     for &lang in &LANGS {
-        let Some(reference_catalog) = reference.get(lang) else {
-            continue;
-        };
         let Some(catalog) = rust.get(lang) else {
             continue;
         };
-        if catalog_paths(reference_catalog).len() != EXPECTED_REFERENCE_KEYS {
-            failures.push(format!(
-                "Frozen reference catalog {lang} has {} keys; expected {EXPECTED_REFERENCE_KEYS}",
-                catalog_paths(reference_catalog).len()
-            ));
-        }
-        let ref_paths: Vec<String> = catalog_paths(reference_catalog)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        if ref_paths
-            != catalog_paths(reference_en)
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect::<Vec<_>>()
-        {
-            failures.push(format!("Frozen reference key set differs for {lang}"));
-        }
         let paths: Vec<String> = catalog_paths(catalog)
             .into_iter()
             .map(|(path, _)| path)
@@ -1099,8 +944,7 @@ pub fn run() -> Result<String, Vec<String>> {
         return Err(failures);
     }
     Ok(format!(
-        "Locale parity OK: {} frozen reference catalogs x {EXPECTED_REFERENCE_KEYS} keys; {} Rust catalogs x {rust_key_count} keys; {} required keys present everywhere; {} high-visibility labels translated.",
-        LANGS.len(),
+        "Locale parity OK: {} Rust catalogs x {rust_key_count} keys; {} required keys present everywhere; {} high-visibility labels translated.",
         LANGS.len(),
         REQUIRED.len(),
         HIGH_VISIBILITY.len()

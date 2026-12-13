@@ -35,34 +35,21 @@ const AI_KEYS: &[&str] = &[
     "WidgetAiUsageKimi",
     "AiUsageMonthly",
     "AiUsageRefresh",
-    "AiUsageSettingsHeading",
 ];
 
 const FEATURE_KEYS: &[&str] = &[
     "SpeedTestTitle",
-    "SpeedTestStart",
     "SpeedTestDownload",
     "SpeedTestUpload",
-    "SpeedTestResult",
-    "FocusBreakTitle",
-    "FocusBreakStart",
     "FocusSession",
-    "RadioWifi",
-    "RadioBluetooth",
     "FullBackupExport",
     "FullBackupInspect",
-    "ThemeEditorTitle",
-    "SeekTo",
     "SeekDuration",
-    "HardwareUnavailable",
-    "StartMenuToggle",
-    "ProfileHiddenApps",
     "GpuEngine",
     "OpenLocation",
     "PlacementInWidgets",
     "DropdownSearchPlaceholder",
     "DropdownNoResults",
-    "WeatherLocationUsed",
     "WeatherDetectLocation",
     "SettingDescWeatherDetectLocation",
     // Window picker and magnification labels.
@@ -77,7 +64,6 @@ const FEATURE_KEYS: &[&str] = &[
     "ContentAlignStart",
     "ContentAlignCenter",
     "ContentAlignEnd",
-    "PreviewDisabledHint",
     "FocusMinutesLabel",
     "FocusBreakMinutesLabel",
     "FocusSessionsLabel",
@@ -85,7 +71,6 @@ const FEATURE_KEYS: &[&str] = &[
     "WidgetDensityFull",
     "AiUsageRingLabel",
     "WidgetCrypto",
-    "WidgetCryptoDescription",
     "CryptoWatchlist",
     "CryptoWatchlistDescription",
     "CryptoWatchlistSelected",
@@ -167,7 +152,7 @@ fn every_new_feature_label_exists_in_every_locale() {
 #[test]
 fn formatted_labels_keep_their_placeholders_replaceable() {
     for tag in LANGS {
-        let formatted = i18n::tr(tag, "FocusBreakCountdown").replace("{0}", "15");
+        let formatted = i18n::tr(tag, "PrayerRemaining").replace("{0}", "15");
         // All 15 tags are valid, so the localized template must be substituted.
         assert!(formatted.contains("15"), "{tag}: {formatted}");
         assert!(!formatted.contains("{0}"), "{tag}: {formatted}");

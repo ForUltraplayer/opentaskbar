@@ -193,7 +193,7 @@ The built-in catalog is generated from `crates/opentaskbar-app/src/widgets/regis
 | `opentaskbar-shell` | Taskbar journal, AppBar reservation, flyout repositioning, watchdog |
 | `opentaskbar-app` | DirectComposition dock and GPUI Settings UI, widget catalog, Win32 platform layer |
 
-Bundled resources live in `resources/fonts/`, `resources/assets/` and `resources/themes/`; the root also holds `packaging/msix/`, `tests/reference/locales/` and `tools/watchdog/`. User guides are in `docs/guides/`, engineering notes in `docs/development/`. CI lives in `.github/workflows/`: `ci.yml` (fmt, clippy, tests, release build), `rust-ci.yml` (watchdog/x86 and locale gates) and `release.yml` (packaging with SLSA attestation and an optional VirusTotal scan).
+Bundled resources live in `resources/fonts/`, `resources/assets/` and `resources/themes/`; the root also holds `packaging/msix/`, and `tools/watchdog/`. User guides are in `docs/guides/`, engineering notes in `docs/development/`. CI lives in `.github/workflows/`: `ci.yml` (fmt, clippy, tests, release build), `rust-ci.yml` (watchdog/x86 and locale gates) and `release.yml` (packaging with SLSA attestation and an optional VirusTotal scan).
 
 ### Feature flags
 

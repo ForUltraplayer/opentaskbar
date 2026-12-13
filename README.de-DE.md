@@ -194,7 +194,7 @@ Der integrierte Katalog wird aus `crates/opentaskbar-app/src/widgets/registry.rs
 | `opentaskbar-shell` | Taskleisten-Journal, AppBar-Reservierung, Flyout-Neupositionierung, Watchdog |
 | `opentaskbar-app` | DirectComposition-Dock und GPUI-Einstellungs-UI, Widget-Katalog, Win32-Plattformschicht |
 
-Mitgelieferte Ressourcen liegen in `resources/fonts/`, `resources/assets/` und `resources/themes/`; in der Wurzel liegen außerdem `packaging/msix/`, `tests/reference/locales/` und `tools/watchdog/`. Benutzerhandbücher sind in `docs/guides/`, Engineering-Notizen in `docs/development/`. CI liegt in `.github/workflows/`: `ci.yml` (fmt, clippy, Tests, Release-Build), `rust-ci.yml` (Watchdog/x86- und Locale-Gates) und `release.yml` (Packaging mit SLSA-Attestierung und optionalem VirusTotal-Scan).
+Mitgelieferte Ressourcen liegen in `resources/fonts/`, `resources/assets/` und `resources/themes/`; in der Wurzel liegen außerdem `packaging/msix/`, und `tools/watchdog/`. Benutzerhandbücher sind in `docs/guides/`, Engineering-Notizen in `docs/development/`. CI liegt in `.github/workflows/`: `ci.yml` (fmt, clippy, Tests, Release-Build), `rust-ci.yml` (Watchdog/x86- und Locale-Gates) und `release.yml` (Packaging mit SLSA-Attestierung und optionalem VirusTotal-Scan).
 
 ### Feature-Flags
 

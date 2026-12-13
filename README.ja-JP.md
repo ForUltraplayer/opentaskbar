@@ -194,7 +194,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | タスクバー ジャーナル、AppBar 予約、フライ アウト再配置、ウォッチドッグ |
 | `opentaskbar-app` | DirectComposition ドックと GPUI 設定 UI、ウィジェット カタログ、Win32 プラットフォーム層 |
 
-同梱リソースは `resources/fonts/`、`resources/assets/`、`resources/themes/` に存在します。ルートには `packaging/msix/`、`tests/reference/locales/`、`tools/watchdog/` もあります。ユーザー ガイドは `docs/guides/`、エンジニアリング ノートは `docs/development/` です。CI は `.github/workflows/` にあります：`ci.yml`（fmt、clippy、テスト、リリース ビルド）、`rust-ci.yml`（watchdog/x86 とロケール ゲート）、`release.yml`（SLSA アテステーション付きパッケージングと任意の VirusTotal スキャン）。
+同梱リソースは `resources/fonts/`、`resources/assets/`、`resources/themes/` に存在します。ルートには `packaging/msix/`、`tools/watchdog/` もあります。ユーザー ガイドは `docs/guides/`、エンジニアリング ノートは `docs/development/` です。CI は `.github/workflows/` にあります：`ci.yml`（fmt、clippy、テスト、リリース ビルド）、`rust-ci.yml`（watchdog/x86 とロケール ゲート）、`release.yml`（SLSA アテステーション付きパッケージングと任意の VirusTotal スキャン）。
 
 ### フィーチャー フラグ
 

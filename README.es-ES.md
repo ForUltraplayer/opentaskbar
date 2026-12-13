@@ -195,7 +195,7 @@ El catálogo integrado se genera desde `crates/opentaskbar-app/src/widgets/regis
 | `opentaskbar-shell` | Diario de la barra de tareas, reserva AppBar, reposicionamiento de flyouts, watchdog |
 | `opentaskbar-app` | Dock DirectComposition y UI de Ajustes GPUI, catálogo de widgets, capa de plataforma Win32 |
 
-Los recursos incluidos viven en `resources/fonts/`, `resources/assets/` y `resources/themes/`; la raíz también contiene `packaging/msix/`, `tests/reference/locales/` y `tools/watchdog/`. Las guías de usuario están en `docs/guides/`, las notas de ingeniería en `docs/development/`. La CI vive en `.github/workflows/`: `ci.yml` (fmt, clippy, pruebas, compilación de publicación), `rust-ci.yml` (watchdog/x86 y gates de locale) y `release.yml` (empaquetado con atestación SLSA y escaneo opcional de VirusTotal).
+Los recursos incluidos viven en `resources/fonts/`, `resources/assets/` y `resources/themes/`; la raíz también contiene `packaging/msix/`, y `tools/watchdog/`. Las guías de usuario están en `docs/guides/`, las notas de ingeniería en `docs/development/`. La CI vive en `.github/workflows/`: `ci.yml` (fmt, clippy, pruebas, compilación de publicación), `rust-ci.yml` (watchdog/x86 y gates de locale) y `release.yml` (empaquetado con atestación SLSA y escaneo opcional de VirusTotal).
 
 ### Flags de características
 

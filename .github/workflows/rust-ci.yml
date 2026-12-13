@@ -11,9 +11,6 @@ on:
       - "resources/fonts/**"
       - "resources/assets/**"
       - "resources/themes/**"
-      # Frozen locale reference catalogs are compared with the embedded Rust
-      # catalogs by `cargo xtask gate locale`.
-      - "tests/reference/locales/**"
       - "tools/xtask/**"
       # The native helper is embedded via build.rs/include_bytes!, so a C-only
       # change must rebuild and re-verify both architectures.
@@ -29,7 +26,6 @@ on:
       - "resources/fonts/**"
       - "resources/assets/**"
       - "resources/themes/**"
-      - "tests/reference/locales/**"
       - "tools/xtask/**"
       - "tools/watchdog/**"
       - "packaging/msix/AppxManifest.Rust.xml"
@@ -74,7 +70,7 @@ jobs:
           workspaces: . -> artifacts/cargo
           key: locale-parity
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Verify frozen reference, Rust catalogs and MSIX languages
+      - name: Verify Rust catalogs and MSIX languages
         shell: bash
         working-directory: .
         run: cargo xtask gate locale

@@ -194,7 +194,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | 작업 표시줄 저널, AppBar 예약, 플라이아웃 재배치, watchdog |
 | `opentaskbar-app` | DirectComposition 독 및 GPUI 설정 UI, 위젯 카탈로그, Win32 플랫폼 계층 |
 
-번들 리소스는 `resources/fonts/`, `resources/assets/`, `resources/themes/`에 있습니다. 루트에는 `packaging/msix/`, `tests/reference/locales/`, `tools/watchdog/`도 포함됩니다. 사용자 가이드는 `docs/guides/`, 엔지니어링 노트는 `docs/development/`에 있습니다. CI는 `.github/workflows/`에 있습니다. `ci.yml`(fmt, clippy, 테스트, 릴리스 빌드), `rust-ci.yml`(watchdog/x86 및 로케일 게이트), `release.yml`(SLSA 증명 패키징 및 선택적 VirusTotal 스캔)입니다.
+번들 리소스는 `resources/fonts/`, `resources/assets/`, `resources/themes/`에 있습니다. 루트에는 `packaging/msix/`, `tools/watchdog/`도 포함됩니다. 사용자 가이드는 `docs/guides/`, 엔지니어링 노트는 `docs/development/`에 있습니다. CI는 `.github/workflows/`에 있습니다. `ci.yml`(fmt, clippy, 테스트, 릴리스 빌드), `rust-ci.yml`(watchdog/x86 및 로케일 게이트), `release.yml`(SLSA 증명 패키징 및 선택적 VirusTotal 스캔)입니다.
 
 ### 기능 플래그
 
