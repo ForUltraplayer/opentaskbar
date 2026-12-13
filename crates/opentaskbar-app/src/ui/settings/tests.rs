@@ -613,6 +613,7 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("pages/themes/cards.rs"),
         include_str!("pages/themes/page.rs"),
         include_str!("pages/themes/presets.rs"),
+        include_str!("pages/themes/preview.rs"),
         include_str!("pages/themes/studio.rs"),
         include_str!("pages/weather.rs"),
         include_str!("pages/widgets.rs"),

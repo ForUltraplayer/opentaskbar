@@ -229,10 +229,10 @@ cargo xtask gate version --tag v0.3.5-dev
 | :--- | :--- |
 | `crates/opentaskbar-core/tests/shell_recovery.rs` | Journal satır ayrıştırma, retry/backoff, watchdog argümanları, `finally` modifier semantiği, 3 denemeli restore doğrulaması |
 | `crates/opentaskbar-core/tests/dock_layout_extra.rs` | Yay fiziği, raised-cosine falloff, overlap guard, gap/height çözümü, sabitlenmiş grup sırası |
-| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 15 × 1836 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
+| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 15 × 1841 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
 | `crates/opentaskbar-shell/src/journal.rs` (unit) | Bozuk/eski journal, `*.tmp` atomic yazım, desteklenen bit maskesi |
 | `crates/opentaskbar-shell/src/watchdog.rs` (unit) | `--watchdog` argümanı, heartbeat token'ı, clean-exit sinyali |
-| `cargo xtask gate locale` | 15 × 1836 Rust anahtarı, gerekli sözleşme anahtarları |
+| `cargo xtask gate locale` | 15 × 1841 Rust anahtarı, gerekli sözleşme anahtarları |
 | `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.5` ↔ MSIX `0.3.5.0` |
 
 ### Canlı smoke kontrol listesi

@@ -1,4 +1,3 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::unchecked_time_subtraction)]
 use super::*;
 use std::time::Duration;

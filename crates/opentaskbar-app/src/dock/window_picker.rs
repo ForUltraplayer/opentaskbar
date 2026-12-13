@@ -77,10 +77,10 @@ use opentaskbar_shell::tracker::{self, RunningWindow};
 use super::preview::{self, PreviewItem};
 use crate::design::{self, gdi_rgb};
 use crate::platform::win32::{self, MonitorInfo};
-use opentaskbar_core::i18n as loc;
 use crate::window_picker::{
     PickerAction, PickerGeometry, PickerKey, center_in_area, geometry_for_area, page_count,
 };
+use opentaskbar_core::i18n as loc;
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const DWMWCP_ROUND: u32 = 2;

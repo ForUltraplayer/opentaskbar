@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 use super::*;
 use opentaskbar_platform::core_audio::{AppAudioSession as CoreSession, AppAudioSessionState};

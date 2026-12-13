@@ -1362,6 +1362,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/pages/themes/cards.rs"),
         include_str!("../src/ui/settings/pages/themes/page.rs"),
         include_str!("../src/ui/settings/pages/themes/presets.rs"),
+        include_str!("../src/ui/settings/pages/themes/preview.rs"),
         include_str!("../src/ui/settings/pages/themes/studio.rs"),
         include_str!("../src/ui/settings/pages/weather.rs"),
         include_str!("../src/ui/settings/pages/widgets.rs"),

@@ -418,6 +418,7 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "WidgetDevSupabase",
     "WidgetDevGitHub",
     "Dock",
+    "SurfaceDock",
     "DynamicIslandTitle",
     "OpenTaskbar",
     "Ok",
@@ -427,6 +428,8 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "OpacityPercent",
     "GpuCelsius",
     "GpuFahrenheit",
+    "StatsGpuTooltip",
+    "StatsGpuTooltipWithTemp",
     "FisheyeNormal",
     "FisheyeAuto",
     "AnimationFpsAuto",
@@ -450,6 +453,7 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "SpeedTestServerLine",
     "SystemInfoGpuDriver",
     "WidgetSocialYouTube",
+    "WidgetTwitch",
     // Legitimate single-word cognates across Germanic/Romance/Slavic locales.
     "DeveloperDomains",
     "DeveloperRegion",
@@ -485,7 +489,7 @@ fn is_format_or_term(key: &str, value: &str) -> bool {
 /// Flags values that still look like another language (typically untranslated English).
 /// Existing catalogs still contain a large legacy debt of values identical to en-US.
 /// New ones must not be added, but the debt is reported as a warning with a baseline count.
-const UNTRANSLATED_BASELINE: usize = 383;
+const UNTRANSLATED_BASELINE: usize = 346;
 
 fn check_language_mix(
     catalogs: &[(String, Vec<(String, String)>)],

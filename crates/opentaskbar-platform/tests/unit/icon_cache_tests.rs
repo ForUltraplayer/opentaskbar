@@ -1,4 +1,3 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 use super::*;
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection};
