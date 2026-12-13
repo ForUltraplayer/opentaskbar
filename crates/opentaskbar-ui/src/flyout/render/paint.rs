@@ -2405,6 +2405,112 @@ impl FlyoutState<'_> {
                         );
                         y += h;
                     }
+                    FlyoutBlock::ProcessTable {
+                        cpu_header,
+                        memory_header,
+                        sorted,
+                        rows,
+                        ..
+                    } => {
+                        let header_h = sf(PROCESS_TABLE_HEADER_HEIGHT_DIPS);
+                        let cpu_w = sf(PROCESS_TABLE_CPU_WIDTH_DIPS);
+                        let mem_w = sf(PROCESS_TABLE_MEMORY_WIDTH_DIPS);
+                        let mem_left_f = pad_f + content_wf - mem_w;
+                        let cpu_left_f = mem_left_f - cpu_w;
+                        let arrow = |header: &str, active: bool| {
+                            if active {
+                                format!("{header} \u{25BE}")
+                            } else {
+                                header.to_owned()
+                            }
+                        };
+                        let name_header = match sorted {
+                            ProcessTableSort::Name => "\u{25BE}".to_owned(),
+                            _ => String::new(),
+                        };
+                        if !name_header.is_empty() {
+                            d2d.draw_text(
+                                &name_header,
+                                d2d_rect(pad_f, yf, pad_f + sf(22.0) + sf(9.0), yf + header_h),
+                                sf(11.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                muted_fg,
+                                false,
+                            );
+                        }
+                        d2d.draw_text(
+                            &arrow(cpu_header, *sorted == ProcessTableSort::Cpu),
+                            d2d_rect(cpu_left_f, yf, mem_left_f, yf + header_h),
+                            sf(11.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Right,
+                            muted_fg,
+                            false,
+                        );
+                        d2d.draw_text(
+                            &arrow(memory_header, *sorted == ProcessTableSort::Memory),
+                            d2d_rect(mem_left_f, yf, pad_f + content_wf, yf + header_h),
+                            sf(11.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Right,
+                            muted_fg,
+                            false,
+                        );
+                        let mut cy = yf + header_h;
+                        for row in rows {
+                            let row_h = sf(PROCESS_TABLE_ROW_HEIGHT_DIPS);
+                            let icon_sz = sf(20.0);
+                            let it = cy + (row_h - icon_sz) * 0.5;
+                            if let Some(ic) = &row.icon {
+                                d2d.draw_bgra_bitmap(
+                                    ic.width,
+                                    ic.height,
+                                    &ic.bgra,
+                                    d2d_rect(pad_f, it, pad_f + icon_sz, it + icon_sz),
+                                );
+                            }
+                            let text_l = pad_f + sf(22.0) + sf(9.0);
+                            d2d.draw_text(
+                                &row.label,
+                                d2d_rect(
+                                    text_l,
+                                    cy,
+                                    (cpu_left_f - sf(6.0)).max(text_l),
+                                    cy + row_h,
+                                ),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                            if let Some(cpu) = &row.cpu {
+                                d2d.draw_text(
+                                    cpu,
+                                    d2d_rect(cpu_left_f, cy, mem_left_f, cy + row_h),
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    TextAlign::Right,
+                                    muted_fg,
+                                    true,
+                                );
+                            }
+                            d2d.draw_text(
+                                &row.memory,
+                                d2d_rect(mem_left_f, cy, pad_f + content_wf, cy + row_h),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Right,
+                                text_fg,
+                                true,
+                            );
+                            cy += row_h;
+                        }
+                        y += s(PROCESS_TABLE_HEADER_HEIGHT_DIPS)
+                            + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32
+                            + s(6.0);
+                    }
                     FlyoutBlock::GlyphActionRow {
                         id,
                         glyph,

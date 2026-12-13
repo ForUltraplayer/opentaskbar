@@ -206,14 +206,32 @@ pub fn tooltip_settings_key(settings: &DockSettings) -> String {
     )
 }
 
-/// Cached top-process row: display name, real executable icon, working-set bytes.
-pub type TopProcessRow = (String, Option<crate::ui::flyout::FlyoutIcon>, u64);
+/// Cached top-process row: display name, real executable icon, working-set bytes,
+/// and the process's share of total machine CPU (%) between the last two sweeps
+/// (`None` on the first sweep, for newly started processes, and near-zero shares).
+pub type TopProcessRow = (
+    String,
+    Option<crate::ui::flyout::FlyoutIcon>,
+    u64,
+    Option<f32>,
+);
 
 /// Cached busiest-process row: display name, real executable icon, share of total CPU (%).
 pub type TopCpuRow = (String, Option<crate::ui::flyout::FlyoutIcon>, f32);
 
 /// Cumulative per-name CPU times of the previous process sweep and when it ran.
 pub type CpuTimeBaseline = (Instant, HashMap<String, u64>);
+
+/// Active sort column of the Stats flyout process table (Task Manager style).
+/// Memory descending is the historical default; clicking a column header in
+/// the live flyout switches the column (always descending, Name ascending).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StatsProcessSort {
+    Name,
+    Cpu,
+    #[default]
+    Memory,
+}
 
 /// Cached `(telemetry_revision, rendered_rows)` snapshot for Dynamic Island Bluetooth HUDs.
 pub type BtSummaryPairsCache = (u64, Vec<(String, u8)>);
@@ -235,6 +253,8 @@ pub struct WidgetRuntime {
     pub(crate) stats_top_in_flight: Arc<AtomicBool>,
     /// Busiest processes by CPU share between the last two sweeps (island Stats card).
     pub(crate) stats_top_cpu: Arc<Mutex<Vec<TopCpuRow>>>,
+    /// Sort column chosen in the Stats flyout process table header.
+    pub(crate) stats_process_sort: StatsProcessSort,
     pub(crate) stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
     /// Last time the expanded island Stats card was built; keeps the sweep at 5 s while shown.
     pub(crate) stats_island_seen: Option<Instant>,
@@ -550,6 +570,7 @@ impl WidgetRuntime {
             stats_live_update: Arc::new(Mutex::new(None)),
             stats_top_in_flight: Arc::new(AtomicBool::new(false)),
             stats_top_cpu: Arc::new(Mutex::new(Vec::new())),
+            stats_process_sort: StatsProcessSort::default(),
             stats_cpu_baseline: Arc::new(Mutex::new(None)),
             stats_island_seen: None,
             gpu_pct: 0,

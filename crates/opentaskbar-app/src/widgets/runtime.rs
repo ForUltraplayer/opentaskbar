@@ -2344,20 +2344,27 @@ impl WidgetRuntime {
                         .as_deref()
                         .and_then(crate::platform::icon_cache::process_flyout_icon)
                 };
-                let busiest = baseline.lock().map_or_else(
-                    |_| Vec::new(),
+                // CPU share for every sampled process (not just the busiest
+                // three): the memory-ranked flyout rows show it as their detail,
+                // and the island card takes its top three from the same map.
+                let percent_by_name = baseline.lock().map_or_else(
+                    |_| std::collections::HashMap::new(),
                     |mut slot| {
-                        let ranked = slot.as_ref().map_or_else(Vec::new, |(at, previous)| {
+                        let mut percents: std::collections::HashMap<String, f32> =
+                            std::collections::HashMap::new();
+                        if let Some((at, previous)) = slot.as_ref() {
                             let elapsed = sampled_at.saturating_duration_since(*at);
-                            telemetry::rank_processes_by_cpu(
+                            for (index, percent) in telemetry::rank_processes_by_cpu(
                                 previous,
                                 &processes,
                                 u64::try_from(elapsed.as_nanos() / 100).unwrap_or(u64::MAX),
                                 std::thread::available_parallelism()
                                     .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
-                                3,
-                            )
-                        });
+                                processes.len(),
+                            ) {
+                                percents.insert(processes[index].name.clone(), percent);
+                            }
+                        }
                         *slot = Some((
                             sampled_at,
                             processes
@@ -2365,20 +2372,47 @@ impl WidgetRuntime {
                                 .map(|p| (p.name.clone(), p.cpu_time))
                                 .collect(),
                         ));
-                        ranked
-                            .into_iter()
-                            .map(|(index, percent)| {
-                                let process = &processes[index];
-                                (process.name.clone(), icon(process), percent)
-                            })
-                            .collect::<Vec<_>>()
+                        percents
                     },
                 );
+                let mut busiest: Vec<(&String, &f32)> = percent_by_name.iter().collect();
+                busiest.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                let busiest = busiest
+                    .into_iter()
+                    .take(3)
+                    .map(|(name, percent)| {
+                        let icon = processes
+                            .iter()
+                            .find(|process| &process.name == name)
+                            .and_then(icon);
+                        (name.clone(), icon, *percent)
+                    })
+                    .collect::<Vec<_>>();
+                // Stored rows are the union of the heaviest (memory) and
+                // busiest (CPU) processes so the flyout table can sort by
+                // either column without a resample; the spec picks the top 8
+                // for the active sort. Icons are extracted only for these.
                 processes.sort_by_key(|p| std::cmp::Reverse(p.bytes));
-                let top = processes
-                    .iter()
-                    .take(5)
-                    .map(|process| (process.name.clone(), icon(process), process.bytes))
+                let mut selected: Vec<&telemetry::TopProcess> = processes.iter().take(8).collect();
+                let mut cpu_ranked: Vec<(&String, &f32)> = percent_by_name.iter().collect();
+                cpu_ranked.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                for (name, _) in cpu_ranked.into_iter().take(8) {
+                    if let Some(process) = processes.iter().find(|p| &p.name == name)
+                        && !selected.iter().any(|chosen| chosen.name == process.name)
+                    {
+                        selected.push(process);
+                    }
+                }
+                let top = selected
+                    .into_iter()
+                    .map(|process| {
+                        (
+                            process.name.clone(),
+                            icon(process),
+                            process.bytes,
+                            percent_by_name.get(&process.name).copied(),
+                        )
+                    })
                     .collect();
                 if let Ok(mut guard) = shared.lock() {
                     *guard = top;
@@ -2462,7 +2496,7 @@ mod release_tests {
             *cached = Some((7, vec![("Mouse".to_owned(), 55)]));
         }
         if let Ok(mut top) = runtime.stats_top.lock() {
-            top.push(("OpenTaskBar".to_owned(), None, 1024));
+            top.push(("OpenTaskBar".to_owned(), None, 1024, None));
         }
         runtime.cpu_pct = 42;
         runtime.net_down_history.push_back(1234);

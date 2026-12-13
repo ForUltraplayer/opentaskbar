@@ -1738,6 +1738,19 @@ impl WidgetRuntime {
                 self.invalidate_top_processes();
                 let init = self.build_stats_spec(settings, is_dark);
                 show_live!("stats", init, |ev| match ev {
+                    // Process-table header sorts (ids from build_stats_spec).
+                    LiveEvent::Click(10) => {
+                        self.stats_process_sort = StatsProcessSort::Cpu;
+                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
+                    }
+                    LiveEvent::Click(11) => {
+                        self.stats_process_sort = StatsProcessSort::Memory;
+                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
+                    }
+                    LiveEvent::Click(12) => {
+                        self.stats_process_sort = StatsProcessSort::Name;
+                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
+                    }
                     LiveEvent::Click(1) => {
                         pins::launch("taskmgr.exe".to_owned());
                         LiveOutcome::Close

@@ -1485,16 +1485,48 @@ impl WidgetRuntime {
                 label: loc::t("StatsTopProcesses"),
                 value: String::new(),
             });
-            for (name, icon, bytes) in top {
-                blocks.push(FlyoutBlock::GlyphStatRow {
-                    glyph: 0xE7FC,
-                    glyph_color: pal.accent,
-                    icon,
-                    label: name,
-                    detail: None,
-                    value: telemetry::format_bytes(bytes),
-                });
+            // Task Manager-style table over the stored union of heaviest and
+            // busiest processes: the header row sorts (click ids 10=Cpu,
+            // 11=Memory, 12=Name, handled by the live Stats handler), rows
+            // show the top 8 for the active sort. CPU share is of total
+            // machine CPU since the previous sweep; first-sweep and
+            // near-zero shares render blank instead of "%0" noise.
+            let mut top = top;
+            match self.stats_process_sort {
+                StatsProcessSort::Memory => top.sort_by_key(|row| std::cmp::Reverse(row.2)),
+                StatsProcessSort::Cpu => top.sort_by(|a, b| {
+                    b.3.unwrap_or(0.0)
+                        .total_cmp(&a.3.unwrap_or(0.0))
+                        .then_with(|| a.0.cmp(&b.0))
+                }),
+                StatsProcessSort::Name => top.sort_by(|a, b| a.0.cmp(&b.0)),
             }
+            blocks.push(FlyoutBlock::ProcessTable {
+                name_header_id: 12,
+                cpu_header_id: 10,
+                memory_header_id: 11,
+                cpu_header: loc::t("StatsCpuShort"),
+                memory_header: loc::t("Memory"),
+                sorted: match self.stats_process_sort {
+                    StatsProcessSort::Name => flyout::ProcessTableSort::Name,
+                    StatsProcessSort::Cpu => flyout::ProcessTableSort::Cpu,
+                    StatsProcessSort::Memory => flyout::ProcessTableSort::Memory,
+                },
+                rows: top
+                    .into_iter()
+                    .take(8)
+                    .map(|(name, icon, bytes, cpu_percent)| flyout::ProcessTableRow {
+                        icon,
+                        label: name,
+                        cpu: cpu_percent
+                            .filter(|percent| *percent >= 0.5)
+                            .map(
+                                |percent| format_percent(percent.round().clamp(0.0, 100.0) as u32),
+                            ),
+                        memory: telemetry::format_bytes(bytes),
+                    })
+                    .collect(),
+            });
         }
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![

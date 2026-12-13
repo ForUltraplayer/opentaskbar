@@ -800,6 +800,11 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             rows * s(56.0) + (rows - 1).max(0) * s(8.0) + s(6.0)
         }
         FlyoutBlock::GlyphStatRow { .. } => s(30.0),
+        FlyoutBlock::ProcessTable { rows, .. } => {
+            s(PROCESS_TABLE_HEADER_HEIGHT_DIPS)
+                + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32
+                + s(6.0)
+        }
         FlyoutBlock::GlyphActionRow { subtitle, .. } => {
             (if subtitle.is_some() { s(44.0) } else { s(38.0) }) + s(5.0)
         }
@@ -1224,6 +1229,37 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += rows * tile_h + (rows - 1).max(0) * gap + s(6.0);
             }
             FlyoutBlock::GlyphStatRow { .. } => y += s(30.0),
+            FlyoutBlock::ProcessTable {
+                name_header_id,
+                cpu_header_id,
+                memory_header_id,
+                rows,
+                ..
+            } => {
+                let header_h = s(PROCESS_TABLE_HEADER_HEIGHT_DIPS);
+                let cpu_w = s(PROCESS_TABLE_CPU_WIDTH_DIPS);
+                let mem_w = s(PROCESS_TABLE_MEMORY_WIDTH_DIPS);
+                let name_w = (content_w - cpu_w - mem_w).max(s(40.0));
+                // One wide Name target covers the icon/gutter area too.
+                targets.push(HitTarget::click(
+                    *name_header_id,
+                    rect_i32(pad, y, pad + name_w, y + header_h),
+                ));
+                targets.push(HitTarget::click(
+                    *cpu_header_id,
+                    rect_i32(pad + name_w, y, pad + name_w + cpu_w, y + header_h),
+                ));
+                targets.push(HitTarget::click(
+                    *memory_header_id,
+                    rect_i32(
+                        pad + name_w + cpu_w,
+                        y,
+                        pad + name_w + cpu_w + mem_w,
+                        y + header_h,
+                    ),
+                ));
+                y += header_h + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32 + s(6.0);
+            }
             FlyoutBlock::GlyphActionRow { id, subtitle, .. } => {
                 let h = if subtitle.is_some() { s(44.0) } else { s(38.0) };
                 targets.push(HitTarget::click(

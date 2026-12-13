@@ -473,6 +473,32 @@ pub struct FlyoutIcon {
     pub bgra: Vec<u8>,
 }
 
+/// One row of a [`FlyoutBlock::ProcessTable`]: process icon + name, CPU share
+/// of total machine CPU when known, and formatted working-set size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessTableRow {
+    pub icon: Option<FlyoutIcon>,
+    pub label: String,
+    pub cpu: Option<String>,
+    pub memory: String,
+}
+
+/// Which column of a [`FlyoutBlock::ProcessTable`] is sorted (descending).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessTableSort {
+    Name,
+    Cpu,
+    #[default]
+    Memory,
+}
+
+/// Column widths (DIPs) shared by `ProcessTable` paint and hit-testing so the
+/// clickable headers always line up with the drawn columns.
+pub const PROCESS_TABLE_CPU_WIDTH_DIPS: f32 = 76.0;
+pub const PROCESS_TABLE_MEMORY_WIDTH_DIPS: f32 = 96.0;
+pub const PROCESS_TABLE_HEADER_HEIGHT_DIPS: f32 = 24.0;
+pub const PROCESS_TABLE_ROW_HEIGHT_DIPS: f32 = 30.0;
+
 /// Action returned by `show_flyout_interactive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlyoutAction {
@@ -865,6 +891,19 @@ pub enum FlyoutBlock {
         label: String,
         detail: Option<String>,
         value: String,
+    },
+    /// Task Manager-style sortable process table: a clickable column header
+    /// (Name / CPU / Memory) over icon rows. The caller owns the sort state
+    /// and passes rows already in display order; `sorted` only drives the
+    /// header arrow affordance.
+    ProcessTable {
+        name_header_id: u32,
+        cpu_header_id: u32,
+        memory_header_id: u32,
+        cpu_header: String,
+        memory_header: String,
+        sorted: ProcessTableSort,
+        rows: Vec<ProcessTableRow>,
     },
     /// Interactive action card with leading tinted Fluent icon glyph, title, subtitle, and badge.
     GlyphActionRow {

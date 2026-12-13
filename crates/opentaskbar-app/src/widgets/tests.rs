@@ -411,6 +411,68 @@ fn live_stats_tick_keeps_the_cached_top_process_list() {
 }
 
 #[test]
+fn stats_flyout_top_processes_show_cpu_share_next_to_memory() {
+    let runtime = WidgetRuntime::default();
+    if let Ok(mut top) = runtime.stats_top.lock() {
+        top.push(("librewolf".to_owned(), None, 5_450_000_000, Some(12.4)));
+        // Near-zero shares are noise at this rounding and stay hidden.
+        top.push(("idle".to_owned(), None, 1_000_000, Some(0.2)));
+        // First-sweep rows have no previous baseline to diff against.
+        top.push(("fresh".to_owned(), None, 2_000_000, None));
+    }
+    let spec = runtime.build_stats_spec(&DockSettings::default(), true);
+    let table = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ProcessTable { rows, .. } => Some(rows),
+        _ => None,
+    });
+    let rows = table.expect("process table present");
+    let busy = rows
+        .iter()
+        .find(|row| row.label == "librewolf")
+        .expect("librewolf row present");
+    assert_eq!(
+        busy.cpu.as_deref(),
+        Some(format_percent(12).as_str()),
+        "CPU share shown in its column: {busy:?}"
+    );
+    let idle = rows
+        .iter()
+        .find(|row| row.label == "idle")
+        .expect("idle row present");
+    assert_eq!(idle.cpu, None, "near-zero CPU share hidden: {idle:?}");
+    let fresh = rows
+        .iter()
+        .find(|row| row.label == "fresh")
+        .expect("fresh row present");
+    assert_eq!(fresh.cpu, None, "missing CPU share hidden: {fresh:?}");
+
+    // Sorting by memory (default) puts the heaviest process first; switching
+    // to the CPU column reorders by CPU share instead.
+    assert_eq!(
+        rows.first().map(|row| row.label.as_str()),
+        Some("librewolf")
+    );
+    let mut runtime = runtime;
+    runtime.stats_process_sort = StatsProcessSort::Cpu;
+    let spec = runtime.build_stats_spec(&DockSettings::default(), true);
+    let rows = spec
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            FlyoutBlock::ProcessTable { rows, sorted, .. } => {
+                assert_eq!(*sorted, flyout::ProcessTableSort::Cpu);
+                Some(rows)
+            }
+            _ => None,
+        })
+        .expect("process table present");
+    assert_eq!(
+        rows.first().map(|row| row.label.as_str()),
+        Some("librewolf")
+    );
+}
+
+#[test]
 fn stats_top_processes_back_off_while_the_flyout_is_closed() {
     // Interval selection: fast while the Stats flyout is open, slow otherwise.
     assert_eq!(
