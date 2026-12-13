@@ -224,6 +224,28 @@ impl EntityInputHandler for SettingsView {
     }
 }
 
+fn page_motion(generation: u64, reduced: bool) -> Option<u32> {
+    let ms = settings_transition_ms(reduced);
+    (generation > 0 && ms > 0).then_some(ms)
+}
+
+#[test]
+fn gallery_navigation_uses_the_standard_page_motion() {
+    let mut from = SettingsPage::Dock;
+    for to in [
+        SettingsPage::Widgets,
+        SettingsPage::Themes,
+        SettingsPage::Dock,
+    ] {
+        let direction = settings_page_slide_direction(from, to);
+        assert_eq!(settings_transition_offset(direction, 0.0).abs(), 6.0);
+        assert!(page_motion(1, false).is_some());
+        assert!(page_motion(1, true).is_none());
+        from = to;
+    }
+    assert!(page_motion(0, false).is_none());
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_dark = self.resolve_is_dark();
@@ -248,7 +270,6 @@ impl Render for SettingsView {
             self.theme_studio_open = false;
         }
         self.sync_widget_previews(gallery, is_dark, window);
-        let motion_enabled = !dedicated_gallery && !self.settings_motion_reduced();
         let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
@@ -816,8 +837,9 @@ impl Render for SettingsView {
         page_content = page_content.children(content_blocks);
         // Fade/slide only on an actual navigation. The generation key makes rapid page
         // clicks restart from the new page's direction instead of stacking transitions.
-        let page_content = if motion_enabled && page_transition_generation > 0 {
-            let ms = settings_transition_ms(false);
+        let page_content = if let Some(ms) =
+            page_motion(page_transition_generation, self.settings_motion_reduced())
+        {
             page_content
                 .with_animation(
                     SharedString::from(format!(

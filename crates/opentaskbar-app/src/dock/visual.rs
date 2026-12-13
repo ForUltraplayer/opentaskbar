@@ -273,6 +273,7 @@ impl DockState {
         super::genie::clear_shared_cache();
         self.genie_overlay = None;
         self.set_animating(false);
+        self.dock_frame_due = false;
         self.last_frame = None;
         self.last_animation_request = None;
         self.hide_preview_now();
@@ -391,11 +392,11 @@ impl DockState {
     }
 
     pub(crate) fn has_pending_motion(&self, now: Instant) -> bool {
-        if self.edit.moving()
-            || self.edit.tray_slide != 0.0
-            || self.edit.tray_velocity != 0.0
-            || self.genie.is_some()
-        {
+        self.genie.is_some() || self.has_dock_motion(now)
+    }
+
+    fn has_dock_motion(&self, now: Instant) -> bool {
+        if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             return true;
         }
         if self.has_pending_hover_effect(now) {
@@ -430,6 +431,12 @@ impl DockState {
         let resting_centers = self.slot_centers(&rest_sm, true);
 
         for (idx, slot) in self.slots.iter().enumerate() {
+            if slot.exit_finished(now) {
+                if self.drag.is_none() && self.stack_drag.is_none() && self.widget_drag.is_none() {
+                    return true;
+                }
+                continue;
+            }
             if slot.open_started.is_some()
                 || slot.close_started.is_some()
                 || slot.bounce_started.is_some()
@@ -603,6 +610,7 @@ impl DockState {
     pub(crate) fn ensure_animation(&mut self) {
         if self.is_suspended() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             self.last_animation_request = None;
             return;
@@ -612,6 +620,7 @@ impl DockState {
         // animated channel must snap instantly in one pass.
         if !self.animations_effective() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             self.last_animation_request = None;
             let _ = self.step_animations(Instant::now());
@@ -620,7 +629,8 @@ impl DockState {
         }
 
         let now = Instant::now();
-        if !self.has_pending_motion(now) {
+        self.dock_frame_due |= self.has_dock_motion(now);
+        if !self.dock_frame_due && self.genie.is_none() {
             return;
         }
         // Rate-limit repeated wake-ups only while the VSync loop is already running;
@@ -645,6 +655,7 @@ impl DockState {
     pub(crate) fn wake_visuals(&mut self) {
         if self.is_suspended() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             self.last_animation_request = None;
             return;
@@ -653,6 +664,7 @@ impl DockState {
             self.ensure_animation();
             return;
         }
+        self.dock_frame_due = true;
         if self.last_frame.is_none() {
             self.last_frame = Some(Instant::now());
         }

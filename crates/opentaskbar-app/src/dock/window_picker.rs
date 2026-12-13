@@ -457,16 +457,18 @@ fn refresh_highlights(state: &mut PickerState, snap: bool) {
 /// `step_animation` settles every transition and kills it (0 FPS idle).
 fn arm_anim_timer(state: &mut PickerState) {
     if !state.animating {
-        state.animating = true;
-        // SAFETY: a plain per-HWND timer; a zero return just means no ticks.
-        let _ = unsafe {
+        // SAFETY: this timer belongs to the live picker window.
+        state.animating = unsafe {
             SetTimer(
                 state.hwnd,
                 PICKER_ANIM_TIMER,
                 crate::ui::flyout::flyout_anim_interval_ms(),
                 None,
             )
-        };
+        } != 0;
+        if !state.animating {
+            refresh_highlights(state, true);
+        }
     }
 }
 

@@ -767,6 +767,17 @@ fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
     let mut expired = Vec::new();
     keep_closing_slots(&closing, &mut expired, now + CLOSE_DURATION, |_| false);
     assert_eq!(expired.len(), 0);
+    assert!(closing[0].exit_finished(now + CLOSE_DURATION));
+    assert!(closing[0].is_exiting());
+    let settings = DockSettings {
+        animations_enabled: true,
+        ..Default::default()
+    };
+    let startup = build_slot_list(&[], &windows, None, &settings);
+    assert!(startup[0].open_started.is_none());
+    let later = build_slots_for(&[], &windows, &expired, &settings);
+    assert!(later[0].open_started.is_some());
+    assert_eq!(later[0].indicator_presence, 0.0);
 
     let pin = PinnedApp {
         name: "Running".into(),

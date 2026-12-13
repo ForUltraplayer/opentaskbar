@@ -2,6 +2,25 @@
 #![allow(clippy::cast_lossless, clippy::map_unwrap_or)]
 use crate::dock::dynamic_island::*;
 
+fn compact_slide_needed(unified: bool, distance: usize, from: f32, to: f32) -> bool {
+    !unified && distance <= 1 && from != to
+}
+
+fn clear_detail(detail: &mut Option<(Instant, i32)>) -> bool {
+    detail.take().is_some()
+}
+
+#[test]
+fn interrupted_detail_resets_once_and_only_visible_pages_slide() {
+    let mut detail = Some((Instant::now(), 1));
+    assert!(clear_detail(&mut detail));
+    assert!(detail.is_none());
+    assert!(!clear_detail(&mut detail));
+    assert!(!compact_slide_needed(true, 1, 0.0, -320.0));
+    assert!(compact_slide_needed(false, 1, 0.0, -320.0));
+    assert!(compact_slide_needed(false, 0, -15.0, 0.0));
+}
+
 impl DynamicIslandWindow {
     /// `true` while the visible page needs a 1 s refresh.
     pub(crate) fn needs_fast_tick(&mut self) -> bool {
@@ -67,7 +86,7 @@ impl DynamicIslandWindow {
         if self.morph_anim.is_none() {
             let scale = 1.0 - 0.14 * self.hide_progress;
             let alpha = (1.0 - self.hide_progress * 1.15).clamp(0.0, 1.0);
-            self.apply_capsule_transform(scale, scale, alpha, true);
+            self.apply_capsule_transform(scale, scale, alpha, Instant::now());
         }
         if let Some(ref glass) = self.spatial_glass {
             glass.set_root_offset(0.0, offset_y);
@@ -138,7 +157,12 @@ impl DynamicIslandWindow {
         let from_px = rebase_slide_offset(prev_slide_offset, prev_page, prev_vp_px, new_vp_px);
         let target_offset = -(target as f32) * new_vp_px;
         if animate
-            && prev_page.abs_diff(target) <= 1
+            && compact_slide_needed(
+                self.unified_detail_expanded(),
+                prev_page.abs_diff(target),
+                from_px,
+                target_offset,
+            )
             && effective_animations_enabled(
                 self.settings.animations_enabled,
                 self.settings.focus_mode,
@@ -151,8 +175,9 @@ impl DynamicIslandWindow {
                 start: Instant::now(),
             });
             let interval_ms = self.anim_interval_ms();
-            unsafe {
-                SetTimer(self.hwnd as HWND, TIMER_ANIM, interval_ms, None);
+            if unsafe { SetTimer(self.hwnd as HWND, TIMER_ANIM, interval_ms, None) } == 0 {
+                self.slide_anim = None;
+                self.slide_offset_px = target_offset;
             }
         } else {
             self.slide_anim = None;
@@ -241,9 +266,10 @@ impl DynamicIslandWindow {
         }
         self.step_transition();
     }
-    pub(crate) fn step_entrance(&mut self) {
+    pub(crate) fn step_entrance(&mut self, now: Instant) {
         let t = self.entrance.map_or(1.0, |start| {
-            (start.elapsed().as_secs_f32() * 1000.0 / ISLAND_ANIM_MS as f32).clamp(0.0, 1.0)
+            (now.saturating_duration_since(start).as_secs_f32() * 1000.0 / ISLAND_ANIM_MS as f32)
+                .clamp(0.0, 1.0)
         });
         let t = if effective_animations_enabled(
             self.settings.animations_enabled,
@@ -271,6 +297,7 @@ impl DynamicIslandWindow {
             self.expanded_focus_id = self.current_widget_id().map(str::to_owned);
             self.detail_scroll_offset = 0.0;
         } else {
+            clear_detail(&mut self.detail_transition);
             self.close_clock_notes_drawer();
             self.restore_expanded_focus();
         }
@@ -387,8 +414,9 @@ impl DynamicIslandWindow {
             self.slide_offset_px = slide.to_px;
         }
         self.entrance = None;
-        if self.morph_anim.take().is_some() {
-            self.apply_capsule_transform(1.0, 1.0, 1.0, true);
+        let detail = clear_detail(&mut self.detail_transition);
+        if self.morph_anim.take().is_some() || detail {
+            self.apply_capsule_transform(1.0, 1.0, 1.0, Instant::now());
         }
         self.step_transition();
     }
@@ -594,7 +622,10 @@ impl DynamicIslandWindow {
             }
             let interval_ms = self.anim_interval_ms();
             unsafe {
-                SetTimer(self.hwnd as HWND, TIMER_HIDE_ANIM, interval_ms, None);
+                if SetTimer(self.hwnd as HWND, TIMER_HIDE_ANIM, interval_ms, None) == 0 {
+                    self.hide_progress = target;
+                    self.step_hide_animation();
+                }
             }
         }
     }

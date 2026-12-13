@@ -490,6 +490,49 @@ impl DcompEngine {
             .clear();
     }
 
+    /// Animate only the card root. Both properties start on the same commit.
+    pub(crate) fn animate_card(
+        &self,
+        from: f32,
+        to: f32,
+        (x, y): (f32, f32),
+        seconds: f32,
+    ) -> bool {
+        // SAFETY: all animations and the root belong to this device.
+        unsafe {
+            let curve = |a: f32, b: f32| {
+                let anim = self.dcomp_device.CreateAnimation().ok()?;
+                let v = (b - a) / seconds;
+                let (linear, quadratic, cubic) = if to == 0.0 {
+                    (0.0, v / seconds, 0.0)
+                } else {
+                    (3.0 * v, -3.0 * v / seconds, v / seconds / seconds)
+                };
+                anim.AddCubic(0.0, a, linear, quadratic, cubic).ok()?;
+                anim.End(f64::from(seconds), b).ok()?;
+                Some(anim)
+            };
+            let distance = if x != 0.0 { x } else { y };
+            let (Some(alpha), Some(offset), Ok(root)) = (
+                curve(from, to),
+                curve(distance * (1.0 - from), distance * (1.0 - to)),
+                self.root.cast::<IDCompositionVisual3>(),
+            ) else {
+                return false;
+            };
+            self.root_alpha.set(None);
+            self.root_x.set(None);
+            self.root_y.set(None);
+            self.dirty.set(true);
+            root.SetOpacity(&alpha).is_ok()
+                && if x != 0.0 {
+                    self.root.SetOffsetX(&offset).is_ok()
+                } else {
+                    self.root.SetOffsetY(&offset).is_ok()
+                }
+        }
+    }
+
     /// Fades the whole DComp tree to `to`. A DirectComposition animation runs on the
     /// compositor (zero UI-thread frames); falls back to an instant opacity set.
     pub fn animate_root_opacity(&self, from: f32, to: f32, duration_secs: f32) {

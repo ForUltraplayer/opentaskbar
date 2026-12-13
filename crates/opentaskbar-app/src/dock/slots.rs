@@ -1166,6 +1166,16 @@ pub fn build_slots_for(
     prev: &[DockSlot],
     settings: &DockSettings,
 ) -> Vec<DockSlot> {
+    build_slot_list(pins, running, Some(prev), settings)
+}
+
+pub(super) fn build_slot_list(
+    pins: &[PinnedApp],
+    running: &[RunningWindow],
+    previous: Option<&[DockSlot]>,
+    settings: &DockSettings,
+) -> Vec<DockSlot> {
+    let prev = previous.unwrap_or_default();
     let aggregate = layout::aggregate_by_executable_path(settings);
     // Deterministic ordering preserving exact window enumeration order (never HashMap iteration).
     let mut groups: Vec<(String, Vec<&RunningWindow>)> = Vec::new();
@@ -1334,7 +1344,7 @@ pub fn build_slots_for(
     let mut next: Vec<DockSlot> = Vec::with_capacity(pins.len() + groups.len());
     let mut emitted_keys: HashSet<String> = HashSet::new();
     let now = Instant::now();
-    let animate_new = !prev.is_empty()
+    let animate_new = previous.is_some()
         && effective_animations_enabled(settings.animations_enabled, settings.focus_mode);
 
     for old in prev {

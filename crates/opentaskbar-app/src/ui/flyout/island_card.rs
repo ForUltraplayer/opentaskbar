@@ -30,12 +30,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOT, GWLP_USERDATA,
     GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowLongPtrW,
     GetWindowRect, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IsWindow, KillTimer, LoadCursorW,
-    MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
+    MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
 
 use crate::design;
@@ -58,11 +58,12 @@ use crate::dock::layout::effective_animations_enabled;
 use crate::platform::win32;
 use crate::platform::win32_helpers::{decode_wm_char, set_dwm_u32, set_window_long_ptr};
 use crate::ui::flyout::{
-    ACTIVE_FLYOUT_HWND, BACKGROUND_TICK_MS, DISMISS_POLL_MS, DWMWA_COLOR_NONE,
+    ACTIVE_FLYOUT_HWND, BACKGROUND_TICK_MS, CLOSE_ANIM_MS, DISMISS_POLL_MS, DWMWA_COLOR_NONE,
     FLYOUT_ANIMATIONS_ENABLED, FlyoutEdge, HOVER_LEAVE_GRACE, NEXT_HOVER_ANCHOR, OPEN_ANIM_MS,
-    TIMER_BACKGROUND_TICK, TIMER_BLUR_CLOSE, TIMER_DISMISS, TIMER_LIVE, WM_MOUSELEAVE,
-    external_menu_at, flyout_origin, has_background_tick, monitor_work_area_at, mouse_buttons_mask,
-    point_in_hover_safe_zone, record_closed, run_background_tick, should_suppress_reopen,
+    SLIDE_OFFSET_DIPS, TIMER_BACKGROUND_TICK, TIMER_BLUR_CLOSE, TIMER_DISMISS, TIMER_LIVE,
+    WM_MOUSELEAVE, external_menu_at, flyout_anim_interval_ms, flyout_origin, has_background_tick,
+    monitor_work_area_at, mouse_buttons_mask, point_in_hover_safe_zone, record_closed,
+    run_background_tick, should_suppress_reopen, slide_offset,
 };
 use crate::widgets::island_system::{SystemCard, SystemSlider};
 use crate::widgets::{self, ChipSpecSource, IslandDetailSpec, WidgetRuntime, registry};
@@ -79,6 +80,42 @@ const TIMER_RENDER: usize = 7;
 const RENDER_FAST_MS: u32 = 200;
 /// Frame timer of the animated Clock / Weather sky; off while motion is reduced.
 const TIMER_SKY: usize = 8;
+const TIMER_MOTION: usize = 9;
+const CONTENT_TIMERS: [usize; 6] = [
+    TIMER_LIVE,
+    TIMER_DISMISS,
+    TIMER_RENDER,
+    TIMER_SKY,
+    TIMER_BLUR_CLOSE,
+    TIMER_BACKGROUND_TICK,
+];
+
+#[derive(Clone, Copy)]
+struct CardMotion {
+    start: Instant,
+    close_from: Option<f32>,
+}
+
+impl CardMotion {
+    fn duration_ms(self) -> f32 {
+        if self.close_from.is_some() {
+            CLOSE_ANIM_MS
+        } else {
+            OPEN_ANIM_MS
+        }
+    }
+
+    fn sample(self, now: Instant) -> (f32, bool) {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() * 1000.0
+            / self.duration_ms())
+        .min(1.0);
+        let alpha = match self.close_from {
+            Some(from) => from * (1.0 - t * t),
+            None => 1.0 - (1.0 - t).powi(3),
+        };
+        (alpha, t >= 1.0)
+    }
+}
 /// Focus-loss close delay, as for the dock flyout.
 const BLUR_CLOSE_DELAY_MS: u32 = 180;
 /// `DWMWCP_DONOTROUND`: the capsule draws its own 24 DIP corners.
@@ -280,6 +317,7 @@ struct IslandCardState<'a> {
     file_drag: FileDragGuard,
     settings_changed: bool,
     exit: IslandCardExit,
+    motion: Option<CardMotion>,
     done: bool,
 }
 
@@ -428,16 +466,14 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
         file_drag: FileDragGuard::default(),
         settings_changed: false,
         exit: IslandCardExit::Closed,
+        motion: None,
         done: false,
     });
     let canonical = state.tag.clone();
     state.runtime.set_dock_card(Some(&canonical));
     state.render();
-    let animate = FLYOUT_ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+    state.start_motion(None);
     if let Some(dcomp) = state.dcomp.as_ref() {
-        if animate {
-            dcomp.animate_root_opacity(0.0, 1.0, OPEN_ANIM_MS / 1000.0);
-        }
         dcomp.commit();
     }
     let ptr = (&raw mut *state) as isize;
@@ -458,7 +494,10 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
 
     let mut quit_code = None;
     let mut msg: MSG = unsafe { std::mem::zeroed() };
-    while ACTIVE_FLYOUT_HWND.get() == hwnd && !state.done {
+    while ACTIVE_FLYOUT_HWND.get() == hwnd
+        && !state.done
+        && (owner_hwnd == 0 || unsafe { IsWindow(owner_hwnd as HWND) } != 0)
+    {
         let ret = unsafe { GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) };
         if ret <= 0 {
             if ret == 0 {
@@ -467,7 +506,9 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
             break;
         }
         if msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam == TIMER_BACKGROUND_TICK {
-            run_background_tick();
+            if !state.closing() {
+                run_background_tick();
+            }
             continue;
         }
         unsafe {
@@ -477,14 +518,7 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
     }
 
     unsafe {
-        for timer in [
-            TIMER_LIVE,
-            TIMER_DISMISS,
-            TIMER_RENDER,
-            TIMER_SKY,
-            TIMER_BLUR_CLOSE,
-            TIMER_BACKGROUND_TICK,
-        ] {
+        for timer in CONTENT_TIMERS.into_iter().chain([TIMER_MOTION]) {
             KillTimer(hwnd, timer);
         }
         set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
@@ -644,7 +678,7 @@ impl IslandCardState<'_> {
 
     /// Rebuilds the card from the shared runtime and redraws what changed.
     fn render(&mut self) {
-        if self.dcomp.is_none() || self.done {
+        if self.dcomp.is_none() || self.done || self.closing() {
             return;
         }
         if self
@@ -707,12 +741,13 @@ impl IslandCardState<'_> {
             self.scroll_offset = model.clamp_scroll(self.scroll_offset);
             self.model = Some(model);
         }
+        let initial = self.window_rect.is_none();
         self.position_window();
         self.render_chrome();
         self.sync_backdrop();
         self.render_header();
         self.render_body();
-        if let Some(dcomp) = self.dcomp.as_mut() {
+        if !initial && let Some(dcomp) = self.dcomp.as_mut() {
             dcomp.commit_if_dirty();
         }
     }
@@ -850,7 +885,7 @@ impl IslandCardState<'_> {
                 y,
                 w,
                 h,
-                SWP_NOACTIVATE | if first { SWP_SHOWWINDOW } else { SWP_NOZORDER },
+                SWP_NOACTIVATE | if first { 0 } else { SWP_NOZORDER },
             );
         }
         self.window_rect = Some(rect);
@@ -1110,8 +1145,98 @@ impl IslandCardState<'_> {
         self.render();
     }
 
+    fn closing(&self) -> bool {
+        self.motion.is_some_and(|m| m.close_from.is_some())
+    }
+
+    fn slide(&self) -> (f32, f32) {
+        let (x, y) = slide_offset(self.edge, 1);
+        let distance = SLIDE_OFFSET_DIPS * self.dpi;
+        (x as f32 * distance, y as f32 * distance)
+    }
+
+    fn apply_pose(&mut self, alpha: f32) {
+        let (x, y) = self.slide();
+        let (x, y) = (x * (1.0 - alpha), y * (1.0 - alpha));
+        if let Some(glass) = self.spatial_glass.as_mut() {
+            glass.set_root_offset(x, y);
+            glass.set_opacity(alpha);
+        }
+        if let Some(dcomp) = &self.dcomp {
+            dcomp.set_root_offset_x(x);
+            dcomp.set_root_offset_y(y);
+            dcomp.animate_root_opacity(alpha, alpha, 0.0);
+        }
+    }
+
+    fn start_motion(&mut self, close_from: Option<f32>) {
+        let closing = close_from.is_some();
+        if !FLYOUT_ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            self.done = closing;
+            return;
+        }
+        let motion = CardMotion {
+            start: Instant::now(),
+            close_from,
+        };
+        let from = close_from.unwrap_or(0.0);
+        let to = f32::from(!closing);
+        // Glass lives on a separate compositor. Sample both roots together
+        // when present, without rebuilding any card content.
+        let native = self.spatial_glass.is_none()
+            && self.dcomp.as_ref().is_some_and(|dc| {
+                dc.animate_card(from, to, self.slide(), motion.duration_ms() / 1000.0)
+            });
+        if !native {
+            self.apply_pose(from);
+        }
+        let interval = if native {
+            CLOSE_ANIM_MS as u32
+        } else {
+            flyout_anim_interval_ms()
+        };
+        if (!native || closing) && unsafe { SetTimer(self.hwnd, TIMER_MOTION, interval, None) } == 0
+        {
+            self.apply_pose(to);
+            self.done = closing;
+            self.motion = None;
+        } else {
+            self.motion = Some(motion);
+        }
+    }
+
+    fn step_motion(&mut self) {
+        let Some(motion) = self.motion else {
+            return;
+        };
+        let (alpha, finished) = motion.sample(Instant::now());
+        self.apply_pose(alpha);
+        if let Some(dc) = self.dcomp.as_mut() {
+            dc.commit_if_dirty();
+        }
+        if finished {
+            unsafe {
+                KillTimer(self.hwnd, TIMER_MOTION);
+            }
+            self.motion = None;
+            self.done = motion.close_from.is_some();
+        }
+    }
+
     fn close(&mut self) {
-        self.done = true;
+        if self.closing() {
+            return;
+        }
+        for id in CONTENT_TIMERS {
+            unsafe {
+                KillTimer(self.hwnd, id);
+            }
+        }
+        let from = self.motion.map_or(1.0, |m| m.sample(Instant::now()).0);
+        self.start_motion(Some(from));
+        if let Some(dc) = self.dcomp.as_mut() {
+            dc.commit_if_dirty();
+        }
     }
 
     fn close_with(&mut self, exit: IslandCardExit) {
@@ -1865,9 +1990,22 @@ unsafe extern "system" fn island_card_wnd_proc(
     // the modal loop and cleared before the state is dropped; the guard above
     // ensures a single live `&mut` on this thread.
     let state = unsafe { &mut *ptr };
+    if msg == WM_TIMER && wparam == TIMER_MOTION {
+        state.step_motion();
+        return 0;
+    }
+    if state.closing() && msg != WM_CLOSE {
+        if msg == WM_DROPFILES {
+            unsafe {
+                windows_sys::Win32::UI::Shell::DragFinish(wparam as _);
+            }
+            return 0;
+        }
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
     match msg {
         WM_CLOSE => {
-            state.close();
+            state.done = true;
             0
         }
         WM_ERASEBKGND => 1,
@@ -2087,6 +2225,26 @@ mod tests {
         ] {
             assert!(!opens_island_card(id), "{id} must not open the island card");
         }
+    }
+
+    #[test]
+    fn card_exit_continues_from_cubic_entrance() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let open = CardMotion {
+            start,
+            close_from: None,
+        };
+        let mid = start + Duration::from_millis(90);
+        let (alpha, done) = open.sample(mid);
+        assert!(!done);
+        assert_eq!((1.0 - alpha) * SLIDE_OFFSET_DIPS, 1.0);
+        let exit = CardMotion {
+            start: mid,
+            close_from: Some(alpha),
+        };
+        assert_eq!(exit.sample(mid), (alpha, false));
+        assert_eq!(exit.sample(mid + Duration::from_millis(130)), (0.0, true));
     }
 
     #[test]
