@@ -6,7 +6,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
@@ -301,8 +301,81 @@ pub(super) struct Capture {
     pool: Direct3D11CaptureFramePool,
     frame_ready: FrameSignal,
     frame_token: i64,
-    /// Sub-rectangle of the captured surface to copy into the snapshot.
-    crop: RECT,
+    /// Kept so the pool can be recreated when the captured item outgrows it.
+    device: IDirect3DDevice,
+    /// Sub-rectangle of the captured surface to copy into the snapshot, or
+    /// `None` to copy the whole item (window capture, which may be resized).
+    crop: Option<RECT>,
+}
+
+const FRAME_POOL_BUFFERS: i32 = 2;
+
+/// A capture frame that must be closed to return its buffer to the frame pool.
+trait PoolFrame {
+    fn close_frame(&self);
+}
+
+impl PoolFrame for Direct3D11CaptureFrame {
+    fn close_frame(&self) {
+        drop(self.Close());
+    }
+}
+
+/// Closes the frame on every exit path. The pool only has `FRAME_POOL_BUFFERS`
+/// buffers, so each frame left open starves the capture further.
+struct FrameGuard<F: PoolFrame>(F);
+
+impl<F: PoolFrame> std::ops::Deref for FrameGuard<F> {
+    type Target = F;
+
+    fn deref(&self) -> &F {
+        &self.0
+    }
+}
+
+impl<F: PoolFrame> Drop for FrameGuard<F> {
+    fn drop(&mut self) {
+        self.0.close_frame();
+    }
+}
+
+/// How a frame's content size relates to the pool surface that carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameFit {
+    Usable,
+    /// Empty content: there is nothing to copy.
+    Empty,
+    /// The item grew past the pool buffers, which have to be recreated.
+    Outgrown,
+}
+
+fn frame_fit(content: (i32, i32), surface: (u32, u32)) -> FrameFit {
+    if content.0 <= 0 || content.1 <= 0 {
+        FrameFit::Empty
+    } else if content.0 as u32 > surface.0 || content.1 as u32 > surface.1 {
+        FrameFit::Outgrown
+    } else {
+        FrameFit::Usable
+    }
+}
+
+/// Clamps the requested crop (the whole item when `None`) to a non-empty
+/// rectangle inside `content`, which must be positive on both axes.
+fn content_crop(crop: Option<RECT>, content: (i32, i32)) -> RECT {
+    let crop = crop.unwrap_or(RECT {
+        left: 0,
+        top: 0,
+        right: content.0,
+        bottom: content.1,
+    });
+    let left = crop.left.clamp(0, content.0.saturating_sub(1));
+    let top = crop.top.clamp(0, content.1.saturating_sub(1));
+    RECT {
+        left,
+        top,
+        right: crop.right.clamp(left + 1, content.0),
+        bottom: crop.bottom.clamp(top + 1, content.1),
+    }
 }
 
 impl Capture {
@@ -333,12 +406,11 @@ impl Capture {
                 CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?,
             )
         };
-        let size = item.Size()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
+            FRAME_POOL_BUFFERS,
+            item.Size()?,
         )?;
         let (frame_ready, frame_token) = Self::attach_frame_signal(&pool)?;
         let session = pool.CreateCaptureSession(&item)?;
@@ -347,12 +419,8 @@ impl Capture {
             pool,
             frame_ready,
             frame_token,
-            crop: RECT {
-                left: 0,
-                top: 0,
-                right: size.Width,
-                bottom: size.Height,
-            },
+            device,
+            crop: None,
         };
         capture.session.SetIsCursorCaptureEnabled(false)?;
         // Suppress the yellow WGC capture border on Windows 10 21H1+ / Windows 11.
@@ -412,7 +480,7 @@ impl Capture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            FRAME_POOL_BUFFERS,
             item.Size()?,
         )?;
         let (frame_ready, frame_token) = Self::attach_frame_signal(&pool)?;
@@ -422,7 +490,8 @@ impl Capture {
             pool,
             frame_ready,
             frame_token,
-            crop,
+            device,
+            crop: Some(crop),
         };
         capture.session.SetIsCursorCaptureEnabled(false)?;
         // Suppress the yellow WGC capture border on Windows 10 21H1+ / Windows 11.
@@ -456,7 +525,7 @@ impl Capture {
 
     pub(super) fn snapshot(&self, gpu: &Gpu) -> Result<Option<Snapshot>> {
         let frame = match self.pool.TryGetNextFrame() {
-            Ok(frame) => frame,
+            Ok(frame) => FrameGuard(frame),
             // A successful null ABI result becomes Error::empty() (S_OK) in windows-core.
             Err(error) if error.code() == windows::Win32::Foundation::S_OK => return Ok(None),
             Err(error) => return Err(error),
@@ -469,20 +538,36 @@ impl Capture {
             let source: ID3D11Texture2D = access.GetInterface()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             source.GetDesc(&raw mut desc);
-            if size.Width <= 0
-                || size.Height <= 0
-                || size.Width as u32 > desc.Width
-                || size.Height as u32 > desc.Height
-            {
-                return Ok(None);
+            match frame_fit((size.Width, size.Height), (desc.Width, desc.Height)) {
+                FrameFit::Usable => {}
+                FrameFit::Empty => return Ok(None),
+                FrameFit::Outgrown => {
+                    opentaskbar_core::log::warn(format!(
+                        "Genie: captured content {}x{} outgrew the {}x{} frame pool; recreating it",
+                        size.Width, size.Height, desc.Width, desc.Height
+                    ));
+                    drop(source);
+                    drop(frame);
+                    if let Err(error) = self.pool.Recreate(
+                        &self.device,
+                        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                        FRAME_POOL_BUFFERS,
+                        size,
+                    ) {
+                        super::log_error("recreating capture frame pool", &error);
+                    }
+                    return Ok(None);
+                }
             }
             // Crop the captured surface down to the window rectangle. For a
             // monitor capture this is the window sub-rect; for a window capture
             // it is the whole item.
-            let left = self.crop.left.clamp(0, size.Width.saturating_sub(1));
-            let top = self.crop.top.clamp(0, size.Height.saturating_sub(1));
-            let right = self.crop.right.clamp(left + 1, size.Width);
-            let bottom = self.crop.bottom.clamp(top + 1, size.Height);
+            let RECT {
+                left,
+                top,
+                right,
+                bottom,
+            } = content_crop(self.crop, (size.Width, size.Height));
             let width = (right - left) as u32;
             let height = (bottom - top) as u32;
             let copy_desc = D3D11_TEXTURE2D_DESC {
@@ -542,7 +627,8 @@ impl Capture {
                 Some(&raw const crop),
             );
             drop(source);
-            drop(frame.Close());
+            // Return the buffer to the pool before building the view and mips.
+            drop(frame);
             let mut view = None;
             gpu.device
                 .CreateShaderResourceView(&texture, None, Some(&raw mut view))?;
@@ -1247,6 +1333,71 @@ mod tests {
             ReleaseDC(desktop, dc);
             color
         }
+    }
+
+    struct FakeFrame<'a>(&'a std::cell::Cell<u32>);
+
+    impl PoolFrame for FakeFrame<'_> {
+        fn close_frame(&self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn capture_frame_guard_closes_on_every_exit_path() {
+        let closed = std::cell::Cell::new(0);
+        let exit = |content: (i32, i32), fail: bool| -> std::result::Result<bool, ()> {
+            let _frame = FrameGuard(FakeFrame(&closed));
+            if frame_fit(content, (800, 600)) != FrameFit::Usable {
+                return Ok(false);
+            }
+            if fail {
+                Err(())?;
+            }
+            Ok(true)
+        };
+        assert_eq!(exit((801, 600), false), Ok(false), "outgrown frame");
+        assert_eq!(closed.get(), 1);
+        assert_eq!(exit((0, 600), false), Ok(false), "empty frame");
+        assert_eq!(closed.get(), 2);
+        assert_eq!(exit((800, 600), true), Err(()), "`?` before the copy");
+        assert_eq!(closed.get(), 3);
+        assert_eq!(exit((800, 600), false), Ok(true));
+        assert_eq!(closed.get(), 4, "exactly one close per frame");
+    }
+
+    #[test]
+    fn capture_content_larger_than_the_pool_surface_is_outgrown() {
+        assert_eq!(frame_fit((800, 600), (800, 600)), FrameFit::Usable);
+        assert_eq!(frame_fit((640, 480), (800, 600)), FrameFit::Usable);
+        assert_eq!(frame_fit((801, 600), (800, 600)), FrameFit::Outgrown);
+        assert_eq!(frame_fit((800, 601), (800, 600)), FrameFit::Outgrown);
+        assert_eq!(frame_fit((0, 600), (800, 600)), FrameFit::Empty);
+        assert_eq!(frame_fit((800, -1), (800, 600)), FrameFit::Empty);
+    }
+
+    #[test]
+    fn capture_crop_follows_a_resized_window_but_stays_inside_the_content() {
+        // Window capture copies the whole item, at whatever size it is now.
+        let whole = content_crop(None, (1024, 768));
+        assert_eq!(
+            (whole.left, whole.top, whole.right, whole.bottom),
+            (0, 0, 1024, 768)
+        );
+        // Monitor capture keeps the window sub-rect, clamped to the monitor.
+        let part = content_crop(
+            Some(RECT {
+                left: 100,
+                top: 50,
+                right: 2000,
+                bottom: 500,
+            }),
+            (1024, 768),
+        );
+        assert_eq!(
+            (part.left, part.top, part.right, part.bottom),
+            (100, 50, 1024, 500)
+        );
     }
 
     #[test]

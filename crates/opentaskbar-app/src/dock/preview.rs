@@ -237,6 +237,62 @@ pub enum PreviewAnchor {
     },
 }
 
+/// Popup origin for `anchor`, clamped inside a work area of `work_size` whose
+/// top-left corner is `work_origin` (all physical screen pixels).
+fn anchored_origin(
+    anchor: PreviewAnchor,
+    size: (i32, i32),
+    work_origin: (i32, i32),
+    work_size: (i32, i32),
+    margin: i32,
+) -> (i32, i32) {
+    let (x, y) = match anchor {
+        PreviewAnchor::AboveCenter {
+            center_x_px,
+            bottom_y_px,
+        } => position_overlay_window(
+            size.0,
+            size.1,
+            center_x_px - work_origin.0,
+            bottom_y_px - work_origin.1,
+            work_size,
+            margin,
+        ),
+        PreviewAnchor::BesideIcon {
+            center_y_px,
+            near_x_px,
+            to_right,
+        } => side_preview_origin(
+            size.0,
+            size.1,
+            center_y_px - work_origin.1,
+            near_x_px - work_origin.0,
+            work_size,
+            margin,
+            to_right,
+        ),
+    };
+    (work_origin.0 + x, work_origin.1 + y)
+}
+
+/// What the popup shows after card `closed` goes away: the other items at the
+/// anchor it was opened with, or `None` when no card would be left.
+fn reflow_plan<'a>(
+    items: impl ExactSizeIterator<Item = &'a PreviewItem>,
+    closed: usize,
+    anchor: Option<PreviewAnchor>,
+) -> Option<(Vec<PreviewItem>, PreviewAnchor)> {
+    if items.len() <= 1 {
+        return None;
+    }
+    let remaining = items
+        .enumerate()
+        .filter(|&(i, _)| i != closed)
+        .map(|(_, item)| item.clone())
+        .collect();
+    Some((remaining, anchor?))
+}
+
 /// Clamps a side-anchored preview inside the work area: vertically centered
 /// on the icon, horizontally starting (or ending) at the pill edge.
 pub fn side_preview_origin(
@@ -354,6 +410,8 @@ pub struct PreviewPopup {
     pointer_inside: bool,
     tracking_mouse: bool,
     owner_key: Option<String>,
+    /// Anchor of the current show, reused when closing a card reflows the popup.
+    anchor: Option<PreviewAnchor>,
     cards: Vec<RegisteredCard>,
     overflow_count: usize,
     hovered_card: Option<usize>,
@@ -477,6 +535,7 @@ impl PreviewPopup {
             pointer_inside: false,
             tracking_mouse: false,
             owner_key: None,
+            anchor: None,
             cards: Vec::new(),
             overflow_count: 0,
             hovered_card: None,
@@ -632,32 +691,12 @@ impl PreviewPopup {
         self.pointer_inside = false;
         self.tracking_mouse = false;
         self.owner_key = None;
+        self.anchor = None;
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
         }
-    }
-
-    /// Shows live DWM thumbnails for `items` centered horizontally at `anchor_center_x_px`
-    /// with the popup bottom edge positioned at `anchor_bottom_y_px`.
-    pub fn show(
-        &mut self,
-        owner_key: &str,
-        items: &[PreviewItem],
-        anchor_center_x_px: i32,
-        anchor_bottom_y_px: i32,
-        is_dark: bool,
-    ) {
-        self.show_anchored(
-            owner_key,
-            items,
-            PreviewAnchor::AboveCenter {
-                center_x_px: anchor_center_x_px,
-                bottom_y_px: anchor_bottom_y_px,
-            },
-            is_dark,
-        );
     }
 
     /// Shows live DWM thumbnails for `items` at an axis-aware `anchor`
@@ -731,31 +770,13 @@ impl PreviewPopup {
         let total_w = pad * 2 + card_w * (count as i32) + gap * ((count as i32) - 1);
         let total_h = pad * 2 + card_h;
 
-        let (rel_x, rel_y) = match anchor {
-            PreviewAnchor::AboveCenter { .. } => position_overlay_window(
-                total_w,
-                total_h,
-                anchor_center_x_px - work.left,
-                anchor_bottom_y_px - work.top,
-                (work_w, work_h),
-                margin,
-            ),
-            PreviewAnchor::BesideIcon {
-                center_y_px,
-                near_x_px,
-                to_right,
-            } => side_preview_origin(
-                total_w,
-                total_h,
-                center_y_px - work.top,
-                near_x_px - work.left,
-                (work_w, work_h),
-                margin,
-                to_right,
-            ),
-        };
-        let x = work.left + rel_x;
-        let y = work.top + rel_y;
+        let (x, y) = anchored_origin(
+            anchor,
+            (total_w, total_h),
+            (work.left, work.top),
+            (work_w, work_h),
+            margin,
+        );
 
         unsafe {
             SetWindowPos(
@@ -806,6 +827,7 @@ impl PreviewPopup {
 
         self.visible = true;
         self.owner_key = Some(owner_key.to_owned());
+        self.anchor = Some(anchor);
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
@@ -1070,27 +1092,7 @@ impl PreviewPopup {
                 },
             )
         {
-            self.hovered_card = None;
-            self.hovered_close = None;
-            if self.cards.len() <= 1 {
-                self.hide();
-                return;
-            }
-            let remaining: Vec<PreviewItem> = self
-                .cards
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != idx)
-                .map(|(_, c)| c.item.clone())
-                .collect();
-            let key = self.owner_key.clone().unwrap_or_default();
-            let mut rc: RECT = unsafe { std::mem::zeroed() };
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc);
-            }
-            let center_x = (rc.left + rc.right) / 2;
-            let bottom_y = rc.bottom;
-            self.show(&key, &remaining, center_x, bottom_y, self.is_dark);
+            self.reflow_without(idx);
             return;
         }
         if !tracker::close_window_verified(target.hwnd, target.pid) {
@@ -1119,27 +1121,21 @@ impl PreviewPopup {
             }
             return;
         }
+        self.reflow_without(idx);
+    }
+
+    /// Drops card `idx` and re-shows the rest, hiding the popup if none remain.
+    fn reflow_without(&mut self, idx: usize) {
         self.hovered_card = None;
         self.hovered_close = None;
-        if self.cards.len() <= 1 {
+        let Some((remaining, anchor)) =
+            reflow_plan(self.cards.iter().map(|c| &c.item), idx, self.anchor)
+        else {
             self.hide();
             return;
-        }
-        let remaining: Vec<PreviewItem> = self
-            .cards
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != idx)
-            .map(|(_, c)| c.item.clone())
-            .collect();
+        };
         let key = self.owner_key.clone().unwrap_or_default();
-        let mut rc: RECT = unsafe { std::mem::zeroed() };
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc);
-        }
-        let center_x = (rc.left + rc.right) / 2;
-        let bottom_y = rc.bottom;
-        self.show(&key, &remaining, center_x, bottom_y, self.is_dark);
+        self.show_anchored(&key, &remaining, anchor, self.is_dark);
     }
 
     fn handle_lbutton_up(&mut self, x: i32, y: i32) {
