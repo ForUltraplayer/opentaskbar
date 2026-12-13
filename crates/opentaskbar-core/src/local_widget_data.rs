@@ -124,7 +124,7 @@ impl LocalWidgetData {
         if draft.title.chars().count() > MAX_TITLE_CHARS
             || draft.body.chars().count() > MAX_NOTE_BODY_CHARS
         {
-            return Err(invalid_input("note draft exceeds the supported length"));
+            return Err(invalid_input("note_draft_too_long"));
         }
         if draft
             .note_id
@@ -132,7 +132,7 @@ impl LocalWidgetData {
         {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "draft note not found",
+                "draft_note_not_found",
             ));
         }
         self.quick_note_draft = Some(draft);
@@ -151,10 +151,10 @@ impl LocalWidgetData {
     ) -> io::Result<u64> {
         let title = valid_title(title)?;
         if body.chars().count() > MAX_NOTE_BODY_CHARS {
-            return Err(invalid_input("note body exceeds the supported length"));
+            return Err(invalid_input("note_body_too_long"));
         }
         if self.notes.len() >= MAX_QUICK_NOTES {
-            return Err(invalid_input("the quick note limit has been reached"));
+            return Err(invalid_input("quick_note_limit_reached"));
         }
         let id = self.allocate_id()?;
         self.notes.push(QuickNote {
@@ -176,10 +176,10 @@ impl LocalWidgetData {
     ) -> io::Result<()> {
         let title = valid_title(title)?;
         if body.chars().count() > MAX_NOTE_BODY_CHARS {
-            return Err(invalid_input("note body exceeds the supported length"));
+            return Err(invalid_input("note_body_too_long"));
         }
         let Some(note) = self.notes.iter_mut().find(|note| note.id == id) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "note not found"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "note_not_found"));
         };
         note.title = title;
         note.body = body;
@@ -189,7 +189,7 @@ impl LocalWidgetData {
 
     pub fn set_note_pinned(&mut self, id: u64, pinned: bool) -> io::Result<()> {
         if !self.notes.iter().any(|note| note.id == id) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "note not found"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "note_not_found"));
         }
         if pinned {
             for note in &mut self.notes {
@@ -202,7 +202,7 @@ impl LocalWidgetData {
     }
 
     pub fn delete_note(&mut self, id: u64) -> io::Result<()> {
-        remove_record(&mut self.notes, id, "note")?;
+        remove_record(&mut self.notes, id, "note_not_found")?;
         if self
             .quick_note_draft
             .as_ref()
@@ -216,7 +216,7 @@ impl LocalWidgetData {
     pub fn add_task(&mut self, title: String, created_at_unix_ms: u64) -> io::Result<u64> {
         let title = valid_title(title)?;
         if self.tasks.len() >= MAX_TODO_TASKS {
-            return Err(invalid_input("the todo task limit has been reached"));
+            return Err(invalid_input("todo_task_limit_reached"));
         }
         let id = self.allocate_id()?;
         self.tasks.push(TodoTask {
@@ -230,14 +230,14 @@ impl LocalWidgetData {
 
     pub fn set_task_completed(&mut self, id: u64, completed: bool) -> io::Result<()> {
         let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "task not found"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "task_not_found"));
         };
         task.completed = completed;
         Ok(())
     }
 
     pub fn delete_task(&mut self, id: u64) -> io::Result<()> {
-        remove_record(&mut self.tasks, id, "task")
+        remove_record(&mut self.tasks, id, "task_not_found")
     }
 
     pub fn add_file_reference(
@@ -254,12 +254,12 @@ impl LocalWidgetData {
         {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "file reference already exists",
+                "file_reference_already_exists",
             ));
         }
         let max_items = max_items.clamp(1, MAX_FILE_DROP_ITEMS);
         if self.file_drop_entries.len() >= max_items {
-            return Err(invalid_input("the file drop item limit has been reached"));
+            return Err(invalid_input("file_drop_limit_reached"));
         }
         let id = self.allocate_id()?;
         self.file_drop_entries.push(FileDropEntry {
@@ -271,7 +271,7 @@ impl LocalWidgetData {
     }
 
     pub fn delete_file_reference(&mut self, id: u64) -> io::Result<()> {
-        remove_record(&mut self.file_drop_entries, id, "file reference")
+        remove_record(&mut self.file_drop_entries, id, "file_reference_not_found")
     }
 
     pub fn clear_file_references(&mut self) {
@@ -306,9 +306,7 @@ impl LocalWidgetData {
                 .min_by_key(|(_, entry)| entry.captured_at_unix_ms)
                 .map(|(index, _)| index)
             else {
-                return Err(invalid_input(
-                    "the clipboard history item limit has been reached",
-                ));
+                return Err(invalid_input("clipboard_history_limit_reached"));
             };
             self.clipboard_history_entries.remove(oldest_unpinned);
         }
@@ -331,7 +329,7 @@ impl LocalWidgetData {
         else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "clipboard history entry not found",
+                "clipboard_entry_not_found",
             ));
         };
         entry.pinned = pinned;
@@ -353,20 +351,20 @@ impl LocalWidgetData {
         let id = self.next_id;
         self.next_id = id
             .checked_add(1)
-            .ok_or_else(|| invalid_input("local record identifier space is exhausted"))?;
+            .ok_or_else(|| invalid_input("record_id_space_exhausted"))?;
         Ok(id)
     }
 
     fn validate(&self) -> io::Result<()> {
         if self.schema_version != SCHEMA_VERSION {
-            return Err(invalid_data("unsupported local widget data version"));
+            return Err(invalid_data("unsupported_data_version"));
         }
         if self.notes.len() > MAX_QUICK_NOTES
             || self.tasks.len() > MAX_TODO_TASKS
             || self.file_drop_entries.len() > MAX_FILE_DROP_ITEMS
             || self.clipboard_history_entries.len() > MAX_CLIPBOARD_HISTORY_ITEMS
         {
-            return Err(invalid_data("local widget data exceeds record limits"));
+            return Err(invalid_data("record_limits_exceeded"));
         }
         let mut ids = HashSet::with_capacity(
             self.notes.len()
@@ -380,7 +378,7 @@ impl LocalWidgetData {
             validate_record_id(note.id, &mut ids, &mut max_id)?;
             validate_title(&note.title).map_err(invalid_data)?;
             if note.body.chars().count() > MAX_NOTE_BODY_CHARS {
-                return Err(invalid_data("note body exceeds the supported length"));
+                return Err(invalid_data("note_body_too_long"));
             }
             pinned_count += usize::from(note.pinned);
         }
@@ -401,22 +399,20 @@ impl LocalWidgetData {
             if draft.title.chars().count() > MAX_TITLE_CHARS
                 || draft.body.chars().count() > MAX_NOTE_BODY_CHARS
             {
-                return Err(invalid_data("note draft exceeds the supported length"));
+                return Err(invalid_data("note_draft_too_long"));
             }
             if draft
                 .note_id
                 .is_some_and(|id| !self.notes.iter().any(|note| note.id == id))
             {
-                return Err(invalid_data("note draft references a missing note"));
+                return Err(invalid_data("draft_note_missing"));
             }
         }
         if pinned_count > 1 {
-            return Err(invalid_data("local widget data has multiple pinned notes"));
+            return Err(invalid_data("multiple_pinned_notes"));
         }
         if self.next_id <= max_id {
-            return Err(invalid_data(
-                "local widget data has an invalid next identifier",
-            ));
+            return Err(invalid_data("invalid_next_id"));
         }
         Ok(())
     }
@@ -435,9 +431,7 @@ pub fn load_from(path: &Path) -> io::Result<LocalWidgetData> {
         .take(MAX_DATA_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_DATA_BYTES {
-        return Err(invalid_data(
-            "local widget data file exceeds the supported size",
-        ));
+        return Err(invalid_data("data_file_too_large"));
     }
     load_tolerant(&bytes)
 }
@@ -454,10 +448,10 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let Some(root) = value.as_object() else {
-        return Err(invalid_data("local widget data root is not an object"));
+        return Err(invalid_data("data_root_not_object"));
     };
     if root.get("schema_version").and_then(Value::as_u64) != Some(u64::from(SCHEMA_VERSION)) {
-        return Err(invalid_data("unsupported local widget data version"));
+        return Err(invalid_data("unsupported_data_version"));
     }
 
     let mut data = LocalWidgetData::default();
@@ -593,9 +587,7 @@ fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     let serialized = serde_json::to_vec_pretty(data)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if serialized.len() as u64 > MAX_DATA_BYTES {
-        return Err(invalid_input(
-            "local widget data exceeds the supported size",
-        ));
+        return Err(invalid_input("data_too_large"));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -622,10 +614,10 @@ fn valid_title(title: String) -> io::Result<String> {
 
 fn validate_title(title: &str) -> Result<(), &'static str> {
     if title.trim().is_empty() {
-        return Err("title cannot be empty");
+        return Err("title_empty");
     }
     if title.chars().count() > MAX_TITLE_CHARS {
-        return Err("title exceeds the supported length");
+        return Err("title_too_long");
     }
     Ok(())
 }
@@ -635,10 +627,10 @@ fn validate_file_path(path: &str) -> Result<(), &'static str> {
         || path.chars().count() > MAX_FILE_PATH_CHARS
         || path.chars().any(char::is_control)
     {
-        return Err("file path is empty or exceeds the supported length");
+        return Err("file_path_invalid");
     }
     if !Path::new(path).is_absolute() {
-        return Err("file path must be absolute");
+        return Err("file_path_not_absolute");
     }
     Ok(())
 }
@@ -661,7 +653,7 @@ fn validate_clipboard_content(content: &ClipboardEntryContent) -> Result<(), &'s
         {
             Ok(())
         }
-        _ => Err("clipboard content is empty, unsupported, or exceeds the supported length"),
+        _ => Err("clipboard_content_invalid"),
     }
 }
 
@@ -690,30 +682,25 @@ fn validate_clipboard_source(source: Option<&str>) -> Result<(), &'static str> {
         || source.contains('/')
         || source.contains('\\')
     {
-        return Err("clipboard source name is invalid");
+        return Err("clipboard_source_invalid");
     }
     Ok(())
 }
 
 fn validate_record_id(id: u64, ids: &mut HashSet<u64>, max_id: &mut u64) -> io::Result<()> {
     if id == 0 || !ids.insert(id) {
-        return Err(invalid_data(
-            "local widget data has a duplicate or invalid identifier",
-        ));
+        return Err(invalid_data("duplicate_or_invalid_id"));
     }
     *max_id = (*max_id).max(id);
     Ok(())
 }
 
-fn remove_record<T>(records: &mut Vec<T>, id: u64, kind: &str) -> io::Result<()>
+fn remove_record<T>(records: &mut Vec<T>, id: u64, code: &'static str) -> io::Result<()>
 where
     T: HasId,
 {
     let Some(index) = records.iter().position(|record| record.id() == id) else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{kind} not found"),
-        ));
+        return Err(io::Error::new(io::ErrorKind::NotFound, code));
     };
     records.remove(index);
     Ok(())
@@ -747,12 +734,14 @@ impl HasId for ClipboardHistoryEntry {
     }
 }
 
-fn invalid_input(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+/// Error payloads are stable snake_case codes, never user-facing text: the UI
+/// maps `io::ErrorKind` to localized keys, and these codes only appear in logs.
+fn invalid_input(code: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, code)
 }
 
-fn invalid_data(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+fn invalid_data(code: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, code)
 }
 
 #[cfg(test)]

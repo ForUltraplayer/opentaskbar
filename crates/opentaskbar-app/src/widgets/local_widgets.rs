@@ -784,7 +784,7 @@ pub(crate) fn clipboard_entry_at(
         .filter(|entry| clipboard_entry_matches(entry, search))
         .nth(index)
         .map(|entry| (entry.id, entry.content.clone(), entry.pinned))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard entry not found"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))
 }
 
 pub(crate) fn clipboard_history_chip_text(
@@ -938,7 +938,7 @@ pub(crate) fn file_drop_path_at(store: &LocalWidgetStore, index: usize) -> io::R
     ordered_file_drop_entries(data)
         .get(index)
         .map(|entry| entry.path.clone())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file reference not found"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file_reference_not_found"))
 }
 
 pub(crate) fn file_drop_path_error_key(error: &io::Error) -> &'static str {

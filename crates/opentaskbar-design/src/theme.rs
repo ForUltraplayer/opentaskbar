@@ -754,6 +754,7 @@ impl ThemeManager {
 
     /// Sets the opacity of one surface only. The value is recorded as a per-kind
     /// override so a later `apply(settings)` cannot reset it from the global fallback.
+    #[cfg(test)]
     pub fn set_opacity(kind: SurfaceKind, opacity: f64) -> Result<(), &'static str> {
         if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
             return Err("opacity out of range");
@@ -866,6 +867,7 @@ impl ThemeManager {
     }
 
     /// Legacy single-opacity API: updates dock and menu together.
+    #[cfg(test)]
     pub fn set_surface_opacity(opacity: f64) -> Result<(), &'static str> {
         if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
             return Err("opacity out of range");
@@ -958,6 +960,7 @@ impl ThemeManager {
 }
 
 /// Module-level alias of [`ThemeManager::set_opacity`] for cross-WS callers.
+#[cfg(test)]
 pub fn set_opacity(kind: SurfaceKind, opacity: f64) -> Result<(), &'static str> {
     ThemeManager::set_opacity(kind, opacity)
 }

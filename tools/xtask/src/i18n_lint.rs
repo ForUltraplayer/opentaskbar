@@ -41,6 +41,7 @@ const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("MenuEntry::item", &[2]),
     ("MenuEntry::destructive", &[2]),
     ("MenuEntry::submenu", &[1]),
+    ("FlyoutButton::new", &[1]),
     ("FlyoutBlock::Note", &[0]),
     ("show_action_error", &[1]),
     ("open_file", &[0, 1]),
@@ -190,6 +191,69 @@ fn is_symbol(arg: &str) -> bool {
     let value = arg.trim();
     let inner = &value[1..value.len() - 1];
     inner.is_empty() || inner.starts_with("\\u{") || inner.chars().all(|ch| !ch.is_alphanumeric())
+}
+
+/// Byte offsets of bare string literals used as the `label:` field of
+/// `StatRow`/`GlyphStatRow` literals. A value such as `"text".to_owned()` is
+/// not bare (matching the `TEXT_ARGS` semantics) and patterns without a
+/// `label:` field are ignored.
+fn stat_row_bare_labels(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut offsets = Vec::new();
+    for name in ["StatRow {", "GlyphStatRow {"] {
+        let mut search = 0;
+        while let Some(index) = text[search..].find(name) {
+            let start = search + index + name.len();
+            search = start;
+            // Only look at this literal: stop at the next StatRow-shaped block.
+            let window_end = ["StatRow {", "GlyphStatRow {"]
+                .iter()
+                .filter_map(|next| text[start..].find(next).map(|found| start + found))
+                .chain(std::iter::once(text.len()))
+                .min()
+                .unwrap_or(text.len())
+                .min(start + 512);
+            let Some(label_index) = text[start..window_end].find("label:") else {
+                continue;
+            };
+            let mut pos = start + label_index + "label:".len();
+            while pos < window_end && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= window_end || bytes[pos] != b'"' {
+                continue;
+            }
+            let mut end = pos + 1;
+            let mut escaped = false;
+            let mut closed = None;
+            while end < window_end {
+                let byte = bytes[end];
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    closed = Some(end);
+                    break;
+                }
+                end += 1;
+            }
+            let Some(end) = closed else {
+                continue;
+            };
+            let mut after = end + 1;
+            while after < window_end && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            if after < window_end
+                && matches!(bytes[after], b',' | b'}')
+                && !is_symbol(&text[pos..=end])
+            {
+                offsets.push(pos);
+            }
+        }
+    }
+    offsets
 }
 
 fn literal_keys(text: &str) -> Vec<String> {
@@ -644,6 +708,14 @@ pub fn run() -> Result<String, Vec<String>> {
                 }
             }
         }
+
+        for offset in stat_row_bare_labels(&text) {
+            errors.push(format!(
+                "{display}:{}: hardcoded text in StatRow `label` field; use a localization key",
+                line_of(&text, offset)
+            ));
+            checked_calls += 1;
+        }
     }
 
     let mut shell_sources = Vec::new();
@@ -737,6 +809,19 @@ mod tests {
             "settings.UntranslatedDescription",
             "Save changes"
         ));
+    }
+
+    #[test]
+    fn stat_row_bare_labels_are_detected() {
+        let bare = "FlyoutBlock::StatRow {\n    label: \"Volume\",\n    value: v,\n}";
+        assert_eq!(stat_row_bare_labels(bare).len(), 1);
+        let localized =
+            "FlyoutBlock::GlyphStatRow {\n    label: loc::t(\"Volume\"),\n    value: v,\n}";
+        assert_eq!(stat_row_bare_labels(localized), [] as [usize; 0]);
+        let owned = "FlyoutBlock::StatRow {\n    label: \"label\".to_owned(),\n    value: v,\n}";
+        assert_eq!(stat_row_bare_labels(owned), [] as [usize; 0]);
+        let pattern = "matches!(block, FlyoutBlock::StatRow { label, .. })";
+        assert_eq!(stat_row_bare_labels(pattern), [] as [usize; 0]);
     }
 
     #[test]
