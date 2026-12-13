@@ -432,7 +432,7 @@ fn production_settings_backup_round_trip_in_a_temp_directory() {
         &[
             "fn build_backup(",
             "fn inspect_backup(",
-            "fn import_backup(",
+            "pub fn prepare(",
             "\"PinnedApps\"",
             "\"UnpinnedApps\"",
             "theme/",
@@ -481,7 +481,7 @@ fn backup_entries_reject_traversal_executables_and_unsafe_theme_ids() {
     );
 }
 
-/// Production bridge: `import_backup_into` now stages every theme payload in a
+/// Production bridge: `PreparedBackupImport` now stages every theme payload in a
 /// unique `.staging-*` folder, commits it, and removes the folder on success,
 /// write failure and target conflict. The app crate's own unit tests call that
 /// real API against a temp directory; this bridge keeps the source contract
@@ -491,7 +491,8 @@ fn production_import_cleans_staging_directory() {
     common::assert_source_has(
         "crates/opentaskbar-app/src/ui/settings/backup.rs",
         &[
-            "fn import_backup_into(",
+            "pub fn prepare(",
+            "fn commit_themes(",
             "fn staging_dir(",
             "THEME_STAGING_PREFIX",
             "remove_dir_all",

@@ -265,31 +265,76 @@ pub fn refresh_currency_batch(
     }
 }
 
-/// Requests ECB rates off the dock thread and publishes only if the configured pair is still
-/// current when the response arrives.
-pub fn refresh_currency(
-    cache: &std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
-    base: &str,
-    quote: &str,
-    refresh_minutes: u32,
-    force: bool,
-) {
-    refresh_currency_with(
-        cache,
-        base,
-        quote,
-        refresh_minutes,
-        force,
-        fetch_ecb_currency_snapshot,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
-    );
+pub fn clear_currency_cache(cache: &mut CurrencyCache) {
+    invalidate_currency_cache(cache);
 }
 
+fn invalidate_currency_cache(cache: &mut CurrencyCache) {
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.base.clear();
+    cache.quote.clear();
+    cache.snapshot = None;
+    cache.status = CurrencyStatus::Idle;
+    cache.loading = false;
+    cache.last_success = None;
+    cache.retry_at = None;
+    cache.failures = 0;
+}
+
+fn complete_currency_fetch(
+    cache: &std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
+    generation: u64,
+    base: &str,
+    quote: &str,
+    result: Result<CurrencyFetchOutcome, String>,
+    now: Instant,
+) {
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.generation != generation || guard.base != base || guard.quote != quote {
+        return;
+    }
+    guard.loading = false;
+    match result {
+        Ok(CurrencyFetchOutcome::Available(snapshot)) => {
+            if snapshot.base != base || snapshot.quote != quote {
+                mark_currency_failure(&mut guard, now);
+                return;
+            }
+            guard.status = if snapshot.published_on < snapshot.latest_reference_date {
+                CurrencyStatus::Stale
+            } else {
+                CurrencyStatus::Available
+            };
+            guard.snapshot = Some(snapshot);
+            guard.last_success = Some(now);
+            guard.retry_at = None;
+            guard.failures = 0;
+        }
+        Ok(CurrencyFetchOutcome::Unavailable) => {
+            guard.snapshot = None;
+            guard.status = CurrencyStatus::Unavailable;
+            guard.last_success = Some(now);
+            guard.retry_at = None;
+            guard.failures = 0;
+        }
+        Err(_) => mark_currency_failure(&mut guard, now),
+    }
+}
+
+fn mark_currency_failure(cache: &mut CurrencyCache, now: Instant) {
+    cache.failures = cache.failures.saturating_add(1);
+    let backoff_minutes = 2u64.saturating_pow(u32::from(cache.failures - 1)).min(15);
+    cache.retry_at = Some(now + std::time::Duration::from_secs(backoff_minutes * 60));
+    cache.status = if cache.snapshot.is_some() {
+        CurrencyStatus::Stale
+    } else {
+        CurrencyStatus::Failed
+    };
+}
+
+#[cfg(test)]
 pub(super) fn refresh_currency_with<F, S>(
     cache: &std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
     base: &str,
@@ -363,75 +408,6 @@ pub(super) fn refresh_currency_with<F, S>(
     }
 }
 
-pub fn clear_currency_cache(cache: &mut CurrencyCache) {
-    invalidate_currency_cache(cache);
-}
-
-fn invalidate_currency_cache(cache: &mut CurrencyCache) {
-    cache.generation = cache.generation.wrapping_add(1);
-    cache.base.clear();
-    cache.quote.clear();
-    cache.snapshot = None;
-    cache.status = CurrencyStatus::Idle;
-    cache.loading = false;
-    cache.last_success = None;
-    cache.retry_at = None;
-    cache.failures = 0;
-}
-
-fn complete_currency_fetch(
-    cache: &std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
-    generation: u64,
-    base: &str,
-    quote: &str,
-    result: Result<CurrencyFetchOutcome, String>,
-    now: Instant,
-) {
-    let Ok(mut guard) = cache.lock() else {
-        return;
-    };
-    if guard.generation != generation || guard.base != base || guard.quote != quote {
-        return;
-    }
-    guard.loading = false;
-    match result {
-        Ok(CurrencyFetchOutcome::Available(snapshot)) => {
-            if snapshot.base != base || snapshot.quote != quote {
-                mark_currency_failure(&mut guard, now);
-                return;
-            }
-            guard.status = if snapshot.published_on < snapshot.latest_reference_date {
-                CurrencyStatus::Stale
-            } else {
-                CurrencyStatus::Available
-            };
-            guard.snapshot = Some(snapshot);
-            guard.last_success = Some(now);
-            guard.retry_at = None;
-            guard.failures = 0;
-        }
-        Ok(CurrencyFetchOutcome::Unavailable) => {
-            guard.snapshot = None;
-            guard.status = CurrencyStatus::Unavailable;
-            guard.last_success = Some(now);
-            guard.retry_at = None;
-            guard.failures = 0;
-        }
-        Err(_) => mark_currency_failure(&mut guard, now),
-    }
-}
-
-fn mark_currency_failure(cache: &mut CurrencyCache, now: Instant) {
-    cache.failures = cache.failures.saturating_add(1);
-    let backoff_minutes = 2u64.saturating_pow(u32::from(cache.failures - 1)).min(15);
-    cache.retry_at = Some(now + std::time::Duration::from_secs(backoff_minutes * 60));
-    cache.status = if cache.snapshot.is_some() {
-        CurrencyStatus::Stale
-    } else {
-        CurrencyStatus::Failed
-    };
-}
-
 #[cfg(test)]
 const ECB_RATES_SHARE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -472,44 +448,6 @@ impl EcbRatesMemo {
         *slot = Some((now, std::sync::Arc::clone(&rates)));
         drop(slot);
         Ok(rates)
-    }
-}
-
-fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchOutcome, String> {
-    let path = ecb_pair_path(base, quote);
-    let ecb_result = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
-        .ok_or_else(|| "ECB request failed".to_owned())
-        .and_then(|(status, body)| {
-            if status != 200 {
-                return Err(format!("ECB returned HTTP {status}"));
-            }
-            parse_ecb_rates_csv(&body)
-        });
-    if let Ok(rates) = &ecb_result
-        && let Some(snapshot) = build_currency_snapshot(rates, base, quote)
-    {
-        return Ok(CurrencyFetchOutcome::Available(snapshot));
-    }
-    let mut yahoo_codes = BTreeSet::new();
-    for code in [base, quote] {
-        let upper = code.trim().to_ascii_uppercase();
-        if upper != "USD" && valid_currency_code(&upper) {
-            yahoo_codes.insert(upper);
-        }
-    }
-    let yahoo_series = fetch_yahoo_usd_series_batch(&yahoo_codes);
-    if let Some(snapshot) = build_yahoo_fx_snapshot(&yahoo_series, base, quote) {
-        return Ok(CurrencyFetchOutcome::Available(snapshot));
-    }
-    if let Ok(fx) = fetch_open_er_snapshot() {
-        return Ok(build_open_er_snapshot(&fx, base, quote).map_or(
-            CurrencyFetchOutcome::Unavailable,
-            CurrencyFetchOutcome::Available,
-        ));
-    }
-    match ecb_result {
-        Ok(_) => Ok(CurrencyFetchOutcome::Unavailable),
-        Err(error) => Err(error),
     }
 }
 
@@ -848,17 +786,6 @@ fn ecb_batch_path(codes: &BTreeSet<String>) -> String {
     format!(
         "/service/data/EXR/D.{key}.EUR.SP00.A?lastNObservations={OBSERVATIONS_PER_SERIES}&format=csvdata&detail=dataonly"
     )
-}
-
-fn ecb_pair_path(base: &str, quote: &str) -> String {
-    let mut series = BTreeSet::new();
-    for code in [base, quote] {
-        let code = code.trim().to_ascii_uppercase();
-        if code != "EUR" && valid_currency_code(&code) {
-            series.insert(code);
-        }
-    }
-    ecb_batch_path(&series)
 }
 
 fn ecb_catalog_path() -> &'static str {

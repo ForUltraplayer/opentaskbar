@@ -592,11 +592,6 @@ pub fn sanitize(name: &str) -> Option<String> {
     sanitize_id(name)
 }
 
-/// `unique_id` entry point (the WIP helper accepts `Option<&str>`).
-pub fn unique_id_named(root: &Path, name: &str) -> String {
-    unique_id(root, Some(name))
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemePackManifest {
     pub name: Option<String>,
@@ -785,21 +780,6 @@ pub fn copy_directory(source: &Path, destination: &Path) -> std::io::Result<()> 
         }
     }
     Ok(())
-}
-
-/// C5 API: creates a theme based on an existing pack (or blank).
-pub fn create_theme(based_on_id: Option<&str>) -> Result<ThemePack, String> {
-    let base_name = based_on_id
-        .and_then(|id| ThemePack::load(&root().join(id)).ok())
-        .map(|pack| {
-            format!(
-                "{} {}",
-                pack.display_name(),
-                opentaskbar_core::i18n::t("ThemePackCopySuffix")
-            )
-        })
-        .unwrap_or_else(|| opentaskbar_core::i18n::t("ThemePackNewDefault"));
-    create_theme_named(&base_name, None, based_on_id)
 }
 
 /// Full creation API used by the settings UI (name + author).

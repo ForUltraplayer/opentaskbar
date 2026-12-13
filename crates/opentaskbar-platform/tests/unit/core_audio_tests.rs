@@ -1,8 +1,5 @@
 use super::*;
 
-// Both endpoint-event tests push to and drain the same process-wide queue.
-static ENDPOINT_EVENT_TEST_LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn matcher_scores_aumid_and_executable() {
     assert_eq!(match_score("chrome", None, "chrome", None), 1);
@@ -10,22 +7,6 @@ fn matcher_scores_aumid_and_executable() {
     assert_eq!(match_score("chrome", None, "chrome.extra.1", None), 1);
     assert_eq!(match_score("app", None, "", None), 0);
     assert_eq!(match_score("app", None, "a!App", None), 0);
-}
-
-#[test]
-fn device_events_are_consumed_and_bump_generation() {
-    let _guard = ENDPOINT_EVENT_TEST_LOCK.lock().unwrap();
-    let before = device_generation();
-    push_event(AudioEventKind::DeviceAdded, &PCWSTR::null());
-    assert!(device_generation() > before);
-    let events = take_events();
-    assert!(
-        events
-            .iter()
-            .any(|event| event.kind == AudioEventKind::DeviceAdded)
-    );
-    assert!(!has_pending_events());
-    assert!(device_generation() > before);
 }
 
 #[test]
@@ -116,12 +97,4 @@ fn app_session_setters_reject_invalid_ids_without_com() {
     assert!(!set_app_mute("not-a-session", true));
     assert!(!set_app_volume("1:app", f32::NAN));
     assert_eq!(clamp_unit(2.0), 1.0);
-}
-
-#[test]
-fn endpoint_events_are_queued_for_widgets() {
-    let _guard = ENDPOINT_EVENT_TEST_LOCK.lock().unwrap();
-    push_event(AudioEventKind::DeviceAdded, &PCWSTR::null());
-    assert_ne!(take_events().len(), 0);
-    assert_eq!(take_events().len(), 0);
 }

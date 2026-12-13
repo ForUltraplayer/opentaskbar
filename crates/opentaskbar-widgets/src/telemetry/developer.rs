@@ -1174,11 +1174,6 @@ pub fn github_cli_probe_is_fresh_miss() -> bool {
     })
 }
 
-/// True when the GitHub widgets authenticate through the GitHub CLI instead of a saved PAT.
-pub fn github_cli_connected() -> bool {
-    github_cli_token_cached().is_some() && !super::has_dpapi_secret("dev_github_token")
-}
-
 /// Credential for one provider group: a saved secret always wins, then the GitHub CLI
 /// fallback for the three GitHub widgets. `None` means the group needs configuration.
 pub fn resolve_developer_credential(widget: DeveloperWidget) -> Option<DeveloperCredential> {

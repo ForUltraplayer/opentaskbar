@@ -24,10 +24,8 @@ pub const MARKETS_HISTORY_CAP: usize = 32;
 pub const MARKETS_MAX_BACKOFF_SECS: u64 = 900;
 
 const BINANCE_HOST: &str = "api.binance.com";
-const BINANCE_MINI_ALL_PATH: &str = "/api/v3/ticker/24hr?type=MINI";
 const ER_API_HOST: &str = "open.er-api.com";
 const ER_API_USD_PATH: &str = "/v6/latest/USD";
-const MAX_MARKETS_CATALOG_CRYPTO: usize = 120;
 
 /// Directional market regime driving the reactive Direct2D `SurfaceAtmosphere::Market` wash
 /// and candlestick/equilibrium motifs.
@@ -111,19 +109,6 @@ pub fn market_display_ticker(code: &str) -> String {
     }
 }
 
-/// Descriptive instrument title for the flyout hero header.
-#[must_use]
-pub fn market_display_name(code: &str) -> String {
-    let canonical = canonical_market_code(code);
-    if canonical == "GOLD" {
-        return format!("{} (XAU/USD)", loc::t("MarketsAssetGold"));
-    }
-    if let Some((base, quote)) = market_fx_pair(&canonical) {
-        return format!("{base} / {quote}");
-    }
-    format!("{canonical} / USDT")
-}
-
 /// True when the Markets ticker is quoted in Turkish Lira (`USDTRY`, `EURTRY`, ...).
 #[must_use]
 pub fn market_is_try_quoted(code: &str) -> bool {
@@ -182,12 +167,6 @@ impl MarketQuote {
     #[must_use]
     pub fn signed_delta(&self) -> String {
         format_market_delta(self.change_pct)
-    }
-
-    #[must_use]
-    pub fn normalized_sparkline(&self) -> Vec<f32> {
-        let prices: Vec<f64> = self.history.iter().copied().collect();
-        normalize_market_sparkline(&prices)
     }
 }
 
@@ -871,162 +850,6 @@ where
 pub struct MarketCatalogEntry {
     pub code: String,
     pub label: String,
-}
-
-#[derive(Default)]
-struct MarketsCatalogState {
-    status: SymbolCatalogStatus,
-    entries: Vec<MarketCatalogEntry>,
-}
-
-static MARKETS_CATALOG: OnceLock<Mutex<MarketsCatalogState>> = OnceLock::new();
-
-#[must_use]
-pub fn markets_catalog_snapshot() -> (SymbolCatalogStatus, Vec<MarketCatalogEntry>) {
-    let lock = MARKETS_CATALOG.get_or_init(|| Mutex::new(MarketsCatalogState::default()));
-    let guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    (guard.status, guard.entries.clone())
-}
-
-/// Starts a one-shot background HTTPS fetch of active Binance USDT tickers (sorted by 24h
-/// quote volume) plus live FX pairs from ExchangeRate-API.
-pub fn ensure_markets_catalog_loaded() {
-    let lock = MARKETS_CATALOG.get_or_init(|| Mutex::new(MarketsCatalogState::default()));
-    {
-        let mut guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(
-            guard.status,
-            SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
-        ) {
-            return;
-        }
-        guard.status = SymbolCatalogStatus::Loading;
-    }
-    spawn_markets_catalog_worker(lock);
-}
-
-/// Forces a retry of the Markets symbol catalog fetch (e.g. after an offline failure).
-pub fn reload_markets_catalog() {
-    let lock = MARKETS_CATALOG.get_or_init(|| Mutex::new(MarketsCatalogState::default()));
-    {
-        let mut guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.status == SymbolCatalogStatus::Loading {
-            return;
-        }
-        guard.status = SymbolCatalogStatus::Loading;
-    }
-    spawn_markets_catalog_worker(lock);
-}
-
-fn spawn_markets_catalog_worker(lock: &'static Mutex<MarketsCatalogState>) {
-    let _ = std::thread::Builder::new()
-        .name("otb-markets-catalog".to_owned())
-        .spawn(move || {
-            let headers = [("Accept", "application/json")];
-            let binance_entries =
-                winhttp_get_catalog(BINANCE_HOST, BINANCE_MINI_ALL_PATH, &headers)
-                    .filter(|(status, _)| *status == 200)
-                    .and_then(|(_, body)| parse_binance_catalog(&body, MAX_MARKETS_CATALOG_CRYPTO))
-                    .unwrap_or_default();
-            let fx_entries = winhttp_get_catalog(ER_API_HOST, ER_API_USD_PATH, &headers)
-                .filter(|(status, _)| *status == 200)
-                .and_then(|(_, body)| parse_er_api_fx(&body))
-                .map(|fx| build_fx_catalog_entries(&fx))
-                .unwrap_or_default();
-
-            let mut entries = Vec::with_capacity(binance_entries.len() + fx_entries.len());
-            let mut seen = HashSet::new();
-            for entry in binance_entries.into_iter().chain(fx_entries) {
-                if seen.insert(entry.code.clone()) {
-                    entries.push(entry);
-                }
-            }
-            let mut guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if entries.is_empty() {
-                guard.status = SymbolCatalogStatus::Failed;
-            } else {
-                guard.entries = entries;
-                guard.status = SymbolCatalogStatus::Ready;
-            }
-        });
-}
-
-fn parse_binance_catalog(body: &str, limit: usize) -> Option<Vec<MarketCatalogEntry>> {
-    let tickers = parse_binance_tickers(body)?;
-    let mut ranked: Vec<(f64, MarketCatalogEntry)> = Vec::new();
-    for ticker in tickers {
-        if ticker.symbol == "PAXGUSDT" {
-            ranked.push((
-                ticker.quote_volume.unwrap_or(0.0),
-                MarketCatalogEntry {
-                    code: "GOLD".to_owned(),
-                    label: "GOLD (XAU/USD)".to_owned(),
-                },
-            ));
-            continue;
-        }
-        let Some(base) = ticker.symbol.strip_suffix("USDT") else {
-            continue;
-        };
-        if base.is_empty()
-            || base.len() > 12
-            || !base.bytes().all(|b| b.is_ascii_alphanumeric())
-            || matches!(
-                base,
-                "USDC" | "FDUSD" | "TUSD" | "USDP" | "BUSD" | "DAI" | "EUR" | "GBP" | "AUD"
-            )
-        {
-            continue;
-        }
-        let vol = ticker.quote_volume.unwrap_or(0.0);
-        ranked.push((
-            vol,
-            MarketCatalogEntry {
-                code: base.to_owned(),
-                label: format!("{base} / USDT"),
-            },
-        ));
-    }
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(limit.min(ranked.len()));
-    for (_, entry) in ranked {
-        if seen.insert(entry.code.clone()) {
-            out.push(entry);
-            if out.len() >= limit {
-                break;
-            }
-        }
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-fn build_fx_catalog_entries(fx: &FxRates) -> Vec<MarketCatalogEntry> {
-    let mut out = Vec::new();
-    let bases = ["USD", "EUR", "GBP", "CHF", "JPY"];
-    let quotes = ["TRY", "USD", "EUR", "GBP"];
-    for base in bases {
-        for quote in quotes {
-            if base == quote {
-                continue;
-            }
-            if fx.pair_rate(base, quote).is_some() {
-                out.push(MarketCatalogEntry {
-                    code: format!("{base}{quote}"),
-                    label: format!("{base} / {quote}"),
-                });
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

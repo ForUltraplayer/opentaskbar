@@ -637,44 +637,6 @@ pub fn resolve_pin_path(key: &str) -> Option<String> {
         .map(|icon| icon.executable_path.clone())
 }
 
-/// Host'un gerçekten host edebileceği exe yollarını üretir: anahtarları registry
-/// üzerinden çözümler, çözümlenemeyen (AppsFolder/packaged) spec'leri ayıklar.
-pub fn resolve_pinned_executables(pins: &[String]) -> Vec<String> {
-    let icons = enumerate_tray_icons();
-    let mut paths = Vec::new();
-    for pin in pins {
-        let pin = pin.trim();
-        if pin.is_empty() {
-            continue;
-        }
-        if let Some(icon) = icons.iter().find(|icon| matches_pin(icon, pin)) {
-            let path = icon.executable_path.clone();
-            if !paths
-                .iter()
-                .any(|existing: &String| existing.eq_ignore_ascii_case(&path))
-            {
-                paths.push(path);
-            }
-        } else if !pin.starts_with("guid:")
-            && !pin.starts_with("path:")
-            && !pin.starts_with("uid:")
-            && Path::new(pin)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            // Registry anlık görüntüsünde olmayan ham exe yolu: ikinci ikon
-            // doğrudan bu dosyadan çıkarılabilir.
-            if !paths
-                .iter()
-                .any(|existing: &String| existing.eq_ignore_ascii_case(pin))
-            {
-                paths.push(pin.to_owned());
-            }
-        }
-    }
-    paths
-}
-
 /// İpucundaki ilk anlamlı satırı alır, bidi kontrol karakterlerini temizler.
 fn clean_title(raw: Option<&str>, path: &str) -> String {
     if let Some(title) = raw.and_then(|text| {

@@ -47,11 +47,6 @@ impl Rgba {
         }
     }
 
-    /// Win32 `COLORREF` / `Color` packed as `0xAARRGGBB`.
-    pub const fn to_argb(self) -> u32 {
-        ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
-    }
-
     /// GPUI's `0xRRGGBBAA` representation.
     pub const fn to_gpui(self) -> u32 {
         ((self.r as u32) << 24) | ((self.g as u32) << 16) | ((self.b as u32) << 8) | self.a as u32
@@ -170,7 +165,6 @@ impl Rgba {
 pub enum TypeRole {
     PageTitle,
     SectionTitle,
-    CardTitle,
     Body,
     Control,
     Compact,
@@ -207,11 +201,6 @@ impl TypeRole {
             Self::SectionTitle => TypeSpec {
                 size_dip: 18.0,
                 line_dip: 26.0,
-                weight: 600,
-            },
-            Self::CardTitle => TypeSpec {
-                size_dip: 16.0,
-                line_dip: 24.0,
                 weight: 600,
             },
             Self::Body => TypeSpec {
@@ -608,18 +597,6 @@ impl TokenValue {
             Self::Double(_) => TokenKind::Double,
             Self::FontFamily(_) => TokenKind::FontFamily,
             Self::Mode(_) => TokenKind::Mode,
-        }
-    }
-
-    pub fn type_name(&self) -> &'static str {
-        match self.kind() {
-            TokenKind::Brush => "Brush",
-            TokenKind::Color => "Color",
-            TokenKind::CornerRadius => "CornerRadius",
-            TokenKind::Thickness => "Thickness",
-            TokenKind::Double => "Double",
-            TokenKind::FontFamily => "FontFamily",
-            TokenKind::Mode => "Mode",
         }
     }
 

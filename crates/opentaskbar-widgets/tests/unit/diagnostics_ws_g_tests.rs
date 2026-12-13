@@ -1,4 +1,5 @@
 use super::*;
+use opentaskbar_platform::core_audio::AppAudioSessionState;
 
 fn session(pid: u32, name: &str, volume: f32) -> CoreAppAudioSession {
     CoreAppAudioSession {
@@ -70,20 +71,6 @@ fn media_source_selection_drops_rejected_sessions() {
         "spotify",
     );
     assert_eq!(picked.unwrap().process_id, 2);
-}
-
-#[test]
-fn endpoint_events_release_unavailable_sessions() {
-    let mut reg = SessionRegistry::default();
-    let mut s = session(10, "app", 0.5);
-    s.state = AppAudioSessionState::Unavailable;
-    reg.attach(2, s);
-    let events = vec![AudioEvent {
-        kind: AudioEventKind::DefaultDeviceChanged,
-        device_id: String::new(),
-    }];
-    assert_eq!(reg.on_events(&events), 1);
-    assert_eq!(reg.active_count(), 0);
 }
 
 #[test]

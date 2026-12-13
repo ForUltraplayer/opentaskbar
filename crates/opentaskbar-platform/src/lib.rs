@@ -31,7 +31,6 @@ pub mod google_auth;
 pub mod http;
 pub mod hud_monitor;
 pub mod icon_cache;
-pub use opentaskbar_core::json as json_ext;
 pub mod jumplist;
 pub mod keep_awake;
 pub mod live_tray;

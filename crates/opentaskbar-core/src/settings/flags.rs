@@ -40,11 +40,6 @@ pub const DEFAULT_GLASS_EDGE_GLOW: f64 = 0.88;
 pub const DEFAULT_ISLAND_GAP_DIPS: i32 = 14;
 /// Shell-style icon bubble fill opacity (theme gallery slice T1).
 pub const DEFAULT_ICON_CONTAINER_OPACITY: f64 = 0.35;
-/// Default monthly revenue goal in USD for the Total Revenue finance widget.
-pub const DEFAULT_FINANCE_MONTHLY_GOAL_USD: f64 = 15_000.0;
-pub const FINANCE_MONTHLY_GOAL_MIN_USD: f64 = 1.0;
-pub const FINANCE_MONTHLY_GOAL_MAX_USD: f64 = 100_000_000.0;
-
 pub fn default_glass_blur_sigma() -> f64 {
     DEFAULT_GLASS_BLUR_SIGMA
 }

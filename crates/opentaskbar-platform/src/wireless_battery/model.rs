@@ -206,17 +206,6 @@ pub const DEVPKEY_DEVICE_FRIENDLY_NAME: DevPropKey = DevPropKey {
     pid: 14,
 };
 
-/// `DEVPKEY_NAME`: effective display name, falling back to the device description.
-pub(crate) const DEVPKEY_NAME: DevPropKey = DevPropKey {
-    fmtid: Guid {
-        data1: 0xB725_F130,
-        data2: 0x47EF,
-        data3: 0x101A,
-        data4: [0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC],
-    },
-    pid: 10,
-};
-
 /// `DEVPKEY_Device_DeviceDesc`: `{A45C254E-DF1C-4EFD-8020-67D146A850E0}, 2`.
 pub const DEVPKEY_DEVICE_DESC: DevPropKey = DevPropKey {
     fmtid: Guid {

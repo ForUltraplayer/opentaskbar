@@ -421,7 +421,6 @@ pub mod dock_metrics {
         pub icon: f32,
         pub radius: f32,
         pub cell_height: f32,
-        pub icon_padding: f32,
     }
 
     impl SizeProfile {
@@ -463,7 +462,6 @@ pub mod dock_metrics {
                 icon: 19.0,
                 radius: 11.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Small => SizeProfile {
                 shelf: 40.0,
@@ -473,7 +471,6 @@ pub mod dock_metrics {
                 icon: 23.0,
                 radius: 13.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Compact | DockSize::Unknown => SizeProfile {
                 shelf: 48.0,
@@ -483,7 +480,6 @@ pub mod dock_metrics {
                 icon: 28.0,
                 radius: 16.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Medium => SizeProfile {
                 shelf: 58.0,
@@ -493,7 +489,6 @@ pub mod dock_metrics {
                 icon: 34.0,
                 radius: 19.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::Large => SizeProfile {
                 shelf: 66.0,
@@ -503,7 +498,6 @@ pub mod dock_metrics {
                 icon: 38.0,
                 radius: 22.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
             DockSize::ExtraLarge => SizeProfile {
                 shelf: 76.0,
@@ -513,13 +507,11 @@ pub mod dock_metrics {
                 icon: 44.0,
                 radius: 25.0,
                 cell_height: 0.0,
-                icon_padding: 0.0,
             },
         };
         if (scale - 1.0).abs() < 0.001 {
             return SizeProfile {
                 cell: base.cell + pad,
-                icon_padding: pad,
                 ..base
             };
         }
@@ -540,7 +532,6 @@ pub mod dock_metrics {
             icon,
             radius,
             cell_height,
-            icon_padding: pad,
         }
     }
 

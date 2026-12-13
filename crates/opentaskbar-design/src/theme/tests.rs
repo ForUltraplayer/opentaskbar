@@ -263,7 +263,7 @@ fn pack_tokens_reach_the_live_palette_and_materials() {
         materials.tokens.get("AccentBrush"),
         Some(&TokenValue::Solid(Rgba::from_rgb(0x12, 0x34, 0x56)))
     );
-    assert_eq!(materials.tokens.len(), editor_token_count());
+    assert_eq!(materials.tokens.len(), crate::tokens::editor_token_count());
     assert_eq!(ThemeManager::radius("WidgetRadius"), Some(7));
     assert_eq!(
         materials.radii.get("WidgetRadius"),

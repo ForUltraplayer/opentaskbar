@@ -32,10 +32,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-use opentaskbar_platform::core_audio::{
-    AppAudioSession as CoreAppAudioSession, AppAudioSessionState, AudioEvent, AudioEventKind,
-    find_app_session,
-};
+use opentaskbar_platform::core_audio::{AppAudioSession as CoreAppAudioSession, find_app_session};
 
 // ---------------------------------------------------------------------------
 // Small pure helpers (also used by the unit tests at the bottom).
@@ -464,10 +461,6 @@ impl VolumeRollback {
     pub fn rollback(&self) -> Option<(f32, bool)> {
         (!self.committed).then_some((self.previous_volume, self.previous_mute))
     }
-
-    pub fn needs_rollback(&self) -> bool {
-        !self.committed
-    }
 }
 
 /// Maps mixer slider IDs to released session handles.
@@ -536,32 +529,6 @@ impl SessionRegistry {
 
     pub fn active_count(&self) -> usize {
         self.sessions.len()
-    }
-
-    /// Drops sessions whose audio event says the endpoint/app went away.
-    pub fn on_events(&mut self, events: &[AudioEvent]) -> usize {
-        let mut removed = 0usize;
-        for event in events {
-            if !matches!(
-                event.kind,
-                AudioEventKind::DefaultDeviceChanged
-                    | AudioEventKind::DeviceRemoved
-                    | AudioEventKind::DeviceStateChanged
-            ) {
-                continue;
-            }
-            let stale: Vec<u32> = self
-                .sessions
-                .iter()
-                .filter(|(_, s)| s.state == AppAudioSessionState::Unavailable)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in stale {
-                self.release(id);
-                removed += 1;
-            }
-        }
-        removed
     }
 }
 

@@ -59,21 +59,6 @@ pub fn parse_bluetooth_kind_token(raw: &str) -> Option<BluetoothDeviceKind> {
     }
 }
 
-/// Serializes a manual kind override into the canonical token stored in
-/// `settings.extra["WirelessBatteryKindOverrides"]`.
-pub const fn bluetooth_kind_override_token(kind: BluetoothDeviceKind) -> &'static str {
-    match kind {
-        BluetoothDeviceKind::Mouse => "mouse",
-        BluetoothDeviceKind::Headphones => "headset",
-        BluetoothDeviceKind::Keyboard => "keyboard",
-        BluetoothDeviceKind::Gamepad => "gamepad",
-        BluetoothDeviceKind::Speaker => "speaker",
-        BluetoothDeviceKind::Watch => "watch",
-        BluetoothDeviceKind::Phone => "phone",
-        BluetoothDeviceKind::Generic => "auto",
-    }
-}
-
 /// Cycles a device's kind override: `Auto (None) -> Mouse -> Headset -> Auto (None)`.
 pub const fn next_bluetooth_kind_override(
     current: Option<BluetoothDeviceKind>,
@@ -175,24 +160,6 @@ pub fn resolve_bluetooth_device_kind<S: std::hash::BuildHasher>(
     overrides: &HashMap<String, BluetoothDeviceKind, S>,
 ) -> BluetoothDeviceKind {
     lookup_bluetooth_kind_override(device, overrides).unwrap_or(device.kind)
-}
-
-pub fn clean_bluetooth_name(raw: &str) -> String {
-    let text = raw.trim();
-    for suffix in [
-        " Hands-Free AG",
-        " Headset",
-        " Audio Gateway",
-        " Stereo",
-        " A2DP",
-    ] {
-        if let Some(idx) = text.to_ascii_lowercase().find(&suffix.to_ascii_lowercase())
-            && idx > 0
-        {
-            return text[..idx].trim().to_owned();
-        }
-    }
-    text.to_owned()
 }
 
 pub fn classify_bluetooth_device(name: &str, instance_id: &str) -> BluetoothDeviceKind {

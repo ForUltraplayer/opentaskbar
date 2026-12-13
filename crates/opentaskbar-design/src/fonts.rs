@@ -350,7 +350,6 @@ pub const FONT_MEDIUM: &[u8] = include_bytes!(concat!(crate::resource!("fonts/In
 pub const FONT_SEMIBOLD: &[u8] =
     include_bytes!(concat!(crate::resource!("fonts/Inter-SemiBold.ttf")));
 pub const FONT_BOLD: &[u8] = include_bytes!(concat!(crate::resource!("fonts/Inter-Bold.ttf")));
-pub const FONT_LICENSE: &[u8] = include_bytes!(concat!(crate::resource!("fonts/LICENSE.txt")));
 
 /// All four embedded font weights, in ascending weight order: Regular/Medium/SemiBold/Bold.
 pub const INTER_WEIGHTS: [u16; 4] = [400, 500, 600, 700];
@@ -773,22 +772,6 @@ pub static EMBEDDED_ASSETS: &[(&str, &[u8])] = embedded_assets![
 /// All embedded asset paths (fonts, flags, theme files, licenses).
 pub fn all_paths() -> Vec<&'static str> {
     EMBEDDED_ASSETS.iter().map(|(path, _)| *path).collect()
-}
-
-fn embedded_path(path: &str) -> &'static str {
-    EMBEDDED_ASSETS
-        .iter()
-        .find(|(candidate, _)| *candidate == path)
-        .map(|(candidate, _)| *candidate)
-        .unwrap_or("")
-}
-
-pub fn theme_json_path(id: &str) -> &'static str {
-    embedded_path(&format!("themes/{id}/theme.json"))
-}
-
-pub fn widget_pack_path(id: &str) -> &'static str {
-    embedded_path(&format!("themes/{id}/widgets/pack.json"))
 }
 
 /// Embedded bytes for `path` (`\` normalized to `/`), or `None` when unknown.

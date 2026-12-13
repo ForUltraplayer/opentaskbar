@@ -112,7 +112,6 @@ fn typography_roles_match_the_figma_foundation_metrics() {
     let metrics = [
         (TypeRole::PageTitle, 24.0, 32.0, 600),
         (TypeRole::SectionTitle, 18.0, 26.0, 600),
-        (TypeRole::CardTitle, 16.0, 24.0, 600),
         (TypeRole::Body, 14.0, 20.0, 400),
         (TypeRole::Control, 13.0, 18.0, 500),
         (TypeRole::Compact, 12.0, 16.0, 500),
