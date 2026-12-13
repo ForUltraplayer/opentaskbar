@@ -615,7 +615,6 @@ fn descriptor_for(spec: &CustomWidgetSpec) -> WidgetDescriptor {
         width_dips: spec.width,
         catalog: true,
         dock_descriptor: true,
-        virtual_widget: false,
         has_flyout: true,
         has_settings: false,
         live_preview: true,
@@ -1439,37 +1438,23 @@ fn spawn_watchdog(sidecar: &Arc<Sidecar>, token: u64, generation: u64, kind: Req
         });
 }
 
-/// Explicit dispatch outcome for custom widget requests so callers and diagnostics can
-/// distinguish started, queued, and queue-full rejections instead of silent drops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DispatchOutcome {
-    Started,
-    Queued,
-    QueueFull,
-}
-
 /// Shared dispatcher for poll and click requests. Both kinds pass through the single
 /// `in_flight` gate, so a click can never steal the poll's pipes or write a "sidecar busy"
 /// error into the poll snapshot. Click replies never touch snapshot/backoff state.
-fn dispatch(
-    sidecar: &Arc<Sidecar>,
-    id: String,
-    spec: CustomWidgetSpec,
-    kind: RequestKind,
-) -> DispatchOutcome {
+fn dispatch(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: RequestKind) {
     if sidecar.in_flight.swap(true, Ordering::AcqRel) {
         // Busy: queue the request instead of racing for the pipes or logging a bogus
         // "sidecar busy" error into the poll snapshot.
         if let Ok(mut pending) = sidecar.pending.lock() {
             if pending.len() < MAX_PENDING_REQUESTS {
                 pending.push_back((id, spec, kind));
-                return DispatchOutcome::Queued;
+            } else {
+                opentaskbar_core::log::warn(format!(
+                    "Custom widget '{id}' request queue full ({MAX_PENDING_REQUESTS}); rejecting request"
+                ));
             }
-            opentaskbar_core::log::warn(format!(
-                "Custom widget '{id}' request queue full ({MAX_PENDING_REQUESTS}); rejecting request"
-            ));
         }
-        return DispatchOutcome::QueueFull;
+        return;
     }
     let guard = InFlightGuard(Arc::clone(sidecar));
     let generation = sidecar.generation.load(Ordering::Acquire);
@@ -1508,7 +1493,6 @@ fn dispatch(
     if !spawned {
         sidecar.active_token.store(0, Ordering::Release);
     }
-    DispatchOutcome::Started
 }
 
 fn str_field(value: &Value, key: &str) -> String {

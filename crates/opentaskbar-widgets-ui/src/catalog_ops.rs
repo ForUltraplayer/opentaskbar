@@ -323,12 +323,6 @@ pub fn kick_chip_label(
     }
 }
 
-pub fn setting_f64(settings: &DockSettings, key: &str, default: f64) -> f64 {
-    setting_value(settings, key)
-        .and_then(|v| v.as_f64())
-        .unwrap_or(default)
-}
-
 /// Writes a settings key through JSON so it lands in a typed field when one has
 /// been added, or in `extra` otherwise. Falls back to a direct `extra` insert if
 /// the round-trip fails.
@@ -356,24 +350,6 @@ pub fn setting_string_list(settings: &DockSettings, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// `InstalledWidgets` IDs normalized to the lowercase catalog space used by the registry.
-/// `InstalledWidgets` is written in reference PascalCase (`SystemStats`, `AiUsageClaude`, ...),
-/// so comparing it directly with a catalog ID would always report a widget as missing.
-pub fn installed_catalog_widget_ids(settings: &DockSettings) -> Vec<String> {
-    setting_string_list(settings, "InstalledWidgets")
-        .into_iter()
-        .map(|id| canonical_widget_id(&id).to_owned())
-        .collect()
-}
-
-/// Whether a catalog ID is present in the persisted `InstalledWidgets` list.
-pub fn is_widget_installed(id: &str, settings: &DockSettings) -> bool {
-    let canonical = canonical_widget_id(id);
-    installed_catalog_widget_ids(settings)
-        .iter()
-        .any(|installed| installed.eq_ignore_ascii_case(canonical))
 }
 
 #[cfg(test)]

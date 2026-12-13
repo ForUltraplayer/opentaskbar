@@ -22,11 +22,6 @@ pub fn currency_display(cache: &CurrencyCache, settings: &DockSettings) -> Curre
     build_currency_display(cache, settings, None)
 }
 
-/// `true` for the primary `currency` chip and every `currency:<BASE>-<QUOTE>` instance.
-pub fn is_currency_widget_id(id: &str) -> bool {
-    id.trim().eq_ignore_ascii_case("currency") || parse_currency_instance_id(id).is_some()
-}
-
 impl super::WidgetRuntime {
     /// Cache behind the currency dock chip `id`: the original cache for the primary
     /// `currency` chip, an independent per-pair cache for `currency:<BASE>-<QUOTE>`.

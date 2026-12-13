@@ -2493,59 +2493,6 @@ impl WidgetRuntime {
                     ],
                 )
             }
-            "stacks" => {
-                let mut rows: Vec<IslandDetailRow> = settings
-                    .stack_folders
-                    .iter()
-                    .take(4)
-                    .map(|path| {
-                        let name = std::path::Path::new(path)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(path);
-                        row(loc::t("FolderLabel"), name, None)
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    rows.push(row(
-                        loc::t("FolderStacks"),
-                        loc::t("WidgetStacksHint"),
-                        None,
-                    ));
-                }
-                make_spec(
-                    loc::t_fmt("FolderCount", &[&settings.stack_folders.len().to_string()]),
-                    loc::t("FolderStacks"),
-                    rows,
-                    Vec::new(),
-                )
-            }
-            "groups" => {
-                let mut rows: Vec<IslandDetailRow> = settings
-                    .app_groups
-                    .iter()
-                    .take(4)
-                    .map(|g| {
-                        row(
-                            g.name.clone(),
-                            loc::t_fmt(
-                                "AppGroupAppsCount",
-                                &[&g.executable_paths.len().to_string()],
-                            ),
-                            None,
-                        )
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    rows.push(row(loc::t("AppGroups"), loc::t("WidgetGroupsHint"), None));
-                }
-                make_spec(
-                    loc::t_fmt("GroupCount", &[&settings.app_groups.len().to_string()]),
-                    loc::t("AppGroups"),
-                    rows,
-                    Vec::new(),
-                )
-            }
             "social_youtube" => {
                 let configured = telemetry::social_is_configured(
                     telemetry::SOCIAL_YOUTUBE_ID,

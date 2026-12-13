@@ -66,12 +66,9 @@ fn typed_authority_keys_win_over_stale_extra_copies() {
 }
 
 #[test]
-fn installing_a_widget_updates_both_catalog_and_installed_views() {
+fn enabling_a_widget_updates_the_catalog_view() {
     let mut s = DockSettings::default();
     s.set_widget_enabled("aiusage_claude", true);
-    assert!(is_widget_installed("aiusage_claude", &s));
-    assert!(is_widget_installed("AiUsageClaude", &s));
-    assert_eq!(installed_catalog_widget_ids(&s), ["aiusage_claude"]);
     assert!(
         crate::active_widgets(&s)
             .iter()
@@ -79,9 +76,8 @@ fn installing_a_widget_updates_both_catalog_and_installed_views() {
         "an installed+enabled widget must be active in the dock"
     );
 
-    // Disabling keeps it installed, exactly like the reference widget option switch.
+    // Disabling removes it from the active catalog view.
     s.set_widget_enabled("aiusage_claude", false);
-    assert!(is_widget_installed("aiusage_claude", &s));
     assert!(
         !crate::active_widgets(&s)
             .iter()

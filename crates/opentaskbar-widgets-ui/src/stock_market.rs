@@ -17,8 +17,6 @@ pub struct StockMarketDisplay {
     pub change: Option<String>,
     pub change_positive: bool,
     pub freshness: Option<String>,
-    pub smart_mid_source_time: Option<String>,
-    pub last_trade_source_time: Option<String>,
     pub stale: bool,
     pub status_key: &'static str,
     pub period: StockMarketPeriod,
@@ -34,17 +32,6 @@ pub fn stock_market_display_from_shared(
         Err(poisoned) => poisoned.into_inner(),
     };
     stock_market_display(&guard, settings, false)
-}
-
-pub fn stock_market_flyout_display_from_shared(
-    cache: &Arc<Mutex<StockMarketCache>>,
-    settings: &DockSettings,
-) -> StockMarketDisplay {
-    let guard = match cache.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    stock_market_display(&guard, settings, true)
 }
 
 pub fn stock_market_display(
@@ -168,7 +155,7 @@ fn build_stock_market_display(
         ..StockMarketDisplay::default()
     };
     if let Some(snapshot) = snapshot {
-        apply_snapshot(&mut display, snapshot, settings, include_candles);
+        apply_snapshot(&mut display, snapshot, include_candles);
     }
     display
 }
@@ -176,7 +163,6 @@ fn build_stock_market_display(
 fn apply_snapshot(
     display: &mut StockMarketDisplay,
     snapshot: &StockMarketSnapshot,
-    settings: &DockSettings,
     include_candles: bool,
 ) {
     display.symbol.clone_from(&snapshot.symbol);
@@ -187,13 +173,6 @@ fn apply_snapshot(
     display.change_positive = snapshot
         .smart_mid_change_percent
         .is_some_and(|change| change >= 0.0);
-    display.smart_mid_source_time = Some(format_source_time(
-        snapshot.smart_mid_updated_unix,
-        settings,
-    ));
-    display.last_trade_source_time = snapshot
-        .last_trade_updated_unix
-        .map(|timestamp| format_source_time(timestamp, settings));
     display.freshness = Some(format_freshness(snapshot.smart_mid_updated_unix));
     if include_candles {
         display.candles.clone_from(&snapshot.candles);
@@ -274,63 +253,6 @@ fn format_freshness(updated_unix: u64) -> String {
     loc::t_fmt("StockMarketDataAge", &[&minutes.to_string()])
 }
 
-fn format_source_time(timestamp: u64, settings: &DockSettings) -> String {
-    let offset = if is_eastern_daylight_time(timestamp) {
-        4 * 60 * 60
-    } else {
-        5 * 60 * 60
-    };
-    let eastern_timestamp = timestamp.saturating_sub(offset);
-    let days = (eastern_timestamp / 86_400) as i64;
-    let seconds = eastern_timestamp % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let date = super::telemetry::format_date_parts(year, month, day, settings.date_format);
-    let time = format!("{:02}:{:02} ET", seconds / 3_600, (seconds / 60) % 60);
-    loc::t_fmt("StockMarketSourceTime", &[&date, &time])
-}
-
-fn is_eastern_daylight_time(timestamp: u64) -> bool {
-    let year = civil_from_days((timestamp / 86_400) as i64).0;
-    let march_first = days_from_civil(year, 3, 1);
-    let march_first_weekday = (march_first + 4).rem_euclid(7);
-    let march_second_sunday = 1 + (7 - march_first_weekday) % 7 + 7;
-    let november_first = days_from_civil(year, 11, 1);
-    let november_first_weekday = (november_first + 4).rem_euclid(7);
-    let november_first_sunday = 1 + (7 - november_first_weekday) % 7;
-    let starts = (days_from_civil(year, 3, march_second_sunday) as u64)
-        .saturating_mul(86_400)
-        .saturating_add(7 * 3_600);
-    let ends = (days_from_civil(year, 11, november_first_sunday) as u64)
-        .saturating_mul(86_400)
-        .saturating_add(6 * 3_600);
-    (starts..ends).contains(&timestamp)
-}
-
-fn days_from_civil(year: i32, month: i64, day: i64) -> i64 {
-    let year = i64::from(year) - i64::from(month <= 2);
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month = month + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_part = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
-    let month = month_part + if month_part < 10 { 3 } else { -9 };
-    let year = year + i64::from(month <= 2);
-    (year as i32, month as u32, day as u32)
-}
-
 fn decimal_separator() -> char {
     if locale_uses_decimal_comma() {
         ','
@@ -363,21 +285,6 @@ fn locale_uses_decimal_comma() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn source_timestamp_uses_calendar_date_without_inventing_exchange_local_time() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-    }
-
-    #[test]
-    fn eastern_daylight_time_observes_both_transition_boundaries() {
-        let daylight_start = (days_from_civil(2026, 3, 8) as u64) * 86_400 + 7 * 3_600;
-        let standard_start = (days_from_civil(2026, 11, 1) as u64) * 86_400 + 6 * 3_600;
-        assert!(!is_eastern_daylight_time(daylight_start - 1));
-        assert!(is_eastern_daylight_time(daylight_start));
-        assert!(is_eastern_daylight_time(standard_start - 1));
-        assert!(!is_eastern_daylight_time(standard_start));
-    }
 
     #[test]
     fn price_format_rejects_non_positive_values() {

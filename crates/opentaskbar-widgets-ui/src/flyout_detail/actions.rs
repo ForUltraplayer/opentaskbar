@@ -512,26 +512,6 @@ impl WidgetRuntime {
         self.keyboard_override = Some((code.clone(), Instant::now()));
     }
 
-    pub fn open_widget_flyout(
-        &mut self,
-        id: &str,
-        owner_hwnd: usize,
-        is_dark: bool,
-        anchor_x: i32,
-        anchor_y: i32,
-        settings: &mut DockSettings,
-    ) -> bool {
-        self.open_widget_flyout_on_edge(
-            id,
-            owner_hwnd,
-            is_dark,
-            anchor_x,
-            anchor_y,
-            flyout::FlyoutEdge::Bottom,
-            settings,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn open_widget_flyout_on_edge(
         &mut self,
@@ -2556,7 +2536,7 @@ impl WidgetRuntime {
                         LiveOutcome::Update(build(self, settings))
                     }
                 });
-                return Self::flyout_settings_changed("netspeed", false);
+                return false;
             }
             // `StorageWidget` expanded drives flyout (DriveType.Fixed && IsReady).
             "storage" => {
@@ -3418,81 +3398,6 @@ impl WidgetRuntime {
                     },
                 );
                 return false;
-            }
-            "stacks" => {
-                let mut blocks: Vec<FlyoutBlock> = settings
-                    .stack_folders
-                    .iter()
-                    .enumerate()
-                    .map(|(i, path)| {
-                        let name = std::path::Path::new(path)
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(path);
-                        action_row(100 + i as u32, name, Some(loc::t("FolderLabel")))
-                    })
-                    .collect();
-                if blocks.is_empty() {
-                    blocks.push(FlyoutBlock::Note(loc::t("WidgetStacksHint")));
-                }
-                let spec = FlyoutSpec {
-                    atmosphere: None,
-                    title: loc::t("FolderStacks"),
-                    subtitle: None,
-                    width_dips: 276.0,
-                    blocks,
-                };
-                if let Some(act) = show_primary!(spec)
-                    && act >= 100
-                    && let Some(path) = settings.stack_folders.get((act - 100) as usize)
-                {
-                    pins::launch(path.clone());
-                }
-            }
-            "groups" => {
-                let running_windows = if settings.app_groups.is_empty() {
-                    Vec::new()
-                } else {
-                    opentaskbar_shell::tracker::enumerate_windows()
-                };
-                let (spec, actions) = build_app_groups_flyout_spec(
-                    &settings.app_groups,
-                    &running_windows,
-                    is_dark,
-                    resolve_app_group_member_icon,
-                );
-                if let Some(act) = show_primary!(spec)
-                    && act >= GROUPS_FLYOUT_ACTION_BASE
-                    && let Some(action) = actions.get((act - GROUPS_FLYOUT_ACTION_BASE) as usize)
-                {
-                    match action {
-                        GroupFlyoutAction::LaunchGroup(group_idx) => {
-                            if let Some(group) = settings.app_groups.get(*group_idx) {
-                                for member in &group.executable_paths {
-                                    pins::launch_app(member.clone(), None, false);
-                                }
-                            }
-                        }
-                        GroupFlyoutAction::LaunchMember(path) => {
-                            if let Some(win) = running_windows
-                                .iter()
-                                .find(|w| group_member_matches_running_window(path, w))
-                            {
-                                if !self.post_genie_window_action(
-                                    None,
-                                    crate::GenieWindowAction::Activate {
-                                        hwnd: win.hwnd,
-                                        pid: win.pid,
-                                    },
-                                ) {
-                                    opentaskbar_shell::tracker::activate_window(win.hwnd);
-                                }
-                            } else {
-                                pins::launch_app(path.clone(), None, false);
-                            }
-                        }
-                    }
-                }
             }
             _ => {}
         }

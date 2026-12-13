@@ -127,10 +127,6 @@ pub fn threshold_color(pal: &opentaskbar_design::Palette, pct: u32, base: Rgb) -
     }
 }
 
-pub fn ai_provider_color(id: &str) -> Rgb {
-    ai_provider_color_for_theme(id, true)
-}
-
 /// Theme-aware brand color for AI usage chips: keeps vibrant hues in Dark mode and uses
 /// high-contrast darkened shades in Light mode so logos never wash out on light glass.
 pub fn ai_provider_color_for_theme(id: &str, is_dark: bool) -> Rgb {

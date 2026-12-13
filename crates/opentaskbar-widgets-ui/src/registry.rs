@@ -32,33 +32,6 @@ pub enum ShrinkPriority {
     Never = 4,
 }
 
-/// Per-widget density matching `WidgetDensity` (`Compact` / `Normal` / `Comfortable`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WidgetDensity {
-    Compact,
-    Normal,
-    Comfortable,
-}
-
-impl WidgetDensity {
-    pub fn parse(s: &str) -> Self {
-        match s.to_ascii_lowercase().as_str() {
-            "compact" | "small" => Self::Compact,
-            "comfortable" | "large" => Self::Comfortable,
-            _ => Self::Normal,
-        }
-    }
-
-    /// Width multiplier relative to the `FullWidthEstimate` baseline.
-    pub fn width_scale(self) -> f32 {
-        match self {
-            Self::Compact => 0.82,
-            Self::Normal => 1.0,
-            Self::Comfortable => 1.18,
-        }
-    }
-}
-
 /// Capability a widget needs before it should be shown on the dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareNeed {
@@ -83,7 +56,6 @@ pub struct WidgetDescriptor {
     /// Has a dock chip (`widget_descriptor` resolves it).
     pub dock_descriptor: bool,
     /// Reserved for aggregate widgets without a dock chip or catalog card of their own.
-    pub virtual_widget: bool,
     pub has_flyout: bool,
     pub has_settings: bool,
     pub live_preview: bool,
@@ -112,7 +84,6 @@ const fn catalog_wd(
         width_dips,
         catalog: true,
         dock_descriptor: true,
-        virtual_widget: false,
         live_preview: true,
         has_flyout,
         has_settings,
@@ -136,7 +107,6 @@ const fn dock_wd(
         width_dips,
         catalog: false,
         dock_descriptor: true,
-        virtual_widget: false,
         live_preview: false,
         has_flyout: true,
         has_settings: false,
@@ -160,7 +130,6 @@ const fn shell_wd(
         width_dips,
         catalog: false,
         dock_descriptor: false,
-        virtual_widget: false,
         live_preview: false,
         has_flyout: false,
         has_settings: false,
@@ -980,39 +949,6 @@ pub fn descriptor_for(id: &str) -> Option<&'static WidgetDescriptor> {
     })
 }
 
-/// Authoritative `DockWidgetOption.HasSettings` answer, aligned with the Settings
-/// widget-card drawer: true exactly when the drawer renders widget-specific rows.
-/// The Settings UI gear button (`widget_has_card_drawer`) delegates here.
-pub fn descriptor_has_settings(id: &str) -> bool {
-    descriptor_for(id).is_some_and(|w| w.has_settings)
-}
-
-/// The built-in widgets with inline settings rows inside their catalog card. Distinct from
-/// `has_settings`, which drives the Configure button and covers more widgets.
-pub fn widget_has_inline_settings(id: &str) -> bool {
-    super::telemetry::DeveloperWidget::from_id(canonical_widget_id(id)).is_some()
-        || matches!(
-            canonical_widget_id(id),
-            "clock"
-                | "worldclock"
-                | "prayer"
-                | "weather"
-                | "stats"
-                | "bluetoothbattery"
-                | "focus"
-                | "awake"
-                | "currency"
-                | "crypto"
-                | "social_youtube"
-                | "social_twitch"
-                | "social_kick"
-                | "social_instagram"
-                | "social_x"
-                | "markets"
-                | "calendar"
-        )
-}
-
 /// Category → i18n key, shared with `ui::settings::category_label`.
 pub fn category_i18n_key(category: &str) -> &str {
     match category {
@@ -1599,132 +1535,6 @@ pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
         bar_y,
         bar_h,
         divider_h: (height - 12.0).clamp(14.0, 20.0).min(height),
-    }
-}
-
-/// `DockWidgetOption` metadata consumed by the settings catalog and dock layout.
-#[derive(Clone, Copy, Debug)]
-pub struct WidgetOption {
-    pub descriptor: &'static WidgetDescriptor,
-    pub has_settings: bool,
-    /// `LivePreview` — settings catalog shows a live chip render.
-    pub live_preview: bool,
-    pub shrink_priority: ShrinkPriority,
-    pub hardware_dependent: bool,
-}
-
-impl WidgetOption {
-    pub fn for_id(id: &str) -> Option<Self> {
-        let descriptor = descriptor_for(id).filter(|w| w.catalog || w.id == "showdesktop")?;
-        Some(Self {
-            descriptor,
-            has_settings: descriptor.has_settings,
-            live_preview: descriptor.live_preview,
-            shrink_priority: descriptor.shrink_priority,
-            hardware_dependent: descriptor.hardware != HardwareNeed::None,
-        })
-    }
-
-    /// Category label for the current locale (same keys as `ui::settings::category_label`).
-    #[cfg(test)]
-    fn localized_category(&self) -> String {
-        loc::t(category_i18n_key(self.descriptor.category))
-    }
-
-    #[cfg(test)]
-    pub fn matches_search(&self, query: &str) -> bool {
-        let q = query.trim().to_ascii_lowercase();
-        let localized_name = super::widget_name(self.descriptor.id);
-        let localized_category = self.localized_category();
-        let keywords: &[&str] = match self.descriptor.id {
-            "prayer" => &["namaz", "adhan", "ezan", "fajr", "imsak"],
-            "awake" => &[
-                "caffeine",
-                "coffee",
-                "sleep",
-                "uyku",
-                "insomnia",
-                "amphetamine",
-            ],
-            "brightness" => &[
-                "monitorian",
-                "ddc",
-                "ddc/ci",
-                "wmi",
-                "backlight",
-                "dimmer",
-                "sun",
-                "unison",
-                "screen",
-                "display",
-            ],
-            "worldclock" => &["timezone", "utc", "cities", "globe", "saat", "dunya"],
-            "markets" => &[
-                "crypto", "btc", "bitcoin", "eth", "ethereum", "fx", "forex", "usd", "eur", "try",
-                "gold", "xau", "dolar", "euro", "altin", "altın", "doviz", "döviz", "kripto",
-                "piyasa", "borsa",
-            ],
-            "calendar" => &[
-                "ics", "ical", "meeting", "zoom", "meet", "teams", "schedule", "takvim",
-            ],
-            _ => &[],
-        };
-        let extra_match = !q.is_empty() && keywords.iter().any(|kw| kw.contains(&q));
-        q.is_empty()
-            || extra_match
-            || self.descriptor.name.to_ascii_lowercase().contains(&q)
-            || localized_name.to_ascii_lowercase().contains(&q)
-            || self.descriptor.id.to_ascii_lowercase().contains(&q)
-            || self.descriptor.category.to_ascii_lowercase().contains(&q)
-            || localized_category.to_ascii_lowercase().contains(&q)
-    }
-}
-
-/// Resolved layout for a widget: effective density, shrink priority, width and visibility.
-#[derive(Clone, Copy, Debug)]
-pub struct WidgetLayout {
-    pub density: WidgetDensity,
-    pub shrink_priority: ShrinkPriority,
-    pub width_dips: f32,
-    pub visible: bool,
-}
-
-/// Resolves `WidgetDensityOverrides` plus hardware gating.
-pub fn widget_layout(id: &str, settings: &DockSettings, hardware_available: bool) -> WidgetLayout {
-    let option = WidgetOption::for_id(id);
-    let density = setting_value(settings, "WidgetDensityOverrides")
-        .and_then(|v| {
-            v.as_object().cloned().and_then(|m| {
-                m.iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(id))
-                    .and_then(|(_, v)| v.as_str())
-                    .map(WidgetDensity::parse)
-            })
-        })
-        .unwrap_or(WidgetDensity::Normal);
-    let (priority, width) = option.map_or((ShrinkPriority::Normal, 96.0), |o| {
-        (
-            o.shrink_priority,
-            o.descriptor.width_dips * density.width_scale(),
-        )
-    });
-    WidgetLayout {
-        density,
-        shrink_priority: priority,
-        width_dips: width,
-        visible: !option.is_some_and(|o| o.hardware_dependent) || hardware_available,
-    }
-}
-
-/// `DockWidgetService.IsHardwareAvailable`: capability-based visibility gating.
-pub fn hardware_available(id: &str, network: bool, battery: bool, audio: bool, bt: bool) -> bool {
-    let need = descriptor_for(id).map_or(HardwareNeed::None, |w| w.hardware);
-    match need {
-        HardwareNeed::Network => network,
-        HardwareNeed::Battery => battery,
-        HardwareNeed::Bluetooth => bt,
-        HardwareNeed::Audio => audio,
-        HardwareNeed::None => true,
     }
 }
 

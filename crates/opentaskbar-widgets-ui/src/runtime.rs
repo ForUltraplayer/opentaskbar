@@ -824,9 +824,6 @@ impl WidgetRuntime {
         if released & REL_NETSPEED != 0 {
             self.net_down_history = VecDeque::new();
             self.net_up_history = VecDeque::new();
-            // Disabling NetSpeed must stop a running six-stream test instead of downloading a
-            // measurement window for a chip nobody can see.
-            self.speedtest.cancel();
             self.net_monitor.release();
         }
         if released & REL_STORAGE != 0 {
@@ -1332,7 +1329,6 @@ impl WidgetRuntime {
         if settings.is_widget_enabled("netspeed") && self.flyout_samples_widget != Some("netspeed")
         {
             self.sample_net_speed();
-            self.speedtest.poll();
             self.net_monitor.sync(
                 now,
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
@@ -1816,27 +1812,6 @@ impl WidgetRuntime {
             active_keyboard_code()
         } else {
             cached
-        }
-    }
-
-    /// Returns the live dynamic width for a dock widget (Clock, Weather, Stats, Storage,
-    /// and BluetoothBattery adapt to active settings, density, and connected counts).
-    pub fn widget_width_dips(&self, id: &str) -> f32 {
-        let canonical = if custom_widgets::is_custom(id) {
-            id
-        } else {
-            canonical_widget_id(id)
-        };
-        match canonical {
-            "clock" => self.clock_width,
-            "weather" => self.weather_width,
-            "prayer" => self.prayer_width,
-            "netspeed" => self.netspeed_width,
-            "stats" => stats_width_dips(self.stats_col_count),
-            "storage" => self.storage_width,
-            "bluetoothbattery" => self.bt_width,
-            "brightness" => self.brightness_width,
-            _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
         }
     }
 
@@ -2459,11 +2434,6 @@ impl WidgetRuntime {
         self.net_up_history.push_back(tx);
     }
 
-    /// Exposes the NetSpeed speed-test controller to the live flyout.
-    pub fn speedtest(&mut self) -> &mut SpeedTestController {
-        &mut self.speedtest
-    }
-
     /// Off-thread wireless battery read used by the poll tick. Honours the persisted
     /// ignored-device / alias / listen-only settings in the platform provider, so a refresh
     /// never wakes a device that the user asked to listen to only.
@@ -2725,14 +2695,6 @@ impl WidgetRuntime {
             return city;
         }
         tracked[0]
-    }
-
-    /// Promotes `city_id` to the active pinned World Clock city.
-    pub fn set_worldclock_active_city(&mut self, city_id: &str) {
-        if let Some(city) = telemetry::find_world_city(city_id) {
-            self.worldclock_active_id = Some(city.id.to_owned());
-            self.tooltip_text = None;
-        }
     }
 
     /// Advances the pinned World Clock city to the next city in the tracked watchlist.

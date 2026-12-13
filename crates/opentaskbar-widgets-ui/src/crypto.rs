@@ -29,17 +29,12 @@ pub struct CryptoDisplay {
     pub status_key: &'static str,
     pub period_label: String,
     pub as_of: Option<String>,
-    pub retrieved_at: Option<String>,
     pub history: Vec<Option<f32>>,
     pub watchlist: Vec<CryptoAssetDisplay>,
 }
 
 pub fn crypto_display(cache: &CryptoCache, settings: &DockSettings) -> CryptoDisplay {
     build_crypto_display(cache, settings, None, false)
-}
-
-pub fn crypto_flyout_display(cache: &CryptoCache, settings: &DockSettings) -> CryptoDisplay {
-    build_crypto_display(cache, settings, None, true)
 }
 
 pub fn crypto_display_from_shared(
@@ -65,17 +60,6 @@ pub fn crypto_display_for_widget_from_shared(
     };
     let target = settings.crypto_symbol_for_widget(id);
     build_crypto_display(&guard, settings, target.as_deref(), include_history)
-}
-
-pub fn crypto_flyout_display_from_shared(
-    cache: &Arc<Mutex<CryptoCache>>,
-    settings: &DockSettings,
-) -> CryptoDisplay {
-    let guard = match cache.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    crypto_flyout_display(&guard, settings)
 }
 
 fn build_crypto_display(
@@ -141,10 +125,6 @@ fn apply_snapshot(
                 .collect();
         }
     }
-    display.retrieved_at = Some(loc::t_fmt(
-        "CryptoFetchedAt",
-        &[&format_utc_time(snapshot.retrieved_at_unix_ms / 1000)],
-    ));
     display.watchlist = snapshot
         .assets
         .iter()

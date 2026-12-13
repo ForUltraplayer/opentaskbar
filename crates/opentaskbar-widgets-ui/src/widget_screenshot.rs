@@ -96,7 +96,6 @@ pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
         width_dips: 104.0,
         catalog: true,
         dock_descriptor: true,
-        virtual_widget: false,
         live_preview: true,
         has_flyout: true,
         has_settings: false,
@@ -200,23 +199,6 @@ pub fn handle_screenshot_flyout_action(action_id: u32) -> bool {
             true
         }
         _ => false,
-    }
-}
-
-/// Legacy direct-click entrypoint preserved for callers/tests.
-pub fn on_click_screenshot() -> crate::DirectClickOutcome {
-    let launched = launch_windows_snipping();
-    if !launched {
-        opentaskbar_core::log::error("Could not launch the Windows screen snipping overlay.");
-    }
-    screenshot_outcome(launched)
-}
-
-fn screenshot_outcome(invoked: bool) -> crate::DirectClickOutcome {
-    if invoked {
-        crate::DirectClickOutcome::Handled
-    } else {
-        crate::DirectClickOutcome::Failed
     }
 }
 
@@ -652,18 +634,6 @@ mod tests {
         assert_eq!(screenshot_chip_zone(92.0, 104.0), 2);
         assert_eq!(screenshot_chip_zone(-4.0, 104.0), 0);
         assert_eq!(screenshot_chip_zone(200.0, 104.0), 2);
-    }
-
-    #[test]
-    fn failed_screenshot_invocation_is_not_reported_as_handled() {
-        assert!(matches!(
-            screenshot_outcome(false),
-            crate::DirectClickOutcome::Failed
-        ));
-        assert!(matches!(
-            screenshot_outcome(true),
-            crate::DirectClickOutcome::Handled
-        ));
     }
 
     #[test]

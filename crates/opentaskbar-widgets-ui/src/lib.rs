@@ -44,7 +44,6 @@ mod media_flyout;
 pub mod registry;
 pub mod reminders;
 pub mod shutdown_timer;
-pub mod speedtest;
 pub mod sticky_notes;
 mod system_info;
 pub mod widget_icons;
@@ -142,9 +141,8 @@ pub use awake::CaffeineMood;
 pub use catalog_ops::{
     AUDIO_WHEEL_VOLUME_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
     MEDIA_PLAYER_FLYOUT_SETTING, TWITCH_CHANNELS_SETTING, VOLUME_WHEEL_STEP_MAX,
-    VOLUME_WHEEL_STEP_SETTING, audio_wheel_volume_enabled, catalog, compact_id,
-    installed_catalog_widget_ids, is_widget_installed, kick_channels, kick_chip_label,
-    media_hide_when_idle, media_player_flyout_enabled, set_setting, setting_bool, setting_f64,
+    VOLUME_WHEEL_STEP_SETTING, audio_wheel_volume_enabled, catalog, compact_id, kick_channels,
+    kick_chip_label, media_hide_when_idle, media_player_flyout_enabled, set_setting, setting_bool,
     setting_i64, setting_str, setting_string_list, setting_value, setting_value_from,
     twitch_channels, volume_wheel_step,
 };
@@ -160,19 +158,13 @@ pub use media_ext::{
 pub use opentaskbar_widgets::{MediaTimelineRowLayout, media_timeline_row_layout};
 pub use registry::{
     BLUETOOTH_MAX_TILES, STATS_MIN_COLUMN_DIPS, StatsColumnLayout, StatsRowLayout, WIDGET_ALIASES,
-    WIDGET_CATEGORIES, WidgetDensity, WidgetDescriptor, WidgetLayout, WidgetOption, active_widgets,
-    bluetooth_tile_at, bluetooth_tile_span, bluetooth_width_dips, brightness_width_dips,
-    calendar_width_dips, canonical_widget_id, catalog_widgets, category_i18n_key, clock_width_dips,
-    descriptor_for, descriptor_has_settings, hardware_available, netspeed_compact,
+    WIDGET_CATEGORIES, WidgetDescriptor, active_widgets, bluetooth_tile_at, bluetooth_tile_span,
+    bluetooth_width_dips, brightness_width_dips, calendar_width_dips, canonical_widget_id,
+    catalog_widgets, category_i18n_key, clock_width_dips, descriptor_for, netspeed_compact,
     netspeed_width_dips, prayer_width_dips, prayer_width_dips_for, stats_column_layout,
     stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
     weather_icon_only, weather_show_range, weather_width_dips, weather_width_dips_for,
-    widget_descriptor, widget_has_flyout, widget_has_hover_flyout, widget_has_inline_settings,
-    widget_layout, widget_name,
-};
-pub use speedtest::{
-    NET_SPEED_TEST_SERVER_SETTING, SpeedTestChoice, SpeedTestController, SpeedTestServer,
-    SpeedTestState,
+    widget_descriptor, widget_has_flyout, widget_has_hover_flyout, widget_name,
 };
 pub use telemetry::{
     WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,
@@ -218,7 +210,6 @@ pub use self::model::*;
 pub use self::net_monitor_client::*;
 pub use self::runtime::*;
 pub use self::stock_market::*;
-pub use self::widget_screenshot::on_click_screenshot;
 
 #[cfg(test)]
 mod tests;

@@ -84,9 +84,6 @@ pub use opentaskbar_ui::chip_spec::IslandDevIcon;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandDevBadgeTone {
     Open,
-    Merged,
-    Closed,
-    Neutral,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,10 +429,6 @@ pub struct WidgetRuntime {
     pub poll_snapshot: WidgetPollSnapshot,
     /// User-owned note and task records. Loading and writes happen outside render callbacks.
     pub local_widget_store: Mutex<super::local_widgets::LocalWidgetStore>,
-    /// Multi-stream NetSpeed test controller.
-    pub speedtest: SpeedTestController,
-    /// LibreSpeed servers for the NetSpeed flyout's server picker.
-    pub speedtest_servers: speedtest::SpeedTestServerList,
     /// Calendar day reminders and the next one due.
     pub reminders: super::reminders::ReminderService,
     /// Hardware summary loaded once in the background when the System Stats
@@ -727,8 +720,6 @@ impl WidgetRuntime {
             timeline_epoch: Instant::now(),
             poll_snapshot: WidgetPollSnapshot::default(),
             local_widget_store: Mutex::new(super::local_widgets::LocalWidgetStore::default()),
-            speedtest: SpeedTestController::new(),
-            speedtest_servers: speedtest::SpeedTestServerList::default(),
             reminders: super::reminders::ReminderService::default(),
             system_info: Arc::new(Mutex::new(None)),
             system_info_loading: Arc::new(AtomicBool::new(false)),

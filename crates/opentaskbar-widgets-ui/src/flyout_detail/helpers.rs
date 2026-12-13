@@ -51,39 +51,7 @@ impl WidgetRuntime {
         if let Some(spec) = custom_widgets::flyout(id) {
             return spec;
         }
-        if let Some(analytics) = telemetry::analytics_provider_meta(id) {
-            return self.build_analytics_spec(analytics.id, settings, is_dark);
-        }
         match canonical_widget_id(id) {
-            "prayer" => self.prayer_flyout_for(id, settings),
-            "twitch" => self.twitch_flyout_with_logins(settings).0,
-            "social_youtube" => self.social_youtube_flyout(settings),
-            "social_twitch" => {
-                self.social_follower_flyout(telemetry::SocialFollowerPlatform::Twitch, settings)
-            }
-            "social_kick" => {
-                self.social_follower_flyout(telemetry::SocialFollowerPlatform::Kick, settings)
-            }
-            "social_instagram" => {
-                self.social_follower_flyout(telemetry::SocialFollowerPlatform::Instagram, settings)
-            }
-            "social_x" => {
-                self.social_follower_flyout(telemetry::SocialFollowerPlatform::X, settings)
-            }
-            "crypto" => {
-                let display =
-                    crypto_display_for_widget_from_shared(&self.crypto, id, settings, true);
-                Self::crypto_spec(&display, is_dark)
-            }
-            "stockmarket" => {
-                let display = self.stock_market_widget_display(id, settings, true);
-                Self::stock_market_spec(&display, is_dark)
-            }
-            "currency" => {
-                let display = self.currency_widget_display(id, settings);
-                Self::currency_spec(&display, is_dark)
-            }
-            "kick" => self.kick_flyout_with_logins(settings, is_dark).0,
             "clock" => {
                 self.tick_timers(settings);
                 let info = telemetry::local_clock_info();
@@ -101,14 +69,6 @@ impl WidgetRuntime {
                 // Keep the cached top-process list: live ticks used to reset it every second.
                 self.build_stats_spec(settings, is_dark)
             }
-            "focus" => {
-                self.tick_timers(settings);
-                focus_break::build_focus_flyout(&self.focus.snapshot(), is_dark)
-            }
-            "awake" => {
-                self.tick_timers(settings);
-                awake::build_awake_flyout(&self.awake.snapshot(settings, Instant::now()), is_dark)
-            }
             "stopwatch" => {
                 self.tick_timers(settings);
                 self.build_stopwatch_spec()
@@ -117,40 +77,6 @@ impl WidgetRuntime {
                 self.tick_timers(settings);
                 self.build_countdown_spec()
             }
-            "netspeed" => self.netspeed_flyout(settings, is_dark),
-            "filedrop" => self.local_widget_store.lock().map_or_else(
-                |_| FlyoutSpec {
-                    atmosphere: None,
-                    title: loc::t("WidgetFileDrop"),
-                    subtitle: None,
-                    width_dips: 320.0,
-                    blocks: vec![FlyoutBlock::Note(loc::t("LocalWidgetDataError"))],
-                },
-                |store| {
-                    local_widgets::file_drop_spec(
-                        &store,
-                        &local_widgets::FileDropView::default(),
-                        is_dark,
-                    )
-                },
-            ),
-            "clipboardhistory" => self.local_widget_store.lock().map_or_else(
-                |_| FlyoutSpec {
-                    atmosphere: None,
-                    title: loc::t("WidgetClipboard"),
-                    subtitle: None,
-                    width_dips: 440.0,
-                    blocks: vec![FlyoutBlock::Note(loc::t("LocalWidgetDataError"))],
-                },
-                |store| {
-                    local_widgets::clipboard_history_spec(
-                        &store,
-                        &local_widgets::ClipboardHistoryView::default(),
-                        settings.clipboard_history_enabled(),
-                        is_dark,
-                    )
-                },
-            ),
             _ => FlyoutSpec {
                 atmosphere: None,
                 title: String::new(),
@@ -296,7 +222,6 @@ impl WidgetRuntime {
             }
         }
     }
-
 }
 
 #[cfg(test)]

@@ -90,7 +90,6 @@ fn builtin_catalog_entries_have_valid_categories() {
             .expect("expected built-in descriptor must exist");
         assert!(widget.catalog, "{id} must be a catalog entry");
         assert!(widget.dock_descriptor, "{id} must have a dock descriptor");
-        assert!(!widget.virtual_widget, "{id} must be a standard widget");
         assert_eq!(
             widget.category, expected_category,
             "wrong category for {id}"
@@ -230,10 +229,13 @@ fn hover_does_not_request_settings_reload() {
         "bluetoothbattery",
         true
     ));
-    assert!(WidgetRuntime::flyout_settings_changed(
+    // quicksettings/netspeed never report a reload (their arms return false);
+    // stockmarket click-driven changes do.
+    assert!(!WidgetRuntime::flyout_settings_changed(
         "quicksettings",
         true
     ));
+    assert!(WidgetRuntime::flyout_settings_changed("stockmarket", true));
     assert!(WidgetRuntime::flyout_settings_changed(
         "clipboardhistory",
         true
@@ -1014,10 +1016,6 @@ fn media_flyout_open_paths_are_all_gated_off() {
     for id in ["media", "Media", "MEDIA"] {
         assert!(!widget_has_flyout(id), "{id} must not expose a flyout");
         assert!(
-            !runtime.open_widget_flyout(id, 0, false, 0, 0, &mut settings),
-            "open_widget_flyout must reject {id}"
-        );
-        assert!(
             !runtime.open_widget_flyout_on_edge(
                 id,
                 0,
@@ -1225,16 +1223,16 @@ fn widget_chip_uses_active_theme_data_colors() {
     use opentaskbar_design::tokens::{Rgba, TokenMap, TokenValue};
 
     let mut overrides = TokenMap::new();
-    // Dock-helper chips such as `stacks` paint their icon with `pal.accent`,
-    // which is overridden by the authored `AccentBrush` token.
+    // The Sticky Notes chip paints its icon with `pal.warning`, which is
+    // overridden by the authored `WidgetWarning` token.
     overrides.insert(
-        "AccentBrush".to_owned(),
+        "WidgetWarning".to_owned(),
         TokenValue::Solid(Rgba::from_rgb(17, 85, 119)),
     );
     opentaskbar_design::theme::apply_token_overrides(overrides);
     let runtime = WidgetRuntime::default();
     let WidgetChipSpec::Simple { icon_color, .. } =
-        runtime.chip_spec("stacks", &DockSettings::default(), true)
+        runtime.chip_spec("stickynotes", &DockSettings::default(), true)
     else {
         panic!("expected a simple chip");
     };
@@ -1952,10 +1950,6 @@ fn currency_instances_resolve_to_the_currency_widget() {
         descriptor_for("currency:EUR-TRY").map(|w| w.id),
         Some("currency")
     );
-    assert!(is_currency_widget_id("currency"));
-    assert!(is_currency_widget_id("currency:GBP-TRY"));
-    assert!(!is_currency_widget_id("currency:GBP"));
-    assert!(!is_currency_widget_id("crypto"));
     // Malformed instance IDs stay unknown instead of aliasing the widget.
     assert_eq!(canonical_widget_id("currency:EUR-EUR"), "currency:EUR-EUR");
 }
@@ -2427,7 +2421,8 @@ fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() 
     assert_eq!(display.change.as_deref(), Some("−1.24%"));
     assert!(!display.change_positive);
     assert!(!display.stale);
-    let flyout_display = crypto_flyout_display(&cache, &settings);
+    let flyout_display =
+        crypto_display_for_widget_from_shared(&runtime.crypto, "crypto", &settings, true);
     assert_eq!(flyout_display.history.len(), 24);
     assert_eq!(flyout_display.watchlist.len(), 2);
     assert_eq!(flyout_display.watchlist[1].pair, "ETH/USD");
@@ -2522,7 +2517,6 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
 
 #[test]
 fn markets_widget_is_retired_from_catalog() {
-    assert!(WidgetOption::for_id("markets").is_none());
     assert!(opentaskbar_core::settings::is_retired_widget("Markets"));
     assert!(!opentaskbar_core::settings::is_supported_widget_id(
         "Markets"
@@ -2998,14 +2992,11 @@ fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
         ..Default::default()
     };
 
-    // Registry metadata, category, flyout, inline settings, and search aliases.
-    let wc_opt = WidgetOption::for_id("worldclock").expect("worldclock descriptor");
-    assert_eq!(wc_opt.descriptor.category, "Time & Weather");
-    // World Clock has no dock flyout (maintainer call); middle-click and the
-    // inline settings keep working.
+    // Registry metadata and category.
+    let wc_descriptor = widget_descriptor("worldclock").expect("worldclock descriptor");
+    assert_eq!(wc_descriptor.category, "Time & Weather");
+    // World Clock has no dock flyout (maintainer call); middle-click keeps working.
     assert!(!widget_has_flyout("worldclock"));
-    assert!(widget_has_inline_settings("worldclock"));
-    assert!(wc_opt.matches_search("timezone"));
     assert_eq!(canonical_widget_id("WorldClock"), "worldclock");
 
     // Chip spec starts on first tracked city and exposes SurfaceAtmosphere::WorldClock.
@@ -3106,12 +3097,6 @@ fn brightness_chip_widths_tooltips_flyout_and_wheel_work_deterministically() {
     assert_eq!(canonical_widget_id("screenbrightness"), "brightness");
     assert_eq!(canonical_widget_id("monitorbrightness"), "brightness");
     assert!(widget_has_flyout("brightness"));
-    assert!(descriptor_has_settings("brightness"));
-    assert!(
-        WidgetOption::for_id("brightness")
-            .unwrap()
-            .matches_search("monitorian")
-    );
 
     // Width modes: 136 DIP with warm bar + %, 48 DIP icon-only (clamped min 48 DIP in Compact density)
     assert_eq!(
@@ -3420,10 +3405,9 @@ fn awake_chip_middle_click_toggles_and_reports_the_caffeine_atmosphere() {
 }
 
 #[test]
-fn awake_widget_is_a_flyout_catalog_widget_with_inline_settings() {
+fn awake_widget_is_a_flyout_catalog_widget() {
     assert!(widget_has_flyout("awake"));
     assert!(widget_has_flyout("Awake"));
-    assert!(widget_has_inline_settings("awake"));
     assert_eq!(canonical_widget_id("Awake"), "awake");
     assert!(WidgetRuntime::flyout_settings_changed("awake", true));
     assert!(!WidgetRuntime::flyout_settings_changed("awake", false));

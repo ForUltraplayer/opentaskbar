@@ -279,7 +279,6 @@ impl WidgetRuntime {
             "gitstatus" => self.gitstatus_dev_pill(id),
             "githubactivity" => self.githubactivity_dev_pill(id),
             "crypto" => self.crypto_chip("crypto", settings, true),
-            "markets" => self.chip_spec("stockmarket", settings, is_dark),
             _ => self.chip_spec(id, settings, is_dark),
         }
     }
@@ -755,35 +754,6 @@ impl WidgetRuntime {
                     status,
                 }
             }
-            "markets" => {
-                let symbol = self.market_symbol_for_widget(raw_id, settings);
-                let display_ticker = telemetry::market_display_ticker(&symbol);
-                let snap = self.markets_snapshot();
-                if let Some(quote) = snap.quote(&symbol) {
-                    WidgetChipSpec::Markets {
-                        available: true,
-                        trend: quote.trend(),
-                        symbol: display_ticker,
-                        price: quote.compact_price(),
-                        delta: quote.signed_delta(),
-                        status: None,
-                    }
-                } else {
-                    let status = match snap.status {
-                        telemetry::MarketsStatus::RateLimited => loc::t("MarketsRateLimited"),
-                        telemetry::MarketsStatus::Error => loc::t("MarketsUnavailable"),
-                        _ => loc::t("MarketsLoading"),
-                    };
-                    WidgetChipSpec::Markets {
-                        available: false,
-                        trend: telemetry::MarketTrend::Flat,
-                        symbol: display_ticker,
-                        price: String::new(),
-                        delta: String::new(),
-                        status: Some(status),
-                    }
-                }
-            }
             "stopwatch" => WidgetChipSpec::Timed {
                 is_focus: false,
                 running: self.stopwatch_running,
@@ -882,14 +852,7 @@ impl WidgetRuntime {
                 WidgetChipSpec::SystemStats { columns }
             }
             "netspeed" => {
-                let down = if self.speedtest.state() == SpeedTestState::Downloading {
-                    self.net.rx_bps.map_or_else(
-                        || loc::t("SystemDataUnavailable"),
-                        speedtest::format_throughput,
-                    )
-                } else {
-                    network_speed_text(self.net.rx_bps)
-                };
+                let down = network_speed_text(self.net.rx_bps);
                 let peak = self
                     .net_down_history
                     .iter()
@@ -1338,13 +1301,6 @@ impl WidgetRuntime {
                     configured,
                 }
             }
-            "stacks" => WidgetChipSpec::Simple {
-                // AppIcon::Folder
-                icon: widget_icons::resolve_widget_icon(id, settings, WidgetIcon::Glyph(0xE8B7)),
-                icon_color: pal.accent,
-                top: loc::t("StacksShort"),
-                bottom: loc::t_fmt("FolderCount", &[&settings.stack_folders.len().to_string()]),
-            },
             sticky_notes::WIDGET_ID => {
                 let book = self.sticky_notes.loaded();
                 WidgetChipSpec::Simple {
@@ -1358,13 +1314,6 @@ impl WidgetRuntime {
                     bottom: sticky_notes::count_text(book.map_or(0, |b| b.notes().len())),
                 }
             }
-            "groups" => WidgetChipSpec::Simple {
-                // AppIcon::LayoutGrid
-                icon: widget_icons::resolve_widget_icon(id, settings, WidgetIcon::Glyph(0xF0E2)),
-                icon_color: pal.accent,
-                top: loc::t("GroupsShort"),
-                bottom: loc::t_fmt("GroupCount", &[&settings.app_groups.len().to_string()]),
-            },
             _ => WidgetChipSpec::Keyboard {
                 code: id.chars().take(3).collect::<String>().to_uppercase(),
                 display_name: String::new(),
@@ -1993,24 +1942,6 @@ impl WidgetRuntime {
                     format!("{} · {handle}", loc::t(platform.title_key()))
                 }
             }
-            "markets" => {
-                let symbol = self.market_symbol_for_widget("markets", settings);
-                let snap = self.markets_snapshot();
-                if let Some(quote) = snap.quote(&symbol) {
-                    format!(
-                        "{} · {} ({})",
-                        telemetry::market_display_ticker(&symbol),
-                        quote.full_price(),
-                        quote.signed_delta()
-                    )
-                } else {
-                    format!(
-                        "{} · {}",
-                        telemetry::market_display_ticker(&symbol),
-                        loc::t("MarketsLoading")
-                    )
-                }
-            }
             "twitch" => {
                 let configured_channels = twitch_channels(settings);
                 if configured_channels.is_empty() {
@@ -2346,14 +2277,11 @@ impl WidgetRuntime {
             | "currency"
             | "crypto"
             | "stockmarket"
-            | "markets"
             | "dayprogress"
             | "stats"
             | "netspeed"
             | "storage"
             | "keyboard"
-            | "stacks"
-            | "groups"
             | "clipboardhistory"
             | "todo"
             | "quicknotes"
@@ -2546,7 +2474,6 @@ impl WidgetRuntime {
                 self.tooltip_text = None;
                 true
             }
-            "markets" => self.request_markets_manual_refresh(settings),
             "calendar" => {
                 super::calendar::force_refresh(settings);
                 true

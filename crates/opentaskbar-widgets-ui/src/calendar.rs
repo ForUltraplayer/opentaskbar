@@ -716,7 +716,6 @@ pub fn build_flyout_from_view(
     (spec, primary_url, row_urls)
 }
 
-
 pub(super) fn island(settings: &DockSettings) -> IslandDetailSpec {
     let (events, error) = snapshot(settings);
     let local_offset = telemetry::local_utc_offset_secs();

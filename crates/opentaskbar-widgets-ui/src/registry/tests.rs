@@ -22,12 +22,12 @@ fn builtin_registry_metadata_is_well_formed() {
 fn builtins_distinguish_catalog_cards_dock_helpers_and_shell_actions() {
     let dock_helpers: std::collections::HashSet<_> = BUILTINS
         .iter()
-        .filter(|widget| !widget.catalog && widget.dock_descriptor && !widget.virtual_widget)
+        .filter(|widget| !widget.catalog && widget.dock_descriptor)
         .map(|widget| widget.id)
         .collect();
     let shell_actions: std::collections::HashSet<_> = BUILTINS
         .iter()
-        .filter(|widget| !widget.catalog && !widget.dock_descriptor && !widget.virtual_widget)
+        .filter(|widget| !widget.catalog && !widget.dock_descriptor)
         .map(|widget| widget.id)
         .collect();
 
@@ -56,11 +56,6 @@ fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("stacks"));
     assert!(!widget_has_flyout("battery"));
     assert!(!widget_has_flyout("showdesktop"));
-    assert!(WidgetOption::for_id("showdesktop").is_some());
-    assert!(WidgetOption::for_id("clock").unwrap().has_settings);
-    assert!(!WidgetOption::for_id("battery").unwrap().has_settings);
-    assert!(WidgetOption::for_id("netspeed").unwrap().has_settings);
-    assert!(WidgetOption::for_id("weather").unwrap().live_preview);
     assert!(widget_descriptor("stacks").is_some_and(|d| !d.catalog && d.dock_descriptor));
     assert!(widget_has_flyout("quicknotes"));
     assert!(widget_has_flyout("todo"));
@@ -68,14 +63,6 @@ fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("clipboardhistory"));
     assert!(widget_has_flyout("currency"));
     assert!(widget_has_flyout("crypto"));
-    assert!(descriptor_has_settings("quicknotes"));
-    // Todo has no widget-specific drawer rows, so no gear and no settings flag.
-    assert!(!descriptor_has_settings("todo"));
-    assert!(descriptor_has_settings("filedrop"));
-    assert!(descriptor_has_settings("clipboardhistory"));
-    assert!(descriptor_has_settings("currency"));
-    assert!(descriptor_has_settings("crypto"));
-    assert!(WidgetOption::for_id("stacks").is_none());
     // Case-insensitive + canonical lookup through the one shared helper.
     assert_eq!(descriptor_for("Clock").unwrap().id, "clock");
     assert_eq!(
@@ -83,56 +70,8 @@ fn shell_helpers_keep_old_visibility_rules() {
         "aiusage_claude"
     );
     assert_eq!(descriptor_for("ShowDesktop").unwrap().id, "showdesktop");
-    assert!(descriptor_has_settings("Clock"));
-    assert!(!descriptor_has_settings("Dns"));
-    assert!(widget_has_inline_settings("Stats"));
-    assert!(widget_has_inline_settings("currency"));
-    assert!(widget_has_inline_settings("crypto"));
-    assert!(!widget_has_inline_settings("Countdown"));
     assert_eq!(category_i18n_key("AI Quotas"), "WidgetCategoryAi");
     assert_eq!(category_i18n_key("Finance"), "WidgetCategoryFinance");
-}
-
-#[test]
-fn hardware_gating_uses_descriptor_capabilities() {
-    assert!(!hardware_available("netspeed", false, true, true, true));
-    assert!(hardware_available("netspeed", true, true, true, true));
-    assert!(!hardware_available(
-        "bluetoothbattery",
-        true,
-        true,
-        true,
-        false
-    ));
-    assert!(hardware_available("clock", false, false, false, false));
-}
-
-#[test]
-fn quick_settings_is_not_gated_by_audio_hardware() {
-    let settings = DockSettings::default();
-    assert!(hardware_available(
-        "quicksettings",
-        true,
-        false,
-        false,
-        false
-    ));
-    assert!(widget_layout("quicksettings", &settings, false).visible);
-}
-
-#[test]
-fn density_override_applies_scale() {
-    let mut s = DockSettings::default();
-    s.extra.insert(
-        "WidgetDensityOverrides".to_owned(),
-        serde_json::json!({ "clock": "Compact", "stats": "Comfortable" }),
-    );
-    let clock = widget_layout("clock", &s, true);
-    assert_eq!(clock.density, WidgetDensity::Compact);
-    assert!(clock.width_dips < 148.0);
-    let stats = widget_layout("stats", &s, true);
-    assert_eq!(stats.density, WidgetDensity::Comfortable);
-    assert!(stats.width_dips > 114.0);
 }
 
 #[test]
@@ -178,25 +117,21 @@ fn dynamic_width_helpers_adapt_to_settings_and_counts() {
 }
 
 #[test]
-fn prayer_descriptor_has_expected_category_inline_settings_and_search() {
-    let opt = WidgetOption::for_id("prayer").expect("prayer catalog descriptor");
-    assert_eq!(opt.descriptor.category, "Time & Weather");
-    assert!(opt.live_preview);
-    assert!(widget_has_inline_settings("prayer"));
+fn prayer_descriptor_has_expected_category_and_flyout() {
+    let descriptor = descriptor_for("prayer").expect("prayer catalog descriptor");
+    assert_eq!(descriptor.category, "Time & Weather");
+    assert!(descriptor.live_preview);
     assert!(widget_has_flyout("prayer"));
-    assert!(opt.matches_search("namaz"));
-    assert!(opt.matches_search("prayer"));
     assert_eq!(canonical_widget_id("Prayer"), "prayer");
 }
 
 #[test]
-fn social_youtube_descriptor_lives_under_productivity_with_flyout_and_inline_settings() {
+fn social_youtube_descriptor_lives_under_productivity_with_flyout() {
     let (id, alias, pascal) = ("social_youtube", "youtube", "SocialYouTube");
-    let opt = WidgetOption::for_id(id).expect("social catalog descriptor");
-    assert_eq!(opt.descriptor.category, "Productivity");
-    assert!(opt.live_preview);
-    assert!(opt.has_settings);
-    assert!(widget_has_inline_settings(id));
+    let descriptor = descriptor_for(id).expect("social catalog descriptor");
+    assert_eq!(descriptor.category, "Productivity");
+    assert!(descriptor.live_preview);
+    assert!(descriptor.has_settings);
     assert!(widget_has_flyout(id));
     assert_eq!(canonical_widget_id(alias), id);
     assert_eq!(canonical_widget_id(pascal), id);

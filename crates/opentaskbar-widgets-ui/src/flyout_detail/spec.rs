@@ -1,8 +1,8 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::*;
 use opentaskbar_ui::atmosphere::{
-    AnalyticsAtmosphereKind, AudioMood, BluetoothMood, BrightnessMood, CountdownMood, DayArcPhase,
-    SkyTime, SurfaceAtmosphere, TimerMood,
+    AnalyticsAtmosphereKind, AudioMood, BrightnessMood, CountdownMood, DayArcPhase, SkyTime,
+    SurfaceAtmosphere, TimerMood,
 };
 use opentaskbar_ui::flyout::FlyoutButton;
 use opentaskbar_widgets::telemetry::TrafficWindow;
@@ -1781,12 +1781,7 @@ impl WidgetRuntime {
         live_change
             && matches!(
                 id,
-                "quicksettings"
-                    | "media"
-                    | "awake"
-                    | "clipboardhistory"
-                    | "brightness"
-                    | "netspeed"
+                "media" | "stockmarket" | "awake" | "clipboardhistory" | "brightness"
             )
     }
 }
@@ -1943,37 +1938,5 @@ impl WidgetRuntime {
             _ => {}
         }
         blocks
-    }
-}
-
-/// CPU temperature at which its bar turns amber, then red. Desktop processors
-/// run up to about 95 °C by design, so the warning starts well below that.
-#[cfg(test)]
-const CPU_TEMPERATURE_WARNING_C: u32 = 80;
-#[cfg(test)]
-const CPU_TEMPERATURE_CRITICAL_C: u32 = 90;
-
-#[cfg(test)]
-fn cpu_temperature_tone(celsius: u32) -> BarTone {
-    if celsius >= CPU_TEMPERATURE_CRITICAL_C {
-        BarTone::Usage
-    } else if celsius >= CPU_TEMPERATURE_WARNING_C {
-        BarTone::Accent
-    } else {
-        BarTone::Level
-    }
-}
-
-#[cfg(test)]
-mod cpu_temperature_tests {
-    use super::*;
-
-    #[test]
-    fn the_cpu_temperature_bar_warns_at_80_and_alarms_at_90() {
-        assert_eq!(cpu_temperature_tone(45), BarTone::Level);
-        assert_eq!(cpu_temperature_tone(79), BarTone::Level);
-        assert_eq!(cpu_temperature_tone(80), BarTone::Accent);
-        assert_eq!(cpu_temperature_tone(89), BarTone::Accent);
-        assert_eq!(cpu_temperature_tone(90), BarTone::Usage);
     }
 }
