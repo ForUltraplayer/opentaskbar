@@ -317,6 +317,9 @@ impl SettingsView {
                 ThemePreviewBg::Light
             },
             theme_preview_flyout_open: false,
+            theme_preview_island_expanded: false,
+            theme_packs_cache: None,
+            last_glass_sync: None,
             theme_studio_open: false,
             theme_studio_focus: cx.focus_handle(),
             theme_studio_scroll: ScrollHandle::new(),

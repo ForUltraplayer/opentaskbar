@@ -247,6 +247,9 @@ impl Render for SettingsView {
         if !theme_gallery && self.theme_studio_open {
             self.theme_studio_open = false;
         }
+        if theme_gallery {
+            self.ensure_theme_packs_cache(is_dark);
+        }
         self.sync_widget_previews(gallery, is_dark, window);
         let motion_enabled = !dedicated_gallery && !self.settings_motion_reduced();
         let page_transition_generation = self.page_transition_generation;
@@ -348,6 +351,9 @@ impl Render for SettingsView {
                         this.page = p;
                         if p == SettingsPage::Displays {
                             this.refresh_display_monitors(cx);
+                        }
+                        if p == SettingsPage::Themes {
+                            this.theme_packs_cache = None;
                         }
                         this.highlight_row = None;
                         this.scroll_anchor = None;

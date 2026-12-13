@@ -27,6 +27,89 @@ pub(crate) fn theme_grid_columns(available_width: f32) -> usize {
 }
 
 impl SettingsView {
+    /// Populates `theme_packs_cache` once per `is_dark` state or explicit invalidation,
+    /// avoiding synchronous filesystem discovery and JSON parsing on every scroll frame.
+    pub(crate) fn ensure_theme_packs_cache(&mut self, is_dark: bool) {
+        if self
+            .theme_packs_cache
+            .as_ref()
+            .is_some_and(|(cached_dark, _)| *cached_dark == is_dark)
+        {
+            return;
+        }
+        let effective_theme = if is_dark {
+            AppTheme::Dark
+        } else {
+            AppTheme::Light
+        };
+        let all_packs = theme_packs::discover(&Self::themes_root());
+        let (built_in_packs, custom_packs): (Vec<_>, Vec<_>) = all_packs
+            .into_iter()
+            .partition(|pack| theme_packs::is_built_in(&pack.id));
+
+        let stock_pal = crate::design::palette(is_dark);
+        let win_accent = crate::design::windows_palette::read_for(is_dark)
+            .tokens()
+            .get("AccentBrush")
+            .and_then(crate::design::theme::token_rgba)
+            .unwrap_or_else(|| {
+                TokenRgba::from_rgb(stock_pal.accent.0, stock_pal.accent.1, stock_pal.accent.2)
+            });
+        let win_default_swatches = ThemePreviewSwatches {
+            surface: TokenRgba::from_rgb(
+                stock_pal.dock_pill.0,
+                stock_pal.dock_pill.1,
+                stock_pal.dock_pill.2,
+            ),
+            card: TokenRgba::from_rgb(
+                stock_pal.elevated.0,
+                stock_pal.elevated.1,
+                stock_pal.elevated.2,
+            ),
+            accent: win_accent,
+            text: TokenRgba::from_rgb(
+                stock_pal.text_primary.0,
+                stock_pal.text_primary.1,
+                stock_pal.text_primary.2,
+            ),
+            border: TokenRgba::from_rgb(
+                stock_pal.border_rgb.0,
+                stock_pal.border_rgb.1,
+                stock_pal.border_rgb.2,
+            ),
+        };
+
+        let mut specs: Vec<ThemeCardSpec> =
+            Vec::with_capacity(built_in_packs.len() + custom_packs.len() + 1);
+        specs.push(ThemeCardSpec {
+            id: None,
+            title: loc::t("ThemeWindowsAppearance"),
+            is_built_in: true,
+            swatches: win_default_swatches,
+        });
+        for pack in built_in_packs {
+            let swatches = theme_packs::preview_swatches(&pack, effective_theme);
+            let title = pack.display_name().to_owned();
+            specs.push(ThemeCardSpec {
+                id: Some(pack.id),
+                title,
+                is_built_in: true,
+                swatches,
+            });
+        }
+        for pack in custom_packs {
+            let swatches = theme_packs::preview_swatches(&pack, effective_theme);
+            let title = pack.display_name().to_owned();
+            specs.push(ThemeCardSpec {
+                id: Some(pack.id),
+                title,
+                is_built_in: false,
+                swatches,
+            });
+        }
+        self.theme_packs_cache = Some((is_dark, specs));
+    }
+
     pub(crate) fn render_themes(
         &self,
         t: &UiTheme,
@@ -35,11 +118,6 @@ impl SettingsView {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let effective_theme = if is_dark {
-            AppTheme::Dark
-        } else {
-            AppTheme::Light
-        };
         let query = self.search_text.trim().to_lowercase();
         let show_packs = matches!(
             self.theme_nav_filter,
@@ -61,76 +139,18 @@ impl SettingsView {
         let mut out: Vec<AnyElement> = Vec::new();
 
         // ---------------------------------------------------------------------
-        // SECTION 1: Theme Pack Gallery
+        // SECTION 1: Theme Pack Gallery (served from memory cache; zero scroll I/O)
         // ---------------------------------------------------------------------
         if show_packs {
-            let all_packs = theme_packs::discover(&Self::themes_root());
-            let (built_in_packs, custom_packs): (Vec<_>, Vec<_>) = all_packs
-                .into_iter()
-                .partition(|pack| theme_packs::is_built_in(&pack.id));
-
-            let stock_pal = crate::design::palette(is_dark);
-            let win_accent = crate::design::windows_palette::read_for(is_dark)
-                .tokens()
-                .get("AccentBrush")
-                .and_then(crate::design::theme::token_rgba)
-                .unwrap_or_else(|| {
-                    TokenRgba::from_rgb(stock_pal.accent.0, stock_pal.accent.1, stock_pal.accent.2)
-                });
-            let win_default_swatches = ThemePreviewSwatches {
-                surface: TokenRgba::from_rgb(
-                    stock_pal.dock_pill.0,
-                    stock_pal.dock_pill.1,
-                    stock_pal.dock_pill.2,
-                ),
-                card: TokenRgba::from_rgb(
-                    stock_pal.elevated.0,
-                    stock_pal.elevated.1,
-                    stock_pal.elevated.2,
-                ),
-                accent: win_accent,
-                text: TokenRgba::from_rgb(
-                    stock_pal.text_primary.0,
-                    stock_pal.text_primary.1,
-                    stock_pal.text_primary.2,
-                ),
-                border: TokenRgba::from_rgb(
-                    stock_pal.border_rgb.0,
-                    stock_pal.border_rgb.1,
-                    stock_pal.border_rgb.2,
-                ),
-            };
-
-            let mut specs: Vec<ThemeCardSpec> = Vec::new();
-            if self.theme_nav_filter != ThemeNavFilter::Custom {
-                specs.push(ThemeCardSpec {
-                    id: None,
-                    title: loc::t("ThemeWindowsAppearance"),
-                    is_built_in: true,
-                    swatches: win_default_swatches,
-                });
-                for pack in built_in_packs {
-                    let swatches = theme_packs::preview_swatches(&pack, effective_theme);
-                    let title = pack.display_name().to_owned();
-                    specs.push(ThemeCardSpec {
-                        id: Some(pack.id),
-                        title,
-                        is_built_in: true,
-                        swatches,
-                    });
-                }
-            }
-            if self.theme_nav_filter != ThemeNavFilter::BuiltIn {
-                for pack in custom_packs {
-                    let swatches = theme_packs::preview_swatches(&pack, effective_theme);
-                    let title = pack.display_name().to_owned();
-                    specs.push(ThemeCardSpec {
-                        id: Some(pack.id),
-                        title,
-                        is_built_in: false,
-                        swatches,
-                    });
-                }
+            let mut specs: Vec<ThemeCardSpec> = self
+                .theme_packs_cache
+                .as_ref()
+                .map(|(_, cached)| cached.clone())
+                .unwrap_or_default();
+            match self.theme_nav_filter {
+                ThemeNavFilter::BuiltIn => specs.retain(|spec| spec.is_built_in),
+                ThemeNavFilter::Custom => specs.retain(|spec| !spec.is_built_in),
+                _ => {}
             }
             if !query.is_empty() {
                 specs.retain(|spec| spec.title.to_lowercase().contains(&query));

@@ -845,6 +845,10 @@ pub struct SettingsView {
     pub(crate) theme_surface_tab: ThemeSurfaceTab,
     pub(crate) theme_preview_bg: ThemePreviewBg,
     pub(crate) theme_preview_flyout_open: bool,
+    pub(crate) theme_preview_island_expanded: bool,
+    pub(crate) theme_packs_cache:
+        Option<(bool, Vec<crate::ui::settings::pages::themes::ThemeCardSpec>)>,
+    pub(crate) last_glass_sync: Option<(SpatialGlassConfig, u32, u32, u32)>,
     pub(crate) theme_studio_open: bool,
     pub(crate) theme_studio_focus: FocusHandle,
     pub(crate) theme_studio_scroll: ScrollHandle,

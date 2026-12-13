@@ -105,6 +105,7 @@ impl SettingsView {
         };
         match theme_packs::save_custom_theme(&Self::themes_root(), target_id, &manifest, &widgets) {
             Ok(saved) => {
+                self.theme_packs_cache = None;
                 let pre_action = self.settings.clone();
                 self.settings.theme_pack = saved.id.clone();
                 self.custom_theme_name = saved.display_name().to_owned();

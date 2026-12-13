@@ -50,6 +50,7 @@ impl SettingsView {
         let card_base = resolved_theme_token_rgba("WidgetCard", pal.elevated);
         let accent = resolved_theme_token_rgba("AccentBrush", pal.accent);
         let text = resolved_theme_token_rgba("TextPrimary", pal.text_primary);
+        let text_dim = with_alpha(text, 0.65);
         let border_default = resolved_theme_token_rgba("DockBorderMaterial", pal.border_rgb);
 
         let dock_bg = surface_fill(
@@ -139,6 +140,119 @@ impl SettingsView {
             .collect(),
         );
 
+        // -----------------------------------------------------------------
+        // Dynamic Island preview (top center, deterministic preview fixture)
+        // -----------------------------------------------------------------
+        let island_bg = surface_fill(
+            self.settings.dynamic_island_background,
+            dock_base,
+            self.settings.dynamic_island_opacity,
+        );
+        let island_border_w = if self.settings.dynamic_island_background == SurfaceBackground::None
+        {
+            0.0
+        } else {
+            self.settings.dock_border_thickness.clamp(0.5, 2.0) as f32
+        };
+        let island_expanded = self.theme_preview_island_expanded;
+        let island_pill = div()
+            .id("theme-pv-island")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.theme_preview_island_expanded = !this.theme_preview_island_expanded;
+                cx.notify();
+            }))
+            .rounded(px(if island_expanded { 16.0 } else { 999.0 }))
+            .bg(rgba(island_bg))
+            .when(island_border_w > 0.0, |el| {
+                el.border(px(island_border_w))
+                    .border_color(rgba(dock_border_color))
+            })
+            .px(px(if island_expanded { 14.0 } else { 12.0 }))
+            .py(px(if island_expanded { 8.0 } else { 5.0 }))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(
+                        div()
+                            .size(px(if island_expanded { 24.0 } else { 18.0 }))
+                            .rounded(px(5.0))
+                            .bg(rgba(with_alpha(accent, 0.24)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon_glyph("\u{E8D6}", 10.0, accent.to_gpui())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(fonts::scaled_size(11.0)))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgba(text.to_gpui()))
+                                    .child("Midnight Echo"),
+                            )
+                            .when(island_expanded, |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(fonts::scaled_size(10.0)))
+                                        .text_color(rgba(text_dim))
+                                        .child("2:14 / 3:48"),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(2.0))
+                    .h(px(12.0))
+                    .child(
+                        div()
+                            .w(px(2.5))
+                            .h(px(6.0))
+                            .rounded(px(2.0))
+                            .bg(rgba(accent.to_gpui())),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.5))
+                            .h(px(11.0))
+                            .rounded(px(2.0))
+                            .bg(rgba(accent.to_gpui())),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.5))
+                            .h(px(8.0))
+                            .rounded(px(2.0))
+                            .bg(rgba(accent.to_gpui())),
+                    ),
+            )
+            .when(island_expanded, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .pl(px(4.0))
+                        .child(icon_glyph("\u{E892}", 10.0, text_dim))
+                        .child(icon_glyph("\u{E769}", 11.0, text.to_gpui()))
+                        .child(icon_glyph("\u{E893}", 10.0, text_dim)),
+                )
+            });
+
+        // -----------------------------------------------------------------
+        // Dock preview (bottom center, deterministic preview fixtures)
+        // -----------------------------------------------------------------
         let icon_radius = if self.settings.dock_corner_style == DockCornerStyle::Subtle {
             6.0
         } else {
@@ -193,12 +307,38 @@ impl SettingsView {
 
         let chip_bg = with_alpha(card_base, 0.65);
         let chip_border = with_alpha(border_default, 0.55);
-        let preview_chip = |id: &'static str, cx: &mut Context<Self>| -> AnyElement {
+        let clock_chip = || -> AnyElement {
+            div()
+                .h(px(30.0))
+                .px(px(9.0))
+                .rounded(px(icon_radius))
+                .bg(rgba(chip_bg))
+                .border_1()
+                .border_color(rgba(chip_border))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgba(text.to_gpui()))
+                        .child("22:18"),
+                )
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(10.5)))
+                        .text_color(rgba(text_dim))
+                        .child("13 Ara"),
+                )
+                .into_any_element()
+        };
+        let market_chip = |id: &'static str, cx: &mut Context<Self>| -> AnyElement {
             div()
                 .id(id)
                 .cursor_pointer()
                 .h(px(30.0))
-                .px(px(10.0))
+                .px(px(9.0))
                 .rounded(px(icon_radius))
                 .bg(rgba(chip_bg))
                 .border_1()
@@ -210,13 +350,25 @@ impl SettingsView {
                     this.theme_preview_flyout_open = !this.theme_preview_flyout_open;
                     cx.notify();
                 }))
-                .child(icon_glyph("\u{E823}", 12.0, accent.to_gpui()))
                 .child(
                     div()
                         .text_size(px(fonts::scaled_size(11.5)))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgba(accent.to_gpui()))
+                        .child("ETH"),
+                )
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
                         .text_color(rgba(text.to_gpui()))
-                        .child(loc::t("SurfaceWidget")),
+                        .child("$1.468"),
+                )
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(10.5)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgba(0x66d6_acff))
+                        .child("+1,8%"),
                 )
                 .into_any_element()
         };
@@ -268,7 +420,11 @@ impl SettingsView {
                         .child(render_app("\u{E8B7}", false))
                         .child(render_app("\u{E756}", true)),
                 )
-                .child(style_dock_shell(div()).child(preview_chip("theme-pv-chip-split", cx)))
+                .child(
+                    style_dock_shell(div())
+                        .child(clock_chip())
+                        .child(market_chip("theme-pv-chip-split", cx)),
+                )
                 .into_any_element()
         } else {
             style_dock_shell(div().when(is_full, |d| d.w_full().justify_center()))
@@ -282,7 +438,8 @@ impl SettingsView {
                         .mx(px(2.0))
                         .bg(rgba(with_alpha(text, 0.20))),
                 )
-                .child(preview_chip("theme-pv-chip-main", cx))
+                .child(clock_chip())
+                .child(market_chip("theme-pv-chip-main", cx))
                 .into_any_element()
         };
 
@@ -300,7 +457,7 @@ impl SettingsView {
                 .unwrap_or_else(|| border_default.to_gpui());
             let menu_border_w = self.settings.menu_border_thickness.clamp(0.0, 3.0) as f32;
             div()
-                .w(px(186.0))
+                .w(px(196.0))
                 .px(px(12.0))
                 .py(px(8.0))
                 .rounded(px(dock_radius.min(12.0)))
@@ -316,25 +473,21 @@ impl SettingsView {
                         .text_size(px(fonts::scaled_size(11.5)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgba(text.to_gpui()))
-                        .child(loc::t("SurfaceMenu")),
+                        .child("ETH/USD"),
                 )
                 .child(
                     div()
-                        .w(px(36.0))
-                        .h(px(6.0))
-                        .rounded(px(99.0))
-                        .bg(rgba(accent.to_gpui())),
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgba(accent.to_gpui()))
+                        .child("$1.468,12"),
                 )
         });
 
         div()
             .relative()
             .w_full()
-            .min_h(px(if self.theme_preview_flyout_open {
-                132.0
-            } else {
-                104.0
-            }))
+            .min_h(px(164.0))
             .rounded(px(12.0))
             .bg(rgba(stage_bg))
             .border_1()
@@ -345,8 +498,8 @@ impl SettingsView {
             .flex()
             .flex_col()
             .items_center()
-            .justify_end()
-            .gap(px(8.0))
+            .justify_between()
+            .gap(px(10.0))
             .child(
                 div()
                     .absolute()
@@ -354,8 +507,16 @@ impl SettingsView {
                     .right(px(8.0))
                     .child(bg_controls),
             )
-            .when_some(mini_flyout, gpui::ParentElement::child)
-            .child(dock_bar)
+            .child(island_pill)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when_some(mini_flyout, gpui::ParentElement::child)
+                    .child(dock_bar),
+            )
             .into_any_element()
     }
 }

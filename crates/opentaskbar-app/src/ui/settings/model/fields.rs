@@ -507,21 +507,28 @@ impl SettingsView {
             Self::window_hwnd(window)
         };
         if glass_cfg.enabled {
-            if self.spatial_glass.is_none() {
+            let freshly_attached = self.spatial_glass.is_none();
+            if freshly_attached {
                 self.spatial_glass = SpatialGlassHost::attach(hwnd, false, glass_cfg);
+                self.last_glass_sync = None;
             }
             if let Some(ref mut g) = self.spatial_glass {
-                g.apply_config(glass_cfg);
                 let dpi = win32::dpi_scale(hwnd);
                 let vp = window.viewport_size();
                 let w_px = (f32::from(vp.width) * dpi).max(2.0);
                 let h_px = (f32::from(vp.height) * dpi).max(2.0);
-                let radius_px =
-                    (settings_corner_radius(window_chrome::is_windows_11()) * dpi).round();
-                g.sync_rect(0.0, 0.0, w_px, h_px, radius_px, dpi, 0.0, 0.0);
+                let sync_key = (glass_cfg, w_px.to_bits(), h_px.to_bits(), dpi.to_bits());
+                if self.last_glass_sync != Some(sync_key) {
+                    self.last_glass_sync = Some(sync_key);
+                    g.apply_config(glass_cfg);
+                    let radius_px =
+                        (settings_corner_radius(window_chrome::is_windows_11()) * dpi).round();
+                    g.sync_rect(0.0, 0.0, w_px, h_px, radius_px, dpi, 0.0, 0.0);
+                }
             }
         } else {
             self.spatial_glass = None;
+            self.last_glass_sync = None;
         }
     }
 

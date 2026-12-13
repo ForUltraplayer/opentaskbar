@@ -45,7 +45,10 @@ impl SettingsView {
                 }
                 this.theme_status = match theme_packs::import_theme(&Self::themes_root(), &archive)
                 {
-                    Ok(id) => loc::t_fmt("ThemePackImported", &[&id]),
+                    Ok(id) => {
+                        this.theme_packs_cache = None;
+                        loc::t_fmt("ThemePackImported", &[&id])
+                    }
                     Err(error) => localize_theme_error(&error),
                 };
                 cx.notify();
@@ -89,6 +92,7 @@ impl SettingsView {
         let pre_action = self.settings.clone();
         match theme_packs::delete_theme(&Self::themes_root(), id) {
             Ok(()) => {
+                self.theme_packs_cache = None;
                 self.theme_status = loc::t("ThemePackDeleted");
                 if was_active {
                     self.settings.theme_pack.clear();

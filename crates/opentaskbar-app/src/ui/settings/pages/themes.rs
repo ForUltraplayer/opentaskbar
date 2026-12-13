@@ -1,11 +1,12 @@
 #![allow(unused_imports)]
 use crate::ui::settings::*;
 
+#[derive(Clone)]
 pub struct ThemeCardSpec {
-    id: Option<String>,
-    title: String,
-    is_built_in: bool,
-    swatches: ThemePreviewSwatches,
+    pub(crate) id: Option<String>,
+    pub(crate) title: String,
+    pub(crate) is_built_in: bool,
+    pub(crate) swatches: ThemePreviewSwatches,
 }
 
 // Modularized facade: implementation lives in the sibling `mod` files below.

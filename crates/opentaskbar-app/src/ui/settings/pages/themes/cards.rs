@@ -133,6 +133,7 @@ impl SettingsView {
                     let clone_name = loc::t_fmt("ThemeNewEditableName", &[&dup_title]);
                     match theme_packs::create_theme_named(&clone_name, None, Some(&dup_id)) {
                         Ok(cloned) => {
+                            this.theme_packs_cache = None;
                             this.snapshot_theme_for_undo();
                             let pre_action = this.settings.clone();
                             this.settings.theme_pack = cloned.id.clone();
