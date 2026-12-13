@@ -1,62 +1,145 @@
 //! Dock editing shares the ordinary content drag, spring and VSync paths.
-//! Only the pending long press owns a timer. Stationary edit chrome is static.
+//! Only the pending long press owns a timer. Settled edit chrome is static and
+//! the window never changes size while a pointer gesture is down.
 use super::*;
-use layout::{ContentCell, ContentItem, DockAxis};
+use layout::{ContentCell, ContentItem, DockAxis, ScalarSpringParams};
 mod chrome;
-use chrome::{Visuals, done_span};
+use chrome::Visuals;
 
-const HOLD: Duration = Duration::from_millis(450);
-const TRANSITION: Duration = Duration::from_millis(190);
+const HOLD: Duration = Duration::from_millis(550);
 const REMOVE: Duration = Duration::from_millis(220);
-const BADGE_RADIUS: f32 = 8.5;
+const BADGE_RADIUS: f32 = 7.0;
+const BADGE_HIT_RADIUS: f32 = 11.0;
+/// Below this inward headroom an overhanging badge would be clipped.
+const BADGE_MIN_OVERHANG: f32 = 4.0;
+/// Inward lift of a dragged widget or tray group, identical in both modes.
+pub(super) const EDIT_LIFT_DIPS: f32 = 3.0;
+const DONE_FULL_SPAN: f32 = 112.0;
+const DONE_COMPACT_SPAN: f32 = 44.0;
+const SPRING_EDIT_CHROME: ScalarSpringParams = ScalarSpringParams {
+    omega: 20.0,
+    zeta: 1.0,
+    min_bound: 0.0,
+    max_bound: 1.0,
+    pos_eps: 0.002,
+    vel_eps: 0.01,
+};
+const SPRING_EDIT_RESERVE: ScalarSpringParams = ScalarSpringParams {
+    omega: 22.0,
+    zeta: 0.92,
+    min_bound: 0.0,
+    max_bound: 1.05,
+    pos_eps: 0.002,
+    vel_eps: 0.01,
+};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     #[default]
     Off,
-    Settings,
     Latched,
 }
 
+/// Edit mode is entered only by an explicit gesture: a long press or the
+/// dock menu. Nothing outside the dock can switch it on.
 #[derive(Default)]
 struct Session {
     mode: Mode,
-    window: Option<usize>,
     hold: Option<Instant>,
 }
 
 impl Session {
-    fn settings_changed(&mut self, window: Option<usize>) {
-        // Dismissing applies to this particular Settings session, even if a
-        // delayed duplicate open notification arrives.
-        if self.window != window {
-            self.window = window;
-            if self.mode != Mode::Latched {
-                self.mode = if window.is_some() {
-                    Mode::Settings
-                } else {
-                    Mode::Off
-                };
-            }
-        }
-    }
-
     fn latch_if_due(&mut self, now: Instant) -> bool {
         if self
             .hold
             .is_some_and(|at| now.saturating_duration_since(at) >= HOLD)
         {
-            self.hold = None;
-            self.mode = Mode::Latched;
+            self.latch();
             true
         } else {
             false
         }
     }
 
+    fn latch(&mut self) {
+        self.hold = None;
+        self.mode = Mode::Latched;
+    }
+
     fn dismiss(&mut self) {
         self.mode = Mode::Off;
         self.hold = None;
+    }
+}
+
+/// A critically damped (or lightly underdamped) spring channel. Reversals keep
+/// their velocity, so a quick enter/exit never kinks.
+#[derive(Default, Clone, Copy)]
+struct Channel {
+    value: f32,
+    velocity: f32,
+}
+
+impl Channel {
+    fn step(&mut self, target: f32, dt: f32, params: ScalarSpringParams, animate: bool) {
+        if animate {
+            step_scalar_spring(&mut self.value, &mut self.velocity, target, dt, params);
+        } else {
+            *self = Self {
+                value: target,
+                velocity: 0.0,
+            };
+        }
+    }
+
+    fn settled_at(self, target: f32) -> bool {
+        self.value == target && self.velocity == 0.0
+    }
+
+    fn unit(self) -> f32 {
+        self.value.clamp(0.0, 1.0)
+    }
+}
+
+/// The Done slot never appears mid-gesture. Once shown it stays for the session.
+fn reserve_target(active: bool, gesture_down: bool, current: f32) -> f32 {
+    match (active, gesture_down) {
+        (false, _) => 0.0,
+        (true, true) => current,
+        (true, false) => 1.0,
+    }
+}
+
+/// Done grows the pill. It falls back to a compact check when the full
+/// capsule cannot fit, or the dock cannot grow along its main axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DoneLayout {
+    pub(super) span: f32,
+    pub(super) compact: bool,
+}
+
+impl Default for DoneLayout {
+    fn default() -> Self {
+        Self::FULL
+    }
+}
+
+impl DoneLayout {
+    const FULL: Self = Self {
+        span: DONE_FULL_SPAN,
+        compact: false,
+    };
+    const COMPACT: Self = Self {
+        span: DONE_COMPACT_SPAN,
+        compact: true,
+    };
+
+    fn choose(base_pill: f32, max_pill: f32, vertical: bool, full_width: bool) -> Self {
+        if vertical || full_width || base_pill + DONE_FULL_SPAN > max_pill {
+            Self::COMPACT
+        } else {
+            Self::FULL
+        }
     }
 }
 
@@ -91,20 +174,43 @@ fn eased(now: Instant, start: Instant, duration: Duration) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Control {
     Done,
     Remove(&'static str),
+    /// Empty pill or a shell button: releasing here leaves edit mode.
+    Empty,
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    control: Control,
+    x: f32,
+    y: f32,
+}
+
+impl Press {
+    /// Travel turns a control press into a no-op. It never becomes a drag.
+    fn cancelled_by(self, x: f32, y: f32) -> bool {
+        (x - self.x).hypot(y - self.y) >= DRAG_THRESHOLD_PX
+    }
 }
 
 #[derive(Default)]
 pub(super) struct EditMode {
     session: Session,
-    transition: Option<(Instant, f32)>,
-    progress: f32,
+    chrome: Channel,
+    reserve: Channel,
+    reserve_goal: f32,
+    layout: DoneLayout,
+    last_step: Option<Instant>,
+    entry_foreground: usize,
     removal: Option<Removal>,
-    pressed: Option<Control>,
+    pressed: Option<Press>,
+    hovered: Option<ContentItem>,
+    hovered_control: Option<Control>,
     visuals: Option<Visuals>,
+    shadows: chrome::Shadows,
     pub(super) tray_slide: f32,
     pub(super) tray_velocity: f32,
 }
@@ -114,36 +220,30 @@ impl EditMode {
         self.session.mode != Mode::Off
     }
 
-    pub(super) fn moving(&self) -> bool {
-        self.transition.is_some() || self.removal.is_some_and(|r| r.progress < 1.0)
+    fn chrome_target(&self) -> f32 {
+        if self.active() { 1.0 } else { 0.0 }
     }
 
-    pub(super) fn reserve(&self, vertical: bool) -> f32 {
-        self.progress * done_span(vertical)
+    pub(super) fn moving(&self) -> bool {
+        !self.chrome.settled_at(self.chrome_target())
+            || !self.reserve.settled_at(self.reserve_goal)
+            || self.removal.is_some_and(|r| r.progress < 1.0)
+    }
+
+    /// Main-axis span the Done slot currently takes from the grown pill.
+    pub(super) fn reserve_dips(&self) -> f32 {
+        self.reserve.unit() * self.layout.span
     }
 
     pub(super) fn removal_pose(&self, id: &str) -> Option<(f32, f32)> {
         self.removal.filter(|r| r.id == id).map(Removal::pose)
     }
 
-    fn advance(&mut self, now: Instant, animate: bool) -> bool {
-        let Some((start, from)) = self.transition else {
-            return false;
-        };
-        let t = if animate {
-            eased(now, start, TRANSITION)
-        } else {
-            1.0
-        };
-        let target = if self.active() { 1.0 } else { 0.0 };
-        if t >= 1.0 {
-            self.progress = target;
-            self.transition = None;
-            true
-        } else {
-            self.progress = from + (target - from) * t;
-            false
-        }
+    fn step(&mut self, dt: f32, animate: bool) {
+        let chrome = self.chrome_target();
+        self.chrome.step(chrome, dt, SPRING_EDIT_CHROME, animate);
+        self.reserve
+            .step(self.reserve_goal, dt, SPRING_EDIT_RESERVE, animate);
     }
 
     fn control_at(&self, x: f32, y: f32) -> Option<Control> {
@@ -151,7 +251,7 @@ impl EditMode {
             return None;
         }
         let visuals = self.visuals.as_ref()?;
-        if DockState::hit_rect(Some(visuals.done_rect), x, y) {
+        if self.reserve.value > 0.5 && DockState::hit_rect(Some(visuals.done_rect), x, y) {
             return Some(Control::Done);
         }
         if !Self::inside_strip(visuals, x, y) {
@@ -161,6 +261,18 @@ impl EditMode {
             let (id, badge) = item.badge_hit?;
             badge.contains(x, y).then_some(Control::Remove(id))
         })
+    }
+
+    fn item_at(&self, x: f32, y: f32) -> Option<(ContentItem, DipRect)> {
+        let visuals = self.visuals.as_ref()?;
+        if !Self::inside_strip(visuals, x, y) {
+            return None;
+        }
+        visuals
+            .items
+            .iter()
+            .filter_map(|cell| cell.hit)
+            .find(|&(_, rect)| DockState::hit_rect(Some(rect), x, y))
     }
 
     fn inside_strip(visuals: &Visuals, x: f32, y: f32) -> bool {
@@ -174,6 +286,35 @@ impl EditMode {
 
     pub(super) fn hits_control(&self, x: f32, y: f32) -> bool {
         self.control_at(x, y).is_some()
+    }
+
+    /// The hand cursor marks only what can be moved or pressed.
+    pub(super) fn hand_cursor(&self) -> bool {
+        self.active() && (self.hovered.is_some() || self.hovered_control.is_some())
+    }
+
+    /// Hover label for the remove badge, or for the compact Done control.
+    pub(super) fn tooltip(&self) -> Option<(String, f32)> {
+        let visuals = self.visuals.as_ref()?;
+        let (axis, ..) = visuals.viewport;
+        match self.hovered_control? {
+            Control::Remove(id) => {
+                let (_, badge) = visuals
+                    .items
+                    .iter()
+                    .filter_map(|item| item.badge_hit)
+                    .find(|(badge_id, _)| *badge_id == id)?;
+                Some((
+                    loc::t("DockEditRemoveWidget"),
+                    axis.main_coordinate(badge.x, badge.y),
+                ))
+            }
+            Control::Done if self.layout.compact => {
+                let (l, r) = axis.main_span(visuals.done_rect);
+                Some((loc::t("DockEditDone"), (l + r) * 0.5))
+            }
+            Control::Done | Control::Empty => None,
+        }
     }
 }
 
@@ -232,48 +373,78 @@ fn remove_widget(settings: &mut DockSettings, id: &str) {
     settings.set_widget_enabled(id, false);
 }
 
+/// The foreground window when it belongs to another process, otherwise 0.
+fn external_foreground() -> usize {
+    // SAFETY: GetForegroundWindow has no preconditions; a stale handle yields pid 0.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(foreground, &raw mut pid);
+        if pid == 0 || pid == std::process::id() {
+            0
+        } else {
+            foreground as usize
+        }
+    }
+}
+
 impl DockState {
     pub(super) fn needs_escape_hook(&self) -> bool {
         self.edit.active() || self.any_drag_active()
     }
 
-    pub(super) fn sync_settings_presence(&mut self) {
-        let window = settings_ui::window_chrome::find_settings_window().map(|hwnd| hwnd as usize);
-        let active = self.edit.active();
-        self.edit.session.settings_changed(window);
-        if self.edit.active() != active {
-            self.cancel_active_drag();
-            self.transition_edit_mode(Instant::now());
-        }
+    /// True while any pointer gesture owns the dock. Geometry stays frozen.
+    fn gesture_down(&self) -> bool {
+        self.content_order_drag.is_some()
+            || self.edit.pressed.is_some()
+            || self.pressed_scroll.is_some()
     }
 
-    // A crashed Settings process cannot send its destruction notification.
-    // Reuse the existing shell poll only while that HWND owns edit mode.
-    pub(super) fn check_settings_window_lifetime(&mut self) {
-        if self.edit.session.mode == Mode::Settings
-            && let Some(window) = self.edit.session.window
-            // SAFETY: IsWindow accepts a potentially stale window handle.
-            && unsafe { IsWindow(window as HWND) } == 0
-        {
-            self.sync_settings_presence();
+    /// Explicit entry from the dock menu.
+    pub(super) fn enter_edit_mode(&mut self) {
+        if self.edit.active() {
+            return;
         }
+        self.cancel_active_drag();
+        self.edit.session.latch();
+        self.transition_edit_mode();
     }
 
     pub(super) fn dismiss_edit_mode(&mut self) -> bool {
         if !self.edit.active() {
             return false;
         }
+        self.edit.session.dismiss();
         self.cancel_active_drag();
         self.cancel_edit_press();
-        self.edit.session.dismiss();
-        self.transition_edit_mode(Instant::now());
+        self.edit.hovered = None;
+        self.edit.hovered_control = None;
+        self.transition_edit_mode();
         true
     }
 
-    fn transition_edit_mode(&mut self, now: Instant) {
-        self.edit.transition = Some((now, self.edit.progress));
+    /// Clicking another window, or the desktop, ends the session.
+    pub(super) fn check_edit_focus(&mut self) {
+        if !self.edit.active() || self.gesture_down() {
+            return;
+        }
+        // Dock menus and Settings never end the session. Entering from a menu
+        // adopts the app that regains focus once the menu closes.
+        let foreground = external_foreground();
+        if foreground == 0 || foreground == self.edit.entry_foreground {
+            return;
+        }
+        if self.edit.entry_foreground == 0 {
+            self.edit.entry_foreground = foreground;
+        } else {
+            self.dismiss_edit_mode();
+        }
+    }
+
+    fn transition_edit_mode(&mut self) {
         self.hover_rest_sm = None;
         if self.edit.active() {
+            self.edit.entry_foreground = external_foreground();
             self.hide_preview_now();
             self.cancel_widget_hover();
             self.hovered_idx = None;
@@ -288,44 +459,54 @@ impl DockState {
             self.hovered_bin = false;
             self.hovered_widget_sub = None;
             self.set_target_hidden(false);
-            let before = self.last_window_rect;
-            self.sync_window_bounds();
-            // A centered HWND can move under a stationary captured pointer
-            // when space for Done is allocated. Keep the original press in
-            // screen coordinates so the synthetic mouse move cannot reorder.
-            if let (Some(old), Some(new), Some(order)) = (
-                before,
-                self.last_window_rect,
-                self.content_order_drag.as_mut(),
-            ) {
-                let delta = if layout::is_vertical(effective_edge(&self.settings)) {
-                    old.1 - new.1
-                } else {
-                    old.0 - new.0
-                } as f32
-                    / self.dpi;
-                order.pointer_x += delta;
-                if let Some(drag) = &mut self.widget_drag {
-                    drag.origin_x += delta;
-                }
-                if let Some(drag) = &mut self.stack_drag {
-                    drag.origin_x += delta;
-                }
-                if let Some(drag) = &mut self.tray_drag {
-                    drag.origin_x += delta;
-                }
-                if let Some(drag) = &mut self.drag {
-                    drag.start_x += delta;
-                }
-            }
+        }
+        self.sync_edit_reserve();
+        if !self.edit.active() && self.edit.chrome.settled_at(0.0) {
+            self.clear_edit_visuals();
         }
         self.evaluate_auto_hide();
         self.sync_input_region();
         self.ensure_animation();
+        self.update_visuals();
     }
 
-    pub(super) fn arm_edit_hold(&mut self) {
-        if self.edit.session.mode == Mode::Latched {
+    /// Re-evaluates the Done slot. The window grows before the slot springs in,
+    /// and only after the pointer is released.
+    pub(super) fn sync_edit_reserve(&mut self) {
+        let goal = reserve_target(
+            self.edit.active(),
+            self.gesture_down(),
+            self.edit.reserve_goal,
+        );
+        if goal == self.edit.reserve_goal {
+            return;
+        }
+        self.edit.reserve_goal = goal;
+        // Growth precedes the spring; shrinking waits until it settles, unless
+        // the slot never opened.
+        if goal > 0.0 || self.edit.reserve.settled_at(0.0) {
+            self.sync_window_bounds();
+            self.sync_input_region();
+        }
+        self.ensure_animation();
+    }
+
+    pub(super) fn choose_done_layout(&mut self) {
+        let base = self
+            .effective
+            .width_dips
+            .or(self.settings.dock_custom_width_dips)
+            .unwrap_or_else(|| self.rest_content_width_at(Instant::now()));
+        self.edit.layout = DoneLayout::choose(
+            base,
+            (self.mon_w_dips() - 16.0).max(200.0),
+            layout::is_vertical(effective_edge(&self.settings)),
+            layout::themed_full_width_active(&self.settings),
+        );
+    }
+
+    pub(super) fn arm_edit_hold(&mut self, item: ContentItem) {
+        if self.edit.active() || item == ContentItem::Start {
             return;
         }
         self.edit.session.hold = Some(Instant::now());
@@ -373,9 +554,11 @@ impl DockState {
             unsafe {
                 KillTimer(self.hwnd as HWND, TIMER_EDIT_HOLD);
             }
-            if self.edit.progress < 1.0 {
-                self.transition_edit_mode(now);
+            // A short swell on the held app confirms the latch.
+            if let Some(slot) = self.pressed_idx.and_then(|idx| self.slots.get_mut(idx)) {
+                slot.press_vel = slot.press_vel.max(3.0);
             }
+            self.transition_edit_mode();
         } else {
             self.schedule_hold(HOLD.saturating_sub(now.saturating_duration_since(start)));
         }
@@ -392,34 +575,35 @@ impl DockState {
         if !self.edit.active() {
             return false;
         }
-        self.edit.pressed = self.edit.control_at(x, y);
-        if self.edit.pressed.is_some() || self.edit.removal.is_some() {
+        if self.edit.removal.is_some() {
+            return true;
+        }
+        if let Some(control) = self.edit.control_at(x, y) {
+            self.edit.pressed = Some(Press { control, x, y });
+            self.update_visuals();
             return true;
         }
         if let Some(next) = self.hit_scroll_button(x, y) {
             self.pressed_scroll = Some(next);
             return true;
         }
-        // The grip and the body share the same captured drag. In particular
-        // a tray pin moves its entire section instead of unpinning the app.
-        let Some((item, center)) = self
+        // The whole item is the handle. A tray pin moves its entire section.
+        let Some((item, rect)) = self
             .edit
-            .visuals
-            .as_ref()
-            .filter(|v| EditMode::inside_strip(v, x, y))
-            .and_then(|v| {
-                v.items.iter().find_map(|cell| {
-                    let (item, rect) = cell.hit?;
-                    let axis = layout::axis_for_edge(effective_edge(&self.settings));
-                    let (l, r) = axis.main_span(rect);
-                    Self::hit_rect(Some(rect), x, y).then_some((item, (l + r) * 0.5))
-                })
-            })
+            .item_at(x, y)
+            .filter(|(item, _)| *item != ContentItem::Start)
         else {
+            self.edit.pressed = Some(Press {
+                control: Control::Empty,
+                x,
+                y,
+            });
             return true;
         };
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(x, y);
-        let grab_offset_x = main - center;
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (l, r) = axis.main_span(rect);
+        let main = axis.main_coordinate(x, y);
+        let grab_offset_x = main - (l + r) * 0.5;
         match item {
             ContentItem::Widget(from_index) => {
                 self.widget_drag = Some(WidgetDragState {
@@ -448,6 +632,7 @@ impl DockState {
                 });
             }
             ContentItem::App(idx) => {
+                self.pressed_idx = Some(idx);
                 self.drag = Some(DragState {
                     idx,
                     start_x: main,
@@ -458,10 +643,39 @@ impl DockState {
                     merge_candidate: None,
                 });
             }
-            ContentItem::Start => return true,
+            ContentItem::Start => {}
         }
         self.begin_content_order_drag(item, main);
+        self.ensure_animation();
+        self.update_visuals();
         true
+    }
+
+    /// Pointer motion with no item drag in flight: hover and press cancel.
+    pub(super) fn edit_move(&mut self, x: f32, y: f32) {
+        let mut changed = false;
+        if let Some(press) = self.edit.pressed
+            && press.cancelled_by(x, y)
+        {
+            self.edit.pressed = None;
+            changed = true;
+        }
+        let hovered = self.edit.item_at(x, y).map(|(item, _)| item);
+        let control = self.edit.control_at(x, y);
+        if hovered != self.edit.hovered || control != self.edit.hovered_control {
+            self.edit.hovered = hovered;
+            self.edit.hovered_control = control;
+            changed = true;
+        }
+        if changed {
+            self.update_visuals();
+        }
+    }
+
+    pub(super) fn edit_mouse_leave(&mut self) {
+        if self.edit.hovered.take().is_some() | self.edit.hovered_control.take().is_some() {
+            self.update_visuals();
+        }
     }
 
     pub(super) fn edit_up(&mut self, x: f32, y: f32) -> bool {
@@ -475,10 +689,11 @@ impl DockState {
         let pressed = self.edit.pressed.take();
         self.cancel_widget_or_stack_drag();
         release_capture(CAP_LEFT);
-        if let Some(action) = pressed
-            && self.edit.control_at(x, y) == Some(action)
-        {
-            match action {
+        match pressed.map(|press| press.control) {
+            Some(Control::Empty) => {
+                self.dismiss_edit_mode();
+            }
+            Some(control) if self.edit.control_at(x, y) == Some(control) => match control {
                 Control::Done => {
                     self.dismiss_edit_mode();
                 }
@@ -489,9 +704,11 @@ impl DockState {
                         progress: 0.0,
                     });
                 }
-                Control::Remove(_) => {}
-            }
+                Control::Remove(_) | Control::Empty => {}
+            },
+            _ => {}
         }
+        self.sync_edit_reserve();
         self.ensure_animation();
         self.update_visuals();
         true
@@ -499,10 +716,16 @@ impl DockState {
 
     pub(super) fn step_edit_mode(&mut self, now: Instant) -> bool {
         if !self.edit.moving() {
+            self.edit.last_step = None;
             return false;
         }
+        let dt = self.edit.last_step.map_or(1.0 / 60.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32()
+        });
+        self.edit.last_step = Some(now);
         let animate = self.animations_effective();
-        if self.edit.advance(now, animate) && !self.edit.active() {
+        self.edit.step(dt, animate);
+        if !self.edit.active() && self.edit.chrome.value == 0.0 && self.edit.reserve.value == 0.0 {
             self.clear_edit_visuals();
             self.sync_window_bounds();
             self.sync_input_region();
@@ -523,9 +746,11 @@ impl DockState {
     }
 }
 impl DockState {
+    /// Window span held for Done: the full slot from the moment it starts to
+    /// grow until it has fully collapsed again.
     pub(super) fn edit_window_reserve(&self) -> f32 {
-        if self.edit.active() || self.edit.progress > 0.0 {
-            done_span(layout::is_vertical(effective_edge(&self.settings)))
+        if self.edit.reserve_goal > 0.0 || self.edit.reserve.value > 0.0 {
+            self.edit.layout.span
         } else {
             0.0
         }
@@ -552,12 +777,13 @@ impl DockState {
         let Some(w) = self.widget_visuals.iter().find(|w| w.id == r.id) else {
             return 0.0;
         };
-        let lead = if self.widget_visuals.len() == 1 {
-            before
-        } else {
-            0.0
-        };
-        r.gap(self.widget_main_size(w), spacing + lead)
+        removal_gap_for(
+            r,
+            self.widget_main_size(w),
+            spacing,
+            before,
+            self.widget_visuals.len(),
+        )
     }
 
     pub(super) fn close_widget_gap(&self, cells: &mut [ContentCell]) {
@@ -577,44 +803,67 @@ impl DockState {
     }
 }
 
+/// The last widget also takes the lead gap before the widget section with it.
+fn removal_gap_for(r: Removal, size: f32, spacing: f32, before: f32, widgets: usize) -> f32 {
+    let lead = if widgets == 1 { before } else { 0.0 };
+    r.gap(size, spacing + lead)
+}
+
+/// A dragged widget follows the pointer 1:1 and lifts inward, in every mode.
 pub(super) fn dragged_widget_rect(
     axis: DockAxis,
+    edge: DockEdge,
     rect: DipRect,
     drag: WidgetDragState,
     sm: &ScrollMetrics,
-    editing: bool,
 ) -> DipRect {
     let (l, r) = axis.main_span(rect);
     let (t, b) = axis.cross_span(rect);
     let width = r - l;
     let start = (drag.current_x - drag.grab_offset_x - width * 0.5)
         .clamp(sm.vp_left, (sm.vp_right - width).max(sm.vp_left));
-    let lift = if editing { 2.0 } else { 0.0 };
-    axis.rect(start, t - lift, start + width, b - lift)
+    let lift = EDIT_LIFT_DIPS * layout::bounce_direction(edge);
+    axis.rect(start, t + lift, start + width, b + lift)
 }
 
-#[derive(Clone, Copy)]
+/// Remove badge on the item's leading, inward corner. It overhangs by 1 DIP
+/// on both axes when the window has inward headroom, and otherwise sits fully
+/// inside the corner and appears only on hover.
+#[derive(Clone, Copy, Debug)]
 struct Badge {
     x: f32,
     y: f32,
     radius: f32,
+    hover_only: bool,
 }
 
 impl Badge {
-    fn new(rect: DipRect, scale: f32, dpi: f32) -> Self {
+    fn new(rect: DipRect, edge: DockEdge, overhang: f32, scale: f32, dpi: f32) -> Self {
+        let axis = layout::axis_for_edge(edge);
+        let (main_start, _) = axis.main_span(rect);
+        let (cross_start, cross_end) = axis.cross_span(rect);
+        let inward = layout::bounce_direction(edge);
+        let inward_edge = if inward < 0.0 { cross_start } else { cross_end };
+        let hover_only = overhang < BADGE_MIN_OVERHANG;
+        let (main, cross) = if hover_only {
+            (main_start + 8.0, inward_edge - inward * 8.0)
+        } else {
+            (main_start - 1.0, inward_edge + inward)
+        };
+        let (cx, cy) = axis.point(main, cross);
         let radius = BADGE_RADIUS * scale;
-        // Snap the surface origin just once. Hit testing uses this same
-        // center, including the part of the circle outside the widget.
-        let snap = |v: f32| ((v + 2.0 - radius) * dpi).round() / dpi + radius;
+        // Snap the surface origin just once. Hit testing uses this same center.
+        let snap = |v: f32| ((v - radius) * dpi).round() / dpi + radius;
         Self {
-            x: snap(rect.0),
-            y: snap(rect.1),
+            x: snap(cx),
+            y: snap(cy),
             radius,
+            hover_only,
         }
     }
 
     fn contains(self, x: f32, y: f32) -> bool {
-        self.radius > 0.0 && (x - self.x).hypot(y - self.y) <= self.radius + 2.0
+        self.radius > 0.0 && (x - self.x).hypot(y - self.y) <= BADGE_HIT_RADIUS
     }
 }
 

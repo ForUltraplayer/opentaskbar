@@ -591,7 +591,7 @@ impl DockState {
             })
             .collect();
         self.scroll_target = self.scroll_offset;
-        self.arm_edit_hold();
+        self.arm_edit_hold(source);
         self.content_order_drag = Some(ContentOrderDrag {
             source,
             pointer_x,
@@ -737,6 +737,7 @@ impl DockState {
             *offset = (center - cell.center()).clamp(-600.0, 600.0);
             *velocity = 0.0;
         }
+        self.sync_edit_reserve();
         self.ensure_animation();
     }
 
@@ -760,6 +761,7 @@ impl DockState {
                 }
             }
         }
+        self.sync_edit_reserve();
     }
 
     pub(crate) fn update_drag(&mut self, mx: f32) {
@@ -795,9 +797,7 @@ impl DockState {
             }
             // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if !self.edit.active()
-                && let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x)
-            {
+            if let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x) {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
                     drag.merge_target = None;

@@ -1,11 +1,11 @@
 use super::*;
 use super::{
-    ContextAction, MENU_CONTROL_CENTER, MENU_EXIT, MENU_FOCUS_MODE, MENU_NOTIFICATION_CENTER,
-    MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM,
-    MENU_TASKMGR, MENU_TRAY_OVERFLOW, MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry,
-    MenuIcon, STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE,
-    WidgetContextAction, build_dock_menu_entries, folder_stack_menu_entries, map_context_action,
-    map_widget_context_action, widget_menu_entries,
+    ContextAction, MENU_CONTROL_CENTER, MENU_EDIT_DOCK, MENU_EXIT, MENU_FOCUS_MODE,
+    MENU_NOTIFICATION_CENTER, MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP,
+    MENU_STACK_ADD_CUSTOM, MENU_TASKMGR, MENU_TRAY_OVERFLOW, MENU_WIDGET_REMOVE,
+    MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN,
+    STACK_MENU_REMOVE, WidgetContextAction, build_dock_menu_entries, folder_stack_menu_entries,
+    map_context_action, map_widget_context_action, widget_menu_entries,
 };
 use opentaskbar_core::settings::DockSettings;
 
@@ -177,6 +177,7 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
         map_context_action(MENU_NOTIFICATION_CENTER),
         ContextAction::Notifications
     );
+    assert_eq!(map_context_action(MENU_EDIT_DOCK), ContextAction::EditDock);
 
     // Sanity-check key items across groups exist in order.
     let ordered_ids: Vec<u32> = entries
@@ -190,6 +191,7 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
         ordered_ids,
         vec![
             MENU_FOCUS_MODE,
+            MENU_EDIT_DOCK,
             MENU_SETTINGS,
             MENU_SEARCH,
             MENU_CONTROL_CENTER,

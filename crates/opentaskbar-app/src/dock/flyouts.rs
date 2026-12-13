@@ -365,7 +365,7 @@ impl DockState {
             scroll_chevron_insets(sm.can_scroll_left, sm.can_scroll_right);
         let clip_main_start = main_start + clip_inset_px / dpi + chevron_left_dips;
         let clip_main_end =
-            (main_end - self.edit.reserve(vertical) - clip_inset_px / dpi - chevron_right_dips)
+            (main_end - self.edit.reserve_dips() - clip_inset_px / dpi - chevron_right_dips)
                 .max(clip_main_start);
         let clip_cross_start = cross_start + clip_inset_px / dpi;
         let clip_cross_end = (cross_end - clip_inset_px / dpi).max(clip_cross_start);
@@ -1062,6 +1062,7 @@ impl DockState {
             )
         });
         let media_chip_radius_px = dcomp::preview_chip_radius(widget_h) * dpi;
+        let mut lifted_widget = None;
         for (orig_idx, rect) in widget_rects {
             let wv = &mut self.widget_visuals[orig_idx];
             let (main_start, main_end) = axis.main_span(rect);
@@ -1099,8 +1100,14 @@ impl DockState {
             {
                 wv.glass_hover = None;
                 wv.bg.hide();
-                let drag_rect =
-                    edit_mode::dragged_widget_rect(axis, rect, wdrag, &sm, self.edit.active());
+                let drag_rect = edit_mode::dragged_widget_rect(
+                    axis,
+                    effective_edge(&self.settings),
+                    rect,
+                    wdrag,
+                    &sm,
+                );
+                lifted_widget = Some(drag_rect);
                 let (drag_x, drag_y, drag_right, drag_bottom) = drag_rect;
                 if let Some(ambient) = wv.media_ambient.as_deref_mut()
                     && let Some(mode) = media_ambient_mode
@@ -1116,7 +1123,7 @@ impl DockState {
                         media_chip_radius_px,
                     );
                 }
-                wv.set_chip_opacity(0.92);
+                wv.set_chip_opacity(1.0);
                 wv.node
                     .set_transform(1.0, 1.0, (drag_x * dpi).round(), (drag_y * dpi).round());
             } else {
@@ -1363,6 +1370,7 @@ impl DockState {
         }
 
         // 5. Floating cursor-tracking drag ghost.
+        let mut ghost_rect = None;
         if let Some(drag) = active_drag
             && let Some(slot) = self.slots.get(drag.idx)
         {
@@ -1397,6 +1405,7 @@ impl DockState {
             };
             let s = (ghost_dim * dpi) / icon_cache::ICON_PX as f32;
             self.drag_ghost.set_transform(s, s, gx * dpi, gy * dpi);
+            ghost_rect = Some((gx, gy, gx + ghost_dim, gy + ghost_dim));
         } else if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
             && let Some((source, label)) = self
                 .stack_visuals
@@ -1446,6 +1455,8 @@ impl DockState {
             self.drag_ghost.hide();
         }
 
+        self.sync_drag_shadows(ghost_rect, lifted_widget);
+
         // 6. Auto-height tooltip rendered last (suppressed when live thumbnail preview is shown).
         // The stack tooltip may refresh its cached item count (`&mut self`), so it
         // is resolved before any borrowed tooltip text below.
@@ -1473,6 +1484,8 @@ impl DockState {
             || self.hover_flyout_open
         {
             None
+        } else if let Some((text, center)) = self.edit.tooltip() {
+            Some((Cow::Owned(text), center, pill_top - 8.0))
         } else if let Some(is_next) = self.hovered_scroll {
             let cx = if is_next {
                 sm.vp_right - SCROLL_EDGE_W_DIPS * 0.5

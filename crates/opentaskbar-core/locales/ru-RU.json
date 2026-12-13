@@ -1684,6 +1684,9 @@
     "TrayAppNameFallback": "Приложение",
     "TrayFallbackAppName": "Приложение",
     "DockWidthPixelsValue": "{0} ({1}px)",
+    "DockEditEnter": "Изменить док",
+    "DockEditDone": "Готово",
+    "DockEditRemoveWidget": "Удалить виджет",
     "TaskbarReplacementConsentTitle": "Заменить панель задач Windows?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar может скрыть панель задач Windows и использовать вместо неё док.\n\nПанель задач Windows автоматически вернётся при выходе из OpenTaskbar, а в любой момент её можно вернуть кнопкой «Восстановить панель задач Windows» в параметрах.\n\nВыберите «Да», чтобы скрыть панель задач Windows, или «Нет», чтобы оставить её и использовать док рядом с ней. Пуск, Поиск и Быстрые настройки при открытии также будут перемещаться рядом с доком."
   },

@@ -1570,10 +1570,6 @@ pub fn run(mut settings: DockSettings) {
 
     let reload_msg = unsafe { RegisterWindowMessageW(wide(settings_ui::RELOAD_MSG_NAME).as_ptr()) };
     RELOAD_MSG.store(reload_msg, Ordering::Relaxed);
-    SETTINGS_WINDOW_MSG.store(
-        settings_ui::window_chrome::presence_message(),
-        Ordering::Relaxed,
-    );
     let hotkey_capture_msg = unsafe {
         RegisterWindowMessageW(wide(crate::ui::hotkey_capture::HOTKEY_CAPTURE_MSG_NAME).as_ptr())
     };

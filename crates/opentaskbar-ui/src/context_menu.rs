@@ -58,6 +58,7 @@ const MENU_NOTIFICATION_CENTER: u32 = 1019;
 const MENU_CONTROL_CENTER: u32 = 1020;
 const MENU_SCHEDULE_SHUTDOWN_PC: u32 = 1021;
 const MENU_TRAY_OVERFLOW: u32 = 1022;
+const MENU_EDIT_DOCK: u32 = 1023;
 
 const MENU_PROFILE_APPLY_BASE: u32 = 6000;
 const MENU_PROFILE_APPLY_MAX: u32 = 6199;
@@ -356,6 +357,8 @@ pub enum ContextAction {
     AddCustomFolderStack,
     RemoveStack(usize),
     ToggleFocusMode,
+    /// Enters dock edit mode on the dock that opened the menu.
+    EditDock,
     Settings,
     TaskManager,
     FileExplorer,
@@ -424,6 +427,7 @@ fn map_context_action(id: u32) -> ContextAction {
             ContextAction::RemoveStack((id - MENU_STACK_REMOVE_BASE) as usize)
         }
         MENU_FOCUS_MODE => ContextAction::ToggleFocusMode,
+        MENU_EDIT_DOCK => ContextAction::EditDock,
         MENU_SETTINGS => ContextAction::Settings,
         MENU_TASKMGR => ContextAction::TaskManager,
         MENU_EXPLORER => ContextAction::FileExplorer,
@@ -547,6 +551,7 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
                 loc::t("FocusMode")
             },
         ),
+        MenuEntry::item(MENU_EDIT_DOCK, MenuIcon::Layers, loc::t("DockEditEnter")),
         MenuEntry::item(MENU_SETTINGS, MenuIcon::Settings, loc::t("Settings")),
     ]);
 

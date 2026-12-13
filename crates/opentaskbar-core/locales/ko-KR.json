@@ -1684,6 +1684,9 @@
     "TrayAppNameFallback": "앱",
     "TrayFallbackAppName": "앱",
     "DockWidthPixelsValue": "{0} ({1}px)",
+    "DockEditEnter": "독 편집",
+    "DockEditDone": "완료",
+    "DockEditRemoveWidget": "위젯 제거",
     "TaskbarReplacementConsentTitle": "Windows 작업 표시줄을 대체할까요?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar는 Windows 작업 표시줄을 숨기고 그 자리에 Dock을 사용할 수 있습니다.\n\nOpenTaskbar를 종료하면 Windows 작업 표시줄이 자동으로 다시 나타나며, 설정의 \"Windows 작업 표시줄 복원\"으로 언제든지 되돌릴 수 있습니다.\n\nWindows 작업 표시줄을 숨기려면 [예]를, 그대로 두고 Dock을 함께 사용하려면 [아니요]를 선택하세요. 시작, 검색, 빠른 설정도 열릴 때 독 옆으로 이동합니다."
   },
