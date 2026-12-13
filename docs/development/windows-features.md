@@ -1,6 +1,6 @@
 # Windows crate features
 
-Each workspace crate declares only the `windows` (`0.62`) and `windows-sys` (`0.61`) features it uses. The root `Cargo.toml` pins the versions without a global feature list, so standalone builds and tests of `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-platform` and `opentaskbar-widgets` do not compile app-only bindings. In a full workspace or `opentaskbar-app` build, Cargo unifies features into a single `windows 0.62` unit and a single `windows-sys 0.61` target unit.
+Each workspace crate declares only the `windows` (`0.62`) and `windows-sys` (`0.61`) features it uses. The root `Cargo.toml` pins the versions without a global feature list, so standalone builds and tests of `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-ui`, `opentaskbar-shell`, `opentaskbar-platform` and `opentaskbar-widgets` do not compile app-only bindings. In a full workspace or `opentaskbar-app` build, Cargo unifies features into a single `windows 0.62` unit and a single `windows-sys 0.61` target unit.
 
 Keep feature lists minimal: every enabled feature expands generated Win32/WinRT bindings and increases compile time.
 
@@ -24,9 +24,10 @@ Keep feature lists minimal: every enabled feature expands generated Win32/WinRT 
 |---|---:|---:|---|
 | `opentaskbar-core` | 0 | 5 | Settings, paths, single-instance mutex, i18n |
 | `opentaskbar-design` | 22 | 8 | Design tokens/themes, Direct2D/DirectWrite primitives, spatial glass, theme packs |
+| `opentaskbar-ui` | 27 | 21 | DockFlyout host, popup menus/prompts, atmosphere scenes/motifs, touch, launcher policy |
 | `opentaskbar-shell` | 7 | 10 | AppBar, tracker, flyout reposition, UIA |
 | `opentaskbar-app` | 48 | 27 | Dock composition, GPUI settings, window picker |
-| `opentaskbar-platform` | 23 | 22 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task |
+| `opentaskbar-platform` | 25 | 22 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task, monitors |
 | `opentaskbar-widgets` | 10 | 17 | Media/telemetry, lyrics, diagnostics, UIA, widget snapshots |
 
 ### `opentaskbar-core` — `windows-sys` (5)
@@ -40,6 +41,14 @@ Keep feature lists minimal: every enabled feature expands generated Win32/WinRT 
 ### `opentaskbar-design` — `windows-sys` (8)
 
 `Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_System_LibraryLoader`, `Win32_System_Registry`, `Win32_UI_Controls`, `Win32_UI_WindowsAndMessaging`.
+
+### `opentaskbar-ui` — `windows` (27)
+
+`Foundation`, `Graphics_DirectX`, `Graphics_Effects`, `System`, `UI`, `UI_Composition`, `UI_Composition_Desktop`, `UI_Composition_Effects`, `Win32_Foundation`, `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_Direct3D`, `Win32_Graphics_Direct3D11`, `Win32_Graphics_DirectComposition`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_System_Com`, `Win32_System_Variant`, `Win32_System_WinRT`, `Win32_System_WinRT_Composition`, `Win32_System_WinRT_Graphics_Direct2D`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
+
+### `opentaskbar-ui` — `windows-sys` (21)
+
+`Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis`, `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_LibraryLoader`, `Win32_System_Power`, `Win32_System_Registry`, `Win32_System_Threading`, `Win32_UI_Accessibility`, `Win32_UI_Controls`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Input_Touch`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_WindowsAndMessaging`.
 
 ### `opentaskbar-shell` — `windows` (7)
 
@@ -59,9 +68,11 @@ The app keeps its original list because the dock, design system and settings UI 
 
 `Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis`, `Win32_Networking_WinHttp`, `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`, `Win32_System_DataExchange`, `Win32_System_IO`, `Win32_System_JobObjects`, `Win32_System_LibraryLoader`, `Win32_System_Memory`, `Win32_System_Power`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_Shutdown`, `Win32_System_SystemInformation`, `Win32_System_Threading`, `Win32_UI_Accessibility`, `Win32_UI_Controls`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Input_Touch`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`.
 
-### `opentaskbar-platform` — `windows` (23)
+### `opentaskbar-platform` — `windows` (25)
 
-`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Enumeration`, `Foundation`, `Media_Control`, `Storage_Streams`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_TaskScheduler`, `Win32_System_Variant`, `Win32_System_Wmi`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
+`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Display_Core`, `Devices_Enumeration`, `Foundation`, `Foundation_Numerics`, `Media_Control`, `Storage_Streams`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_TaskScheduler`, `Win32_System_Variant`, `Win32_System_Wmi`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
+
+`Devices_Display_Core` (plus `Foundation_Numerics`) backs the stable monitor-id probe in `monitors.rs` (WinRT `DisplayManager`).
 
 `Win32_Storage_FileSystem` is required by the `windows 0.62` method gate on `IShellLinkW::GetPath` (`*mut WIN32_FIND_DATAW`) in `pins.rs` and `startup_registration.rs`.
 

@@ -1,4 +1,4 @@
-use crate::ui::flyout::*;
+use crate::flyout::*;
 
 /// `m:ss` caption for `FlyoutBlock::SeekSlider`.
 pub fn slide_offset(edge: FlyoutEdge, n: i32) -> (i32, i32) {

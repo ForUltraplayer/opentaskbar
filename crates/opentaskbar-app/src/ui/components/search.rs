@@ -25,19 +25,6 @@ pub fn filter_dropdown_options(options: &[DropdownOption], query: &str) -> Vec<u
         .collect()
 }
 
-/// Moves an index by `delta` over `len` rows according to `mode`.
-#[must_use]
-pub fn step_index(current: usize, len: usize, delta: isize, mode: StepMode) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let next = (current.min(len - 1) as isize).saturating_add(delta);
-    match mode {
-        StepMode::Wrap => next.rem_euclid(len as isize) as usize,
-        StepMode::Clamp => next.clamp(0, len as isize - 1) as usize,
-    }
-}
-
 /// Lightweight content signature: a same-length replacement list (locale
 /// change, reloaded cities, changed selection) must invalidate the filter cache.
 #[must_use]

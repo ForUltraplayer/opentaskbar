@@ -7,7 +7,7 @@
     clippy::single_match_else,
     clippy::verbose_bit_mask
 )]
-use crate::ui::menu::*;
+use crate::menu::*;
 
 /// Pure `WM_KEYDOWN` classification (Enter **and** Space confirm, arrows navigate).
 #[must_use]
@@ -36,15 +36,15 @@ pub fn menu_key_action(msg: u32, wparam: WPARAM) -> MenuKeyAction {
 /// Snipaste). A null/foreign window closes the menu as before.
 #[must_use]
 fn screen_capture_keeps_menu_open(hwnd: HWND) -> bool {
-    if crate::platform::launcher_compat::should_dismiss_popups_on_foreground(
-        crate::platform::launcher_compat::is_enabled(),
-        crate::platform::launcher_compat::is_launcher_hwnd(hwnd)
-            || crate::platform::launcher_compat::is_launcher_foreground(),
+    if crate::launcher_compat::should_dismiss_popups_on_foreground(
+        crate::launcher_compat::is_enabled(),
+        crate::launcher_compat::is_launcher_hwnd(hwnd)
+            || crate::launcher_compat::is_launcher_foreground(),
     ) {
         return false;
     }
-    crate::platform::privacy_dots::is_screen_capture_window(hwnd)
-        || crate::platform::win32::is_screen_capture_overlay_active_foreground()
+    opentaskbar_platform::privacy_dots::is_screen_capture_window(hwnd)
+        || crate::win32::is_screen_capture_overlay_active_foreground()
 }
 
 pub fn menu_row_emphasis(
@@ -324,7 +324,7 @@ pub fn show_popup_menu_at_point_with_sections_and_icons(
 
     let monitor_point = menu_monitor_point(point, anchor);
     let (work_area, monitor_dpi) =
-        crate::ui::flyout::monitor_work_area_at(monitor_point.x, monitor_point.y);
+        crate::flyout::monitor_work_area_at(monitor_point.x, monitor_point.y);
     let dpi = monitor_dpi
         .filter(|scale| scale.is_finite() && *scale > 0.0)
         .unwrap_or_else(|| win32::dpi_scale(owner_hwnd))

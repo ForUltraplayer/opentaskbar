@@ -29,6 +29,7 @@ store = [
   "opentaskbar-design/store",
   "opentaskbar-platform/store",
   "opentaskbar-shell/store",
+  "opentaskbar-ui/store",
   "opentaskbar-widgets/store",
 ]
 
@@ -46,6 +47,7 @@ zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 opentaskbar-platform = { path = "../opentaskbar-platform" }
+opentaskbar-ui = { path = "../opentaskbar-ui", features = ["gpui"] }
 opentaskbar-widgets = { path = "../opentaskbar-widgets" }
 windows = { workspace = true, features = [
   "ApplicationModel",

@@ -2,7 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless)]
-use crate::ui::flyout::*;
+use crate::flyout::*;
 
 /// Minimum and maximum logical width bounds (DIP) for adaptive flyout sizing.
 ///
@@ -391,7 +391,7 @@ impl LiveUpdateHandle {
     /// Let Explorer's actual tray receive a double-click without destroying
     /// the originating flyout. Serialize physical forwarding per session,
     /// then restore the topmost layer without taking focus from the app.
-    pub(crate) fn with_native_tray_layer(&self, forward: impl FnOnce() -> bool) -> bool {
+    pub fn with_native_tray_layer(&self, forward: impl FnOnce() -> bool) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, SWP_NOMOVE};
         let forwarding = self
             .inner
@@ -528,6 +528,9 @@ pub fn external_menu_at(point: POINT) -> bool {
 /// private message to our own flyout. All `WindowFromPoint`/`GetClassNameW`
 /// work happens later in `flyout_wnd_proc` on the UI thread, so a hung foreign
 /// window cannot stall the low-level hook and lock the whole system's input.
+/// # Safety
+/// Called by Windows as a `WH_MOUSE_LL` hook; for `HC_ACTION`, `lparam` must
+/// point to a valid `MSLLHOOKSTRUCT`.
 pub unsafe extern "system" fn external_menu_hook(
     code: i32,
     wparam: WPARAM,

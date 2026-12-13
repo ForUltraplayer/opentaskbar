@@ -45,22 +45,7 @@ pub const AWAKE_ACTION_SYSTEM_ONLY: u32 = 11;
 /// Duration presets use `AWAKE_ACTION_PRESET_BASE + index into AWAKE_DURATION_PRESETS`.
 pub const AWAKE_ACTION_PRESET_BASE: u32 = 200;
 
-/// Visual mood shared by the dock chip, Dynamic Island and flyout atmosphere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CaffeineMood {
-    /// Sleeping normally: resting porcelain cup, no steam.
-    Off,
-    /// A timed session is brewing.
-    ActiveTimed,
-    /// An indefinite session is running.
-    ActiveIndefinite,
-}
-
-impl CaffeineMood {
-    pub fn is_active(self) -> bool {
-        self != Self::Off
-    }
-}
+pub use opentaskbar_ui::atmosphere::CaffeineMood;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AwakeState {

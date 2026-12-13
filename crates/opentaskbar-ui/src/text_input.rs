@@ -10,13 +10,15 @@
 //! helpers so keystroke handling stays testable and consistent with the native C2
 //! `TextInput` flyout block.
 
+#[cfg(feature = "gpui")]
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Window, div, prelude::*, px, rgba,
 };
 
-pub(crate) struct TextInput<T, D>
+#[cfg(feature = "gpui")]
+pub struct TextInput<T, D>
 where
     T: EntityInputHandler,
     D: Element,
@@ -26,16 +28,18 @@ where
     view: Entity<T>,
 }
 
+#[cfg(feature = "gpui")]
 impl<T, D> TextInput<T, D>
 where
     T: EntityInputHandler,
     D: Element,
 {
-    pub(crate) fn new(inner: D, focus: FocusHandle, view: Entity<T>) -> Self {
+    pub fn new(inner: D, focus: FocusHandle, view: Entity<T>) -> Self {
         Self { inner, focus, view }
     }
 }
 
+#[cfg(feature = "gpui")]
 impl<T, D> IntoElement for TextInput<T, D>
 where
     T: EntityInputHandler,
@@ -48,6 +52,7 @@ where
     }
 }
 
+#[cfg(feature = "gpui")]
 impl<T, D> Element for TextInput<T, D>
 where
     T: EntityInputHandler,
@@ -121,10 +126,10 @@ where
 /// polled, so no timer runs while the field is unfocused.
 #[must_use]
 pub fn caret_blink_period() -> Option<std::time::Duration> {
-    if !crate::platform::win32::client_area_animations_enabled() {
+    if !crate::win32::client_area_animations_enabled() {
         return None;
     }
-    crate::platform::win32::caret_blink_period()
+    crate::win32::caret_blink_period()
 }
 
 /// Whether the caret is in its visible half of the blink cycle.
@@ -141,6 +146,7 @@ pub fn caret_phase(elapsed: std::time::Duration, period: std::time::Duration) ->
 ///
 /// The caret is only constructed while its field is focused, so the animation stops
 /// with focus. Reduced-motion/disabled caret blinking renders a steady caret instead.
+#[cfg(feature = "gpui")]
 pub fn blinking_caret(id: impl Into<ElementId>, color: u32, focused: bool) -> AnyElement {
     if !focused {
         return div().w(px(0.0)).h(px(0.0)).into_any_element();

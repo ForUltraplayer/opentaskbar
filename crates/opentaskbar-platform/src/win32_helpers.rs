@@ -193,6 +193,123 @@ pub fn close_window_via_uia(hwnd: usize, pid: u32) -> bool {
     }
 }
 
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+    SystemParametersInfoW,
+};
+use windows_sys::core::BOOL;
+
+pub fn client_area_animations_enabled() -> bool {
+    let mut enabled: BOOL = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied pointer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut BOOL).cast(),
+            0,
+        )
+    };
+    enabled != 0
+}
+
+/// Full caret-blink cycle from the Windows accessibility setting, or `None` when the
+/// user disabled caret blinking (`GetCaretBlinkTime` returns 0 / INFINITE).
+pub fn caret_blink_period() -> Option<std::time::Duration> {
+    // SAFETY: GetCaretBlinkTime has no arguments and only reads the current user profile.
+    let half_period_ms =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() };
+    if half_period_ms == 0 || half_period_ms == u32::MAX {
+        None
+    } else {
+        Some(std::time::Duration::from_millis(
+            u64::from(half_period_ms) * 2,
+        ))
+    }
+}
+
+/// Whether the system Forced Colors (High Contrast) mode is active. Atmospheric chip
+/// styling, island skies and flyout washes step aside for the system palette while it
+/// is on. `SystemParametersInfoW` is a cheap in-process read, so no caching is needed.
+pub fn forced_colors_enabled() -> bool {
+    use windows_sys::Win32::UI::Accessibility::HIGHCONTRASTW;
+    let mut hc: HIGHCONTRASTW = unsafe { std::mem::zeroed() };
+    hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+    // SAFETY: SPI_GETHIGHCONTRAST writes the supplied HIGHCONTRASTW struct.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            (&mut hc as *mut HIGHCONTRASTW).cast(),
+            0,
+        )
+    };
+    hc.dwFlags & 0x0000_0001 != 0
+}
+
+/// Opaque text/background pair selected by the current Windows contrast theme.
+/// RGB color tuple `(r, g, b)` (same representation as `opentaskbar_design::Rgb`).
+pub type Rgb = (u8, u8, u8);
+
+pub fn forced_window_colors() -> Option<(Rgb, Rgb)> {
+    use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor};
+    if !forced_colors_enabled() {
+        return None;
+    }
+    let rgb = |index| {
+        // SAFETY: both callers supply valid system color indices, with no pointer arguments.
+        let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+        (r, g, b)
+    };
+    Some((rgb(COLOR_WINDOWTEXT), rgb(COLOR_WINDOW)))
+}
+
+pub fn extract_dropped_files(hdrop_val: usize) -> Vec<String> {
+    extract_dropped_files_bounded(hdrop_val, usize::MAX)
+}
+
+/// Extracts at most `max_files` paths from a `WM_DROPFILES` handle and releases it.
+pub fn extract_dropped_files_bounded(hdrop_val: usize, max_files: usize) -> Vec<String> {
+    let hdrop = hdrop_val as HDROP;
+    if hdrop.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // SAFETY: querying dropped file count and paths before calling `DragFinish`.
+    unsafe {
+        let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+        let count_limit = max_files.min(u32::MAX as usize) as u32;
+        for i in 0..count.min(count_limit) {
+            let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+            if len > 0 && len as usize <= opentaskbar_core::local_widget_data::MAX_FILE_PATH_CHARS {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+                if copied > 0 {
+                    out.push(String::from_utf16_lossy(&buf[..copied as usize]));
+                }
+            }
+        }
+        DragFinish(hdrop);
+    }
+    out
+}
+
+pub fn dpi_scale(hwnd: usize) -> f32 {
+    if hwnd == 0 {
+        return 1.0;
+    }
+    // SAFETY: querying DPI for our own live window.
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as HWND) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+pub fn primary_screen_px() -> (i32, i32) {
+    // SAFETY: querying primary monitor physical dimensions.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/win32_helpers_tests.rs"]
 mod tests;

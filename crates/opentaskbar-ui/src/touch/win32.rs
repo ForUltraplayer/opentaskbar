@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Input::Touch::{
 
 /// One decoded contact: the recognizer event, the clock instant to feed it
 /// with, and the contact's screen position in pixels.
-pub(crate) struct DecodedTouch {
+pub struct DecodedTouch {
     pub event: TouchEvent,
     pub at: Instant,
     pub screen_x: i32,
@@ -34,7 +34,7 @@ pub(crate) struct DecodedTouch {
 ///
 /// # Safety
 /// `hwnd` must be a valid window handle owned by the calling thread.
-pub(crate) unsafe fn decode_wm_touch(
+pub unsafe fn decode_wm_touch(
     hwnd: HWND,
     wparam: usize,
     lparam: isize,

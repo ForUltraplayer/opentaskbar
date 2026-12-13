@@ -23,7 +23,7 @@
 
 use std::time::{Duration, Instant};
 
-pub(crate) mod win32;
+pub mod win32;
 
 /// Movement (DIPs) a single contact may travel and still count as a tap.
 /// Beyond it the contact becomes a drag; at or below it, tap / long-press.

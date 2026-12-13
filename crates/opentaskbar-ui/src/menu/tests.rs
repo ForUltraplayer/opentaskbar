@@ -11,9 +11,9 @@ use super::{
     submenu_should_close_on_scroll, take_explicit_menu_origin, to_app_icon,
     visible_row_bounds_dips, wheel_scroll_delta_px, with_explicit_menu_origin,
 };
-use crate::design::icons::AppIcon;
-use crate::platform::win32::MonitorInfo;
+use crate::win32::MonitorInfo;
 use opentaskbar_core::placement::ScreenRect;
+use opentaskbar_design::icons::AppIcon;
 use windows::Win32::Foundation::RECT as WinRect;
 
 use windows_sys::Win32::Foundation::{POINT, RECT};

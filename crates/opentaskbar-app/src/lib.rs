@@ -54,7 +54,7 @@ mod platform;
 #[cfg(windows)]
 mod taskbar_consent;
 #[cfg(windows)]
-mod touch;
+use opentaskbar_ui::touch;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]

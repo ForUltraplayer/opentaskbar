@@ -14,7 +14,7 @@ pub use opentaskbar_platform::{
 
 pub mod command_bridge;
 pub mod gpu_preference;
-pub mod launcher_compat;
+pub use opentaskbar_ui::launcher_compat;
 
 pub mod country_city {
     pub use opentaskbar_platform::country_city::*;

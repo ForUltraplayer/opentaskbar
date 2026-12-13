@@ -2,8 +2,8 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
-use crate::dock::dynamic_island::SurfaceAtmosphere;
-use crate::ui::flyout::*;
+use crate::atmosphere::SurfaceAtmosphere;
+use crate::flyout::*;
 
 impl FlyoutState<'_> {
     pub(crate) fn paint(&mut self) {
@@ -12,7 +12,7 @@ impl FlyoutState<'_> {
         let s = |v: f32| (v * dpi).round() as i32;
         let now = Instant::now();
         let hover_ms = if FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
-            design::tokens::MotionTokens::HOVER_MS
+            opentaskbar_design::tokens::MotionTokens::HOVER_MS
         } else {
             0
         };
@@ -43,8 +43,10 @@ impl FlyoutState<'_> {
         let analytics_header =
             matches!(self.spec.atmosphere, Some(SurfaceAtmosphere::Analytics(_)));
         let true_black = (surface_atmosphere || analytics_header)
-            && design::theme::ThemeManager::get_surface(design::theme::SurfaceKind::Widget)
-                .background
+            && opentaskbar_design::theme::ThemeManager::get_surface(
+                opentaskbar_design::theme::SurfaceKind::Widget,
+            )
+            .background
                 == opentaskbar_core::settings::SurfaceBackground::TrueBlack;
         let is_dark = self.is_dark || true_black;
         let border = self.border;
@@ -70,14 +72,14 @@ impl FlyoutState<'_> {
         let icon_bitmaps = &mut self.icon_bitmaps;
         let _ = self.shadow_rings;
 
-        let pal = design::active_palette_with_border(is_dark, Some(border.rgb));
+        let pal = opentaskbar_design::active_palette_with_border(is_dark, Some(border.rgb));
         // Theme packs / editor tokens tint glass cards and hovers with the live palette;
         // the stock theme keeps the neutral white veils below.
-        let themed = design::theme::has_active_theme_customization();
+        let themed = opentaskbar_design::theme::has_active_theme_customization();
         let border_w = (border.width_dips * dpi).clamp(1.0, 2.0);
         let system_colors = spec
             .atmosphere
-            .and_then(|_| crate::platform::win32::forced_window_colors());
+            .and_then(|_| crate::win32::forced_window_colors());
         let surface_c = if let Some((_, base)) = system_colors {
             d2d_rgba(base, 1.0)
         } else if true_black {
@@ -624,8 +626,8 @@ impl FlyoutState<'_> {
                         d2d.draw_text(
                             &title_str,
                             d2d_rect(tl, yf, tr, yf + nav_hf),
-                            sf(design::fonts::scaled_role_size(
-                                design::tokens::TypeRole::ChipPrimary,
+                            sf(opentaskbar_design::fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::ChipPrimary,
                             )),
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             TextAlign::Center,
@@ -1443,8 +1445,8 @@ impl FlyoutState<'_> {
                                     l + twf - sf(10.0),
                                     t + tile_hf - sf(6.0),
                                 ),
-                                sf(design::fonts::scaled_role_size(
-                                    design::tokens::TypeRole::ChipPrimary,
+                                sf(opentaskbar_design::fonts::scaled_role_size(
+                                    opentaskbar_design::tokens::TypeRole::ChipPrimary,
                                 )),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Left,
@@ -2775,8 +2777,8 @@ impl FlyoutState<'_> {
                         if fill_w > sf(2.0) {
                             let meter_rgb = match tone {
                                 BarTone::Accent => pal.widget_accent,
-                                BarTone::Usage => design::meter_color(&pal, *ratio),
-                                BarTone::Level => design::level_color(&pal, *ratio),
+                                BarTone::Usage => opentaskbar_design::meter_color(&pal, *ratio),
+                                BarTone::Level => opentaskbar_design::level_color(&pal, *ratio),
                             };
                             d2d.fill_rrect(
                                 pad_f,
@@ -3398,8 +3400,8 @@ impl FlyoutState<'_> {
                                 pad_f + content_wf - sf(8.0),
                                 zone_bottom - sf(4.0),
                             ),
-                            sf(design::fonts::scaled_role_size(
-                                design::tokens::TypeRole::Control,
+                            sf(opentaskbar_design::fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::Control,
                             )),
                             DWRITE_FONT_WEIGHT_MEDIUM,
                             TextAlign::Center,
@@ -4094,7 +4096,7 @@ unsafe fn paint_atmosphere_header(
     width: f32,
     dpi: f32,
     scene: SurfaceAtmosphere,
-    sky: crate::widgets::media_ambient::AmbientPalette,
+    sky: opentaskbar_widgets::media_ambient::AmbientPalette,
     dark: bool,
     progress: f32,
 ) -> windows::core::Result<()> {
@@ -4187,7 +4189,7 @@ fn draw_header_motif(
     pos: (f32, f32),
     scale: f32,
     scene: SurfaceAtmosphere,
-    sky: crate::widgets::media_ambient::AmbientPalette,
+    sky: opentaskbar_widgets::media_ambient::AmbientPalette,
     dark: bool,
 ) -> windows::core::Result<()> {
     draw_header_motif_with_progress(d2d, pos, scale, scene, sky, dark, 0.0)
@@ -4198,7 +4200,7 @@ fn draw_header_motif_with_progress(
     (x, y): (f32, f32),
     scale: f32,
     scene: SurfaceAtmosphere,
-    sky: crate::widgets::media_ambient::AmbientPalette,
+    sky: opentaskbar_widgets::media_ambient::AmbientPalette,
     dark: bool,
     progress: f32,
 ) -> windows::core::Result<()> {
@@ -4216,7 +4218,7 @@ fn draw_header_motif_with_progress(
             M32: y,
             ..Default::default()
         });
-        let motif = crate::dock::dcomp::draw_atmosphere_motif_with_progress(
+        let motif = crate::atmosphere_motif::draw_atmosphere_motif_with_progress(
             d2d.factory(),
             target,
             0.0,

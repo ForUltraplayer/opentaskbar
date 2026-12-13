@@ -1,6 +1,9 @@
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 use crate::dock::dcomp::*;
 
+// Canonical definition lives with the atmosphere motifs in `opentaskbar-ui`.
+pub use opentaskbar_ui::atmosphere_motif::draw_chip_crescent;
+
 /// Paints an official-style inline vector brand mark for Gmail or Outlook (or a calm mail mark for Generic).
 pub(crate) unsafe fn draw_email_provider_mark(
     dc: &ID2D1DeviceContext,
@@ -318,41 +321,5 @@ pub unsafe fn draw_chip_icon(
                 }
             }
         }
-    }
-}
-
-/// Antialiased crescent moon built from two combined ellipse geometries, used as the
-/// leading Prayer chip glyph and inside the trailing micro-celestial motif.
-pub unsafe fn draw_chip_crescent(
-    factory: &ID2D1Factory1,
-    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    color: Rgb,
-    alpha: f32,
-) -> Result<()> {
-    unsafe {
-        let outer = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
-            point: Vector2 { X: cx, Y: cy },
-            radiusX: radius,
-            radiusY: radius,
-        })?;
-        let cutout = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
-            point: Vector2 {
-                X: cx + radius * 0.44,
-                Y: cy - radius * 0.24,
-            },
-            radiusX: radius * 0.86,
-            radiusY: radius * 0.86,
-        })?;
-        let crescent: ID2D1PathGeometry = factory.CreatePathGeometry()?.into();
-        let sink = crescent.Open()?;
-        outer.CombineWithGeometry(&cutout, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
-        sink.Close()?;
-        let brush =
-            dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, alpha), None)?;
-        dc.FillGeometry(&crescent, &brush, None);
-        Ok(())
     }
 }

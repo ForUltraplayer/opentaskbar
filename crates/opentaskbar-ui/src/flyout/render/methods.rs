@@ -2,7 +2,7 @@
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-use crate::ui::flyout::*;
+use crate::flyout::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 
 #[allow(clippy::too_many_arguments)]
@@ -166,7 +166,8 @@ pub fn show_flyout_impl<'a>(
         set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         // Active theme packs tint the glass body and rim; stock themes stay neutral.
-        let (tint, rim) = design::theme::theme_surface_tint("MenuMaterial", "DockBorderMaterial");
+        let (tint, rim) =
+            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "DockBorderMaterial");
         let glass_config = border.glass_config.with_theme_tint(tint, rim);
         let mut host = SpatialGlassHost::attach(hwnd as usize, false, glass_config);
         if let Some(ref mut g) = host {
@@ -193,7 +194,7 @@ pub fn show_flyout_impl<'a>(
             set_dwm_u32(
                 hwnd,
                 DWMWA_SYSTEMBACKDROP_TYPE,
-                crate::design::DWMSBT_TRANSIENTWINDOW,
+                opentaskbar_design::DWMSBT_TRANSIENTWINDOW,
             );
             (None, None)
         }
@@ -330,7 +331,7 @@ pub fn show_flyout_impl<'a>(
     if let Some(ref handle) = state.live_update {
         handle.attach(hwnd as usize);
         if is_tray {
-            crate::platform::live_tray::subscribe_updates(hwnd as usize, WM_APP_LIVE_UPDATE);
+            opentaskbar_platform::live_tray::subscribe_updates(hwnd as usize, WM_APP_LIVE_UPDATE);
             // Catch changes between the initial snapshot and registration.
             handle.notify();
         }
@@ -370,14 +371,14 @@ pub fn show_flyout_impl<'a>(
         }
         if is_tray
             && msg.hwnd as usize == owner_hwnd
-            && crate::dock::tray_flyout_owner_message(msg.message, msg.wParam)
+            && crate::host::tray_flyout_owner_message(msg.message, msg.wParam)
         {
             state.dispatch_live(LiveEvent::TrayOwnerMessage {
                 message: msg.message,
                 wparam: msg.wParam,
                 lparam: msg.lParam,
             });
-            if crate::dock::tray_flyout_owner_activation_message(msg.message, msg.wParam) {
+            if crate::host::tray_flyout_owner_activation_message(msg.message, msg.wParam) {
                 state.restore_tray_layer(true);
             }
             continue;
@@ -404,7 +405,7 @@ pub fn show_flyout_impl<'a>(
     }
     if let Some(ref handle) = state.live_update {
         if is_tray {
-            crate::platform::live_tray::unsubscribe_updates(hwnd as usize);
+            opentaskbar_platform::live_tray::unsubscribe_updates(hwnd as usize);
         }
         handle.detach();
     }

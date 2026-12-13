@@ -410,7 +410,7 @@ fn position_window_is_the_single_placement_source() {
         include_str!("render.rs"),
         include_str!("input/pointer.rs"),
         include_str!("tooltip.rs"),
-        include_str!("builtin_atmosphere.rs"),
+        include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     let body = code
@@ -447,7 +447,7 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("render.rs"),
         include_str!("strip.rs"),
         include_str!("../dynamic_island.rs"),
-        include_str!("builtin_atmosphere.rs"),
+        include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     assert!(code.contains("open_widget_flyout_on_edge("));

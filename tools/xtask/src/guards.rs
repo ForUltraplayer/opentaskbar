@@ -105,8 +105,8 @@ mod tests {
     #[test]
     fn flyout_concat_lists_cover_every_flyout_module() {
         assert_concat_covers(
-            "crates/opentaskbar-app/src/ui/flyout/tests.rs",
-            "crates/opentaskbar-app/src/ui/flyout",
+            "crates/opentaskbar-ui/src/flyout/tests.rs",
+            "crates/opentaskbar-ui/src/flyout",
             "",
             true,
         );

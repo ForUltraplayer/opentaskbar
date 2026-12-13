@@ -1,0 +1,281 @@
+//! Tests for the monitor enumeration, fullscreen, and capture-overlay
+//! probes extracted from the app crate's `platform::win32` module.
+
+use super::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME};
+
+#[test]
+fn enumerate_monitors_seam_handles_negative_origins_and_dpi() {
+    // Left-of-primary monitor: the virtual desktop origin is negative.
+    let secondary = monitor_from_raw(
+        7,
+        r"\\.\DISPLAY2".to_owned(),
+        (-1920, -120, 0, 960),
+        192,
+        false,
+    );
+    let primary = monitor_from_raw(9, r"\\.\DISPLAY1".to_owned(), (0, 0, 2560, 1440), 96, true);
+    assert_eq!((secondary.left, secondary.right), (-1920, 0));
+    assert_eq!((secondary.top, secondary.bottom), (-120, 960));
+    assert_eq!(secondary.width(), 1920);
+    assert_eq!(secondary.height(), 1080);
+    assert_eq!(secondary.dpi_scale, 2.0);
+    assert_eq!(primary.dpi_scale, 1.0);
+    assert_eq!(primary.display_label(), "DISPLAY1");
+    assert_eq!(secondary.left + secondary.width(), 0, "no gap at origin");
+
+    // A zero DPI reading must not divide by zero or invert the scale.
+    let fallback = monitor_from_raw(0, String::new(), (0, 0, 1366, 768), 0, true);
+    assert_eq!(fallback.dpi_scale, 1.0);
+    assert_eq!(fallback.display_label(), "Display");
+}
+
+#[test]
+fn enumerate_monitors_seam_orders_primary_first_without_a_display() {
+    let secondary = MonitorInfo {
+        handle: 7,
+        device_name: "DISPLAY2".to_owned(),
+        stable_id: None,
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: false,
+    };
+    let primary = MonitorInfo {
+        handle: 9,
+        device_name: "DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let ordered = order_monitors(vec![secondary.clone(), primary.clone()]);
+    assert_eq!(ordered[0], primary);
+    assert_eq!(ordered[1], secondary);
+    assert_eq!(
+        order_monitors(Vec::new()),
+        [] as [crate::monitors::MonitorInfo; 0]
+    );
+}
+
+#[test]
+fn stable_monitor_ids_can_be_queried_across_apartment_lifetimes() {
+    // Use a fresh thread so each call can initialize and uninitialize its own STA.
+    // A headless session or unavailable display API may legitimately return no IDs.
+    std::thread::spawn(|| {
+        let _ = super::stable_monitor_ids();
+        let _ = super::stable_monitor_ids();
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() {
+    let mon = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let full_rect = (0, 0, 1920, 1080);
+
+    // Normal maximized captioned/resizable window covers rcMonitor when auto-hide
+    // removes the AppBar work-area reservation, so it must NOT count as fullscreen.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION | WS_THICKFRAME,
+        true,
+        false,
+        full_rect,
+        &mon,
+    ));
+    // Maximized frameless window that still keeps WS_THICKFRAME is not fullscreen.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_THICKFRAME,
+        true,
+        false,
+        full_rect,
+        &mon,
+    ));
+    // Cloaked UWP app on another virtual desktop is never fullscreen.
+    assert!(!is_borderless_fullscreen_candidate(
+        0, false, true, full_rect, &mon,
+    ));
+    // Genuine borderless/exclusive fullscreen (game, video, F11) qualifies.
+    assert!(is_borderless_fullscreen_candidate(
+        0, false, false, full_rect, &mon,
+    ));
+    // Non-covering borderless window does not qualify.
+    assert!(!is_borderless_fullscreen_candidate(
+        0,
+        false,
+        false,
+        (0, 0, 1280, 720),
+        &mon,
+    ));
+}
+
+#[test]
+fn fullscreen_hides_only_while_it_is_the_top_window_on_its_monitor() {
+    // Each entry is one application window on the monitor, top of the z-order
+    // first: (is borderless fullscreen, is always-on-top).
+    let top_is_fullscreen = |windows: &[(bool, bool)]| {
+        windows
+            .iter()
+            .find_map(|&(fullscreen, topmost)| fullscreen_scan_verdict(fullscreen, topmost))
+            .unwrap_or(false)
+    };
+    // The game is in front.
+    assert!(top_is_fullscreen(&[(true, false), (false, false)]));
+    // Alt-tab to a browser while the game keeps running behind it.
+    assert!(!top_is_fullscreen(&[(false, false), (true, false)]));
+    // Back to the game.
+    assert!(top_is_fullscreen(&[(true, false), (false, false)]));
+    // A small always-on-top window (picture-in-picture, overlay) over the game.
+    assert!(top_is_fullscreen(&[(false, true), (true, false)]));
+    // An always-on-top fullscreen app counts too.
+    assert!(top_is_fullscreen(&[(true, true)]));
+    // No fullscreen window on this monitor, or none at all.
+    assert!(!top_is_fullscreen(&[(false, true), (false, false)]));
+    assert!(!top_is_fullscreen(&[]));
+}
+
+#[test]
+fn fullscreen_hides_the_dock_only_while_it_owns_the_foreground() {
+    const GAME: u32 = 4242;
+    const OTHER: u32 = 9001;
+    // Game in front: suppress the dock.
+    assert!(fullscreen_suppresses_dock(GAME, GAME, false));
+    // Alt-tabbed to another app (or to the desktop/start menu): keep it visible.
+    assert!(!fullscreen_suppresses_dock(GAME, OTHER, false));
+    // A screen-capture overlay over the fullscreen app keeps the dock hidden.
+    assert!(fullscreen_suppresses_dock(GAME, OTHER, true));
+    // No fullscreen window was found, or the foreground is unknown.
+    assert!(!fullscreen_suppresses_dock(0, OTHER, false));
+    assert!(!fullscreen_suppresses_dock(0, OTHER, true));
+    assert!(!fullscreen_suppresses_dock(GAME, 0, false));
+}
+
+#[test]
+fn single_pass_fullscreen_walk_matches_per_monitor_walks() {
+    // Interleaved z-order across two monitors, top first:
+    // (monitor, is borderless fullscreen, is always-on-top, pid).
+    let z_order: &[(usize, bool, bool, u32)] = &[
+        (1, false, true, 10),  // overlay above the game on monitor 1: keep walking
+        (2, false, false, 20), // browser on top of monitor 2
+        (1, true, false, 30),  // the game on monitor 1
+        (2, true, false, 40),  // fullscreen app behind the browser on monitor 2
+        (1, false, false, 50),
+    ];
+    let mut tops = FullscreenTops::new();
+    for &(monitor, fullscreen, topmost, pid) in z_order {
+        record_fullscreen_step(&mut tops, monitor, fullscreen, topmost, pid);
+    }
+    // Same verdicts as a dedicated walk per monitor.
+    for monitor in [1, 2] {
+        let per_monitor = z_order
+            .iter()
+            .filter(|window| window.0 == monitor)
+            .find_map(|&(_, fullscreen, topmost, pid)| {
+                fullscreen_scan_verdict(fullscreen, topmost).map(|found| found.then_some(pid))
+            })
+            .flatten()
+            .unwrap_or(0);
+        assert_eq!(fullscreen_pid_on_monitor(&tops, monitor), per_monitor);
+    }
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 1), 30);
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 2), 0);
+    // A monitor with no eligible window is never fullscreen.
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 3), 0);
+}
+
+#[test]
+fn fullscreen_scan_cache_is_shared_for_its_ttl_and_forced_rescans_bypass_it() {
+    let mut cache = FullscreenScanCache::default();
+    let mut scans = 0;
+    let start = std::time::Instant::now();
+    let mut scan_at = |cache: &mut FullscreenScanCache, at, force, pid| {
+        cache
+            .tops_with(at, force, || {
+                scans += 1;
+                vec![(1, pid)]
+            })
+            .to_vec()
+    };
+    assert_eq!(scan_at(&mut cache, start, false, 7), vec![(1, 7)]);
+    // Every other dock (and the island) inside the TTL reuses the same walk.
+    let inside = start + FULLSCREEN_SCAN_CACHE_TTL / 2;
+    assert_eq!(scan_at(&mut cache, inside, false, 8), vec![(1, 7)]);
+    // An explicit recheck refreshes immediately.
+    assert_eq!(scan_at(&mut cache, inside, true, 9), vec![(1, 9)]);
+    // An expired walk is refreshed.
+    let expired = inside + FULLSCREEN_SCAN_CACHE_TTL;
+    assert_eq!(scan_at(&mut cache, expired, false, 0), vec![(1, 0)]);
+    let _ = scan_at;
+    assert_eq!(scans, 3);
+}
+
+#[test]
+fn snipping_tool_capture_surface_counts_as_an_overlay_but_its_editor_does_not() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+    let mon = MonitorInfo {
+        handle: 1,
+        device_name: "DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 3840,
+        bottom: 2160,
+        dpi_scale: 2.0,
+        is_primary: true,
+    };
+    let snip = r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SnippingTool.exe";
+    // Win+Shift+S surface: topmost and covering the monitor (it keeps a caption style).
+    assert!(is_capture_app_overlay(
+        snip,
+        WS_EX_TOPMOST,
+        false,
+        (0, 0, 3840, 2160),
+        &mon
+    ));
+    // The editor left after a capture: a normal window, not topmost or monitor-sized.
+    assert!(!is_capture_app_overlay(
+        snip,
+        0,
+        false,
+        (200, 100, 1800, 1200),
+        &mon
+    ));
+    assert!(!is_capture_app_overlay(
+        snip,
+        WS_EX_TOPMOST,
+        false,
+        (200, 100, 1800, 1200),
+        &mon
+    ));
+    assert!(!is_capture_app_overlay(
+        snip,
+        WS_EX_TOPMOST,
+        true,
+        (0, 0, 3840, 2160),
+        &mon
+    ));
+    // Other topmost fullscreen apps are not capture overlays.
+    assert!(!is_capture_app_overlay(
+        r"C:\Games\game.exe",
+        WS_EX_TOPMOST,
+        false,
+        (0, 0, 3840, 2160),
+        &mon
+    ));
+}

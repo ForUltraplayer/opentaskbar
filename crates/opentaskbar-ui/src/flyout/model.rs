@@ -1,5 +1,5 @@
 #![allow(clippy::borrow_as_ptr)]
-use crate::ui::flyout::*;
+use crate::flyout::*;
 
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const DWMWCP_ROUND: u32 = 2;
@@ -51,13 +51,13 @@ pub fn with_background_tick<R>(mut tick: &mut dyn FnMut(), body: impl FnOnce() -
     body()
 }
 
-pub(crate) fn has_background_tick() -> bool {
+pub fn has_background_tick() -> bool {
     BACKGROUND_TICK.with(|hook| !hook.get().is_null())
 }
 
 /// Calls the background hook once. The hook is taken out while it runs, so a
 /// flyout opened from inside it cannot re-enter it.
-pub(crate) fn run_background_tick() {
+pub fn run_background_tick() {
     let ptr = BACKGROUND_TICK.with(|hook| hook.replace(std::ptr::null_mut()));
     if ptr.is_null() {
         return;
@@ -483,7 +483,7 @@ pub enum FlyoutAction {
 /// Row identity across a native mouse click sequence. Windows owns the time
 /// and distance thresholds, so the first release can be delivered immediately.
 #[derive(Default)]
-pub(crate) struct TrayClickState {
+pub struct TrayClickState {
     last_released: Option<u32>,
     double_pressed: Option<u32>,
 }
@@ -491,7 +491,7 @@ pub(crate) struct TrayClickState {
 impl TrayClickState {
     /// Preserve a gesture through a refresh only when its row has an
     /// unambiguous identity in both snapshots.
-    pub(crate) fn remap_rows(&mut self, previous: &FlyoutSpec, next: &FlyoutSpec) {
+    pub fn remap_rows(&mut self, previous: &FlyoutSpec, next: &FlyoutSpec) {
         let remap = |id| {
             let identity = previous.blocks.iter().find_map(|block| match block {
                 FlyoutBlock::AppRow {
@@ -522,14 +522,14 @@ impl TrayClickState {
         self.double_pressed = self.double_pressed.and_then(remap);
     }
 
-    pub(crate) fn press(&mut self, hit: Option<u32>, double_click: bool) {
+    pub fn press(&mut self, hit: Option<u32>, double_click: bool) {
         self.double_pressed = self
             .last_released
             .take()
             .filter(|&id| double_click && hit == Some(id));
     }
 
-    pub(crate) fn release(&mut self, hit: Option<u32>) -> Option<LiveEvent> {
+    pub fn release(&mut self, hit: Option<u32>) -> Option<LiveEvent> {
         let double_pressed = self.double_pressed.take();
         self.last_released = None;
         let id = hit?;
@@ -819,7 +819,7 @@ pub enum FlyoutBlock {
     /// Contribution/submission heatmap grid (`rows` x `cols`, column-major oldest-left to newest-right).
     HeatmapGrid {
         label: String,
-        palette: crate::design::HeatmapPalette,
+        palette: opentaskbar_design::HeatmapPalette,
         rows: u8,
         cols: u8,
         cells: Vec<u8>,
@@ -912,7 +912,7 @@ pub enum FlyoutBlock {
     /// Compact background-app row. Action ids are allocated contiguously by the
     /// caller: `id` (open), `pin_id`, `stop_id` (force-terminate), `close_id`
     /// (graceful close). `stop_id`/`close_id` are `None` when the row has no live
-    /// process. See [`crate::ui::flyout::layout::app_row_targets`] for the matching
+    /// process. See [`crate::flyout::layout::app_row_targets`] for the matching
     /// four-pill geometry.
     AppRow {
         id: u32,
@@ -1016,7 +1016,7 @@ pub enum FlyoutBlock {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlyoutSpec {
-    pub atmosphere: Option<crate::dock::dynamic_island::SurfaceAtmosphere>,
+    pub atmosphere: Option<crate::atmosphere::SurfaceAtmosphere>,
     pub title: String,
     pub subtitle: Option<String>,
     pub width_dips: f32,

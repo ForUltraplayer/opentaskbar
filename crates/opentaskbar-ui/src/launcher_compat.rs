@@ -195,6 +195,7 @@ pub const fn should_dismiss_popups_with_grace(
 
 /// Live policy helper combining the foreground-dismissal rule with the external-flyout grace window.
 #[must_use]
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // `HWND` is an opaque Win32 handle, not a Rust pointer.
 pub fn should_dismiss_popups_now(compat_enabled: bool, launcher_foreground: bool) -> bool {
     should_dismiss_popups_with_grace(
         compat_enabled,
@@ -245,6 +246,7 @@ fn query_window_class(hwnd: HWND) -> Option<String> {
 /// Inspects a live Win32 `HWND` and returns `true` when it belongs to a known external
 /// Command Palette / launcher window.
 #[must_use]
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // `HWND` is an opaque Win32 handle, not a Rust pointer.
 pub fn is_launcher_hwnd(hwnd: HWND) -> bool {
     if hwnd.is_null() {
         return false;
@@ -282,6 +284,7 @@ pub fn is_launcher_hwnd(hwnd: HWND) -> bool {
 /// Returns `true` when the current foreground window belongs to a known external Command
 /// Palette / launcher application.
 #[must_use]
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // `HWND` is an opaque Win32 handle, not a Rust pointer.
 pub fn is_launcher_foreground() -> bool {
     // SAFETY: `GetForegroundWindow` is a side-effect-free read of the foreground HWND.
     let hwnd = unsafe { GetForegroundWindow() };

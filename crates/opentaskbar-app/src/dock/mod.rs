@@ -39,6 +39,12 @@ use opentaskbar_core::settings::{
 };
 use opentaskbar_shell::flyout_reposition::FlyoutKind;
 use opentaskbar_shell::tracker::{self, RunningWindow};
+// Tray-owner message ids/classifiers live with the flyout host in
+// `opentaskbar-ui`; re-exported so dock-internal `super::` paths keep working.
+pub(crate) use opentaskbar_ui::host::{
+    HSHELL_RUDEAPPACTIVATED_CODE, HSHELL_WINDOWACTIVATED_CODE, SHELLHOOK_MSG, TIMER_POLL,
+    TIMER_WINDOW_CREATION, WM_APP_ICONS, WM_APP_VSYNC, WM_APP_WINDOW_SNAPSHOT,
+};
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionRectangleClip, IDCompositionSurface,
 };
@@ -179,7 +185,6 @@ const UNREAD_DOT_BADGE: u32 = u32::MAX;
 /// Max inactive folder snapshots retained alongside active stack pins.
 const FOLDER_SNAPSHOT_RECENT_CAP: usize = 8;
 
-const TIMER_POLL: usize = 1;
 const TIMER_PREVIEW_SHOW: usize = 2;
 const TIMER_PREVIEW_HIDE: usize = 3;
 const TIMER_WIDGETS: usize = 4;
@@ -203,9 +208,6 @@ const TIMER_DRAG_MERGE: usize = 13;
 /// Runs the slow shell work once a live resize has stopped changing the size.
 const TIMER_SIZE_SETTLE: usize = 14;
 const SIZE_SETTLE_MS: u32 = 250;
-/// One-shot follow-up scan after `HSHELL_WINDOWCREATED`: creation arrives
-/// before the new window is visible/titled, so the immediate snapshot misses it.
-const TIMER_WINDOW_CREATION: usize = 15;
 /// One-shot repaint of a seconds clock at the next wall-clock second; the
 /// general `TIMER_WIDGETS` refresh is too coarse (2 s) for a seconds display.
 const TIMER_CLOCK_SECOND: usize = 16;
@@ -219,8 +221,6 @@ const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =
     windows_sys::core::GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5);
 const HSHELL_WINDOWCREATED_CODE: usize = 0x0001;
 const HSHELL_WINDOWDESTROYED_CODE: usize = 0x0002;
-const HSHELL_WINDOWACTIVATED_CODE: usize = 0x0004;
-const HSHELL_RUDEAPPACTIVATED_CODE: usize = 0x8004;
 const HSHELL_REDRAW_CODE: usize = 0x0006;
 /// Amber of the attention cue, after Windows' flashing taskbar button.
 const ATTENTION_AMBER: design::Rgb = (0xff, 0x9f, 0x0a);
@@ -232,8 +232,6 @@ const SCROLL_EDGE_W_DIPS: f32 = 28.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
-const WM_APP_VSYNC: u32 = WM_APP + 1;
-const WM_APP_ICONS: u32 = WM_APP + 2;
 const WM_APP_PREVIEW_LEAVE: u32 = WM_APP + 3;
 const WM_APP_WINKEY_REVEAL: u32 = WM_APP + 4;
 /// Idle-side settings reload: keeps disk I/O and the full DComp rebuild out of
@@ -248,27 +246,6 @@ const WM_APP_NOTIFICATION_BADGE: u32 = WM_APP + 7;
 /// per-monitor anchor and schedules the reposition worker; the open path only
 /// posts, so it never blocks on settings I/O or shell animation frames.
 const WM_APP_SHELL_FLYOUT: u32 = WM_APP + 8;
-/// Window enumeration reply ready; drain it without waiting for TIMER_POLL.
-const WM_APP_WINDOW_SNAPSHOT: u32 = WM_APP + 9;
-
-/// Owner messages that must continue to run while the tray flyout holds
-/// the dock's mutable state in its nested message loop.
-pub(crate) fn tray_flyout_owner_message(message: u32, wparam: usize) -> bool {
-    matches!(
-        message,
-        WM_APP_WINDOW_SNAPSHOT | WM_APP_ICONS | WM_APP_VSYNC
-    ) || (message == WM_TIMER && matches!(wparam, TIMER_POLL | TIMER_WINDOW_CREATION))
-        || (message != 0 && message == SHELLHOOK_MSG.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-pub(crate) fn tray_flyout_owner_activation_message(message: u32, wparam: usize) -> bool {
-    message != 0
-        && message == SHELLHOOK_MSG.load(std::sync::atomic::Ordering::Relaxed)
-        && matches!(
-            wparam,
-            HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE
-        )
-}
 /// Start-menu state change posted from the WinEvent hook: wakes hidden
 /// docks instantly on Start open/close and re-asserts the topmost Z-order.
 const WM_APP_START_MENU_STATE: u32 = WM_APP + 10;
@@ -319,8 +296,6 @@ const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 static RELOAD_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered `OpenTaskBarHotkeyCapture` broadcast message (Settings hotkey recorder).
 static HOTKEY_CAPTURE_MSG: AtomicU32 = AtomicU32::new(0);
-/// Registered Win32 `"SHELLHOOK"` message for `HSHELL_FLASH` / `HSHELL_WINDOWACTIVATED`.
-static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
 /// Set when monitor topology settings or native display/DPI notifications require
 /// `dock::run()` to recreate dock windows without restarting.
 static REBUILD_DOCKS: AtomicBool = AtomicBool::new(false);

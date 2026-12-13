@@ -17,8 +17,8 @@
 )]
 #![allow(unused_imports)]
 
-use crate::design::d2d::d2d_color_channels as rgba_f;
-use crate::platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
+use opentaskbar_design::d2d::d2d_color_channels as rgba_f;
+use opentaskbar_platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -71,7 +71,7 @@ thread_local! {
 }
 
 /// Ends the current modal context menu on the dock's UI thread.
-pub(crate) fn dismiss_active_menu() {
+pub fn dismiss_active_menu() {
     let hwnd = ACTIVE_MENU_HWND.replace(std::ptr::null_mut());
     if !hwnd.is_null() {
         // SAFETY: the modal menu owns this HWND until its loop unwinds.
@@ -81,18 +81,18 @@ pub(crate) fn dismiss_active_menu() {
 
 use opentaskbar_core::settings::{DockSettings, SurfaceBackground, clear_crystal_tint_alpha};
 
-use super::components::{StepMode, step_index};
 use super::{ModalStep, modal_loop, register_popup_class};
-use crate::design::fonts;
-use crate::design::icons::{self, AppIcon};
-use crate::design::spatial_glass::{
-    DCompForeground, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
-};
-use crate::design::{self, Rgb};
-use crate::platform::win32;
+use crate::host::{StepMode, step_index};
+use crate::win32;
 use opentaskbar_core::placement::{
     PlacementRequest, PopupAlignment, PopupSide, ScreenRect, place_popup,
 };
+use opentaskbar_design::fonts;
+use opentaskbar_design::icons::{self, AppIcon};
+use opentaskbar_design::spatial_glass::{
+    DCompForeground, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+};
+use opentaskbar_design::{self, Rgb};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Re-checks a menu retained because a screen-capture overlay owns the
@@ -103,7 +103,7 @@ const TIMER_CAPTURE_RECHECK: usize = 0x4D43;
 const CAPTURE_RECHECK_MS: u32 = 250;
 /// Posted by background icon loaders to wake the open popup menu when new
 /// Jump List bitmaps are ready on `MenuSession::icon_rx`.
-pub(crate) const WM_MENU_ICONS_READY: u32 = 0x8001;
+pub const WM_MENU_ICONS_READY: u32 = 0x8001;
 const DWMWCP_ROUND: u32 = 2;
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Windows 11 Acrylic backdrop
@@ -326,7 +326,8 @@ impl BorderStyle {
         style.glass_mode = settings.menu_background == SurfaceBackground::Glass;
         style.glass_tint_alpha = clear_crystal_tint_alpha(settings.menu_opacity, is_dark);
         // Active theme packs tint the glass body and rim; stock themes stay neutral.
-        let (tint, rim) = design::theme::theme_surface_tint("MenuMaterial", "DockBorderMaterial");
+        let (tint, rim) =
+            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "DockBorderMaterial");
         style.glass_config = SpatialGlassConfig::from_settings(
             settings,
             settings.menu_background,
@@ -360,8 +361,8 @@ impl BorderStyle {
     fn from_settings(is_dark: bool, color: &Option<String>, thickness: f64) -> Self {
         let rgb = color
             .as_deref()
-            .and_then(design::parse_hex_rgb)
-            .unwrap_or_else(|| design::active_palette(is_dark).border_rgb);
+            .and_then(opentaskbar_design::parse_hex_rgb)
+            .unwrap_or_else(|| opentaskbar_design::active_palette(is_dark).border_rgb);
         let width_dips = if thickness.is_finite() {
             thickness.clamp(0.0, 8.0) as f32
         } else {
@@ -400,7 +401,7 @@ pub struct MenuAnchor {
 /// right-click handling so the menu opens at the clicked icon instead of at
 /// whatever position the cursor drifted to while the modal loop ran.
 #[derive(Clone, Copy)]
-pub(crate) struct MenuOrigin {
+pub struct MenuOrigin {
     point: POINT,
     anchor: Option<MenuAnchor>,
 }
@@ -410,7 +411,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) struct MenuTextFormats {
+pub struct MenuTextFormats {
     dwrite: IDWriteFactory,
     text_fmt: IDWriteTextFormat,
     hint_fmt: IDWriteTextFormat,
@@ -418,12 +419,12 @@ pub(crate) struct MenuTextFormats {
     chevron_fmt: IDWriteTextFormat,
 }
 
-pub(crate) struct MenuD2d {
+pub struct MenuD2d {
     rt: ID2D1HwndRenderTarget,
     formats: MenuTextFormats,
 }
 
-pub(crate) struct MenuPane {
+pub struct MenuPane {
     hwnd: HWND,
     dpi: f32,
     is_dark: bool,
@@ -468,7 +469,7 @@ impl MenuPane {
     }
 }
 
-pub(crate) struct OpenSubmenu {
+pub struct OpenSubmenu {
     pane: Box<MenuPane>,
     /// Monotonic open time, used for the parent-to-submenu travel grace window.
     opened_at: Instant,
@@ -482,7 +483,7 @@ pub(crate) struct OpenSubmenu {
     side: PopupSide,
 }
 
-pub(crate) struct MenuSession {
+pub struct MenuSession {
     hinstance: windows_sys::Win32::Foundation::HINSTANCE,
     class_name: Vec<u16>,
     dpi: f32,
@@ -500,7 +501,7 @@ pub(crate) struct MenuSession {
 use opentaskbar_core::wide;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MenuKeyAction {
+pub enum MenuKeyAction {
     Escape,
     Up,
     Down,
@@ -515,7 +516,7 @@ pub(crate) enum MenuKeyAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MenuCloseAction {
+pub enum MenuCloseAction {
     None,
     EndSession,
 }
@@ -531,7 +532,7 @@ fn compute_menu_width_dips(entries: &[MenuEntry], min_w: f32, max_w: f32) -> f32
 /// Passed by value so `open_submenu` never has to borrow the `MenuSession` it
 /// already holds mutably while Win32 synchronously dispatches messages.
 #[derive(Clone, Copy)]
-pub(crate) struct SessionInfo {
+pub struct SessionInfo {
     /// Raw pointer only: never dereferenced by `create_pane_window`, so no borrow
     /// of the (possibly mutably borrowed) `MenuSession` is created there.
     session: *mut MenuSession,
@@ -651,7 +652,7 @@ impl MenuSession {
             anchor_row_screen.left + (anchor_row_screen.right - anchor_row_screen.left) / 2;
         let probe_y =
             anchor_row_screen.top + (anchor_row_screen.bottom - anchor_row_screen.top) / 2;
-        let (work_area, _) = crate::ui::flyout::monitor_work_area_at(probe_x, probe_y);
+        let (work_area, _) = crate::flyout::monitor_work_area_at(probe_x, probe_y);
         let margin = (8.0 * dpi).round() as i32;
         let layout = compute_menu_layout(
             &items,
@@ -763,7 +764,7 @@ impl MenuSession {
                 anchor_row_screen.left + (anchor_row_screen.right - anchor_row_screen.left) / 2;
             let probe_y =
                 anchor_row_screen.top + (anchor_row_screen.bottom - anchor_row_screen.top) / 2;
-            let (work_area, _) = crate::ui::flyout::monitor_work_area_at(probe_x, probe_y);
+            let (work_area, _) = crate::flyout::monitor_work_area_at(probe_x, probe_y);
             let preferred_side = if level == 0 {
                 PopupSide::Right
             } else {

@@ -340,7 +340,6 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
         include_str!("render/methods.rs"),
         include_str!("render/paint.rs"),
         include_str!("spec.rs"),
-        include_str!("island_card.rs"),
         include_str!("../flyout.rs"),
     );
     let register = code
@@ -1044,7 +1043,7 @@ fn seek_drag_uses_start_and_end_events_for_the_media_timeline() {
             assert_eq!((a, b), (50, 50));
             let end = end.expect("a button-up always carries the release ratio");
             assert!(ratio.is_finite() && end.is_finite());
-            let target = crate::widgets::media_ext::seek_position_secs(end, 200.0);
+            let target = opentaskbar_widgets::media_ext::seek_position_secs(end, 200.0);
             assert!((target - 200.0).abs() < 1e-6, "release clamps to the end");
         }
         _ => panic!("unexpected events"),

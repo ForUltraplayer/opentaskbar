@@ -10,13 +10,13 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::implicit_clone, clippy::semicolon_if_nothing_returned)]
 
-use crate::platform::win32_helpers::set_window_long_ptr;
 use opentaskbar_core::i18n as loc;
+use opentaskbar_platform::win32_helpers::set_window_long_ptr;
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::design::fonts;
+use opentaskbar_design::fonts;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
@@ -44,9 +44,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
-use crate::design::{self, Rgb};
-use crate::platform::win32;
-use crate::ui::{ModalStep, modal_loop, register_popup_class};
+use crate::win32;
+use crate::{ModalStep, modal_loop, register_popup_class};
+use opentaskbar_design::{self, Rgb};
 
 const DWMWCP_ROUND: u32 = 2;
 const ID_EDIT: usize = 101;
@@ -107,7 +107,7 @@ unsafe extern "system" fn prompt_wnd_proc(
             let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
             if !hdc.is_null() {
-                let pal = design::active_palette(state.is_dark);
+                let pal = opentaskbar_design::active_palette(state.is_dark);
                 let mut rc: RECT = unsafe { std::mem::zeroed() };
                 unsafe {
                     windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
@@ -135,7 +135,7 @@ unsafe extern "system" fn prompt_wnd_proc(
         }
         WM_DRAWITEM => {
             let dis = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
-            let pal = design::active_palette(state.is_dark);
+            let pal = opentaskbar_design::active_palette(state.is_dark);
             let is_ok = dis.CtlID == ID_OK as u32;
             let pressed = (dis.itemState & ODS_SELECTED) != 0;
             let focused = (dis.itemState & ODS_FOCUS) != 0;
@@ -535,7 +535,7 @@ pub fn ask_name(
         return None;
     }
 
-    let pal = design::active_palette(is_dark);
+    let pal = opentaskbar_design::active_palette(is_dark);
     let bg_rgb = pal.surface;
     let edit_rgb = pal.elevated;
     let bg_color = colorref(bg_rgb);

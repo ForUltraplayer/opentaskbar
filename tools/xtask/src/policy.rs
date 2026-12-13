@@ -437,13 +437,13 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/dock/layout/geometry.rs",
     "crates/opentaskbar-app/src/dock/run.rs",
     "crates/opentaskbar-app/src/dock/tray.rs",
-    "crates/opentaskbar-app/src/platform/launcher_compat.rs",
     "crates/opentaskbar-app/src/platform/win32.rs",
     "crates/opentaskbar-app/src/ui/settings/window_chrome.rs",
     "crates/opentaskbar-platform/src/core_audio.rs",
     "crates/opentaskbar-platform/src/explorer_tray.rs",
     "crates/opentaskbar-platform/src/live_tray.rs",
     "crates/opentaskbar-platform/src/live_tray/spy.rs",
+    "crates/opentaskbar-platform/src/monitors.rs",
     "crates/opentaskbar-platform/src/taskbar_overlay.rs",
     "crates/opentaskbar-platform/src/tray_host.rs",
     "crates/opentaskbar-platform/src/tray_icon_host.rs",
@@ -454,6 +454,7 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-shell/src/native_tray.rs",
     "crates/opentaskbar-shell/src/session.rs",
     "crates/opentaskbar-shell/src/taskbar.rs",
+    "crates/opentaskbar-ui/src/launcher_compat.rs",
 ];
 
 const UNDOCUMENTED_MARKERS: &[&str] = &[

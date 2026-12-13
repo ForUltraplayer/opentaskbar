@@ -1,0 +1,1160 @@
+//! Display enumeration, fullscreen/restore detection, and screen-capture
+//! overlay probes shared by the dock, flyouts, and menus.
+//!
+//! Extracted from the app crate's platform::win32 glue so the gpui-free UI
+//! crate can cover its monitors without depending on the whole app-local
+//! Win32 bridge.
+// Legacy Win32 FFI glue; new code must satisfy the workspace lints.
+#![allow(clippy::undocumented_unsafe_blocks)]
+#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::borrow_as_ptr,
+    clippy::ref_as_ptr,
+    clippy::ptr_cast_constness,
+    clippy::inline_always,
+    clippy::large_stack_arrays,
+    clippy::unchecked_time_subtraction
+)]
+
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
+    HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CMONITORS, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+};
+use windows_sys::core::BOOL;
+
+use crate::win32_helpers::primary_screen_px;
+
+/// `MONITORINFOF_PRIMARY` flag (kept local; windows-sys does not export it).
+const MONITORINFOF_PRIMARY: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonitorInfo {
+    pub handle: usize,
+    pub device_name: String,
+    pub stable_id: Option<String>,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub dpi_scale: f32,
+    pub is_primary: bool,
+}
+
+impl MonitorInfo {
+    /// Identifier for persistent per-display settings. GDI device names are
+    /// only a fallback when Windows cannot identify the physical monitor.
+    pub fn settings_id(&self) -> &str {
+        self.stable_id.as_deref().unwrap_or(&self.device_name)
+    }
+
+    pub fn width(&self) -> i32 {
+        (self.right - self.left).max(1)
+    }
+
+    pub fn height(&self) -> i32 {
+        (self.bottom - self.top).max(1)
+    }
+
+    pub fn display_label(&self) -> String {
+        let short = self.device_name.trim_start_matches(r"\\.\").trim();
+        if short.is_empty() {
+            "Display".to_owned()
+        } else {
+            short.to_owned()
+        }
+    }
+}
+
+use crate::win32_helpers::wide;
+
+/// Pure Win32->`MonitorInfo` conversion shared by `EnumDisplayMonitors` and the
+/// single-monitor fallback. Kept side-effect free so signed virtual-desktop
+/// origins and DPI scaling can be tested without a live display.
+fn monitor_from_raw(
+    handle: usize,
+    device_name: String,
+    rect: (i32, i32, i32, i32),
+    dpi_x: u32,
+    is_primary: bool,
+) -> MonitorInfo {
+    let (left, top, right, bottom) = rect;
+    let dpi_scale = if dpi_x == 0 { 1.0 } else { dpi_x as f32 / 96.0 };
+    MonitorInfo {
+        handle,
+        device_name,
+        stable_id: None,
+        left,
+        top,
+        right,
+        bottom,
+        dpi_scale,
+        is_primary,
+    }
+}
+
+/// Primary monitor first; the fallback entry is already primary when present.
+fn order_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
+    monitors.sort_by_key(|monitor| !monitor.is_primary);
+    monitors
+}
+
+#[derive(Default)]
+struct MonitorTarget {
+    friendly_name: String,
+    device_path: String,
+}
+
+/// Queries Windows CCD (`QueryDisplayConfig`) for active monitors' EDID friendly names,
+/// keyed by lowercased GDI device name (e.g. `\\.\display1` -> `"DELL U2723QE"`).
+/// Returns an empty map if Windows reports no active friendly names; callers fall back
+/// to `MonitorInfo::display_label()`.
+pub fn friendly_monitor_names() -> std::collections::HashMap<String, String> {
+    monitor_targets()
+        .into_iter()
+        .filter_map(|(name, targets)| {
+            targets
+                .into_iter()
+                .find(|target| !target.friendly_name.is_empty())
+                .map(|target| (name, target.friendly_name))
+        })
+        .collect()
+}
+
+fn monitor_targets() -> std::collections::HashMap<String, Vec<MonitorTarget>> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+
+    let mut names: std::collections::HashMap<String, Vec<MonitorTarget>> =
+        std::collections::HashMap::new();
+    let mut path_count = 0u32;
+    let mut mode_count = 0u32;
+    // SAFETY: out-pointers are valid stack locals.
+    let status = unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+    };
+    if status.0 != 0 || path_count == 0 {
+        return names;
+    }
+
+    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+        vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+        vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+    // SAFETY: buffers match the sizes returned by `GetDisplayConfigBufferSizes`.
+    let status = unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+    };
+    if status.0 != 0 {
+        return names;
+    }
+
+    for path in paths.iter().take(path_count as usize) {
+        let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+        // SAFETY: `source.header` is initialized with the matching struct size and type.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 {
+            continue;
+        }
+        let src_end = source
+            .viewGdiDeviceName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(source.viewGdiDeviceName.len());
+        let gdi_name = String::from_utf16_lossy(&source.viewGdiDeviceName[..src_end]);
+        let gdi_key = gdi_name.trim().to_ascii_lowercase();
+        if gdi_key.is_empty() {
+            continue;
+        }
+
+        let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+        target.header.adapterId = path.targetInfo.adapterId;
+        target.header.id = path.targetInfo.id;
+        // SAFETY: `target.header` is initialized with the matching struct size and type.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
+            continue;
+        }
+        let tgt_end = target
+            .monitorFriendlyDeviceName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(target.monitorFriendlyDeviceName.len());
+        let friendly = String::from_utf16_lossy(&target.monitorFriendlyDeviceName[..tgt_end])
+            .trim()
+            .to_owned();
+        let path_end = target
+            .monitorDevicePath
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(target.monitorDevicePath.len());
+        let device_path = String::from_utf16_lossy(&target.monitorDevicePath[..path_end]);
+        names.entry(gdi_key).or_default().push(MonitorTarget {
+            friendly_name: friendly,
+            device_path,
+        });
+    }
+
+    names
+}
+
+/// Enumerates monitors for persistent settings at startup or topology changes.
+/// A mirrored GDI source with multiple physical targets has no unique monitor ID.
+pub fn enumerate_display_monitors() -> Vec<MonitorInfo> {
+    let mut monitors = enumerate_monitors();
+    let targets = monitor_targets();
+    let stable_ids = stable_monitor_ids();
+    for monitor in &mut monitors {
+        if let Some(entries) = targets.get(&monitor.device_name.to_ascii_lowercase())
+            && let [entry] = entries.as_slice()
+        {
+            monitor.stable_id = stable_ids
+                .get(&entry.device_path.to_ascii_lowercase())
+                .cloned();
+        }
+    }
+    // Never assign a supposedly unique ID to multiple independent desktop views.
+    let mut counts = std::collections::HashMap::new();
+    for id in monitors
+        .iter()
+        .filter_map(|monitor| monitor.stable_id.as_ref())
+    {
+        *counts.entry(id.clone()).or_insert(0usize) += 1;
+    }
+    for monitor in &mut monitors {
+        if monitor
+            .stable_id
+            .as_ref()
+            .is_some_and(|id| counts.get(id) != Some(&1))
+        {
+            monitor.stable_id = None;
+        }
+    }
+    monitors
+}
+
+fn stable_monitor_ids() -> std::collections::HashMap<String, String> {
+    use windows::Devices::Display::Core::{
+        DisplayManager, DisplayManagerOptions, IDisplayManagerStatics,
+    };
+    use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
+    use windows::core::{Interface, Type, factory};
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balances this thread's successful RoInitialize.
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    // SAFETY: both owning UI threads use STA. The guard balances successful initialization.
+    if unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.is_err() {
+        return std::collections::HashMap::new();
+    }
+    let _apartment = Apartment;
+    // DisplayManager::Create caches its activation factory for the process lifetime.
+    // RoUninitialize can unload DispBroker.dll between calls (e.g. before GPUI starts),
+    // leaving that cached factory unusable. Acquire and release a fresh factory in
+    // the current apartment instead.
+    let Ok(factory) = factory::<DisplayManager, IDisplayManagerStatics>() else {
+        return std::collections::HashMap::new();
+    };
+    // SAFETY: the factory is alive in the initialized apartment, and the out pointer
+    // matches the generated IDisplayManagerStatics::Create ABI.
+    let manager: windows::core::Result<DisplayManager> = unsafe {
+        let mut result = std::ptr::null_mut();
+        (Interface::vtable(&factory).Create)(
+            Interface::as_raw(&factory),
+            DisplayManagerOptions::None,
+            &mut result,
+        )
+        .and_then(|| Type::from_abi(result))
+    };
+    let Ok(manager) = manager else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(targets) = manager.GetCurrentTargets() else {
+        return std::collections::HashMap::new();
+    };
+    let mut ids = std::collections::HashMap::new();
+    for index in 0..targets.Size().unwrap_or(0) {
+        let Ok(target) = targets.GetAt(index) else {
+            continue;
+        };
+        if !target.IsConnected().unwrap_or(false) {
+            continue;
+        }
+        let (Ok(path), Ok(id)) = (target.DeviceInterfacePath(), target.StableMonitorId()) else {
+            continue;
+        };
+        let path = path.to_string_lossy().to_ascii_lowercase();
+        let id = id.to_string_lossy();
+        if !path.is_empty() && !id.is_empty() {
+            // Encode the opaque identifier without changing its case or introducing
+            // placement delimiters. This also keeps the existing case-insensitive lookups safe.
+            let mut encoded = String::from("monitor-");
+            for byte in id.bytes() {
+                use std::fmt::Write;
+                let _ = write!(encoded, "{byte:02x}");
+            }
+            if encoded.len() <= 512 {
+                ids.insert(path, encoded);
+            }
+        }
+    }
+    ids
+}
+
+/// Enumerates all active monitors with signed physical coordinates and per-monitor DPI.
+/// Primary monitor is always placed first; supports negative coordinates (left-of-primary monitors).
+pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+    unsafe extern "system" fn enum_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        // SAFETY: `lparam` points to `Vec<MonitorInfo>` alive for the duration of `EnumDisplayMonitors`.
+        unsafe {
+            let list = &mut *(lparam as *mut Vec<MonitorInfo>);
+            let mut info: MONITORINFOEXW = std::mem::zeroed();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()) != 0 {
+                let mut dpi_x = 96u32;
+                let mut dpi_y = 96u32;
+                let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+                let end = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                let device_name = String::from_utf16_lossy(&info.szDevice[..end]);
+                list.push(monitor_from_raw(
+                    hmon as usize,
+                    device_name,
+                    (
+                        info.monitorInfo.rcMonitor.left,
+                        info.monitorInfo.rcMonitor.top,
+                        info.monitorInfo.rcMonitor.right,
+                        info.monitorInfo.rcMonitor.bottom,
+                    ),
+                    dpi_x,
+                    (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                ));
+            }
+            1
+        }
+    }
+
+    let mut monitors: Vec<MonitorInfo> = Vec::with_capacity(4);
+    // SAFETY: synchronous Win32 monitor enumeration.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(enum_cb),
+            (&mut monitors as *mut Vec<MonitorInfo>) as LPARAM,
+        );
+    }
+    if monitors.is_empty() {
+        let (w, h) = primary_screen_px();
+        monitors.push(monitor_from_raw(
+            0,
+            r"\\.\DISPLAY1".to_owned(),
+            (0, 0, w, h),
+            96,
+            true,
+        ));
+    }
+    order_monitors(monitors)
+}
+
+pub fn monitor_refresh_hz(device_name: &str) -> u32 {
+    if device_name.is_empty() {
+        return 60;
+    }
+    let name_w = wide(device_name);
+    let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+    dm.dmSize = size_of::<DEVMODEW>() as u16;
+    let ok = unsafe { EnumDisplaySettingsW(name_w.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) };
+    if ok != 0 && dm.dmDisplayFrequency > 1 {
+        dm.dmDisplayFrequency.max(15)
+    } else {
+        60
+    }
+}
+
+pub fn max_connected_refresh_hz() -> u32 {
+    enumerate_monitors()
+        .iter()
+        .map(|m| monitor_refresh_hz(&m.device_name))
+        .max()
+        .unwrap_or(60)
+        .max(15)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForegroundProbe {
+    OwnProcess,
+    DesktopOrEmpty,
+    Window(usize),
+}
+
+pub fn try_get_foreground_application_window() -> ForegroundProbe {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return ForegroundProbe::DesktopOrEmpty;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, &mut pid);
+        if pid == GetCurrentProcessId() {
+            return ForegroundProbe::OwnProcess;
+        }
+        let root = GetAncestor(fg, GA_ROOTOWNER);
+        let resolved = if !root.is_null() { root } else { fg };
+        ForegroundProbe::Window(resolved as usize)
+    }
+}
+
+pub fn is_window_on_monitor(hwnd_val: usize, monitor_handle: usize) -> bool {
+    if hwnd_val == 0 || monitor_handle == 0 {
+        return false;
+    }
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd_val as HWND, MONITOR_DEFAULTTONEAREST);
+        (hmon as usize) == monitor_handle
+    }
+}
+
+/// Pure fullscreen eligibility check: skips cloaked windows (other virtual desktops /
+/// hidden UWP shells) and excludes normal captioned or maximized resizable windows
+/// (`WS_CAPTION`, or `IsZoomed` with `WS_THICKFRAME`/`WS_CAPTION`) that naturally match
+/// `rcMonitor` whenever auto-hide removes the AppBar work-area reservation. Only
+/// genuinely borderless/exclusive fullscreen windows qualify.
+pub fn is_borderless_fullscreen_candidate(
+    style: u32,
+    is_zoomed: bool,
+    cloaked: bool,
+    rect: (i32, i32, i32, i32),
+    monitor: &MonitorInfo,
+) -> bool {
+    if cloaked {
+        return false;
+    }
+    let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+    let has_thickframe = (style & WS_THICKFRAME) != 0;
+    if has_caption || (is_zoomed && has_thickframe) {
+        return false;
+    }
+    let (left, top, right, bottom) = rect;
+    left <= monitor.left && top <= monitor.top && right >= monitor.right && bottom >= monitor.bottom
+}
+
+/// One step of the top-down z-order walk in [`is_any_fullscreen_on_monitor`] over
+/// the monitor's application windows: `Some(true)` when the window is fullscreen,
+/// `Some(false)` when a normal window sits above any fullscreen one (the user
+/// switched away from a game that keeps running), and `None` to keep walking
+/// past a non-fullscreen always-on-top window that floats over everything.
+pub fn fullscreen_scan_verdict(fullscreen: bool, topmost: bool) -> Option<bool> {
+    if fullscreen {
+        Some(true)
+    } else if topmost {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// The dock hides for a fullscreen app only while that app owns the foreground.
+/// A game or video left running behind another window (or on the desktop) must
+/// not keep the dock hidden: switching away should bring it back. A screen-capture
+/// overlay (`Win+Shift+S`, Snipping Tool) taking the foreground is not switching
+/// away: it floats over the fullscreen app, so the dock stays hidden like the
+/// native taskbar instead of popping up inside the capture.
+#[must_use]
+pub(crate) const fn fullscreen_suppresses_dock(
+    fullscreen_pid: u32,
+    foreground_pid: u32,
+    foreground_is_screen_capture: bool,
+) -> bool {
+    fullscreen_pid != 0
+        && foreground_pid != 0
+        && (foreground_pid == fullscreen_pid || foreground_is_screen_capture)
+}
+
+/// Per-monitor result of one top-down z-order walk: `(monitor handle, pid)` where
+/// `pid` owns the fullscreen window topping that monitor, or 0 when a normal
+/// window sits above any fullscreen one. Monitors without an entry hold no
+/// eligible application window.
+pub(crate) type FullscreenTops = Vec<(usize, u32)>;
+
+/// Records one eligible window of the single-pass walk. Only the first decisive
+/// window of each monitor counts, exactly as the per-monitor walk stopped there;
+/// a non-fullscreen always-on-top window leaves the monitor undecided.
+pub fn record_fullscreen_step(
+    tops: &mut FullscreenTops,
+    monitor: usize,
+    fullscreen: bool,
+    topmost: bool,
+    pid: u32,
+) {
+    if tops.iter().any(|&(handle, _)| handle == monitor) {
+        return;
+    }
+    if let Some(found) = fullscreen_scan_verdict(fullscreen, topmost) {
+        tops.push((monitor, if found { pid } else { 0 }));
+    }
+}
+
+/// Pid of the fullscreen window topping `monitor` in `tops`, or 0.
+pub fn fullscreen_pid_on_monitor(tops: &[(usize, u32)], monitor: usize) -> u32 {
+    tops.iter()
+        .find(|&&(handle, _)| handle == monitor)
+        .map_or(0, |&(_, pid)| pid)
+}
+
+/// One `EnumWindows` pass over the z-order that resolves every monitor at once,
+/// instead of one full walk per monitor.
+fn scan_fullscreen_tops() -> FullscreenTops {
+    struct FullscreenScan {
+        own_pid: u32,
+        monitor_count: usize,
+        rects: Vec<(usize, Option<MonitorInfo>)>,
+        tops: FullscreenTops,
+    }
+    impl FullscreenScan {
+        fn monitor_rect(&mut self, hmon: HMONITOR) -> Option<&MonitorInfo> {
+            let handle = hmon as usize;
+            let index = if let Some(index) = self.rects.iter().position(|(h, _)| *h == handle) {
+                index
+            } else {
+                // SAFETY: `info` is a correctly sized, zeroed MONITORINFOEXW out-param.
+                let rect = unsafe {
+                    let mut info: MONITORINFOEXW = std::mem::zeroed();
+                    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+                    (GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()) != 0).then(
+                        || {
+                            let rc = info.monitorInfo.rcMonitor;
+                            monitor_from_raw(
+                                handle,
+                                String::new(),
+                                (rc.left, rc.top, rc.right, rc.bottom),
+                                0,
+                                false,
+                            )
+                        },
+                    )
+                };
+                self.rects.push((handle, rect));
+                self.rects.len() - 1
+            };
+            self.rects[index].1.as_ref()
+        }
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let scan = &mut *(lparam as *mut FullscreenScan);
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == scan.own_pid {
+                return 1;
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if scan.tops.iter().any(|&(handle, _)| handle == hmon as usize) {
+                // This monitor's top-most application window was already decided.
+                return 1;
+            }
+            let mut cloaked_val: u32 = 0;
+            let cloaked = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked_val as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+                && cloaked_val != 0;
+            if cloaked {
+                return 1;
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let app_window = (ex & WS_EX_APPWINDOW) != 0;
+            let no_activate = (ex & WS_EX_NOACTIVATE) != 0;
+            let tool_window = (ex & WS_EX_TOOLWINDOW) != 0;
+            let has_taskbar_btn = if GetWindow(hwnd, GW_OWNER).is_null() {
+                (!no_activate || app_window) && !tool_window
+            } else {
+                app_window
+            };
+            if !has_taskbar_btn {
+                return 1;
+            }
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+            if len > 0 {
+                let name = &cls[..len as usize];
+                if [
+                    "Progman",
+                    "WorkerW",
+                    "Shell_TrayWnd",
+                    "Shell_SecondaryTrayWnd",
+                    "Windows.UI.Core.CoreWindow",
+                ]
+                .iter()
+                .any(|shell| name.iter().copied().eq(shell.encode_utf16()))
+                {
+                    return 1;
+                }
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let is_zoomed = IsZoomed(hwnd) != 0;
+            let mut rc: RECT = std::mem::zeroed();
+            let hr = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut rc as *mut RECT).cast(),
+                size_of::<RECT>() as u32,
+            );
+            if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
+                return 1;
+            }
+            let Some(monitor) = scan.monitor_rect(hmon) else {
+                return 1;
+            };
+            let fullscreen = is_borderless_fullscreen_candidate(
+                style,
+                is_zoomed,
+                cloaked,
+                (rc.left, rc.top, rc.right, rc.bottom),
+                monitor,
+            );
+            record_fullscreen_step(
+                &mut scan.tops,
+                hmon as usize,
+                fullscreen,
+                (ex & WS_EX_TOPMOST) != 0,
+                pid,
+            );
+            // Every monitor resolved: the rest of the z-order cannot change anything.
+            if scan.tops.len() >= scan.monitor_count {
+                0
+            } else {
+                1
+            }
+        }
+    }
+
+    let monitor_count = usize::try_from(unsafe { GetSystemMetrics(SM_CMONITORS) })
+        .unwrap_or(0)
+        .max(1);
+    let mut scan = FullscreenScan {
+        own_pid: unsafe { GetCurrentProcessId() },
+        monitor_count,
+        rects: Vec::with_capacity(monitor_count),
+        tops: Vec::with_capacity(monitor_count),
+    };
+    unsafe {
+        EnumWindows(Some(enum_cb), (&mut scan as *mut FullscreenScan) as LPARAM);
+    }
+    scan.tops
+}
+
+/// Applies the foreground rule to a fullscreen pid found by the z-order walk.
+fn fullscreen_pid_suppresses_dock(found_pid: u32) -> bool {
+    if found_pid == 0 {
+        return false;
+    }
+    let mut foreground_pid = 0u32;
+    // SAFETY: read-only foreground query; the PID is only used when non-zero.
+    let foreground = unsafe { GetForegroundWindow() };
+    if !foreground.is_null() {
+        unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
+    }
+    // The capture overlay runs in different hosts across Windows builds
+    // (`ScreenClippingHost.exe`, `SnippingTool.exe`), so it is recognized by its
+    // topmost full-monitor surface through the same probe the menu and flyout
+    // guards use.
+    let foreground_is_screen_capture =
+        foreground_pid != found_pid && is_screen_capture_overlay_active_foreground();
+    fullscreen_suppresses_dock(found_pid, foreground_pid, foreground_is_screen_capture)
+}
+
+/// True when the top-most application window on `monitor` is fullscreen **and**
+/// belongs to the foreground process, so a fullscreen app left running behind
+/// another window no longer hides the dock. Always runs a fresh walk; UI-thread
+/// callers use [`is_any_fullscreen_on_monitor_cached`].
+pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
+    if monitor.handle == 0 {
+        return false;
+    }
+    fullscreen_pid_suppresses_dock(fullscreen_pid_on_monitor(
+        &scan_fullscreen_tops(),
+        monitor.handle,
+    ))
+}
+
+/// How long one single-pass fullscreen walk answers every dock and the Dynamic
+/// Island on the UI thread.
+pub(crate) const FULLSCREEN_SCAN_CACHE_TTL: Duration = Duration::from_secs(1);
+
+/// The last single-pass fullscreen walk, shared by every caller on one thread.
+#[derive(Default)]
+pub struct FullscreenScanCache {
+    taken: Option<Instant>,
+    tops: FullscreenTops,
+}
+
+impl FullscreenScanCache {
+    /// Returns the cached per-monitor tops, re-running `scan` when `force` is set
+    /// or the cached walk is older than [`FULLSCREEN_SCAN_CACHE_TTL`].
+    pub fn tops_with(
+        &mut self,
+        now: Instant,
+        force: bool,
+        scan: impl FnOnce() -> FullscreenTops,
+    ) -> &[(usize, u32)] {
+        let stale = force
+            || self.taken.is_none_or(|taken| {
+                now.saturating_duration_since(taken) >= FULLSCREEN_SCAN_CACHE_TTL
+            });
+        if stale {
+            self.tops = scan();
+            self.taken = Some(now);
+        }
+        &self.tops
+    }
+}
+
+thread_local! {
+    static FULLSCREEN_SCAN_CACHE: RefCell<FullscreenScanCache> =
+        RefCell::new(FullscreenScanCache::default());
+}
+
+/// [`is_any_fullscreen_on_monitor`] answered from one walk shared by every
+/// monitor's dock and the Dynamic Island for up to 1 s. `force_rescan` refreshes
+/// the shared walk first (explicit rechecks after a fullscreen change notice).
+/// The foreground rule is always evaluated live.
+pub fn is_any_fullscreen_on_monitor_cached(monitor: &MonitorInfo, force_rescan: bool) -> bool {
+    if monitor.handle == 0 {
+        return false;
+    }
+    let found_pid = FULLSCREEN_SCAN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        fullscreen_pid_on_monitor(
+            cache.tops_with(Instant::now(), force_rescan, scan_fullscreen_tops),
+            monitor.handle,
+        )
+    });
+    fullscreen_pid_suppresses_dock(found_pid)
+}
+
+/// True when `exe_path` belongs to the Windows screen-capture **overlay** host
+/// (`ScreenClippingHost.exe` for `Win+Shift+S`).
+///
+/// `SnippingTool.exe` and `ScreenSketch.exe` are the capture applications, not
+/// their overlay surface. After a capture their editor window stays in the
+/// foreground; matching the process name would keep Dock menus, flyouts and
+/// island input in capture mode after the screenshot is finished. Their
+/// overlays continue to match through [`is_topmost_fullscreen_overlay`].
+#[must_use]
+pub fn is_screen_capture_exe(exe_path: &str) -> bool {
+    let file = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path);
+    file.eq_ignore_ascii_case("ScreenClippingHost.exe")
+}
+
+/// True when a foreground window is a topmost borderless overlay covering `monitor`
+/// (e.g. Windows 11 Snipping Tool capture surface, ShareX, Lightshot, Greenshot,
+/// Flameshot, Snipaste). Kept separate from `is_any_fullscreen_on_monitor` so
+/// `WS_EX_TOOLWINDOW` capture overlays are detected without hiding Dynamic Island
+/// from screenshots.
+#[must_use]
+pub fn is_topmost_fullscreen_overlay(
+    style: u32,
+    ex_style: u32,
+    cloaked: bool,
+    rect: (i32, i32, i32, i32),
+    monitor: &MonitorInfo,
+) -> bool {
+    if cloaked || (ex_style & WS_EX_TOPMOST) == 0 || (style & WS_CAPTION) != 0 {
+        return false;
+    }
+    rect_covers_monitor(rect, monitor)
+}
+
+fn rect_covers_monitor(rect: (i32, i32, i32, i32), monitor: &MonitorInfo) -> bool {
+    let tol = 4;
+    rect.0 <= monitor.left + tol
+        && rect.1 <= monitor.top + tol
+        && rect.2 >= monitor.right - tol
+        && rect.3 >= monitor.bottom - tol
+}
+
+/// True for the capture surface Snipping Tool draws in its own process on newer
+/// Windows builds (`Win+Shift+S`): a topmost window covering `monitor` that keeps a
+/// caption style, so [`is_topmost_fullscreen_overlay`] alone misses it. Only that
+/// window counts; the editor left in the foreground after a capture is neither
+/// topmost nor monitor-sized, so menus and flyouts leave capture mode with it.
+#[must_use]
+pub fn is_capture_app_overlay(
+    exe_path: &str,
+    ex_style: u32,
+    cloaked: bool,
+    rect: (i32, i32, i32, i32),
+    monitor: &MonitorInfo,
+) -> bool {
+    let file = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path);
+    (file.eq_ignore_ascii_case("SnippingTool.exe") || file.eq_ignore_ascii_case("ScreenSketch.exe"))
+        && !cloaked
+        && (ex_style & WS_EX_TOPMOST) != 0
+        && rect_covers_monitor(rect, monitor)
+}
+
+/// Full image path of `pid`, if the process can be queried.
+fn process_image_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only and
+    // the returned handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(handle);
+        (ok && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+fn pid_is_screen_capture_exe(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    thread_local! {
+        static LAST_CAPTURE_PID: std::cell::Cell<(u32, bool)> = const { std::cell::Cell::new((0, false)) };
+    }
+    if let Some(cached) = LAST_CAPTURE_PID.with(|cell| {
+        let (last_pid, is_cap) = cell.get();
+        (last_pid == pid).then_some(is_cap)
+    }) {
+        return cached;
+    }
+    let is_cap = process_image_path(pid).is_some_and(|path| is_screen_capture_exe(&path));
+    LAST_CAPTURE_PID.with(|cell| cell.set((pid, is_cap)));
+    is_cap
+}
+
+thread_local! {
+    /// `(foreground HWND, monitor handle, result)` of the last capture probe.
+    ///
+    /// The island polls `is_screen_capture_overlay_active` on every visibility
+    /// tick and `WM_NCHITTEST`. Both the process query and `DwmGetWindowAttribute`
+    /// are synchronous cross-process calls; while Windows is busy compositing a
+    /// capture overlay they can stall the dock UI thread. The probe is pure for
+    /// an unchanged foreground window on the same monitor, so cache the answer
+    /// and recompute only when either key changes.
+    static CAPTURE_OVERLAY_CACHE: Cell<(usize, usize, bool)> = const { Cell::new((0, 0, false)) };
+}
+
+/// True while a screen-capture overlay (`Win+Shift+S` / Snipping Tool or a topmost
+/// borderless fullscreen capture overlay) owns the foreground on `monitor`.
+/// Dynamic Island uses this to enable `WS_EX_TRANSPARENT` click-through while
+/// staying visible so the user can still capture it in screenshots.
+pub fn is_screen_capture_overlay_active(monitor: &MonitorInfo) -> bool {
+    if monitor.handle == 0 {
+        return false;
+    }
+    // SAFETY: read-only foreground query.
+    let hwnd = unsafe { GetForegroundWindow() } as usize;
+    CAPTURE_OVERLAY_CACHE.with(|cache| {
+        let (cached_hwnd, cached_monitor, cached_result) = cache.get();
+        if cached_hwnd == hwnd && cached_monitor == monitor.handle {
+            return cached_result;
+        }
+        let result = capture_overlay_active(hwnd, monitor);
+        cache.set((hwnd, monitor.handle, result));
+        result
+    })
+}
+
+fn capture_overlay_active(hwnd_val: usize, monitor: &MonitorInfo) -> bool {
+    if hwnd_val == 0 {
+        return false;
+    }
+    let hwnd = hwnd_val as HWND;
+    // SAFETY: read-only Win32 queries on the current foreground HWND.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        let mut cloaked_val: u32 = 0;
+        let cloaked = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked_val as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        ) == 0
+            && cloaked_val != 0;
+        if cloaked {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+        if len > 0 {
+            let name = String::from_utf16_lossy(&cls[..len as usize]);
+            if matches!(
+                name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+        }
+        if pid_is_screen_capture_exe(pid) {
+            return true;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut rc: RECT = std::mem::zeroed();
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut rc as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        );
+        if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
+            return false;
+        }
+        let rect = (rc.left, rc.top, rc.right, rc.bottom);
+        is_topmost_fullscreen_overlay(style, ex_style, cloaked, rect, monitor)
+            || process_image_path(pid)
+                .is_some_and(|path| is_capture_app_overlay(&path, ex_style, cloaked, rect, monitor))
+    }
+}
+
+/// Convenience wrapper over [`is_screen_capture_overlay_active`] for callers
+/// that only have the foreground HWND: resolves the monitor the foreground
+/// window covers and applies the same overlay rules.
+#[must_use]
+pub fn is_screen_capture_overlay_active_foreground() -> bool {
+    // SAFETY: read-only Win32 queries on the current foreground HWND.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut rc: RECT = RECT::default();
+    let monitor = if unsafe { GetWindowRect(hwnd, &mut rc) } != 0 {
+        monitor_for_point_px((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2)
+    } else {
+        monitor_for_point_px(0, 0)
+    };
+    is_screen_capture_overlay_active(&monitor)
+}
+
+thread_local! {
+    /// `(probe time, monitor handle, result)` of the last z-order capture scan.
+    static CAPTURE_SCAN_CACHE: std::cell::RefCell<Option<(std::time::Instant, usize, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// True while a screen-capture overlay covers `monitor`, whether or not it
+/// currently owns the foreground. The foreground-only probe misses the drag
+/// phase when the overlay never becomes the foreground window (or focus
+/// returns to the app behind it), which let the topmost dock keep claiming
+/// hit tests during `Win+Shift+S` selection drags. Falls back to a cached
+/// (250 ms) z-order scan for a topmost monitor-covering overlay.
+#[must_use]
+pub fn capture_overlay_present(monitor: &MonitorInfo) -> bool {
+    if is_screen_capture_overlay_active(monitor) {
+        return true;
+    }
+    if monitor.handle == 0 {
+        return false;
+    }
+    let now = std::time::Instant::now();
+    let cached = CAPTURE_SCAN_CACHE.with(|cache| {
+        cache.borrow().as_ref().and_then(|(at, handle, found)| {
+            (*handle == monitor.handle && at.elapsed() < std::time::Duration::from_millis(250))
+                .then_some(*found)
+        })
+    });
+    if let Some(found) = cached {
+        return found;
+    }
+    struct Scan {
+        own_pid: u32,
+        monitor: (i32, i32, i32, i32),
+        monitor_handle: usize,
+        found: bool,
+    }
+    unsafe extern "system" fn scan_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+        // SAFETY: `lparam` points at the caller's live `Scan` for the whole walk.
+        let scan = unsafe { &mut *(lparam as *mut Scan) };
+        if scan.found {
+            return 0;
+        }
+        // SAFETY: read-only queries on enumerated windows.
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == scan.own_pid {
+                return 1;
+            }
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex_style & WS_EX_TOPMOST) == 0 {
+                return 1;
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon as usize != scan.monitor_handle {
+                return 1;
+            }
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+            let class_name = if len > 0 {
+                String::from_utf16_lossy(&cls[..len as usize])
+            } else {
+                String::new()
+            };
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return 1;
+            }
+            let mut rc: RECT = std::mem::zeroed();
+            let hr = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut rc as *mut RECT).cast(),
+                size_of::<RECT>() as u32,
+            );
+            if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
+                return 1;
+            }
+            let rect = (rc.left, rc.top, rc.right, rc.bottom);
+            if !rect_covers_monitor(rect, &scan_monitor(scan)) {
+                return 1;
+            }
+            let mut cloaked_val: u32 = 0;
+            let cloaked = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked_val as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            ) == 0
+                && cloaked_val != 0;
+            if cloaked {
+                return 1;
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let monitor_info = scan_monitor(scan);
+            // The Win11 snip surface is a topmost CoreWindow covering the
+            // monitor (often with a caption style, so the borderless-overlay
+            // predicate misses it); a topmost monitor-covering CoreWindow
+            // that is not our own fullscreen-hidden dock is a capture
+            // surface here. Ordinary fullscreen apps already hide the dock
+            // through fullscreen suppression, so accepting it is harmless.
+            let is_core_window_surface = class_name == "Windows.UI.Core.CoreWindow";
+            let is_overlay = is_core_window_surface
+                || is_topmost_fullscreen_overlay(style, ex_style, cloaked, rect, &monitor_info)
+                || process_image_path(pid).is_some_and(|path| {
+                    is_screen_capture_exe(&path)
+                        || is_capture_app_overlay(&path, ex_style, cloaked, rect, &monitor_info)
+                });
+            if is_overlay {
+                scan.found = true;
+                return 0;
+            }
+            1
+        }
+    }
+    fn scan_monitor(scan: &Scan) -> MonitorInfo {
+        MonitorInfo {
+            handle: scan.monitor_handle,
+            device_name: String::new(),
+            stable_id: None,
+            left: scan.monitor.0,
+            top: scan.monitor.1,
+            right: scan.monitor.2,
+            bottom: scan.monitor.3,
+            dpi_scale: 1.0,
+            is_primary: false,
+        }
+    }
+    let mut scan = Scan {
+        own_pid: unsafe { GetCurrentProcessId() },
+        monitor: (monitor.left, monitor.top, monitor.right, monitor.bottom),
+        monitor_handle: monitor.handle,
+        found: false,
+    };
+    unsafe {
+        EnumWindows(Some(scan_cb), (&mut scan as *mut Scan) as LPARAM);
+    }
+    let found = scan.found;
+    CAPTURE_SCAN_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some((now, monitor.handle, found));
+    });
+    found
+}
+
+/// Returns the monitor containing a physical point, falling back to the primary monitor.
+/// Popups must clamp against this, not `SM_CXSCREEN`/`SM_CYSCREEN`: on a monitor left of or
+/// above the primary one the coordinates are negative, and primary-only clamping teleports
+/// the popup to the wrong display.
+pub fn monitor_for_point_px(x: i32, y: i32) -> MonitorInfo {
+    let monitors = enumerate_monitors();
+    monitors
+        .iter()
+        .find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom)
+        .cloned()
+        .unwrap_or_else(|| monitors.first().cloned().unwrap())
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/monitors_tests.rs"]
+mod tests;

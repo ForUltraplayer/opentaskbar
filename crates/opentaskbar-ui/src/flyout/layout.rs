@@ -1,5 +1,5 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
-use crate::ui::flyout::*;
+use crate::flyout::*;
 
 #[derive(Clone, Copy)]
 pub struct HitTarget {
@@ -270,6 +270,9 @@ pub const fn rect_i32(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 }
 
 /// Null-terminated, empty-safe wrapper around `user32!DrawTextW` (kept for unit test coverage).
+///
+/// # Safety
+/// `hdc` must be a valid device context and `rc` must point to writable memory.
 #[cfg(test)]
 pub unsafe fn draw_gdi_text(hdc: HDC, text: &str, rc: &mut RECT, format: u32) {
     if text.is_empty() {
@@ -661,7 +664,7 @@ pub fn app_tile_grid_metrics_px(
 pub fn action_row_badge_width(badge: &str, content_wf: f32, dpi: f32) -> f32 {
     let min_w = 52.0 * dpi;
     let max_w = (content_wf * 0.44).max(min_w);
-    let font_px = design::fonts::scaled_size(11.0 * dpi).max(9.0);
+    let font_px = opentaskbar_design::fonts::scaled_size(11.0 * dpi).max(9.0);
     let mut advance_em = 0.0_f32;
     for ch in badge.chars() {
         advance_em += if ch.is_ascii_whitespace() {

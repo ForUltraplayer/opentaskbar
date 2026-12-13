@@ -2,9 +2,9 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless, clippy::verbose_bit_mask)]
+use crate::flyout::*;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
-use crate::ui::flyout::*;
 use std::cell::RefCell;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, PM_REMOVE, PeekMessageW, PostMessageW, SetTimer, WM_CLOSE, WM_TOUCH,
@@ -29,10 +29,10 @@ fn screen_capture_window(hwnd: HWND) -> bool {
     if target.is_null() {
         return false;
     }
-    if crate::platform::launcher_compat::should_dismiss_popups_on_foreground(
-        crate::platform::launcher_compat::is_enabled(),
-        crate::platform::launcher_compat::is_launcher_hwnd(target)
-            || crate::platform::launcher_compat::is_launcher_foreground(),
+    if crate::launcher_compat::should_dismiss_popups_on_foreground(
+        crate::launcher_compat::is_enabled(),
+        crate::launcher_compat::is_launcher_hwnd(target)
+            || crate::launcher_compat::is_launcher_foreground(),
     ) {
         return false;
     }
@@ -44,8 +44,8 @@ fn screen_capture_window(hwnd: HWND) -> bool {
         // The process-name check covers ScreenClippingHost / Snipping Tool /
         // ScreenSketch; the overlay check additionally recognises ShareX,
         // Lightshot, Greenshot, Flameshot and Snipaste region overlays.
-        let result = crate::platform::privacy_dots::is_screen_capture_window(target)
-            || crate::platform::win32::is_screen_capture_overlay_active_foreground();
+        let result = opentaskbar_platform::privacy_dots::is_screen_capture_window(target)
+            || crate::win32::is_screen_capture_overlay_active_foreground();
         cache.set((target as usize, result));
         result
     })
@@ -144,7 +144,7 @@ impl FlyoutState<'_> {
     pub(crate) fn step_hover_animation(&mut self) -> bool {
         let now = Instant::now();
         let ms = if FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
-            design::tokens::MotionTokens::HOVER_MS
+            opentaskbar_design::tokens::MotionTokens::HOVER_MS
         } else {
             0
         };
@@ -1106,6 +1106,8 @@ impl FlyoutState<'_> {
     }
 }
 
+/// # Safety
+/// Called by Windows dispatch with a valid window procedure invocation for `hwnd`.
 pub unsafe extern "system" fn flyout_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1489,10 +1491,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_KILLFOCUS => {
             state.commit_editing();
-            if crate::platform::launcher_compat::should_dismiss_popups_now(
-                crate::platform::launcher_compat::is_enabled(),
-                crate::platform::launcher_compat::is_launcher_hwnd(wparam as HWND)
-                    || crate::platform::launcher_compat::is_launcher_foreground(),
+            if crate::launcher_compat::should_dismiss_popups_now(
+                crate::launcher_compat::is_enabled(),
+                crate::launcher_compat::is_launcher_hwnd(wparam as HWND)
+                    || crate::launcher_compat::is_launcher_foreground(),
             ) {
                 state.begin_close();
                 return 0;
@@ -1513,10 +1515,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_ACTIVATE if (wparam & 0xffff) == 0 => {
             state.commit_editing();
-            if crate::platform::launcher_compat::should_dismiss_popups_now(
-                crate::platform::launcher_compat::is_enabled(),
-                crate::platform::launcher_compat::is_launcher_hwnd(lparam as HWND)
-                    || crate::platform::launcher_compat::is_launcher_foreground(),
+            if crate::launcher_compat::should_dismiss_popups_now(
+                crate::launcher_compat::is_enabled(),
+                crate::launcher_compat::is_launcher_hwnd(lparam as HWND)
+                    || crate::launcher_compat::is_launcher_foreground(),
             ) {
                 state.begin_close();
                 return 0;

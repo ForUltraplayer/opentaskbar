@@ -2,14 +2,14 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
-use crate::ui::menu::*;
+use crate::menu::*;
 
 pub fn create_menu_formats() -> Option<MenuTextFormats> {
     unsafe {
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
         // Single verified installed family name for DirectWrite (never a CSS comma list).
         let ui_font = HSTRING::from(fonts::dwrite_ui_family().as_str());
-        let icon_font = HSTRING::from(crate::design::icons::icon_font_family());
+        let icon_font = HSTRING::from(opentaskbar_design::icons::icon_font_family());
         let locale = HSTRING::from(fonts::ui_locale().as_str());
 
         let text_fmt = dwrite
@@ -394,8 +394,8 @@ pub fn draw_menu_entries_rt(
 ) -> windows::core::Result<()> {
     // Live (theme-pack / editor aware) palette; identical to the base palette for the
     // stock theme.
-    let pal = design::active_palette(is_dark);
-    let themed = design::theme::has_active_theme_customization();
+    let pal = opentaskbar_design::active_palette(is_dark);
+    let themed = opentaskbar_design::theme::has_active_theme_customization();
     let col = |c: Rgb, a: f32| rgba_f(c.0, c.1, c.2, a);
 
     // Transparent Glass keeps a fully clear background so `SpatialGlassHost` shows through.

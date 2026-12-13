@@ -1,6 +1,6 @@
 #![allow(clippy::struct_excessive_bools)]
 #![allow(unused_imports)]
-use crate::ui::flyout::*;
+use crate::flyout::*;
 
 /// A pressed row of a drag group. It becomes a drag once the pointer moves far
 /// enough; released before that, it is a plain click on `id`.

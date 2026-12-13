@@ -1,4 +1,4 @@
-use crate::ui::menu::*;
+use crate::menu::*;
 
 /// Computes the popup menu top-left screen coordinates in physical pixels.
 ///
