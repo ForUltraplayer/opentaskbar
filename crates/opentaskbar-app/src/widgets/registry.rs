@@ -1049,9 +1049,10 @@ pub fn widget_opens_no_dock_popup(id: &str) -> bool {
     canonical_widget_id(id) == "worldclock"
 }
 
-/// Descriptor of an additional finance widget instance's dock chip, interned so the dock can
-/// keep using `&'static WidgetDescriptor` like for built-in widgets.
-fn finance_instance_descriptor(base_id: &str, id: &str) -> Option<&'static WidgetDescriptor> {
+/// Descriptor of an additional multi-instance widget chip (`currency:EUR-TRY`,
+/// `worldclock@tokyo`, …), interned so the dock can keep using
+/// `&'static WidgetDescriptor` like for built-in widgets.
+fn instance_descriptor(base_id: &str, id: &str) -> Option<&'static WidgetDescriptor> {
     static INTERNED: LazyLock<std::sync::Mutex<Vec<&'static WidgetDescriptor>>> =
         LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
     let mut interned = INTERNED
@@ -1071,9 +1072,10 @@ fn finance_instance_descriptor(base_id: &str, id: &str) -> Option<&'static Widge
     Some(descriptor)
 }
 
-/// Expands multi-instance finance dock widgets (`currency`, `markets`, `crypto`, `stockmarket`)
-/// into one chip per configured instrument: the primary instrument keeps the catalog descriptor
-/// and each additional instrument follows it as `<widget>:<INSTANCE>`.
+/// Expands multi-instance dock widgets into one chip per configured instance: the
+/// primary instance keeps the catalog descriptor and each additional instance
+/// follows it (`<widget>:<INSTANCE>` for finance, `worldclock@<city>` for the
+/// World Clock watchlist).
 pub fn expand_widget_instances(
     widgets: Vec<&'static WidgetDescriptor>,
     settings: &DockSettings,
@@ -1088,7 +1090,7 @@ pub fn expand_widget_instances(
                         .currency_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| finance_instance_descriptor("currency", id)),
+                        .filter_map(|id| instance_descriptor("currency", id)),
                 );
             }
             "crypto" => {
@@ -1097,7 +1099,7 @@ pub fn expand_widget_instances(
                         .crypto_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| finance_instance_descriptor("crypto", id)),
+                        .filter_map(|id| instance_descriptor("crypto", id)),
                 );
             }
             "stockmarket" => {
@@ -1106,7 +1108,20 @@ pub fn expand_widget_instances(
                         .stock_market_instance_ids()
                         .iter()
                         .skip(1)
-                        .filter_map(|id| finance_instance_descriptor("stockmarket", id)),
+                        .filter_map(|id| instance_descriptor("stockmarket", id)),
+                );
+            }
+            "worldclock" if !settings.worldclock_cities.is_empty() => {
+                out.extend(
+                    super::telemetry::tracked_world_cities(settings)
+                        .iter()
+                        .skip(1)
+                        .filter_map(|city| {
+                            instance_descriptor(
+                                "worldclock",
+                                &super::island_productivity::worldclock_page_id(city.id),
+                            )
+                        }),
                 );
             }
             _ => {}

@@ -1760,7 +1760,7 @@ impl WidgetRuntime {
                 });
             }
             "worldclock" => {
-                let init = self.build_worldclock_spec(settings, is_dark);
+                let init = self.build_worldclock_spec(id, settings, is_dark);
                 show_live!("worldclock", init, |ev| match ev {
                     LiveEvent::Click(1) => {
                         crate::dock::spawn_settings_for_widget("worldclock");
@@ -1771,9 +1771,13 @@ impl WidgetRuntime {
                         if let Some(city) = tracked.get((id - 100) as usize) {
                             self.set_worldclock_active_city(city.id);
                         }
-                        LiveOutcome::Update(self.build_worldclock_spec(settings, is_dark))
+                        LiveOutcome::Update(self.build_worldclock_spec(
+                            "worldclock",
+                            settings,
+                            is_dark,
+                        ))
                     }
-                    _ => LiveOutcome::Update(self.build_worldclock_spec(settings, is_dark)),
+                    _ => LiveOutcome::Update(self.build_worldclock_spec(id, settings, is_dark)),
                 });
             }
             "prayer" => {

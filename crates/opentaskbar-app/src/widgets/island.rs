@@ -1292,7 +1292,7 @@ impl WidgetRuntime {
             }
             "worldclock" => {
                 let times = telemetry::live_tracked_city_times(settings);
-                let active = self.worldclock_active_city(settings);
+                let active = self.worldclock_chip_city(widget_id, settings);
                 let active_time = times
                     .iter()
                     .find(|t| t.city.id == active.id)

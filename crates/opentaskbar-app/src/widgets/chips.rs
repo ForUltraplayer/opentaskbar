@@ -656,7 +656,7 @@ impl WidgetRuntime {
 
         match id {
             "worldclock" => {
-                let city = self.worldclock_active_city(settings);
+                let city = self.worldclock_chip_city(raw_id, settings);
                 let now = telemetry::live_city_time(city);
                 WidgetChipSpec::WorldClock {
                     code: now.city.code.to_owned(),
@@ -1579,19 +1579,21 @@ impl WidgetRuntime {
             };
             return format!("{} · {status}", ai.name);
         }
+        // Per-city chips (`worldclock@<city>`) keep their own instance id here,
+        // so resolve them before the literal-id match below.
+        if canonical_widget_id(id) == "worldclock" {
+            let city = self.worldclock_chip_city(id, settings);
+            let now = telemetry::live_city_time(city);
+            return format!(
+                "{} · {} ({}) · {}",
+                now.city.name,
+                now.formatted_time(settings.clock_24_hour),
+                now.utc_offset_label(),
+                now.relative_day.localized()
+            );
+        }
         match id {
             "clock" => telemetry::local_clock_info().full_date,
-            "worldclock" => {
-                let city = self.worldclock_active_city(settings);
-                let now = telemetry::live_city_time(city);
-                format!(
-                    "{} · {} ({}) · {}",
-                    now.city.name,
-                    now.formatted_time(settings.clock_24_hour),
-                    now.utc_offset_label(),
-                    now.relative_day.localized()
-                )
-            }
             "media" => {
                 let has_media = !self.media_snapshot().title.is_empty();
                 if !has_media {
@@ -2495,8 +2497,15 @@ impl WidgetRuntime {
             }
             "prayer" => self.request_prayer_manual_refresh(settings),
             "worldclock" => {
-                let _ = self.cycle_worldclock_city(settings);
-                true
+                // With a picked watchlist every city has its own chip, so there
+                // is nothing to cycle; cycling only drives the single chip used
+                // when no watchlist is configured.
+                if settings.worldclock_cities.is_empty() {
+                    let _ = self.cycle_worldclock_city(settings);
+                    true
+                } else {
+                    false
+                }
             }
             "social_youtube" => {
                 telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, true);

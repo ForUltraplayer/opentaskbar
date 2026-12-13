@@ -988,7 +988,8 @@ impl DockState {
             .into_iter()
             .filter_map(|id| active.iter().find(|wd| wd.id == id).copied())
             .collect();
-        // One chip per configured currency pair, right after the primary Currency chip.
+        // One chip per configured instance (currency pair, World Clock city, …),
+        // right after the primary chip.
         widgets::registry::expand_widget_instances(ordered, &self.settings)
     }
 

@@ -195,9 +195,19 @@ pub(super) fn save_widget_order(settings: &mut DockSettings, order: &[String]) {
 }
 
 fn remove_widget(settings: &mut DockSettings, id: &str) {
-    if !settings.remove_currency_instance(id) {
-        settings.set_widget_enabled(id, false);
+    if settings.remove_currency_instance(id) {
+        return;
     }
+    // Removing a per-city World Clock chip drops that city from the watchlist
+    // instead of disabling the whole widget (the primary chip still toggles it).
+    let (base, instance) = crate::widgets::island_productivity::split_instance(id);
+    if let Some(city) = instance
+        && crate::widgets::registry::canonical_widget_id(base) == "worldclock"
+    {
+        settings.worldclock_cities.retain(|c| c != city);
+        return;
+    }
+    settings.set_widget_enabled(id, false);
 }
 
 impl DockState {

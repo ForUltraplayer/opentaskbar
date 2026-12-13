@@ -302,6 +302,26 @@ pub fn expanded_height(id: &str) -> Option<f32> {
 }
 
 impl WidgetRuntime {
+    /// The city one World Clock chip/page shows: its own instance city for
+    /// `worldclock@<city>`, the first tracked city for the plain id of a
+    /// configured watchlist (each extra city gets its own `worldclock@…` chip),
+    /// or the cycled active city when no watchlist is picked.
+    pub(crate) fn worldclock_chip_city(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+    ) -> telemetry::WorldCity {
+        split_instance(id)
+            .1
+            .and_then(telemetry::find_world_city)
+            .or_else(|| {
+                (!settings.worldclock_cities.is_empty())
+                    .then(|| telemetry::tracked_world_cities(settings).first().copied())
+                    .flatten()
+            })
+            .unwrap_or_else(|| self.worldclock_active_city(settings))
+    }
+
     /// The page's World Clock cities, its own city first.
     fn worldclock_page_times(
         &self,
@@ -309,16 +329,7 @@ impl WidgetRuntime {
         settings: &DockSettings,
     ) -> Vec<telemetry::WorldCityTime> {
         let mut times = telemetry::live_tracked_city_times(settings);
-        let own = split_instance(id)
-            .1
-            .and_then(telemetry::find_world_city)
-            .or_else(|| {
-                // A split watchlist pins its first city to the plain page id.
-                (!settings.worldclock_cities.is_empty())
-                    .then(|| times.first().map(|time| time.city))
-                    .flatten()
-            })
-            .unwrap_or_else(|| self.worldclock_active_city(settings));
+        let own = self.worldclock_chip_city(id, settings);
         if let Some(position) = times.iter().position(|time| time.city.id == own.id) {
             let time = times.remove(position);
             times.insert(0, time);

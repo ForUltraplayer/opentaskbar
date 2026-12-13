@@ -2086,11 +2086,17 @@ impl WidgetRuntime {
 
     pub(crate) fn build_worldclock_spec(
         &self,
+        id: &str,
         settings: &DockSettings,
         is_dark: bool,
     ) -> FlyoutSpec {
         let times = telemetry::live_tracked_city_times(settings);
-        let active = self.worldclock_active_city(settings);
+        // A per-city chip opens the flyout on its own city; the plain chip
+        // follows the promoted (active) city, as before.
+        let active = crate::widgets::island_productivity::split_instance(id)
+            .1
+            .and_then(telemetry::find_world_city)
+            .unwrap_or_else(|| self.worldclock_active_city(settings));
         Self::worldclock_flyout_spec(&times, active.id, settings.clock_24_hour, is_dark)
     }
 

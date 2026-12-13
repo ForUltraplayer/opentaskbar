@@ -1960,6 +1960,48 @@ fn dock_expands_one_currency_chip_per_configured_pair() {
 }
 
 #[test]
+fn dock_expands_one_worldclock_chip_per_configured_city() {
+    let mut settings = DockSettings::default();
+    let worldclock = descriptor_for("worldclock").expect("worldclock descriptor");
+    let clock = descriptor_for("clock").expect("clock descriptor");
+    let ids = |settings: &DockSettings| {
+        registry::expand_widget_instances(vec![clock, worldclock], settings)
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>()
+    };
+    // No picked watchlist: exactly one World Clock chip (the cycling default).
+    assert_eq!(ids(&settings), ["clock", "worldclock"]);
+
+    settings.worldclock_cities = vec![
+        "istanbul".to_owned(),
+        "tokyo".to_owned(),
+        "london".to_owned(),
+    ];
+    assert_eq!(
+        ids(&settings),
+        [
+            "clock",
+            "worldclock",
+            "worldclock@tokyo",
+            "worldclock@london"
+        ]
+    );
+    let instance = registry::expand_widget_instances(vec![worldclock], &settings)[1];
+    assert!(!instance.catalog, "instances never add catalog cards");
+    assert_eq!(
+        island_productivity::split_instance(instance.id),
+        ("worldclock", Some("tokyo"))
+    );
+    assert_eq!(canonical_widget_id(instance.id), "worldclock");
+    // Interned: the same city always yields the same descriptor.
+    assert!(std::ptr::eq(
+        instance,
+        registry::expand_widget_instances(vec![worldclock], &settings)[1]
+    ));
+}
+
+#[test]
 fn currency_click_opens_single_pair_flyout() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
@@ -2614,13 +2656,41 @@ fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
         Some(SurfaceAtmosphere::WorldClock { .. })
     ));
 
-    // Middle-click cycles through pinned cities and wraps around.
-    assert!(runtime.handle_middle_click("worldclock", &settings));
-    assert_eq!(runtime.worldclock_active_city(&settings).id, "new_york");
-    assert!(runtime.handle_middle_click("worldclock", &settings));
-    assert_eq!(runtime.worldclock_active_city(&settings).id, "tokyo");
-    assert!(runtime.handle_middle_click("worldclock", &settings));
-    assert_eq!(runtime.worldclock_active_city(&settings).id, "istanbul");
+    // With a picked watchlist every city has its own chip showing its own city,
+    // and middle-click no longer cycles a shared active city.
+    for (chip_id, expected_code) in [
+        ("worldclock", "IST"),
+        ("worldclock@new_york", "NYC"),
+        ("worldclock@tokyo", "TYO"),
+    ] {
+        let spec = runtime.chip_spec(chip_id, &settings, true);
+        let WidgetChipSpec::WorldClock { code, .. } = &spec else {
+            panic!("expected WorldClock chip spec for {chip_id}, got {spec:?}");
+        };
+        assert_eq!(code, expected_code, "{chip_id}");
+        assert!(
+            !runtime.handle_middle_click(chip_id, &settings),
+            "{chip_id} must not cycle in watchlist mode"
+        );
+    }
+    assert!(
+        runtime
+            .build_hover_tooltip("worldclock@tokyo", None, &settings)
+            .starts_with("Tokyo ·")
+    );
+
+    // Without a picked watchlist the single chip keeps cycling through the
+    // default cities and wraps around.
+    let mut cycling = WidgetRuntime::default();
+    let defaults = DockSettings::default();
+    assert!(cycling.handle_middle_click("worldclock", &defaults));
+    assert_eq!(cycling.worldclock_active_city(&defaults).id, "london");
+    assert!(cycling.handle_middle_click("worldclock", &defaults));
+    assert_eq!(cycling.worldclock_active_city(&defaults).id, "new_york");
+    assert!(cycling.handle_middle_click("worldclock", &defaults));
+    assert_eq!(cycling.worldclock_active_city(&defaults).id, "tokyo");
+    assert!(cycling.handle_middle_click("worldclock", &defaults));
+    assert_eq!(cycling.worldclock_active_city(&defaults).id, "istanbul");
 
     // Deterministic flyout spec shifts SurfaceAtmosphere::WorldClock when promoting a night city.
     let utc = telemetry::unix_days_from_civil(2026, 6, 15) * 86_400 + 12 * 3600;
