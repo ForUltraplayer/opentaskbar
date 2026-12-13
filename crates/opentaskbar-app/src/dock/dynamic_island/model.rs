@@ -128,28 +128,6 @@ pub fn resolve_effective_dynamic_island_displays(
     resolved
 }
 
-/// Returns whether Dynamic Island is effectively active on `device_name` given the
-/// current connected monitor snapshot and settings (ignoring follow-mouse relocation).
-pub fn is_dynamic_island_active_on_monitor(
-    monitors: &[MonitorInfo],
-    settings: &DockSettings,
-    device_name: &str,
-) -> bool {
-    if !settings.dynamic_island_enable {
-        return false;
-    }
-    let focus_filter = settings.focus_mode;
-    let show_focus_widgets = settings.dynamic_island_show_focus_widgets();
-    let selected: Vec<String> = widgets::active_widgets(settings)
-        .into_iter()
-        .map(|w| w.id.to_owned())
-        .filter(|id| !focus_filter || (show_focus_widgets && is_focus_mode_widget(id)))
-        .collect();
-    resolve_effective_dynamic_island_displays(monitors, settings, &selected)
-        .iter()
-        .any(|(_, mon, _)| super::super::monitors::monitor_matches_target(mon, device_name))
-}
-
 impl DynamicIslandManager {
     pub fn new(runtime: SharedRuntime) -> Self {
         register_island_class();
@@ -745,17 +723,6 @@ impl IslandState {
         })
     }
 
-    pub fn current_width(&self, now: Instant) -> f32 {
-        let id = self.current_widget().unwrap_or("");
-        let collapsed = width_for_page(id, false);
-        if !self.expanded {
-            return collapsed;
-        }
-        let expanded = width_for_page(id, true);
-        let t = cubic_ease_out(self.animation_progress(now));
-        collapsed + (expanded - collapsed) * t
-    }
-
     pub fn go_page(&mut self, direction: isize) -> bool {
         if self.page_ids.is_empty() {
             return false;
@@ -791,23 +758,6 @@ impl IslandState {
             }
             _ => InputDisposition::PassThrough,
         }
-    }
-
-    /// `TimedWidgetTile.DetailsRequested` hook: expand and ask the provider once per page.
-    pub fn request_details(
-        &mut self,
-        provider: impl FnOnce(&str) -> Option<WidgetDetails>,
-    ) -> bool {
-        let Some(id) = self.current_widget().map(str::to_owned) else {
-            return false;
-        };
-        self.set_expanded(true);
-        if self.details_requested {
-            return false;
-        }
-        self.details_requested = true;
-        self.details = provider(&id).filter(|d| !d.is_empty());
-        true
     }
 
     pub fn reset_transient(&mut self) {

@@ -1421,8 +1421,6 @@ pub fn build_slots_for(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_icon_candidates: Vec::new(),
-                    secondary_rep_hwnd: None,
                     secondary_label: None,
                     group_members: Vec::new(),
                 });
@@ -1551,8 +1549,6 @@ pub fn build_slots_for(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_icon_candidates: Vec::new(),
-                    secondary_rep_hwnd: None,
                     secondary_label: None,
                     group_members: Vec::new(),
                 });
@@ -1617,8 +1613,6 @@ pub fn build_slots_for(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_icon_candidates: Vec::new(),
-            secondary_rep_hwnd: None,
             secondary_label: None,
             group_members: Vec::new(),
         });
@@ -1690,8 +1684,6 @@ pub fn build_slots_for(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_icon_candidates: Vec::new(),
-            secondary_rep_hwnd: None,
             secondary_label: None,
             group_members: Vec::new(),
         });
@@ -1821,7 +1813,7 @@ pub fn collapse_app_groups(
             primary_hwnd,
             _,
         ) = resolved[0].clone();
-        let (_, _, sec_icon_source, sec_candidates, sec_hwnd, sec_label) = resolved[1].clone();
+        let (_, _, sec_icon_source, _, _, sec_label) = resolved[1].clone();
 
         let mut combined_windows = Vec::new();
         let mut is_foreground = false;
@@ -1887,8 +1879,6 @@ pub fn collapse_app_groups(
             group_index: Some(gidx),
             group_id: group.id.clone(),
             secondary_icon_source: (!sec_icon_source.trim().is_empty()).then_some(sec_icon_source),
-            secondary_icon_candidates: sec_candidates,
-            secondary_rep_hwnd: sec_hwnd,
             secondary_label: Some(sec_label),
             group_members,
         };
@@ -1902,15 +1892,6 @@ pub fn collapse_app_groups(
             slots.push(grouped_slot);
         }
     }
-}
-
-/// Test/back-compatibility wrapper using default settings (executable grouping).
-pub fn build_slots(
-    pins: &[PinnedApp],
-    running: &[RunningWindow],
-    prev: &[DockSlot],
-) -> Vec<DockSlot> {
-    build_slots_for(pins, running, prev, &DockSettings::default())
 }
 
 pub fn close_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
@@ -2067,11 +2048,6 @@ pub(crate) fn compute_window_dips_with_animations(
     (width_dips, height_dips)
 }
 
-/// Fisheye extra-scale ceiling above 1.0: never above `DockMetrics.HoverScale - 1.0 = 0.5`.
-pub fn profile_peak(settings: &DockSettings) -> f32 {
-    profile_peak_with_animations(settings, &settings.icon_animations.sanitized())
-}
-
 pub(crate) fn profile_peak_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
@@ -2086,25 +2062,11 @@ pub(crate) fn profile_peak_with_animations(
     }
 }
 
-/// Absolute fisheye peak scale factor (`1.0..=MAX_FISHEYE_SCALE`, e.g. 1.20 / 1.42 / 1.50).
-pub fn profile_max_scale(settings: &DockSettings) -> f32 {
-    (1.0 + profile_peak(settings)).clamp(1.0, MAX_FISHEYE_SCALE)
-}
-
 pub(crate) fn profile_max_scale_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
 ) -> f32 {
     (1.0 + profile_peak_with_animations(settings, animations)).clamp(1.0, MAX_FISHEYE_SCALE)
-}
-
-/// Computes exact signed physical coordinates for a monitor (supports negative X on left monitors).
-pub fn compute_window_rect(
-    settings: &DockSettings,
-    slot_count: usize,
-    monitor: MonitorInfo,
-) -> (i32, i32, i32, i32) {
-    compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
 }
 
 /// Same as `compute_window_rect` with the runtime-resolved width/height/gaps.

@@ -303,7 +303,7 @@ fn app_row_ids_follow_the_four_action_stride() {
     // Footer ButtonBar ids (1, 2) and native-menu ids (>= 5000) are outside the row range.
     const {
         assert!(APP_ROW_ID_BASE > 2);
-        assert!(NATIVE_MENU_COMMAND_BASE > APP_ROW_ID_BASE + APP_ROW_ID_STRIDE * 100);
+        assert!(5_000 > APP_ROW_ID_BASE + APP_ROW_ID_STRIDE * 100);
     }
 }
 
@@ -325,11 +325,8 @@ fn app_row_id_decoding_recovers_row_and_action_without_collisions() {
     // Native command ids are deliberately not special-cased by the pure decoder;
     // the context-menu handler resolves them separately from the native map.
     assert_eq!(
-        decode_app_row_id(NATIVE_MENU_COMMAND_BASE),
-        Some((
-            ((NATIVE_MENU_COMMAND_BASE - APP_ROW_ID_BASE) / APP_ROW_ID_STRIDE) as usize,
-            0
-        ))
+        decode_app_row_id(5_000),
+        Some((((5_000 - APP_ROW_ID_BASE) / APP_ROW_ID_STRIDE) as usize, 0))
     );
 }
 
@@ -397,75 +394,6 @@ fn hwnd_fallback_fills_only_rows_without_a_window() {
         fresh[0].hwnd, 77,
         "snapshot pid match is the second fallback"
     );
-}
-
-#[test]
-fn native_menu_commands_are_remapped_without_colliding_with_rows() {
-    let entries = vec![
-        MenuEntry::item(1, MenuIcon::Terminal, "Restore".to_owned()),
-        MenuEntry::Separator,
-        MenuEntry::item(0xF020, MenuIcon::Close, "Minimize".to_owned()),
-    ];
-    let (commands, items) = remap_native_menu_entries(entries);
-    assert_eq!(
-        commands,
-        vec![
-            (NATIVE_MENU_COMMAND_BASE, 1),
-            (NATIVE_MENU_COMMAND_BASE + 2, 0xF020),
-        ]
-    );
-    assert!(matches!(items[1], MenuEntry::Separator));
-    let MenuEntry::Item { id, .. } = items[0] else {
-        panic!("first native entry must stay selectable");
-    };
-    assert_eq!(id, NATIVE_MENU_COMMAND_BASE);
-    assert!(id >= 5000);
-    // Native command ids must never collide with a widget row id (100..).
-    assert!(
-        items
-            .iter()
-            .all(|entry| !matches!(entry, MenuEntry::Item { id: 1..=99, .. }))
-    );
-}
-
-#[test]
-fn nested_native_menu_commands_are_remapped_and_dispatched() {
-    let entries = vec![
-        MenuEntry::item(4, MenuIcon::Terminal, "Top"),
-        MenuEntry::submenu(
-            MenuIcon::Terminal,
-            "Nested",
-            vec![
-                MenuEntry::item(0xF020, MenuIcon::Close, "Minimize"),
-                MenuEntry::submenu(
-                    MenuIcon::Terminal,
-                    "Deeper",
-                    vec![MenuEntry::item(9, MenuIcon::Terminal, "Deep")],
-                ),
-            ],
-        ),
-    ];
-    let (commands, items) = remap_native_menu_entries(entries);
-    assert_eq!(
-        commands,
-        vec![
-            (NATIVE_MENU_COMMAND_BASE, 4),
-            (NATIVE_MENU_COMMAND_BASE + 2, 0xF020),
-            (NATIVE_MENU_COMMAND_BASE + 4, 9),
-        ]
-    );
-    let MenuEntry::Submenu { items: nested, .. } = &items[1] else {
-        panic!("submenu must be preserved");
-    };
-    assert!(
-        nested
-            .iter()
-            .all(|entry| !matches!(entry, MenuEntry::Item { id: 1..=99, .. }))
-    );
-    let MenuEntry::Submenu { items: deeper, .. } = &nested[1] else {
-        panic!("nested submenu must be preserved");
-    };
-    assert!(matches!(deeper[0], MenuEntry::Item { id, .. } if id >= NATIVE_MENU_COMMAND_BASE));
 }
 
 #[test]

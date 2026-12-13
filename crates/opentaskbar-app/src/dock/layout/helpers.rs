@@ -141,15 +141,6 @@ pub fn vsync_tick_allowed(effective: bool, moving: bool) -> bool {
     effective && moving
 }
 
-/// Number of animation frames in an elapsed window, used for the pure tick counter
-/// tests and for `WM_APP_VSYNC` cadence checks.
-pub fn animation_tick_count(elapsed: Duration, interval: Duration) -> u32 {
-    if interval.is_zero() || elapsed.is_zero() {
-        return 0;
-    }
-    (elapsed.as_nanos() / interval.as_nanos()).min(u32::MAX as u128) as u32
-}
-
 /// Rate limit for animation wake-ups: repeated calls within a single frame would
 /// otherwise post a fresh `WM_APP_VSYNC` on every high-polling-rate mouse event.
 pub fn animation_request_due(last_request: Option<Instant>, now: Instant) -> bool {
@@ -542,40 +533,6 @@ pub fn apply_widget_order<'a>(ids: &[&'a str], order: &[String]) -> Vec<&'a str>
     out
 }
 
-/// Swaps `widget_id` one step earlier (`-1`) or later (`+1`) inside the visible
-/// order and returns the new persisted `widget_order` (canonical ids, hidden
-/// entries kept after the visible ones). `None` when the move is impossible.
-pub fn move_widget_in_order(
-    visible: &[&str],
-    order: &[String],
-    widget_id: &str,
-    offset: i32,
-) -> Option<Vec<String>> {
-    use opentaskbar_core::settings::canonical_widget_setting_id;
-    if offset != -1 && offset != 1 {
-        return None;
-    }
-    let pos = visible
-        .iter()
-        .position(|id| widget_order_matches(id, widget_id))?;
-    let target = pos as isize + offset as isize;
-    if target < 0 || target as usize >= visible.len() {
-        return None;
-    }
-    let mut moved: Vec<&str> = visible.to_vec();
-    moved.swap(pos, target as usize);
-    let mut out: Vec<String> = moved
-        .iter()
-        .map(|id| canonical_widget_setting_id(id))
-        .collect();
-    for entry in order {
-        if !out.iter().any(|id| widget_order_matches(id, entry)) {
-            out.push(entry.clone());
-        }
-    }
-    Some(out)
-}
-
 /// Keep overflow compaction at or above the 216 DIP chip's compact density width.
 pub(crate) const QUICK_SETTINGS_MIN_WIDTH_DIPS: f32 = 177.12;
 
@@ -624,40 +581,6 @@ pub fn stack_entry_visible(name: &str, hidden: bool, system: bool) -> bool {
     is_stack_visible_file(name)
 }
 
-/// Folders first (alphabetical), then files newest-first, capped at `cap`.
-/// Precomputes lowercase sort keys once per entry and partitions to the top
-/// `cap` entries before sorting so large folders never allocate per comparison.
-pub fn order_stack_entries(entries: Vec<StackEntry>, cap: usize) -> Vec<StackEntry> {
-    if cap == 0 || entries.is_empty() {
-        return Vec::new();
-    }
-    let mut keyed: Vec<(String, StackEntry)> = entries
-        .into_iter()
-        .map(|entry| (entry.name.to_lowercase(), entry))
-        .collect();
-    let cmp = |(ka, a): &(String, StackEntry), (kb, b): &(String, StackEntry)| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| {
-                if a.is_dir {
-                    ka.cmp(kb)
-                } else {
-                    b.modified_secs
-                        .cmp(&a.modified_secs)
-                        .then_with(|| ka.cmp(kb))
-                }
-            })
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.path.cmp(&b.path))
-    };
-    if keyed.len() > cap {
-        keyed.select_nth_unstable_by(cap, cmp);
-        keyed.truncate(cap);
-    }
-    keyed.sort_by(cmp);
-    keyed.into_iter().map(|(_, entry)| entry).collect()
-}
-
 /// Display label of a stack folder: its last path component, or the path itself
 /// for drive roots (`C:\`).
 pub fn stack_label(path: &str) -> String {
@@ -675,11 +598,6 @@ pub fn stack_tooltip(label: &str, count: Option<usize>) -> String {
         Some(count) => format!("{label} ({count})"),
         None => label.to_owned(),
     }
-}
-
-/// True when a cached `(read_at, count)` pair is still fresh.
-pub fn stack_count_fresh(cached: Option<(Instant, usize)>, now: Instant) -> bool {
-    cached.is_some_and(|(at, _)| now.saturating_duration_since(at) < STACK_COUNT_TTL)
 }
 
 /// Appends `folder` to the stack list unless it is already present (case-insensitive).

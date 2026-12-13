@@ -1778,44 +1778,6 @@ impl DockState {
                 AppContextAction::NewWindow => pins::launch_app(slot.launch_path, window, false),
                 AppContextAction::RunAsAdmin => pins::launch_app(slot.launch_path, window, true),
                 AppContextAction::TogglePin => self.toggle_pin_for_slot(idx),
-                AppContextAction::ToggleGroup(gidx) => {
-                    // Clicking a group this app already belongs to opens its
-                    // flyout. Clicking a foreign group still adds this app;
-                    // clicking it again while a member removes it here.
-                    let group_has_slot = self.settings.app_groups.get(gidx).is_some_and(|group| {
-                        group.executable_paths.len() > 1
-                            && group.executable_paths.iter().any(|path| {
-                                group_member_matches_slot(
-                                    path,
-                                    &slot,
-                                    &self.pins,
-                                    &self.running_windows,
-                                )
-                            })
-                    });
-                    if group_has_slot {
-                        self.open_group_flyout(gidx, &slot.launch_path);
-                        return;
-                    }
-                    if let Some(group) = self.settings.app_groups.get_mut(gidx) {
-                        if let Some(pos) = group.executable_paths.iter().position(|p| {
-                            group_member_matches_slot(p, &slot, &self.pins, &self.running_windows)
-                        }) {
-                            group.executable_paths.remove(pos);
-                            if group.executable_paths.is_empty() {
-                                self.settings.app_groups.remove(gidx);
-                            }
-                        } else {
-                            group.executable_paths.push(slot.launch_path.clone());
-                        }
-                        if let Err(error) = self.save_settings_change(&settings::settings_path()) {
-                            opentaskbar_core::log::error(format!(
-                                "Could not save app group membership: {error}"
-                            ));
-                        }
-                        self.reload_settings_live();
-                    }
-                }
                 AppContextAction::CreateGroup => {
                     // No name prompt and no invisible single-member group:
                     // pick the partner app first, then let the shared merge

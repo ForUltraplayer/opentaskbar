@@ -4123,10 +4123,7 @@ impl DcompEngine {
                                         };
                                         let glyph_rgb = match item.tone {
                                             IslandDevBadgeTone::Open => pal.success,
-                                            IslandDevBadgeTone::Merged => (0xaf_u8, 0x52_u8, 0xde_u8),
-                                            IslandDevBadgeTone::Closed => pal.danger,
-                                            IslandDevBadgeTone::Neutral => pal.text_secondary,
-                                        };
+                                                                                                                                        };
                                         let _ = design::brand_paths::draw_path_data_logo(
                                             &self.d2d_factory,
                                             dc,

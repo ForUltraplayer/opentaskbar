@@ -95,12 +95,6 @@ pub fn read_stack_entries_bounded(
     Some((ordered, total_count))
 }
 
-/// Reads one folder stack: visible (non-hidden, non-system, non-temp) children,
-/// bounded to the top `STACK_FLYOUT_MAX_ITEMS` entries. `None` when unreadable.
-pub fn read_stack_entries(path: &str) -> Option<Vec<layout::StackEntry>> {
-    read_stack_entries_bounded(path, layout::STACK_FLYOUT_MAX_ITEMS).map(|(entries, _)| entries)
-}
-
 /// Canonical string key for a folder stack path (pure string normalization, zero disk I/O).
 pub fn canonical_folder_key(path: &str) -> String {
     path.trim()

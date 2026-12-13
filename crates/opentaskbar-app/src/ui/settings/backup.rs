@@ -215,10 +215,6 @@ pub fn theme_entries(entries: &BTreeMap<String, Vec<u8>>) -> Vec<(std::path::Pat
         .collect()
 }
 
-pub fn import_backup(bytes: &[u8]) -> Result<DockSettings, String> {
-    import_backup_into(bytes, &theme_folder())
-}
-
 /// Full backup import prepared in two phases: [`PreparedBackupImport::prepare`]
 /// validates the archive and stages theme payloads, and
 /// [`PreparedBackupImport::commit_themes`] copies them into the live theme
@@ -266,13 +262,6 @@ impl PreparedBackupImport {
         committed?;
         Ok(self.settings.clone())
     }
-}
-
-/// Real import path with an injectable theme root. All theme payloads land in
-/// a unique staging directory first, are committed with a second pass, and the
-/// staging directory is removed on success, failure and cancellation alike.
-pub fn import_backup_into(bytes: &[u8], root: &std::path::Path) -> Result<DockSettings, String> {
-    PreparedBackupImport::prepare(bytes, root).and_then(PreparedBackupImport::commit_themes)
 }
 
 impl PreparedBackupImport {

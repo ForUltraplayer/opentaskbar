@@ -246,25 +246,6 @@ pub fn insertion_index(
     index
 }
 
-/// How far a non-dragged item slides aside to open the landing slot.
-pub fn slide_for(item: usize, dragged: usize, insertion_index: usize, dragged_size: f32) -> f32 {
-    if item == dragged {
-        return 0.0;
-    }
-    let destination = if insertion_index > dragged {
-        insertion_index - 1
-    } else {
-        insertion_index
-    };
-    if item > dragged && item <= destination {
-        return -dragged_size;
-    }
-    if item < dragged && item >= destination {
-        return dragged_size;
-    }
-    0.0
-}
-
 /// Resolves the persisted placement. Settings written before the typed field
 /// used `extra["StartPlacement"]` as a string; unknown values fall back to the
 /// typed field instead of silently disabling the button.
@@ -450,52 +431,6 @@ pub struct TrayPinKey {
     pub value: String,
 }
 
-/// Parses the `TrayPinIdentity` string form (`guid:{...}`, `uid:42|{GUID}`,
-/// `path:C:\...`, `path:*TrayIcon*`).
-pub fn parse_tray_pin_key(raw: &str) -> TrayPinKey {
-    let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix("guid:") {
-        return TrayPinKey {
-            kind: TrayPinKeyKind::Guid,
-            value: rest.trim().to_ascii_lowercase(),
-        };
-    }
-    if let Some(rest) = raw.strip_prefix("uid:") {
-        return TrayPinKey {
-            kind: TrayPinKeyKind::Uid,
-            value: rest.trim().to_owned(),
-        };
-    }
-    if let Some(rest) = raw.strip_prefix("path:") {
-        let value = rest.trim();
-        return TrayPinKey {
-            kind: if value.contains('*') {
-                TrayPinKeyKind::Wildcard
-            } else {
-                TrayPinKeyKind::Path
-            },
-            value: value.to_ascii_lowercase(),
-        };
-    }
-    TrayPinKey {
-        kind: TrayPinKeyKind::Path,
-        value: raw.to_ascii_lowercase(),
-    }
-}
-
-/// Wildcard pin keys (`|*...*|` in reference) compare by glob segment.
-pub fn tray_pin_matches(key: &TrayPinKey, guid: &str, uid: u32, path: &str) -> bool {
-    match key.kind {
-        TrayPinKeyKind::Guid => key.value == guid.to_ascii_lowercase(),
-        TrayPinKeyKind::Uid => key.value.split('|').any(|part| part == uid.to_string()),
-        TrayPinKeyKind::Path => path.to_ascii_lowercase() == key.value,
-        TrayPinKeyKind::Wildcard => {
-            let pattern = key.value.trim_matches('*').to_ascii_lowercase();
-            !pattern.is_empty() && path.to_ascii_lowercase().contains(&pattern)
-        }
-    }
-}
-
 /// Dropping files onto the Recycle Bin icon deletes them; other drops are ignored.
 pub fn drop_targets_recycle_bin(hit_bin: bool, paths: &[String]) -> bool {
     hit_bin && !paths.is_empty() && paths.iter().all(|p| !p.trim().is_empty())
@@ -619,12 +554,6 @@ pub const fn click_after_drag_cancel(suppress: bool) -> bool {
     !suppress
 }
 
-/// Order restored after a cancelled content-order drag. Cancellation never
-/// commits the previewed order, so the pre-drag order is returned unchanged.
-pub fn cancel_state_after_drag<T: Clone>(begin_order: &[T]) -> Vec<T> {
-    begin_order.to_vec()
-}
-
 /// Index of the first Escape keystroke in `vks`, bounded to `max` steps. Used by
 /// the pure routing policy to collapse a multi-key burst to one Escape edge.
 pub fn first_escape_keydown(vks: &[u16], escape_vk: u16, max: usize) -> Option<usize> {
@@ -661,19 +590,6 @@ pub const fn keyboard_escape_should_route(
 /// Where focus goes after a flyout/stack closes (reference focus-return handling).
 pub fn focus_return_target(flyout_open: bool, dock_item: Option<usize>) -> Option<usize> {
     if flyout_open { dock_item } else { None }
-}
-
-/// A slider capture keeps the hover panel open even when the pointer leaves briefly.
-pub fn hover_panel_stays_open(
-    intent_elapsed_ms: u64,
-    pointer_valid: bool,
-    slider_captured: bool,
-    suppressed: bool,
-) -> bool {
-    if suppressed || intent_elapsed_ms < HOVER_INTENT_MS {
-        return false;
-    }
-    pointer_valid || slider_captured
 }
 
 pub fn themed_full_width_active(settings: &DockSettings) -> bool {

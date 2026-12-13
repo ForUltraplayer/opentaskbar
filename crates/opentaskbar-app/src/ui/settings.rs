@@ -60,10 +60,10 @@ use crate::ui::components::{
     INPUT_HEIGHT, InputModality, SearchableDropdownHandlers, SearchableDropdownState,
     SettingRowLayout, StatusBannerKind, UiTheme, apply_focus_ring, badge, button,
     button_with_focus, button_with_state, card_button, color_field, compact_card_button,
-    current_focus_modality, dialog_button, disabled_hint, dropdown, icon_action_menu, icon_glyph,
-    icon_glyph_owned, remove_window_focus_modality, searchable_dropdown, section_card,
-    segmented_item, segmented_track, set_window_focus_modality, sidebar_nav_item, spacing,
-    status_banner, widget_card, window_id_u64,
+    current_focus_modality, dialog_button, disabled_hint, dropdown, icon_glyph, icon_glyph_owned,
+    remove_window_focus_modality, searchable_dropdown, section_card, segmented_item,
+    segmented_track, set_window_focus_modality, sidebar_nav_item, spacing, status_banner,
+    widget_card, window_id_u64,
 };
 use crate::ui::hotkey_capture::{self, CaptureEvent};
 use crate::ui::prompt;

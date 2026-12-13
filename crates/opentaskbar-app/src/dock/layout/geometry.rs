@@ -499,15 +499,6 @@ pub fn is_vertical(edge: DockEdge) -> bool {
     axis_for_edge(edge) == DockAxis::Vertical
 }
 
-/// Scale origin: bottom-center on the bottom dock, icon-center on side docks.
-pub fn icon_scale_origin(edge: DockEdge) -> (f32, f32) {
-    if is_vertical(edge) {
-        (0.5, 0.5)
-    } else {
-        (0.5, 1.0)
-    }
-}
-
 /// Sign that turns a positive bounce height into motion away from the screen
 /// edge, inward onto the desktop: `-Y` on a bottom dock, `+X` on a left dock and
 /// `-X` on a right dock.
@@ -692,18 +683,6 @@ pub fn is_shell_overlay_class(class_name: &str) -> bool {
             | "startmenusizingframe"
             | "shell_lightdismissoverlay"
     )
-}
-
-/// `is_shell_overlay_class` with host validation for `Windows.UI.Core.CoreWindow`.
-/// Any UWP app can own a CoreWindow, so the class alone must not mark it as a
-/// shell overlay: only the Start / ShellExperienceHost processes qualify.
-/// The `win32_ex::is_shell_overlay` is the single Win32 call site; this pure
-/// helper documents the policy and keeps it unit testable.
-pub fn is_shell_overlay_class_for_host(class: &str, trusted_start_host: bool) -> bool {
-    if class.trim().eq_ignore_ascii_case(CORE_WINDOW_CLASS) {
-        return trusted_start_host;
-    }
-    is_shell_overlay_class(class)
 }
 
 /// `WM_APP_WINKEY_REVEAL` posts from the low-level hook must ignore injected

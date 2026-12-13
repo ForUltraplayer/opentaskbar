@@ -105,24 +105,6 @@ struct IslandCapsuleDrag {
     capsule_w: f32,
 }
 
-/// Resolves the effective dock role of `monitor` using the authoritative runtime policy.
-pub fn monitor_dock_role(
-    monitor: &MonitorInfo,
-    all_monitors: &[MonitorInfo],
-    settings: &DockSettings,
-) -> MonitorDockRole {
-    let resolved = resolve_dock_monitors(all_monitors, settings);
-    match resolved
-        .iter()
-        .find(|(candidate, _)| monitor_matches_target(candidate, monitor.settings_id()))
-    {
-        Some((_, true)) => MonitorDockRole::Main,
-        Some((_, false)) if settings.mirror_main_dock => MonitorDockRole::Mirrored,
-        Some((_, false)) => MonitorDockRole::Secondary,
-        None => MonitorDockRole::None,
-    }
-}
-
 /// Resolves which monitor is currently selected in the Displays UI.
 /// Falls back to the main dock monitor when no selection exists or the previously
 /// selected monitor was disconnected, without mutating `settings.target_display`.

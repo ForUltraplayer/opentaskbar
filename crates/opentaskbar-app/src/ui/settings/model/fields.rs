@@ -454,30 +454,6 @@ impl SettingsView {
             end_repeat,
         )
     }
-
-    /// Compact vertical three-dots (`⋮`) icon-only action menu (no prefix/chevron clutter).
-    pub(crate) fn make_icon_action_menu(
-        &self,
-        id: impl Into<String>,
-        t: &UiTheme,
-        options: Vec<DropdownOption>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let id = id.into();
-        let is_open = self.open_dropdown.as_deref() == Some(id.as_str());
-        let entity = cx.entity().downgrade();
-        let toggle_id = id.clone();
-        icon_action_menu(id, t, is_open, options, move |_win, app| {
-            let _ = entity.update(app, |this, cx| {
-                if this.open_dropdown.as_deref() == Some(toggle_id.as_str()) {
-                    this.open_dropdown = None;
-                } else {
-                    this.open_dropdown = Some(toggle_id.clone());
-                }
-                cx.notify();
-            });
-        })
-    }
 }
 
 impl SettingsView {

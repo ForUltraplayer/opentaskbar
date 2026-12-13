@@ -567,8 +567,6 @@ pub struct DockSlot {
     /// `collapse_app_groups`; unlike the index it survives group reordering.
     pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
-    pub(crate) secondary_icon_candidates: Vec<String>,
-    pub(crate) secondary_rep_hwnd: Option<isize>,
     pub(crate) secondary_label: Option<String>,
 }
 

@@ -233,16 +233,6 @@ pub fn anchor_is_valid(anchor: (i32, i32, i32, i32)) -> bool {
     anchor.2 > anchor.0 && anchor.3 > anchor.1
 }
 
-/// Hover must agree with the island's case-insensitive flyout lookup: legacy
-/// ids (`Clock`, `AiUsageClaude`, `CUSTOM:Usd-Try`) are valid settings keys but
-/// the registry's `widget_has_flyout` lookup is case-sensitive.
-pub fn widget_has_flyout_ci(id: &str) -> bool {
-    let canonical = registry::canonical_widget_id(id);
-    widgets::widget_has_flyout(canonical)
-        || registry::widget_descriptor(canonical).is_some_and(|widget| widget.has_flyout)
-        || widgets::widget_has_flyout(&id.to_ascii_lowercase())
-}
-
 /// Case-insensitive hover-flyout capability check for dock hover intent.
 pub fn widget_has_hover_flyout_ci(id: &str) -> bool {
     let canonical = registry::canonical_widget_id(id);

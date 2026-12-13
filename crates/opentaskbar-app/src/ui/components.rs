@@ -105,9 +105,6 @@ pub struct UiTheme {
     pub surface_muted: u32,
     pub surface_hover: u32,
     pub popover_bg: u32,
-    pub dock_preview_bg: u32,
-    pub dock_preview_fg: u32,
-    pub dock_preview_sub: u32,
     pub border: u32,
     pub border_width: f32,
     pub separator: u32,
@@ -199,9 +196,6 @@ impl UiTheme {
             surface_muted: gpui_rgba(p.elevated, 0xff),
             surface_hover: gpui_rgba(p.hover, 0xff),
             popover_bg: gpui_rgba(p.surface, 0xff),
-            dock_preview_bg: gpui_rgba(p.dock_pill, 0xf2),
-            dock_preview_fg: gpui_rgba(p.text_primary, 0xff),
-            dock_preview_sub: gpui_rgba(p.text_secondary, 0xff),
             border: if is_dark {
                 0xffffff16
             } else {
@@ -630,11 +624,6 @@ impl SearchableDropdownState {
 
     pub fn filtered_indices(&self, options: &[DropdownOption]) -> Vec<usize> {
         filter_dropdown_options(options, &self.query)
-    }
-
-    /// Original option index selected by Enter, if any rows survive the filter.
-    pub fn active_option(&self, options: &[DropdownOption]) -> Option<usize> {
-        self.filtered_indices(options).get(self.active).copied()
     }
 }
 

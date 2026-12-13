@@ -143,19 +143,6 @@ fn move_widget_only_swaps_one_step() {
 }
 
 #[test]
-fn set_expanded_starts_180ms_animation() {
-    let mut island = IslandState::new(pages());
-    let now = Instant::now();
-    assert!(!island.expanded);
-    assert!(island.set_expanded(true));
-    assert!(!island.set_expanded(true));
-    assert!(island.current_width(now) < 540.0);
-    assert!(island.animation_progress(now + Duration::from_millis(90)) <= 0.51);
-    assert!(island.animation_done(now + Duration::from_millis(181)));
-    assert!(island.current_width(now + Duration::from_millis(200)) >= 540.0 - 0.01);
-}
-
-#[test]
 fn pre_process_consumes_escape_and_arrows_only_when_expanded() {
     let mut island = IslandState::new(pages());
     assert_eq!(
@@ -182,40 +169,6 @@ fn pre_process_consumes_escape_and_arrows_only_when_expanded() {
         InputDisposition::Consumed
     );
     assert!(!island.expanded);
-}
-
-#[test]
-fn details_requested_fires_once_and_populates_panel() {
-    let mut island = IslandState::new(pages());
-    assert!(island.request_details(|id| {
-        Some(
-            WidgetDetails::new(id, "Date and time")
-                .line("Timezone", "Europe/Istanbul")
-                .line("Format", "24h"),
-        )
-    }));
-    assert!(island.expanded);
-    assert_eq!(island.details.as_ref().unwrap().lines.len(), 2);
-    // A second request on the same page must not fire the provider again.
-    assert!(!island.request_details(|_| panic!("provider must not be called twice")));
-}
-
-#[test]
-fn in_place_expand_grows_by_details_panel_and_escape_collapses() {
-    let mut island = IslandState::new(pages());
-    let collapsed = width_for_page("clock", false);
-    island.request_details(|id| {
-        Some(WidgetDetails::new(id, "Date and time").line("Timezone", "Europe/Istanbul"))
-    });
-    let now = Instant::now();
-    assert!(island.current_width(now + Duration::from_millis(200)) >= collapsed + 372.0 - 0.01);
-    assert_eq!(
-        island.pre_process_input(IslandInput::Escape),
-        InputDisposition::Consumed
-    );
-    assert!(!island.expanded);
-    assert!(island.details.is_none());
-    assert_eq!(island.current_width(now), collapsed);
 }
 
 #[test]
@@ -1053,16 +1006,6 @@ fn system_detail_layout_handles_non_finite_dimensions() {
         .into_iter()
         .all(f32::is_finite)
     );
-}
-
-#[test]
-fn details_width_stays_within_reference_measure_budget() {
-    let details = WidgetDetails::new("clock", "Date and time")
-        .line("Timezone", "Europe/Istanbul")
-        .line("Format", "24h");
-    let width = details_desired_width(&details);
-    assert!(width > 0.0 && width <= 640.0);
-    assert_eq!(details_desired_width(&WidgetDetails::new("x", "")), 0.0);
 }
 
 #[test]

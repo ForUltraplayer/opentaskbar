@@ -704,15 +704,6 @@ pub fn repeat_delay(tick: usize) -> std::time::Duration {
     }
 }
 
-fn stepper_shell(
-    theme: &UiTheme,
-    value_text: impl Into<SharedString>,
-    minus: impl IntoElement,
-    plus: impl IntoElement,
-) -> Div {
-    stepper_shell_content(theme, div().child(value_text.into()), minus, plus)
-}
-
 fn stepper_shell_content(
     theme: &UiTheme,
     value: impl IntoElement,

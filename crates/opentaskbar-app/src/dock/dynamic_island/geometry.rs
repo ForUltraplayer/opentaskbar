@@ -664,15 +664,6 @@ pub fn truncate_line(text: &str, max_chars: usize) -> String {
 }
 
 /// Localized string with an English fallback while a catalog lacks the key.
-pub fn localized_or(key: &str, fallback: &str) -> String {
-    let text = loc::t(key);
-    if text == key || text.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        text
-    }
-}
-
 pub fn cursor_pos() -> Option<POINT> {
     let mut pt = POINT { x: 0, y: 0 };
     // SAFETY: `pt` is a valid out pointer.

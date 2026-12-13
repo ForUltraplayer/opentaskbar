@@ -46,10 +46,6 @@ pub const FOCUS_SESSIONS_MAX: i32 = 8;
 actions!(settings_navigation, [TabNext, TabPrevious]);
 actions!(settings_panels, [CloseWidgetPanel]);
 
-pub fn preview_meter_fill_width(ratio: f32, width: f32) -> Option<f32> {
-    (ratio.is_finite() && width.is_finite() && width >= 0.0).then(|| ratio.clamp(0.0, 1.0) * width)
-}
-
 pub fn set_border_thickness(settings: &mut DockSettings, surface: usize, value: f64) {
     let value = value.clamp(0.0, 8.0);
     match surface {
@@ -477,7 +473,7 @@ pub fn country_flag_path(country: &str) -> Option<SharedString> {
 /// Only widget-specific rows count here. Every editor also has placement and optional density.
 #[cfg(test)]
 pub fn widget_has_card_drawer(id: &str) -> bool {
-    widgets::descriptor_has_settings(id)
+    widgets::descriptor_for(id).is_some_and(|w| w.has_settings)
 }
 
 /// Configures the GPUI Settings HWND (`WS_EX_NOREDIRECTIONBITMAP`) for `HostBackdropBrush`
@@ -524,16 +520,6 @@ pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<g
     let w = WIN_W.min((work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w)));
     let h = WIN_H.min((work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h)));
     size(px(w.floor()), px(h.floor()))
-}
-
-/// Looks up a localized label and uses the supplied fallback if the key is missing.
-pub fn t_or(key: &str, fallback: &str) -> String {
-    let value = loc::t(key);
-    if value == key {
-        fallback.to_owned()
-    } else {
-        value
-    }
 }
 
 /// Maps `theme_packs` error codes (`"ErrorThemeInvalid: ..."`, `"ErrorThemeMissing"`,
@@ -652,12 +638,6 @@ pub fn snapshot_profile(
         custom_dock_hotkey: settings.custom_dock_hotkey.clone(),
         extra: settings.extra.clone(),
     }
-}
-
-/// Short clock-format label for widget summaries, derived from the existing
-/// `ClockFormat24Hour` / `ClockFormat12Hour` strings by dropping their "(14:32)" example.
-pub fn short_clock_format_label(full: &str) -> &str {
-    full.split(" (").next().unwrap_or(full).trim()
 }
 
 /// True when the clock's date line already carries the weekday (e.g. "Cum 27 Kas"),
@@ -987,9 +967,6 @@ pub struct SettingsView {
     pub recording_generation: u64,
     pub hotkey_error: Option<(HotkeySlot, String)>,
     pub theme_status: String,
-    /// True while unsaved edits exist in memory. The footer Save button is the
-    /// ordinary path that writes them; closing the window discards them.
-    pub save_pending: bool,
     /// True while the native "discard unsaved changes?" dialog for a close
     /// request is open, so repeated X / Alt+F4 requests cannot stack dialogs.
     pub(crate) close_confirm_pending: bool,
@@ -1353,17 +1330,6 @@ mod deep_link_tests {
         assert_eq!(
             settings_widget_deep_link(["--settings-widget".to_owned(), "not-a-widget".to_owned()]),
             None
-        );
-    }
-
-    #[test]
-    fn localized_fallback_only_applies_to_missing_keys() {
-        // A key every catalogue carries resolves to real text, never to the fallback.
-        let known = t_or("DynamicIslandDock", "fallback-should-not-appear");
-        assert_ne!(known, "fallback-should-not-appear");
-        assert_eq!(
-            t_or("MissingSettingsLabelForTest", "Use OpenTaskBar tray menu"),
-            "Use OpenTaskBar tray menu"
         );
     }
 

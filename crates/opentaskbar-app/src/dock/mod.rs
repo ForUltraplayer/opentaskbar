@@ -429,8 +429,8 @@ pub(crate) fn working_set_trim_due(last: Option<Instant>, now: Instant) -> bool 
 #[cfg(test)]
 mod escape_policy_tests {
     use crate::dock::layout::{
-        cancel_state_after_drag, click_after_drag_cancel, escape_cancels_drag,
-        first_escape_keydown, keyboard_escape_owns_foreground, keyboard_escape_should_route,
+        click_after_drag_cancel, escape_cancels_drag, first_escape_keydown,
+        keyboard_escape_owns_foreground, keyboard_escape_should_route,
     };
 
     const VK_ESCAPE_CODE: u32 = 0x1B;
@@ -445,25 +445,6 @@ mod escape_policy_tests {
     fn click_suppression_latch_swallows_exactly_the_next_release() {
         assert!(!click_after_drag_cancel(true));
         assert!(click_after_drag_cancel(false));
-    }
-
-    #[test]
-    fn cancel_restores_the_pre_drag_order_without_committing_the_preview() {
-        let begin = vec![
-            "app:b".to_owned(),
-            "app:a".to_owned(),
-            "widget:Clock".to_owned(),
-        ];
-        assert_eq!(cancel_state_after_drag(&begin), begin);
-        // A preview-only order is never returned by the cancel helper.
-        assert_ne!(
-            cancel_state_after_drag(&begin),
-            vec![
-                "app:a".to_owned(),
-                "app:b".to_owned(),
-                "widget:Clock".to_owned()
-            ]
-        );
     }
 
     #[test]

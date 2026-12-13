@@ -41,10 +41,6 @@ use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec};
 use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
-/// Remapped ids for the target app's own menu so its command ids (often `1`,
-/// `2`, ...) cannot collide with tray row ids or the footer ButtonBar ids.
-const NATIVE_MENU_COMMAND_BASE: u32 = 5000;
-
 /// First id reserved for background-app flyout rows (`ButtonBar` uses `1`/`2`).
 const APP_ROW_ID_BASE: u32 = 100;
 /// Ids allocated per `FlyoutBlock::AppRow`: `open | pin | stop | close`.
@@ -160,59 +156,6 @@ fn app_row_ids(id: u32) -> (u32, u32, u32, u32) {
         id + APP_ROW_STOP_OFFSET,
         id + APP_ROW_CLOSE_OFFSET,
     )
-}
-
-/// Pure id remapping for the target's native menu. Kept separate from Win32 so
-/// the no-collision contract can be unit tested.
-fn remap_native_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)>, Vec<MenuEntry>) {
-    let mut commands = Vec::new();
-    let mut next = 0u32;
-    let items = remap_entries_inner(entries, &mut commands, &mut next);
-    (commands, items)
-}
-
-fn remap_entries_inner(
-    entries: Vec<MenuEntry>,
-    commands: &mut Vec<(u32, u32)>,
-    next: &mut u32,
-) -> Vec<MenuEntry> {
-    let mut items = Vec::new();
-    for entry in entries {
-        let offset = *next;
-        *next += 1;
-        let remapped = NATIVE_MENU_COMMAND_BASE + offset;
-        match entry {
-            MenuEntry::Item {
-                id,
-                icon,
-                image,
-                label,
-                shortcut,
-                destructive,
-            } => {
-                commands.push((remapped, id));
-                items.push(MenuEntry::Item {
-                    id: remapped,
-                    icon,
-                    image,
-                    label,
-                    shortcut,
-                    destructive,
-                });
-            }
-            MenuEntry::Submenu {
-                icon,
-                label,
-                items: children,
-            } => items.push(MenuEntry::Submenu {
-                icon,
-                label,
-                items: remap_entries_inner(children, commands, next),
-            }),
-            MenuEntry::Separator => items.push(MenuEntry::Separator),
-        }
-    }
-    items
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1167,26 +1110,6 @@ fn extra_flag(settings: &DockSettings, key: &str) -> bool {
                 .or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))
         })
         .unwrap_or(false)
-}
-
-/// Which menu a right-clicked background-app row opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AppRowMenu {
-    /// The target's own `GetMenu` / `GetSystemMenu` entries.
-    Native,
-    /// Consistent fallback menu when the target exposes no native context menu
-    /// or native delivery is blocked (e.g., UIPI).
-    Fallback,
-}
-
-/// Pure policy for the row context menu after live tray callback dispatch.
-#[must_use]
-fn app_row_menu(has_native_menu: bool) -> AppRowMenu {
-    if has_native_menu {
-        AppRowMenu::Native
-    } else {
-        AppRowMenu::Fallback
-    }
 }
 
 /// Pure selection of Windows-promoted tray executables not already pinned.
@@ -2647,32 +2570,6 @@ fn try_place_external_menu_at(request: &ExternalMenuPlacementRequest) -> bool {
     }
 }
 
-/// Shows the target application's own remapped menu and forwards the chosen
-/// command to it.
-fn show_row_native_menu(
-    owner_hwnd: usize,
-    is_dark: bool,
-    settings: &DockSettings,
-    click_point: POINT,
-    app: &BackgroundApp,
-    native_commands: &[(u32, u32)],
-    native_items: Vec<MenuEntry>,
-) {
-    let chosen = menu::with_explicit_menu_origin(click_point, None, || {
-        menu::show_popup_menu_with_anchor(
-            owner_hwnd,
-            is_dark,
-            &native_items,
-            BorderStyle::from_menu_settings(is_dark, settings),
-            None,
-        )
-    })
-    .unwrap_or(0);
-    if let Some((_, command)) = native_commands.iter().find(|(item, _)| *item == chosen) {
-        menu::invoke_native_app_command(app.hwnd, *command);
-    }
-}
-
 /// Re-verifies `hwnd` still belongs to `expected_pid` and `expected_exe` before
 /// posting `WM_CLOSE`, preventing a stale HWND from closing an unrelated window
 /// after a modal menu returns.
@@ -3300,9 +3197,9 @@ mod tests;
 #[cfg(test)]
 mod tray_fix_tests {
     use super::{
-        AppRowMenu, BackgroundApp, LiveTrayIcon, TrayFlyoutRow, TrayIconInfo, app_row_menu,
-        apply_promoted_tray_import, collect_promoted_pins, filter_and_deduplicate_live_apps,
-        matching_live_tray_icon, sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
+        BackgroundApp, LiveTrayIcon, TrayFlyoutRow, TrayIconInfo, apply_promoted_tray_import,
+        collect_promoted_pins, filter_and_deduplicate_live_apps, matching_live_tray_icon,
+        sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
 
@@ -3337,14 +3234,6 @@ mod tray_fix_tests {
             || panic!("visible window"),
             || false
         ));
-    }
-
-    /// The background-app row context menu: prefers the target's own native
-    /// menu and provides a consistent fallback when no native menu exists.
-    #[test]
-    fn background_rows_prefer_native_menu_and_provide_consistent_fallback() {
-        assert_eq!(app_row_menu(false), AppRowMenu::Fallback);
-        assert_eq!(app_row_menu(true), AppRowMenu::Native);
     }
 
     #[test]

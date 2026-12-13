@@ -277,28 +277,6 @@ fn wheel_delta_moves_rows_and_clamps_at_both_ends() {
 }
 
 #[test]
-fn dropdown_state_clamps_navigation_and_tracks_active_option() {
-    let opts = options(&["Ankara", "Antalya", "İstanbul"]);
-    let mut state = SearchableDropdownState::new();
-    state.set_query("an".to_owned());
-    assert_eq!(state.filtered_indices(&opts), vec![0, 1, 2]);
-    assert_eq!(state.active_option(&opts), Some(0));
-    state.move_active(1, 3);
-    assert_eq!(state.active_option(&opts), Some(1));
-    state.move_active(5, 3);
-    assert_eq!(state.active, 2);
-    state.move_active(-5, 3);
-    assert_eq!(state.active, 0);
-    state.move_active(-1, 0);
-    assert_eq!(state.active, 0);
-    state.set_query("missing".to_owned());
-    assert_eq!(state.active_option(&opts), None);
-    state.clear();
-    assert_eq!(state.query, "");
-    assert_eq!(state.active, 0);
-}
-
-#[test]
 fn switch_thumb_is_muted_only_when_off() {
     let theme = super::UiTheme::new(true);
     assert_eq!(super::switch_thumb_color(&theme, true), theme.switch_thumb);

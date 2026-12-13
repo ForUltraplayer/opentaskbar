@@ -2,11 +2,10 @@ use super::{
     BrushMode, DockSettings, FALLBACK_WIDGET_GLYPH, PreparedBackupImport, SettingsLayoutMode,
     SettingsPage, WIN_H, WIN_W, ai_cli_sign_in_command, brush_to_json, build_backup, build_brush,
     city_list, civil_from_days, close_spawned_settings_windows, field_cell_hsv, fit_settings_size,
-    gradient_stop_at, import_backup_into, inspect_backup, persist_theme_tokens,
-    read_density_override, reorder_gradient_stop, resolve_startup_toggle, safe_backup_path,
-    settings_corner_radius, settings_layout_mode, settings_root_draws_border, settings_search,
-    settings_window_options, weather_country_for, widget_glyph, write_density_override, zip_store,
-    zip_unstore,
+    gradient_stop_at, inspect_backup, persist_theme_tokens, read_density_override,
+    reorder_gradient_stop, resolve_startup_toggle, safe_backup_path, settings_corner_radius,
+    settings_layout_mode, settings_root_draws_border, settings_search, settings_window_options,
+    weather_country_for, widget_glyph, write_density_override, zip_store, zip_unstore,
 };
 use crate::design::brush::Hsv;
 use crate::design::theme::{apply_token_overrides, theme_test_guard, token_overrides_from_json};
@@ -14,18 +13,6 @@ use crate::design::tokens::{Rgba, TokenMap, TokenValue};
 use gpui::{WindowBounds, px, size};
 use opentaskbar_core::i18n as loc;
 use serde_json::Map;
-
-#[test]
-fn preview_meter_preserves_small_values_and_rejects_nonfinite_data() {
-    for ratio in [0.0, 0.01, 0.011, 0.5, 1.0] {
-        let width = super::preview_meter_fill_width(ratio, 100.0);
-        assert_eq!(width, Some(ratio * 100.0));
-    }
-    assert_eq!(super::preview_meter_fill_width(-1.0, 100.0), Some(0.0));
-    assert_eq!(super::preview_meter_fill_width(2.0, 100.0), Some(100.0));
-    assert_eq!(super::preview_meter_fill_width(f32::NAN, 100.0), None);
-    assert_eq!(super::preview_meter_fill_width(f32::INFINITY, 100.0), None);
-}
 
 #[test]
 fn widget_glyphs_avoid_unassigned_codepoints() {
@@ -174,19 +161,6 @@ fn dock_stepper_bounds_match_core_validation() {
 #[test]
 fn empty_weather_location_has_no_assumed_country() {
     assert_eq!(weather_country_for(""), "");
-}
-
-#[test]
-fn short_clock_format_label_drops_example() {
-    assert_eq!(
-        super::short_clock_format_label("24 saat (14:32)"),
-        "24 saat"
-    );
-    assert_eq!(
-        super::short_clock_format_label("12-hour (02:32 PM)"),
-        "12-hour"
-    );
-    assert_eq!(super::short_clock_format_label("24h"), "24h");
 }
 
 #[test]
@@ -383,7 +357,9 @@ fn import_backup_stages_themes_and_cleans_staging_on_success() {
         ("../escape.json", b"escape"),
     ]);
 
-    let imported = import_backup_into(&bytes, &root).expect("import must succeed");
+    let imported = PreparedBackupImport::prepare(&bytes, &root)
+        .and_then(PreparedBackupImport::commit_themes)
+        .expect("import must succeed");
     assert_eq!(imported.theme_pack, "catppuccin");
     assert_eq!(imported.user_pinned_apps, ["app:a"]);
     assert_eq!(imported.extra["ExtraFutureKey"], serde_json::json!(true));
@@ -410,7 +386,11 @@ fn import_backup_cleans_staging_when_commit_fails() {
     std::fs::create_dir(root.join("blocked.json")).unwrap();
     let bytes = backup_with_themes(&[("blocked.json", b"theme payload")]);
 
-    assert!(import_backup_into(&bytes, &root).is_err());
+    assert!(
+        PreparedBackupImport::prepare(&bytes, &root)
+            .and_then(PreparedBackupImport::commit_themes)
+            .is_err()
+    );
     assert!(
         staging_folders(&root).is_empty(),
         "staging directory must be removed when a theme write fails"
@@ -942,7 +922,7 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
             widget.id
         );
         assert_eq!(
-            crate::widgets::descriptor_has_settings(widget.id),
+            crate::widgets::descriptor_for(widget.id).is_some_and(|w| w.has_settings),
             expect_drawer,
             "has_settings flag out of alignment for catalog widget {}",
             widget.id
@@ -1054,8 +1034,7 @@ fn displays_page_sits_below_dynamic_island_in_top_navigation() {
 fn unified_display_roles_selection_and_disconnect_fallback() {
     use crate::platform::win32::MonitorInfo;
     use crate::ui::settings::pages::displays::{
-        MonitorDockRole, monitor_dock_role, resolve_selected_display_index,
-        saved_target_disconnected,
+        resolve_selected_display_index, saved_target_disconnected,
     };
 
     let m1 = MonitorInfo {
@@ -1094,34 +1073,11 @@ fn unified_display_roles_selection_and_disconnect_fallback() {
         Some(1)
     );
     assert_eq!(settings.target_display, None);
-    assert_eq!(
-        monitor_dock_role(&m1, &monitors, &settings),
-        MonitorDockRole::Main
-    );
-    assert_eq!(
-        monitor_dock_role(&m2, &monitors, &settings),
-        MonitorDockRole::None
-    );
-
-    // Assigning m2 as main dock while show_on_all_monitors is true mirrors onto m1.
+    // Assigning m2 as main dock while show_on_all_monitors is true.
     settings.target_display = Some(r"\\.\DISPLAY2".to_owned());
     settings.show_on_all_monitors = true;
-    assert_eq!(
-        monitor_dock_role(&m2, &monitors, &settings),
-        MonitorDockRole::Main
-    );
-    assert_eq!(
-        monitor_dock_role(&m1, &monitors, &settings),
-        MonitorDockRole::Mirrored
-    );
-
-    // Turning off mirror switches m1 to Secondary while preserving both monitors.
+    // Turning off mirror while preserving both monitors stays valid.
     settings.mirror_main_dock = false;
-    assert_eq!(
-        monitor_dock_role(&m1, &monitors, &settings),
-        MonitorDockRole::Secondary
-    );
-
     // Disconnecting m2 falls back to primary m1 without erasing target_display.
     let single = vec![m1.clone()];
     assert_eq!(
@@ -1133,17 +1089,8 @@ fn unified_display_roles_selection_and_disconnect_fallback() {
         Some("DISPLAY2")
     );
     assert_eq!(settings.target_display.as_deref(), Some(r"\\.\DISPLAY2"));
-    assert_eq!(
-        monitor_dock_role(&m1, &single, &settings),
-        MonitorDockRole::Main
-    );
-
     // Reconnecting m2 restores it as the main dock automatically.
     assert_eq!(saved_target_disconnected(&monitors, &settings), None);
-    assert_eq!(
-        monitor_dock_role(&m2, &monitors, &settings),
-        MonitorDockRole::Main
-    );
 }
 
 #[test]
@@ -1341,8 +1288,7 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
     use std::collections::HashSet;
 
     use crate::dock::dynamic_island::{
-        is_dynamic_island_active_on_monitor, is_widget_visible_on_dock,
-        resolve_dynamic_island_displays, resolve_island_target_monitor,
+        is_widget_visible_on_dock, resolve_dynamic_island_displays, resolve_island_target_monitor,
     };
     use crate::platform::win32::MonitorInfo;
     use opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS;
@@ -1416,16 +1362,6 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
     // Disabling Dynamic Island on DISPLAY2 removes DISPLAY2's island WITHOUT deleting "" placement or widget order.
     settings.set_dynamic_island_display_enabled(&m2.device_name, false);
     assert_eq!(settings.validate(), [] as [&str; 0]);
-    assert!(is_dynamic_island_active_on_monitor(
-        &monitors,
-        &settings,
-        &m1.device_name
-    ));
-    assert!(!is_dynamic_island_active_on_monitor(
-        &monitors,
-        &settings,
-        &m2.device_name
-    ));
     assert_eq!(
         settings
             .dynamic_island_placements
@@ -1478,16 +1414,6 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
     settings.focus_mode = true;
     settings.set_dynamic_island_show_focus_widgets(false);
     settings.set_dynamic_island_display_enabled(&m2.device_name, false);
-    assert!(is_dynamic_island_active_on_monitor(
-        &monitors,
-        &settings,
-        &m1.device_name
-    ));
-    assert!(!is_dynamic_island_active_on_monitor(
-        &monitors,
-        &settings,
-        &m2.device_name
-    ));
 
     // Disabling DISPLAY1 as well leaves clock visible on the dock so it never vanishes.
     settings.focus_mode = false;

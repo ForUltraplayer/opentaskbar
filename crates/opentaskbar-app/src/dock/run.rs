@@ -554,15 +554,6 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
 }
 
 /// Localized string with an English fallback while a catalog lacks the key.
-pub fn localized_or(key: &str, fallback: &str) -> String {
-    let text = loc::t(key);
-    if text == key || text.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        text
-    }
-}
-
 /// Caption of an alerting window (bounded; empty when it has none).
 pub fn window_title_text(hwnd: isize) -> String {
     let mut buffer = [0u16; 256];

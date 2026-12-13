@@ -89,18 +89,6 @@ pub fn island_button_click_action(button: IslandButton) -> IslandClickAction {
     }
 }
 
-/// Approximates `_details.Measure(new Size(640, ...)).DesiredSize.Width`.
-pub fn details_desired_width(details: &WidgetDetails) -> f32 {
-    let longest = details
-        .lines
-        .iter()
-        .map(|line| line.label.chars().count() + line.value.chars().count() + 2)
-        .max()
-        .unwrap_or(0)
-        .max(details.title.chars().count());
-    (longest as f32 * 7.0).clamp(0.0, 640.0)
-}
-
 /// Widest Strip pill for a monitor of `monitor_dips` width.
 pub fn strip_max_width_dips(monitor_dips: f32) -> f32 {
     let monitor = if monitor_dips.is_finite() && monitor_dips > 0.0 {

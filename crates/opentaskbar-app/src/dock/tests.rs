@@ -5,6 +5,39 @@
 )]
 use super::*;
 
+/// Test-local forwards to the production `*_for`/`*_with` entry points (the
+/// old default-argument wrappers were removed as dead production code).
+fn build_slots(pins: &[PinnedApp], running: &[RunningWindow], prev: &[DockSlot]) -> Vec<DockSlot> {
+    build_slots_for(pins, running, prev, &DockSettings::default())
+}
+
+fn profile_peak(settings: &DockSettings) -> f32 {
+    profile_peak_with_animations(settings, &settings.icon_animations.sanitized())
+}
+
+fn profile_max_scale(settings: &DockSettings) -> f32 {
+    profile_max_scale_with_animations(settings, &settings.icon_animations.sanitized())
+}
+
+fn compute_window_rect(
+    settings: &DockSettings,
+    slot_count: usize,
+    monitor: MonitorInfo,
+) -> (i32, i32, i32, i32) {
+    compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
+}
+
+fn read_stack_entries(path: &str) -> Option<Vec<layout::StackEntry>> {
+    read_stack_entries_bounded(path, layout::STACK_FLYOUT_MAX_ITEMS).map(|(entries, _)| entries)
+}
+
+fn widget_has_flyout_ci(id: &str) -> bool {
+    let canonical = registry::canonical_widget_id(id);
+    widgets::widget_has_flyout(canonical)
+        || registry::widget_descriptor(canonical).is_some_and(|widget| widget.has_flyout)
+        || widgets::widget_has_flyout(&id.to_ascii_lowercase())
+}
+
 /// Number of visible items in a folder stack (test helper; runtime hover uses `FolderSnapshotCache`).
 fn stack_item_count(path: &str) -> Option<usize> {
     read_stack_entries(path).map(|entries| entries.len())
@@ -1641,7 +1674,6 @@ fn multi_window_click_activates_windows_without_picker() {
     // clicks activate/cycle windows directly.
     assert!(!src.contains("show_picker_for_windows"));
     assert!(!src.contains("window_picker::show("));
-    assert!(src.contains("self.open_group_flyout(gidx, &slot.launch_path)"));
     // Group flyouts open away from the dock edge like every other dock flyout.
     assert!(src.contains("FlyoutOptions::stack().with_edge(self.dock_flyout_edge())"));
 }
@@ -2029,28 +2061,6 @@ fn folder_stacks_are_counted_in_the_app_strip() {
     assert_eq!(app_strip_width(&stacks_only, 0), base);
     assert_eq!(base_trail_width(&stacks_only), 0.0);
     assert_eq!(base_trail_width_for(&stacks_only), 0.0);
-}
-
-#[test]
-fn folder_stack_enumeration_hides_temp_and_system_items() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let dir = std::env::temp_dir().join(format!("otb-stack-test-{}-{stamp}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("Sub")).expect("create test stack");
-    for name in ["a.txt", "desktop.ini", "draft.tmp", "movie.part", ".hidden"] {
-        std::fs::write(dir.join(name), b"x").expect("write test file");
-    }
-    let path = dir.to_string_lossy().into_owned();
-    let entries = read_stack_entries(&path).expect("readable stack");
-    let ordered = layout::order_stack_entries(entries, layout::STACK_FLYOUT_MAX_ITEMS);
-    let names: Vec<&str> = ordered.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, vec!["Sub", "a.txt"]);
-    assert!(ordered[0].is_dir);
-    assert_eq!(stack_item_count(&path), Some(2));
-    assert_eq!(read_stack_entries(&format!("{path}-missing")), None);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -389,7 +389,6 @@ pub enum AppContextAction {
     NewWindow,
     RunAsAdmin,
     TogglePin,
-    ToggleGroup(usize),
     CreateGroup,
     RenameGroup,
     Minimize,

@@ -442,7 +442,6 @@ impl SettingsView {
             recording_generation: 0,
             hotkey_error: None,
             theme_status: String::new(),
-            save_pending: false,
             close_confirm_pending: false,
             stepper_repeat_generation: 0,
             stepper_repeat_task: None,
@@ -1250,7 +1249,6 @@ impl SettingsView {
             self.settings = panel.baseline;
             self.sync_widget_editor_inputs(panel.editor, cx);
             self.widget_runtime.tick_timers(&self.settings);
-            self.save_pending = self.settings != self.saved_settings;
         }
         self.restore_overlay_focus(window);
         cx.notify();
@@ -1262,7 +1260,6 @@ impl SettingsView {
     pub(crate) fn auto_save(&mut self, cx: &mut Context<Self>) {
         self.clear_saved_confirmation();
         self.widget_runtime.tick_timers(&self.settings);
-        self.save_pending = true;
         cx.notify();
     }
 
@@ -1429,7 +1426,6 @@ impl SettingsView {
         // `self.settings` is deliberately left untouched: pending edits remain
         // visible and dirty against the new baseline.
         self.saved_settings = new_baseline;
-        self.save_pending = self.settings != self.saved_settings;
         self.save_error = None;
         if weather_changed {
             self.sync_weather_picker(cx);
@@ -1522,7 +1518,6 @@ impl SettingsView {
         self.stepper_repeat_task = None;
         self.stepper_repeat_dirty = false;
         self.stepper_edit = None;
-        self.save_pending = false;
         self.clear_saved_confirmation();
         // A stale save-error banner must not survive Cancel. The unreadable
         // banner is the exception: it routes through `save_error` too, but
@@ -1552,7 +1547,6 @@ impl SettingsView {
     }
 
     pub(crate) fn save_settings(&mut self, cx: &mut Context<Self>) {
-        self.save_pending = false;
         if let Some(reason) = self.settings_unreadable {
             // The session runs on defaults; writing them would erase the recoverable
             // file. Surface the reason and keep blocking until "Start clean".
@@ -1595,7 +1589,6 @@ impl SettingsView {
             &self.display_monitors,
         ) {
             Ok(saved) => {
-                self.save_pending = false;
                 self.finish_save(saved, true, cx);
                 true
             }
@@ -1611,7 +1604,6 @@ impl SettingsView {
     /// and normal saving resumes.
     pub(crate) fn overwrite_rejected_settings(&mut self, cx: &mut Context<Self>) {
         let path = settings::settings_path();
-        self.save_pending = false;
         match settings::overwrite_rejected_settings(&path, &self.settings) {
             Ok(()) => {
                 self.settings_unreadable = None;

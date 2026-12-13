@@ -285,14 +285,6 @@ fn brand_logo_canvas(
 }
 
 /// Crisp tinted brand badge for AI Usage preview cards and card headers.
-///
-/// Draws the real `Brand.xaml` vector silhouette through GPUI's own path builder, so the marks
-/// stay sharp at any DPI instead of falling back to a monogram or a generic robot glyph. Only
-/// providers without a bundled vector keep the monogram.
-pub fn ai_brand_badge(provider_id: &str, brand_color: (u8, u8, u8), is_dark: bool) -> gpui::Div {
-    ai_brand_badge_sized(provider_id, brand_color, is_dark, 20.0, 13.0)
-}
-
 /// Same provider badge at an explicit slot and mark size. Widget cards use the shared
 /// 26 DIP slot so vector logos stay optically equal to Fluent glyph and PNG icons.
 pub fn ai_brand_badge_sized(
