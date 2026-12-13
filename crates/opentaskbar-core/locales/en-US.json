@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use the Dynamic Island volume overlay when you press the volume keys.",
     "SettingDescTrayPinsInFlyoutOnly": "Pinned background apps appear at the top of the background apps menu instead of on the taskbar.",
     "Settings": "Settings",
+    "Settings3dAltTab": "3D window switcher",
+    "SettingDescEnable3dAltTab": "Use a 3D carousel instead of the Windows Alt+Tab switcher. Release Alt to switch windows.",
     "SettingsTitle": "OpenTaskbar settings",
     "ClockFormat24Hour": "24-hour (14:32)",
     "ClockShowSeconds": "Show seconds",

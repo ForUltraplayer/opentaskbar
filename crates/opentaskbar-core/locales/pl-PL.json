@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Po naciśnięciu klawiszy głośności używaj wskaźnika głośności Dynamic Island.",
     "SettingDescTrayPinsInFlyoutOnly": "Przypięte aplikacje w tle są wyświetlane na górze menu aplikacji w tle zamiast na pasku zadań.",
     "Settings": "Ustawienia",
+    "Settings3dAltTab": "Przełączanie okien w 3D",
+    "SettingDescEnable3dAltTab": "Alt+Tab wyświetla okna w karuzeli 3D. Zwolnij Alt, aby przełączyć okno.",
     "SettingsTitle": "Ustawienia OpenTaskbar",
     "ClockFormat24Hour": "24-godzinny (14:32)",
     "ClockShowSeconds": "Pokaż sekundy",

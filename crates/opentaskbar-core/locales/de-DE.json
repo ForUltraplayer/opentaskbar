@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Beim Drücken der Lautstärketasten die Lautstärkeanzeige von Dynamic Island verwenden.",
     "SettingDescTrayPinsInFlyoutOnly": "Angeheftete Hintergrund-Apps erscheinen oben im Menü der Hintergrund-Apps statt in der Taskleiste.",
     "Settings": "Einstellungen",
+    "Settings3dAltTab": "3D-Fensterwechsel",
+    "SettingDescEnable3dAltTab": "Alt+Tab zeigt die Fenster in einem 3D-Karussell an. Zum Wechseln Alt loslassen.",
     "SettingsTitle": "OpenTaskbar-Einstellungen",
     "ClockFormat24Hour": "24 Stunden (14:32)",
     "ClockShowSeconds": "Sekunden anzeigen",

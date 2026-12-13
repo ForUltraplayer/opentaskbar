@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Mostra l’indicatore del volume di Dynamic Island quando premi i tasti del volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Le app in background fissate compaiono in cima al menu delle app in background invece che sulla barra delle applicazioni.",
     "Settings": "Impostazioni",
+    "Settings3dAltTab": "Selettore di finestre 3D",
+    "SettingDescEnable3dAltTab": "Alt+Tab mostra le finestre in una sequenza 3D. Rilascia Alt per cambiare finestra.",
     "SettingsTitle": "Impostazioni di OpenTaskbar",
     "ClockFormat24Hour": "24 ore (14:32)",
     "ClockShowSeconds": "Mostra secondi",

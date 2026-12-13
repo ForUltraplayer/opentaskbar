@@ -576,6 +576,23 @@ impl SettingsView {
                         ),
                         SettingRowLayout::Inline,
                     ),
+                    self.setting_row(
+                        Some("Settings3dAltTab"),
+                        t,
+                        Some("\u{E7C4}"),
+                        loc::t("Settings3dAltTab"),
+                        Some(loc::t("SettingDescEnable3dAltTab").into()),
+                        self.bool_switch(
+                            "sw-3d-alt-tab",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.enable_3d_alt_tab,
+                                field: |s| &mut s.enable_3d_alt_tab,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
                 ];
                 if crate::platform::uri_protocol::is_supported()
                     || opentaskbar_platform::app_identity::is_packaged()

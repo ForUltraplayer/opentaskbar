@@ -16,6 +16,7 @@ impl DockState {
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
+        alt_tab_3d::apply_settings(&self.settings);
         super::super::genie::update_renderer(&self.settings);
         self.release_genie_snapshots_if_disabled();
         if had_widgets && self.renders_no_widgets() {

@@ -12,7 +12,6 @@ const LANGS: [&str; 15] = [
     "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
     "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ];
-
 const REQUIRED: &[&str] = &[
     "HudNumLockOn",
     "HudNumLockOff",

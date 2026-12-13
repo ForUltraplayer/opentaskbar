@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "볼륨 키를 누를 때 Dynamic Island의 볼륨 표시를 사용합니다.",
     "SettingDescTrayPinsInFlyoutOnly": "고정한 백그라운드 앱을 작업 표시줄 대신 백그라운드 앱 메뉴 맨 위에 표시합니다.",
     "Settings": "설정",
+    "Settings3dAltTab": "3D 창 전환기",
+    "SettingDescEnable3dAltTab": "Alt+Tab을 누르면 창이 3D 회전 목록에 표시됩니다. Alt 키를 놓으면 선택한 창으로 전환됩니다.",
     "SettingsTitle": "OpenTaskbar 설정",
     "ClockFormat24Hour": "24시간제 (14:32)",
     "ClockShowSeconds": "초 표시",

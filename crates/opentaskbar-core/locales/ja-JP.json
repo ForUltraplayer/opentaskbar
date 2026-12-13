@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "音量キーを押したときに Dynamic Island の音量表示を使います。",
     "SettingDescTrayPinsInFlyoutOnly": "ピン留めしたバックグラウンド アプリをタスクバーではなく、バックグラウンド アプリ メニューの先頭に表示します。",
     "Settings": "設定",
+    "Settings3dAltTab": "3D ウィンドウ切り替え",
+    "SettingDescEnable3dAltTab": "Alt+Tab でウィンドウを 3D カルーセルに表示します。Alt を離すとウィンドウが切り替わります。",
     "SettingsTitle": "OpenTaskbar の設定",
     "ClockFormat24Hour": "24 時間制 (14:32)",
     "ClockShowSeconds": "秒を表示",

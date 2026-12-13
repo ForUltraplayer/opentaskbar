@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показывать индикатор громкости Dynamic Island при нажатии клавиш громкости.",
     "SettingDescTrayPinsInFlyoutOnly": "Закреплённые фоновые приложения показываются вверху меню фоновых приложений, а не на панели задач.",
     "Settings": "Параметры",
+    "Settings3dAltTab": "Объёмное переключение окон",
+    "SettingDescEnable3dAltTab": "Alt+Tab показывает окна в трёхмерной карусели. Отпустите Alt, чтобы перейти к выбранному окну.",
     "SettingsTitle": "Параметры OpenTaskbar",
     "ClockFormat24Hour": "24 часа (14:32)",
     "ClockShowSeconds": "Показывать секунды",

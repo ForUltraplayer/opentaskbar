@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Gebruik de volume-indicator van Dynamic Island wanneer u op de volumetoetsen drukt.",
     "SettingDescTrayPinsInFlyoutOnly": "Vastgemaakte achtergrond-apps verschijnen bovenaan het menu met achtergrond-apps in plaats van op de taakbalk.",
     "Settings": "Instellingen",
+    "Settings3dAltTab": "3D-vensterwisselaar",
+    "SettingDescEnable3dAltTab": "Alt+Tab toont de vensters in een 3D-carrousel. Laat Alt los om van venster te wisselen.",
     "SettingsTitle": "OpenTaskbar-instellingen",
     "ClockFormat24Hour": "24-uurs (14:32)",
     "ClockShowSeconds": "Seconden weergeven",
