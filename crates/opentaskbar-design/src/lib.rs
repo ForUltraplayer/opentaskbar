@@ -4,6 +4,35 @@
 //! Shared across DirectComposition (`dock/dcomp.rs`), Win32 flyouts/menus (`ui/flyout.rs`,
 //! `ui/menu.rs`), and GPUI (`ui/components.rs`, `ui/settings.rs`) so every surface speaks
 //! one cohesive visual language.
+//!
+//! Kept free of `gpui` by default (the `gpui` feature gates only the font/asset
+//! registration glue in `fonts`) so the native dock compiles without the GPUI
+//! dependency tree.
+#![cfg(windows)]
+// Legacy Win32/DirectComposition FFI glue carried over from `opentaskbar-app`;
+// new code must satisfy the workspace lints.
+#![allow(clippy::undocumented_unsafe_blocks)]
+#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+#![allow(clippy::bool_to_int_with_if)]
+// Two `syn` majors come from third-party build/proc-macro dependencies; the
+// workspace dependency versions are outside this crate's control.
+#![allow(clippy::multiple_crate_versions)]
+// Tests exercise failure paths by design: `unwrap`/`expect`/`panic!` keep assertions
+// terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+// Bundled resource paths, anchored to the crate manifest (same depth as
+// `opentaskbar-app`, so `../../resources/` still resolves to the repo root):
+//   crate::resource!("themes/nord") -> &'static str            (runtime paths)
+//   include_bytes!(concat!(crate::resource!("fonts/Inter-Bold.ttf")))
+#[cfg(windows)]
+macro_rules! resource {
+    ($path:literal) => {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/", $path)
+    };
+}
+#[cfg(windows)]
+pub(crate) use resource;
 
 pub mod brand_paths;
 pub mod brush;
@@ -14,6 +43,7 @@ pub mod radius;
 pub mod shell_style;
 pub mod spatial_glass;
 pub mod theme;
+pub mod theme_packs;
 pub mod tokens;
 pub mod widget_pack;
 pub mod windows_palette;
@@ -306,11 +336,20 @@ pub fn level_color(p: &Palette, ratio: f32) -> Rgb {
     }
 }
 
+/// Shelf thickness (DIP) at or above which chips render at their standard size.
+pub const SMALL_DOCK_SHELF_DIPS: f32 = 48.0;
+
+/// `1.0` for shelves of at least [`SMALL_DOCK_SHELF_DIPS`], shrinking in
+/// proportion below that.
+pub fn small_dock_factor(shelf_dips: f32) -> f32 {
+    (shelf_dips / SMALL_DOCK_SHELF_DIPS).clamp(0.4, 1.0)
+}
+
 /// Uniform zoom applied to widget chips on docks thinner than the standard one:
 /// chips are laid out at standard size, then drawn, spaced and hit-tested at
 /// this scale.
 pub fn widget_fit_scale(pill_h_dips: f32) -> f32 {
-    crate::dock::layout::small_dock_factor(pill_h_dips)
+    small_dock_factor(pill_h_dips)
 }
 
 /// 5-level contribution/submission heatmap palette shared by Dock chips, Flyouts, and Settings.
@@ -350,9 +389,7 @@ impl HeatmapPalette {
 }
 
 /// Convert a provider's consumed quota into the remaining presentation ratio.
-pub fn remaining_quota_ratio(used: f32) -> f32 {
-    opentaskbar_widgets::telemetry::remaining_quota_ratio(used)
-}
+pub use opentaskbar_core::remaining_quota_ratio;
 
 #[cfg(test)]
 mod tests;

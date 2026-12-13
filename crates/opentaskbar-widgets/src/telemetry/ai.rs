@@ -380,10 +380,7 @@ pub fn ai_reset_blink_enabled(settings: &DockSettings, provider: &str) -> bool {
     provider_flag(settings, AI_RESET_BLINK_SETTING, provider)
 }
 
-/// Convert a provider's consumed quota into the remaining presentation ratio.
-pub fn remaining_quota_ratio(used: f32) -> f32 {
-    (1.0 - used).clamp(0.0, 1.0)
-}
+pub use opentaskbar_core::remaining_quota_ratio;
 
 /// Percent column beside the Claude/Codex quota bars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

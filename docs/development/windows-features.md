@@ -1,6 +1,6 @@
 # Windows crate features
 
-Each workspace crate declares only the `windows` (`0.62`) and `windows-sys` (`0.61`) features it uses. The root `Cargo.toml` pins the versions without a global feature list, so standalone builds and tests of `opentaskbar-core`, `opentaskbar-shell`, `opentaskbar-platform` and `opentaskbar-widgets` do not compile app-only bindings. In a full workspace or `opentaskbar-app` build, Cargo unifies features into a single `windows 0.62` unit and a single `windows-sys 0.61` target unit.
+Each workspace crate declares only the `windows` (`0.62`) and `windows-sys` (`0.61`) features it uses. The root `Cargo.toml` pins the versions without a global feature list, so standalone builds and tests of `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-platform` and `opentaskbar-widgets` do not compile app-only bindings. In a full workspace or `opentaskbar-app` build, Cargo unifies features into a single `windows 0.62` unit and a single `windows-sys 0.61` target unit.
 
 Keep feature lists minimal: every enabled feature expands generated Win32/WinRT bindings and increases compile time.
 
@@ -23,14 +23,23 @@ Keep feature lists minimal: every enabled feature expands generated Win32/WinRT 
 | Crate | `windows 0.62` | `windows-sys 0.61` | Primary consumers |
 |---|---:|---:|---|
 | `opentaskbar-core` | 0 | 5 | Settings, paths, single-instance mutex, i18n |
+| `opentaskbar-design` | 22 | 8 | Design tokens/themes, Direct2D/DirectWrite primitives, spatial glass, theme packs |
 | `opentaskbar-shell` | 7 | 10 | AppBar, tracker, flyout reposition, UIA |
-| `opentaskbar-app` | 48 | 27 | Dock composition, design system, GPUI settings, window picker |
+| `opentaskbar-app` | 48 | 27 | Dock composition, GPUI settings, window picker |
 | `opentaskbar-platform` | 23 | 22 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task |
 | `opentaskbar-widgets` | 10 | 17 | Media/telemetry, lyrics, diagnostics, UIA, widget snapshots |
 
 ### `opentaskbar-core` — `windows-sys` (5)
 
 `Win32_Foundation`, `Win32_Globalization`, `Win32_Security`, `Win32_Storage_FileSystem`, `Win32_System_Threading`.
+
+### `opentaskbar-design` — `windows` (22)
+
+`Foundation`, `Graphics_DirectX`, `Graphics_Effects`, `System`, `UI`, `UI_Composition`, `UI_Composition_Desktop`, `UI_Composition_Effects`, `Win32_Foundation`, `Win32_Graphics_Direct2D`, `Win32_Graphics_Direct2D_Common`, `Win32_Graphics_Direct3D`, `Win32_Graphics_Direct3D11`, `Win32_Graphics_DirectComposition`, `Win32_Graphics_DirectWrite`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`, `Win32_System_Com`, `Win32_System_WinRT`, `Win32_System_WinRT_Composition`, `Win32_System_WinRT_Graphics_Direct2D`.
+
+### `opentaskbar-design` — `windows-sys` (8)
+
+`Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_System_LibraryLoader`, `Win32_System_Registry`, `Win32_UI_Controls`, `Win32_UI_WindowsAndMessaging`.
 
 ### `opentaskbar-shell` — `windows` (7)
 

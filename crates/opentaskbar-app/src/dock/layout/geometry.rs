@@ -47,7 +47,9 @@ pub const PROFILE_SECONDARY_SHELF_DIPS: [f32; 6] = [36.0, 44.0, 52.0, 60.0, 68.0
 pub const PROFILE_HEADROOM_DIPS: [f32; 6] = [60.0, 68.0, 76.0, 84.0, 92.0, 102.0];
 /// The standard dock (Compact at 100%). A thinner shelf is drawn as this one
 /// scaled down: spacing, corners, indicators and widgets shrink together.
-pub const SMALL_DOCK_SHELF_DIPS: f32 = 48.0;
+/// Canonical definition lives in `opentaskbar_design` (shared with the design
+/// layer's `widget_fit_scale`); re-exported here for the layout call sites.
+pub use opentaskbar_design::SMALL_DOCK_SHELF_DIPS;
 /// Shelf height an icon cannot use on a regular dock: the inset above it plus
 /// the indicator below, less half a DIP of tolerated overlap.
 pub const ICON_RESERVED_SHELF_DIPS: f32 = 11.0;
@@ -103,11 +105,7 @@ pub fn profile_index(size: DockSize) -> usize {
     }
 }
 
-/// `1.0` for shelves of at least `SMALL_DOCK_SHELF_DIPS`, shrinking in
-/// proportion below that.
-pub fn small_dock_factor(shelf_dips: f32) -> f32 {
-    (shelf_dips / SMALL_DOCK_SHELF_DIPS).clamp(0.4, 1.0)
-}
+pub use opentaskbar_design::small_dock_factor;
 
 /// Top/bottom inset of widget, stack and tray hit cells inside the pill (6 DIP
 /// on a regular dock).

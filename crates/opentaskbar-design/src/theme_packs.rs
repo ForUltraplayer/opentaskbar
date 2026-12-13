@@ -22,13 +22,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 use zip::write::SimpleFileOptions;
 
-use gpui::AssetSource;
+use opentaskbar_core::json::{json_get_ci, relaxed_json, string_ci};
 
-use crate::design::fonts::{BUNDLED_THEME_IDS, EmbeddedAssets};
-use crate::design::tokens::{Rgba as TokenRgba, TokenMap};
-use crate::design::widget_pack::{WidgetPackManifest, WidgetTokenResolution};
-
-use super::json_ext::{json_get_ci, relaxed_json, string_ci};
+use crate::fonts::{BUNDLED_THEME_IDS, embedded_asset_bytes, embedded_asset_paths};
+use crate::tokens::{Rgba as TokenRgba, TokenMap};
+use crate::widget_pack::{WidgetPackManifest, WidgetTokenResolution};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// File at the root of a theme folder that describes it.
@@ -609,7 +607,7 @@ pub struct ThemePackManifest {
 
 impl ThemePackManifest {
     pub(crate) fn from_str(text: &str) -> Result<Self, String> {
-        let value = crate::design::widget_pack::parse_json_lenient(text)?;
+        let value = crate::widget_pack::parse_json_lenient(text)?;
         let Some(object) = value.as_object() else {
             return Err("theme.json must be an object".into());
         };
@@ -669,7 +667,7 @@ impl ThemePack {
 
         let mut problems = Vec::new();
         let widget_dir = directory.join(WIDGET_FOLDER);
-        let widget_path = widget_dir.join(crate::design::widget_pack::MANIFEST_FILE_NAME);
+        let widget_path = widget_dir.join(crate::widget_pack::MANIFEST_FILE_NAME);
         let mut widgets = None;
         if widget_path.exists() {
             match WidgetPackManifest::load(&widget_dir) {
@@ -717,8 +715,7 @@ pub fn root() -> PathBuf {
 pub fn install_bundled() -> Result<usize, String> {
     let destination_root = root();
     fs::create_dir_all(&destination_root).map_err(|e| e.to_string())?;
-    let assets = EmbeddedAssets;
-    let paths = assets.list("themes").map_err(|e| e.to_string())?;
+    let paths = embedded_asset_paths("themes");
     if paths.is_empty() {
         return Err("No built-in theme resources were found.".into());
     }
@@ -740,11 +737,9 @@ pub fn install_bundled() -> Result<usize, String> {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let bytes = assets
-            .load(path.as_ref())
-            .map_err(|e| e.to_string())?
+        let bytes = embedded_asset_bytes(path)
             .ok_or_else(|| format!("Built-in theme resource '{path}' is missing."))?;
-        fs::write(&destination, bytes.as_ref()).map_err(|e| e.to_string())?;
+        fs::write(&destination, bytes).map_err(|e| e.to_string())?;
         installed += 1;
     }
     Ok(installed)
@@ -847,9 +842,9 @@ pub fn create_theme_named(
 pub fn resolve_widget_tokens(
     manifest: &WidgetPackManifest,
     theme: opentaskbar_core::settings::AppTheme,
-    current: impl Fn(&str) -> Option<crate::design::tokens::TokenKind>,
+    current: impl Fn(&str) -> Option<crate::tokens::TokenKind>,
 ) -> WidgetTokenResolution {
-    crate::design::widget_pack::resolve_widget_tokens(manifest, theme, current)
+    crate::widget_pack::resolve_widget_tokens(manifest, theme, current)
 }
 
 /// Applies a selected theme pack's widget tokens as a layered `TokenMap` for `ThemeManager`.
@@ -860,11 +855,11 @@ pub fn widgets_override(pack: &ThemePack, theme: opentaskbar_core::settings::App
 /// Five representative swatches extracted from a theme pack for settings cards and pickers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePreviewSwatches {
-    pub surface: crate::design::tokens::Rgba,
-    pub card: crate::design::tokens::Rgba,
-    pub accent: crate::design::tokens::Rgba,
-    pub text: crate::design::tokens::Rgba,
-    pub border: crate::design::tokens::Rgba,
+    pub surface: crate::tokens::Rgba,
+    pub card: crate::tokens::Rgba,
+    pub accent: crate::tokens::Rgba,
+    pub text: crate::tokens::Rgba,
+    pub border: crate::tokens::Rgba,
 }
 
 /// Resolves five representative preview swatches from `pack`'s widget tokens for `theme`,
@@ -878,7 +873,7 @@ pub fn preview_swatches(
         opentaskbar_core::settings::AppTheme::Light => opentaskbar_core::settings::AppTheme::Light,
         opentaskbar_core::settings::AppTheme::System
         | opentaskbar_core::settings::AppTheme::Unknown => {
-            if crate::design::windows_palette::system_is_dark() {
+            if crate::windows_palette::system_is_dark() {
                 opentaskbar_core::settings::AppTheme::Dark
             } else {
                 opentaskbar_core::settings::AppTheme::Light
@@ -886,14 +881,14 @@ pub fn preview_swatches(
         }
     };
     let is_dark = effective == opentaskbar_core::settings::AppTheme::Dark;
-    let fallback = crate::design::palette(is_dark);
+    let fallback = crate::palette(is_dark);
     let tokens = widgets_override(pack, effective);
-    let pick = |keys: &[&str], default_rgb: crate::design::Rgb| -> TokenRgba {
+    let pick = |keys: &[&str], default_rgb: crate::Rgb| -> TokenRgba {
         keys.iter()
             .find_map(|key| {
                 tokens
                     .get(*key)
-                    .and_then(crate::design::theme::token_rgba)
+                    .and_then(crate::theme::token_rgba)
                     .filter(|color| color.a > 0)
             })
             .unwrap_or_else(|| TokenRgba::from_rgb(default_rgb.0, default_rgb.1, default_rgb.2))
@@ -977,7 +972,7 @@ pub fn save_custom_theme(
     write_file_atomic(
         &target
             .join(WIDGET_FOLDER)
-            .join(crate::design::widget_pack::MANIFEST_FILE_NAME),
+            .join(crate::widget_pack::MANIFEST_FILE_NAME),
         &widgets_json,
     )?;
     ThemePack::load(&target)

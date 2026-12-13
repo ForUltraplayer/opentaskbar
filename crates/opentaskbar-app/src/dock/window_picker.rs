@@ -516,157 +516,174 @@ fn paint(state: &PickerState) {
     let pal = design::active_palette(state.is_dark);
     let text_primary = d2d_rgba(pal.text_primary, 1.0);
 
-    paint_dib_d2d(state.hwnd, None, |d2d, cw, _ch| {
-        d2d.clear(d2d_rgba(pal.surface, 1.0));
+    // SAFETY: `state.hwnd` is this picker's own window, painted on its owner thread.
+    unsafe {
+        paint_dib_d2d(state.hwnd, None, |d2d, cw, _ch| {
+            d2d.clear(d2d_rgba(pal.surface, 1.0));
 
-        // Specular top highlight, matching the dock flyouts.
-        let inset = (10.0 * dip).max(1.0);
-        d2d.draw_line(
-            inset,
-            0.5,
-            (cw as f32 - inset).max(inset),
-            0.5,
-            d2d_rgba(pal.specular_top, if state.is_dark { 0.45 } else { 0.8 }),
-            1.0,
-        );
-
-        // Header title.
-        let header = (HEADER_DIPS * dip).round();
-        let title = label("WindowPickerTitle", "Windows");
-        d2d.draw_text(
-            &title,
-            d2d_rect(
-                (crate::window_picker::PICKER_FRAME_PADDING_DIPS * dip).round(),
-                0.0,
-                cw as f32 - 12.0 * dip,
-                header,
-            ),
-            15.0 * dip,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            TextAlign::Left,
-            text_primary,
-            false,
-        );
-
-        let corner = CORNER_DIPS * dip;
-        let caption_px = (CAPTION_DIPS * dip).round() as i32;
-        for (idx, card) in state.cards.iter().enumerate() {
-            let is_selected = idx == state.selected;
-            let is_hovered = state.hovered == Some(idx);
-            // Eased highlight alphas keep hover/selection transitions smooth;
-            // they fall back to the instantaneous state when no anim exists.
-            let hover_t = state
-                .hover_anim
-                .get(idx)
-                .map_or(f32::from(is_hovered), |anim| anim.value);
-            let select_t = state
-                .select_anim
-                .get(idx)
-                .map_or(f32::from(is_selected), |anim| anim.value);
-            let fill = d2d_rgba(
-                lerp_rgb(pal.elevated, pal.hover, hover_t.max(select_t)),
-                1.0,
-            );
-            let stroke_rgb = lerp_rgb(pal.border_rgb, pal.selected_stroke, select_t);
-            let stroke_base = if state.is_dark { 0.65 } else { 0.9 };
-            let stroke = d2d_rgba(stroke_rgb, stroke_base + (1.0 - stroke_base) * select_t);
-            d2d.fill_rrect_bordered(
-                card.rect.left as f32,
-                card.rect.top as f32,
-                card.rect.right as f32,
-                card.rect.bottom as f32,
-                corner,
-                fill,
-                stroke,
+            // Specular top highlight, matching the dock flyouts.
+            let inset = (10.0 * dip).max(1.0);
+            d2d.draw_line(
+                inset,
+                0.5,
+                (cw as f32 - inset).max(inset),
+                0.5,
+                d2d_rgba(pal.specular_top, if state.is_dark { 0.45 } else { 0.8 }),
                 1.0,
             );
 
-            // Preview well (the DWM thumbnail composites directly above it).
-            d2d.fill_rect(
-                card.preview.left as f32,
-                card.preview.top as f32,
-                card.preview.right as f32,
-                card.preview.bottom as f32,
-                d2d_rgba(pal.surface, 1.0),
-            );
-            if card.thumb == 0 {
-                // reference fallback: app icon + "Preview unavailable".
-                let icon_size = 36.0 * dip;
-                let cx = (card.preview.left + card.preview.right) as f32 / 2.0;
-                let cy = card.preview.top as f32 + icon_size * 0.85;
-                let (il, it, ir, ib) = (
-                    cx - icon_size / 2.0,
-                    cy - icon_size / 2.0,
-                    cx + icon_size / 2.0,
-                    cy + icon_size / 2.0,
-                );
-                d2d.fill_rrect_bordered(
-                    il,
-                    it,
-                    ir,
-                    ib,
-                    6.0 * dip,
-                    d2d_rgba(pal.elevated, 1.0),
-                    d2d_rgba(pal.border_rgb, 0.9),
-                    1.0,
-                );
-                d2d.fill_rect(
-                    il + 2.0 * dip,
-                    it + 2.0 * dip,
-                    ir - 2.0 * dip,
-                    it + 8.0 * dip,
-                    d2d_rgba(pal.selected_stroke, 0.8),
-                );
-                d2d.draw_text(
-                    &label("PreviewUnavailable", "Preview unavailable"),
-                    d2d_rect(
-                        card.preview.left as f32,
-                        cy + icon_size * 0.6,
-                        card.preview.right as f32,
-                        card.preview.bottom as f32,
-                    ),
-                    11.0 * dip,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    TextAlign::Center,
-                    d2d_rgba(pal.text_primary, 0.75),
-                    false,
-                );
-            }
-
-            // Caption below the preview (`Dock.Bottom` text block).
-            let name = if card.item.title.trim().is_empty() {
-                title.as_str()
-            } else {
-                card.item.title.as_str()
-            };
+            // Header title.
+            let header = (HEADER_DIPS * dip).round();
+            let title = label("WindowPickerTitle", "Windows");
             d2d.draw_text(
-                name,
+                &title,
                 d2d_rect(
-                    card.rect.left as f32 + INNER_PAD_DIPS * dip,
-                    (card.rect.bottom - caption_px) as f32,
-                    card.rect.right as f32 - INNER_PAD_DIPS * dip,
-                    card.rect.bottom as f32,
+                    (crate::window_picker::PICKER_FRAME_PADDING_DIPS * dip).round(),
+                    0.0,
+                    cw as f32 - 12.0 * dip,
+                    header,
                 ),
-                11.0 * dip,
-                DWRITE_FONT_WEIGHT_NORMAL,
+                15.0 * dip,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 TextAlign::Left,
                 text_primary,
                 false,
             );
-        }
 
-        if state.paging {
-            for (rect, text) in [
-                (state.prev_rect, label("WindowPickerPrevious", "<")),
-                (state.next_rect, label("WindowPickerNext", ">")),
-            ] {
+            let corner = CORNER_DIPS * dip;
+            let caption_px = (CAPTION_DIPS * dip).round() as i32;
+            for (idx, card) in state.cards.iter().enumerate() {
+                let is_selected = idx == state.selected;
+                let is_hovered = state.hovered == Some(idx);
+                // Eased highlight alphas keep hover/selection transitions smooth;
+                // they fall back to the instantaneous state when no anim exists.
+                let hover_t = state
+                    .hover_anim
+                    .get(idx)
+                    .map_or(f32::from(is_hovered), |anim| anim.value);
+                let select_t = state
+                    .select_anim
+                    .get(idx)
+                    .map_or(f32::from(is_selected), |anim| anim.value);
+                let fill = d2d_rgba(
+                    lerp_rgb(pal.elevated, pal.hover, hover_t.max(select_t)),
+                    1.0,
+                );
+                let stroke_rgb = lerp_rgb(pal.border_rgb, pal.selected_stroke, select_t);
+                let stroke_base = if state.is_dark { 0.65 } else { 0.9 };
+                let stroke = d2d_rgba(stroke_rgb, stroke_base + (1.0 - stroke_base) * select_t);
+                d2d.fill_rrect_bordered(
+                    card.rect.left as f32,
+                    card.rect.top as f32,
+                    card.rect.right as f32,
+                    card.rect.bottom as f32,
+                    corner,
+                    fill,
+                    stroke,
+                    1.0,
+                );
+
+                // Preview well (the DWM thumbnail composites directly above it).
+                d2d.fill_rect(
+                    card.preview.left as f32,
+                    card.preview.top as f32,
+                    card.preview.right as f32,
+                    card.preview.bottom as f32,
+                    d2d_rgba(pal.surface, 1.0),
+                );
+                if card.thumb == 0 {
+                    // reference fallback: app icon + "Preview unavailable".
+                    let icon_size = 36.0 * dip;
+                    let cx = (card.preview.left + card.preview.right) as f32 / 2.0;
+                    let cy = card.preview.top as f32 + icon_size * 0.85;
+                    let (il, it, ir, ib) = (
+                        cx - icon_size / 2.0,
+                        cy - icon_size / 2.0,
+                        cx + icon_size / 2.0,
+                        cy + icon_size / 2.0,
+                    );
+                    d2d.fill_rrect_bordered(
+                        il,
+                        it,
+                        ir,
+                        ib,
+                        6.0 * dip,
+                        d2d_rgba(pal.elevated, 1.0),
+                        d2d_rgba(pal.border_rgb, 0.9),
+                        1.0,
+                    );
+                    d2d.fill_rect(
+                        il + 2.0 * dip,
+                        it + 2.0 * dip,
+                        ir - 2.0 * dip,
+                        it + 8.0 * dip,
+                        d2d_rgba(pal.selected_stroke, 0.8),
+                    );
+                    d2d.draw_text(
+                        &label("PreviewUnavailable", "Preview unavailable"),
+                        d2d_rect(
+                            card.preview.left as f32,
+                            cy + icon_size * 0.6,
+                            card.preview.right as f32,
+                            card.preview.bottom as f32,
+                        ),
+                        11.0 * dip,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        TextAlign::Center,
+                        d2d_rgba(pal.text_primary, 0.75),
+                        false,
+                    );
+                }
+
+                // Caption below the preview (`Dock.Bottom` text block).
+                let name = if card.item.title.trim().is_empty() {
+                    title.as_str()
+                } else {
+                    card.item.title.as_str()
+                };
                 d2d.draw_text(
-                    &text,
+                    name,
                     d2d_rect(
-                        rect.left as f32,
-                        rect.top as f32,
-                        rect.right as f32,
-                        rect.bottom as f32,
+                        card.rect.left as f32 + INNER_PAD_DIPS * dip,
+                        (card.rect.bottom - caption_px) as f32,
+                        card.rect.right as f32 - INNER_PAD_DIPS * dip,
+                        card.rect.bottom as f32,
+                    ),
+                    11.0 * dip,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    TextAlign::Left,
+                    text_primary,
+                    false,
+                );
+            }
+
+            if state.paging {
+                for (rect, text) in [
+                    (state.prev_rect, label("WindowPickerPrevious", "<")),
+                    (state.next_rect, label("WindowPickerNext", ">")),
+                ] {
+                    d2d.draw_text(
+                        &text,
+                        d2d_rect(
+                            rect.left as f32,
+                            rect.top as f32,
+                            rect.right as f32,
+                            rect.bottom as f32,
+                        ),
+                        11.0 * dip,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        TextAlign::Center,
+                        text_primary,
+                        false,
+                    );
+                }
+                d2d.draw_text(
+                    &page_label(state.page, state.pages),
+                    d2d_rect(
+                        state.prev_rect.right as f32,
+                        state.prev_rect.top as f32,
+                        state.next_rect.left as f32,
+                        state.prev_rect.bottom as f32,
                     ),
                     11.0 * dip,
                     DWRITE_FONT_WEIGHT_NORMAL,
@@ -675,22 +692,8 @@ fn paint(state: &PickerState) {
                     false,
                 );
             }
-            d2d.draw_text(
-                &page_label(state.page, state.pages),
-                d2d_rect(
-                    state.prev_rect.right as f32,
-                    state.prev_rect.top as f32,
-                    state.next_rect.left as f32,
-                    state.prev_rect.bottom as f32,
-                ),
-                11.0 * dip,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Center,
-                text_primary,
-                false,
-            );
-        }
-    });
+        });
+    }
 }
 
 fn close(state: &mut PickerState) {

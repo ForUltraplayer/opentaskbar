@@ -104,7 +104,7 @@ fn all_ninety_four_lucide_paths_parse_cleanly() {
     for name in names {
         let path = lucide(name).unwrap_or_else(|| panic!("missing Lucide path {name}"));
         assert!(path.len() > 8, "empty Lucide path {name}");
-        let (_, ops, consumed) = crate::design::brand_paths::parse_stream_geometry(path);
+        let (_, ops, consumed) = crate::brand_paths::parse_stream_geometry(path);
         assert_eq!(consumed, path.len(), "parser stopped early for {name}");
         assert!(!ops.is_empty(), "no draw operations for {name}");
     }

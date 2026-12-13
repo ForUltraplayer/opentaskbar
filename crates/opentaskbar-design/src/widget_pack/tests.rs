@@ -140,7 +140,7 @@ fn unknown_tokens_are_reported_instead_of_accepted() {
 
 #[test]
 fn solarized_dark_text_has_contrast_on_settings_surfaces() {
-    let _guard = crate::design::theme::theme_test_guard();
+    let _guard = crate::theme::theme_test_guard();
     let root = Path::new(crate::resource!("themes"));
     let pack = WidgetPackManifest::load(&root.join("solarized").join("widgets"))
         .expect("load Solarized widget pack");
@@ -149,7 +149,7 @@ fn solarized_dark_text_has_contrast_on_settings_surfaces() {
         resolved
             .tokens
             .get(key)
-            .and_then(crate::design::theme::token_rgba)
+            .and_then(crate::theme::token_rgba)
             .unwrap_or_else(|| panic!("missing Solarized color {key}"))
     };
     let primary = color("TextPrimary");
@@ -172,9 +172,9 @@ fn solarized_dark_text_has_contrast_on_settings_surfaces() {
 fn bundled_packs_have_valid_manifests() {
     // Bundled files are shared with the other theme-parity tests; serialize so
     // a concurrent install/import cannot be observed half-written.
-    let _guard = crate::design::theme::theme_test_guard();
+    let _guard = crate::theme::theme_test_guard();
     let root = Path::new(crate::resource!("themes"));
-    for id in crate::design::fonts::BUNDLED_THEME_IDS {
+    for id in crate::fonts::BUNDLED_THEME_IDS {
         let pack = WidgetPackManifest::load(&root.join(id).join("widgets"))
             .unwrap_or_else(|e| panic!("{id}: {e}"));
         assert!(pack.raw_for(AppTheme::Dark).len() <= MAX_TOKENS);
@@ -199,9 +199,9 @@ fn bundled_packs_have_valid_manifests() {
 
 #[test]
 fn all_bundled_themes_meet_wcag_primary_button_contrast_across_modes_and_states() {
-    let _guard = crate::design::theme::theme_test_guard();
+    let _guard = crate::theme::theme_test_guard();
     let root = Path::new(crate::resource!("themes"));
-    for id in crate::design::fonts::BUNDLED_THEME_IDS {
+    for id in crate::fonts::BUNDLED_THEME_IDS {
         let pack = WidgetPackManifest::load(&root.join(id).join("widgets"))
             .unwrap_or_else(|e| panic!("{id}: {e}"));
         for theme in [AppTheme::Dark, AppTheme::Light] {
@@ -209,12 +209,12 @@ fn all_bundled_themes_meet_wcag_primary_button_contrast_across_modes_and_states(
             let accent = resolved
                 .tokens
                 .get("AccentBrush")
-                .and_then(crate::design::theme::token_rgba)
+                .and_then(crate::theme::token_rgba)
                 .unwrap_or_else(|| panic!("{id} {theme:?} missing AccentBrush"));
             let authored_fg = resolved
                 .tokens
                 .get("AccentText")
-                .and_then(crate::design::theme::token_rgba);
+                .and_then(crate::theme::token_rgba);
             let fg = accent.best_foreground(authored_fg, 4.5);
             let fg_is_light = fg.luminance() > 0.5;
             let hover = if fg_is_light {

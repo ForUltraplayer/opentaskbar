@@ -340,6 +340,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     // Source-level assertion: opening Search/CC must only post the message;
     // the anchor lookup and worker spawn belong to the UI-thread handler.
     let dock_src = concat!(
+        include_str!("atmosphere_motif_test.rs"),
         include_str!("metrics.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),

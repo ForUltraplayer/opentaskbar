@@ -771,6 +771,10 @@ unsafe fn build_outline_geometry(factory: &ID2D1Factory1, data: &str) -> Result<
 }
 
 /// Draws the exact `Brand.xaml` vector silhouette uniformly centered inside `dest`.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dest` must describe a finite target rectangle.
 pub unsafe fn draw_brand_logo(
     factory: &ID2D1Factory1,
     dc: &ID2D1DeviceContext,
@@ -787,6 +791,10 @@ pub unsafe fn draw_brand_logo(
 
 /// Draws arbitrary `StreamGeometry` path data (Lucide-style `M… L… C… Z`) into `dest`.
 /// Used by built-in brand logos and by user-supplied widget icons; no SVG crate needed.
+///
+/// # Safety
+/// actory and dc must be live Direct2D objects usable from the calling
+/// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_logo(
     factory: &ID2D1Factory1,
     dc: &ID2D1DeviceContext,
@@ -843,6 +851,10 @@ pub unsafe fn draw_path_data_logo(
 }
 
 /// Draws an open Lucide-style outline path with a caller-owned Direct2D stroke style.
+///
+/// # Safety
+/// actory and dc must be live Direct2D objects usable from the calling
+/// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_stroke(
     factory: &ID2D1Factory1,
     dc: &ID2D1DeviceContext,
@@ -890,6 +902,10 @@ pub unsafe fn draw_path_data_stroke(
 }
 
 /// Draws a scaled filled Lucide silhouette in an 18 DIP icon slot.
+///
+/// # Safety
+/// actory and dc must be live Direct2D objects usable from the calling
+/// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_fill_scaled(
     factory: &ID2D1Factory1,
     dc: &ID2D1DeviceContext,

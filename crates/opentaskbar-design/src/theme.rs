@@ -1008,8 +1008,8 @@ pub fn has_active_theme_customization() -> bool {
 pub fn theme_surface_tint(
     surface_token: &str,
     rim_token: &str,
-) -> (Option<crate::design::Rgb>, Option<crate::design::Rgb>) {
-    let rgb_of = |state: &ThemeState, key: &str| -> Option<crate::design::Rgb> {
+) -> (Option<crate::Rgb>, Option<crate::Rgb>) {
+    let rgb_of = |state: &ThemeState, key: &str| -> Option<crate::Rgb> {
         let value = state.resolve(key)?;
         let rgba = token_rgba(value)?;
         (rgba.a > 0).then_some((rgba.r, rgba.g, rgba.b))
@@ -1026,7 +1026,7 @@ pub fn theme_surface_tint(
 
 /// Resolves a token strictly from custom layers (`overrides` > `pack`),
 /// bypassing the stock `base` and `windows` layers.
-pub(crate) fn resolve_custom_token(key: &str) -> Option<TokenValue> {
+pub fn resolve_custom_token(key: &str) -> Option<TokenValue> {
     let state = lock();
     state
         .overrides
@@ -1049,13 +1049,13 @@ pub fn sync_from_settings(settings: &DockSettings) {
     let effective = ThemeManager::effective_theme();
     ThemeManager::set_windows_palette(&windows_palette::read_for(effective == AppTheme::Dark));
     let id = settings.theme_pack.trim();
-    if !id.is_empty() && crate::platform::theme_packs::is_safe_id(id) {
+    if !id.is_empty() && crate::theme_packs::is_safe_id(id) {
         let dir = opentaskbar_core::paths::theme_root().join(id);
-        if !dir.is_dir() && crate::platform::theme_packs::is_built_in_theme(id) {
-            let _ = crate::platform::theme_packs::install_bundled();
+        if !dir.is_dir() && crate::theme_packs::is_built_in_theme(id) {
+            let _ = crate::theme_packs::install_bundled();
         }
-        if let Ok(pack) = crate::platform::theme_packs::ThemePack::load(&dir) {
-            let pack_tokens = crate::platform::theme_packs::widgets_override(&pack, effective);
+        if let Ok(pack) = crate::theme_packs::ThemePack::load(&dir) {
+            let pack_tokens = crate::theme_packs::widgets_override(&pack, effective);
             apply_pack_tokens_to_palette(pack_tokens);
         } else {
             apply_pack_tokens_to_palette(TokenMap::new());
@@ -1245,13 +1245,13 @@ impl ThemeState {
 /// `ThemeManager`, bundled theme resources, and the sidecar/registry tests that
 /// install or read those resources. Tests must take [`theme_test_guard`] before
 /// mutating or observing any of it.
-#[cfg(test)]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(any(test, feature = "testing"))]
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Serializes tests that share the live palette, bundled theme files or sidecar state.
 /// Poisoning is recovered from: a failing test must not deadlock every later test.
-#[cfg(test)]
-pub(crate) fn theme_test_guard() -> std::sync::MutexGuard<'static, ()> {
+#[cfg(any(test, feature = "testing"))]
+pub fn theme_test_guard() -> std::sync::MutexGuard<'static, ()> {
     TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

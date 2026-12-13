@@ -33,6 +33,11 @@ pub use settings::{
     WidgetDensityMode,
 };
 
+/// Convert a provider's consumed quota into the remaining presentation ratio.
+pub fn remaining_quota_ratio(used: f32) -> f32 {
+    (1.0 - used).clamp(0.0, 1.0)
+}
+
 /// Null-terminated UTF-16 buffer for Win32 / WinHTTP APIs.
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()

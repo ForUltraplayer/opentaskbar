@@ -219,6 +219,7 @@ pub fn dwrite_ui_family_for_weight(weight: u16) -> String {
         .unwrap_or(base)
 }
 
+#[cfg(test)]
 fn family_list_with(primary: &str) -> String {
     let mut families = vec![primary.to_owned()];
     for fallback in [
@@ -300,9 +301,9 @@ pub fn set_font_size(size: f32) {
     FONT_SIZE_CENTI.store((size.clamp(9.0, 24.0) * 100.0) as u32, Ordering::Release);
 }
 
-#[cfg(test)]
 /// Serializes tests that mutate the process-global font size.
-pub(crate) fn lock_font_size() -> std::sync::MutexGuard<'static, ()> {
+#[cfg(any(test, feature = "testing"))]
+pub fn lock_font_size() -> std::sync::MutexGuard<'static, ()> {
     static FONT_SIZE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     FONT_SIZE_TEST_LOCK
         .lock()
@@ -337,8 +338,10 @@ pub fn control_min_height(base_height: f32, text_base_size: f32, vertical_inset:
 mod tests;
 
 // ---- Bundled assets (WS-F) ----
+#[cfg(feature = "gpui")]
 use std::borrow::Cow;
 
+#[cfg(feature = "gpui")]
 use gpui::{App, AssetSource, SharedString};
 
 /// Inter family name exposed to GPUI styles.
@@ -378,6 +381,7 @@ pub fn inter_family_for_weight(weight: u16) -> &'static str {
 }
 
 /// Registers Inter with GPUI. Call once from app startup before creating windows.
+#[cfg(feature = "gpui")]
 pub fn load_bundled_fonts(cx: &mut App) -> gpui::Result<()> {
     let fonts = bundled_fonts().into_iter().map(Cow::Borrowed).collect();
     cx.text_system().add_fonts(fonts)
@@ -790,10 +794,38 @@ pub fn widget_pack_path(id: &str) -> &'static str {
     embedded_path(&format!("themes/{id}/widgets/pack.json"))
 }
 
+/// Embedded bytes for `path` (`\` normalized to `/`), or `None` when unknown.
+/// Pure counterpart of the GPUI `AssetSource::load` below.
+pub fn embedded_asset_bytes(path: &str) -> Option<&'static [u8]> {
+    let key = path.replace('\\', "/");
+    EMBEDDED_ASSETS
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map(|(_, bytes)| *bytes)
+}
+
+/// Embedded asset paths under `prefix`, mirroring `AssetSource::list` semantics
+/// without the GPUI dependency.
+pub fn embedded_asset_paths(prefix: &str) -> Vec<&'static str> {
+    let prefix = prefix.replace('\\', "/");
+    let prefix = prefix.trim_end_matches('/');
+    all_paths()
+        .into_iter()
+        .filter(|candidate| {
+            prefix.is_empty()
+                || candidate.starts_with(&format!("{prefix}/"))
+                || candidate
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .collect()
+}
+
 /// Embedded asset source. Pass to `gpui::Application::with_assets(EmbeddedAssets)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmbeddedAssets;
 
+#[cfg(feature = "gpui")]
 impl AssetSource for EmbeddedAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let key = path.replace('\\', "/");

@@ -136,8 +136,8 @@ mod dc_renderer {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-    use crate::design::spatial_glass::DCompForeground;
-    use crate::design::{fonts, icons};
+    use crate::spatial_glass::DCompForeground;
+    use crate::{fonts, icons};
 
     #[inline]
     pub fn d2d_rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
@@ -194,7 +194,7 @@ mod dc_renderer {
     }
 
     impl DcD2d {
-        fn create() -> Option<Self> {
+        pub fn create() -> Option<Self> {
             unsafe {
                 let factory: ID2D1Factory1 =
                     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
@@ -235,7 +235,7 @@ mod dc_renderer {
             }
         }
 
-        pub(crate) fn factory(&self) -> &ID2D1Factory1 {
+        pub fn factory(&self) -> &ID2D1Factory1 {
             &self._factory
         }
 
@@ -953,12 +953,18 @@ mod dc_renderer {
     /// Runs `BeginPaint`, allocates a 32-bit top-down DIB section, binds the thread-local
     /// [`DcD2d`] render target, invokes `draw(d2d, width, height)`, and presents via
     /// `DCompForeground::upload_bgra` (when `dcomp_fg` is `Some`) or `BitBlt`.
-    pub fn paint_dib_d2d(
+    ///
+    /// # Safety
+    /// `hwnd` must be a live window owned by the calling thread; `draw` runs
+    /// between `BeginPaint`/`EndPaint` on that thread.
+    pub unsafe fn paint_dib_d2d(
         hwnd: HWND,
         dcomp_fg: Option<&mut DCompForeground>,
         draw: impl FnOnce(&mut DcD2d, i32, i32),
     ) {
-        paint_buffered_d2d(hwnd, &mut None, dcomp_fg, draw);
+        // SAFETY: forwarded from this function's caller contract (`hwnd` is the
+        // caller's live, thread-owned window).
+        unsafe { paint_buffered_d2d(hwnd, &mut None, dcomp_fg, draw) };
     }
 
     struct Paint(HWND, PAINTSTRUCT);
@@ -990,7 +996,13 @@ mod dc_renderer {
         }
     }
     impl DibBuffer {
-        fn new(
+        /// Creates a compatible memory DC + 32-bit DIB section of `cw`×`ch`.
+        ///
+        /// # Safety
+        /// `screen_hdc` must be a valid screen-compatible device context (or
+        /// null, for a screen DC) owned by the calling thread; the buffer
+        /// borrows nothing from it after creation.
+        pub unsafe fn new(
             screen_hdc: windows_sys::Win32::Graphics::Gdi::HDC,
             cw: i32,
             ch: i32,
@@ -1044,84 +1056,29 @@ mod dc_renderer {
             buffer.old = old;
             Some(buffer)
         }
+
+        /// Compatible DC to bind a Direct2D DC render target to.
+        pub fn dc(&self) -> windows_sys::Win32::Graphics::Gdi::HDC {
+            self.dc
+        }
+
+        /// Raw 32-bit DIB-section bits (`byte_len()` long).
+        pub fn bits(&self) -> *mut std::ffi::c_void {
+            self.bits
+        }
+
+        /// Total DIB-section size in bytes.
+        pub fn byte_len(&self) -> usize {
+            self.bytes
+        }
     }
-    #[cfg(test)]
-    #[test]
-    fn daytime_motifs_have_visible_solar_rays() {
-        use crate::dock::dynamic_island::{SkyTime, SurfaceAtmosphere};
-        use crate::widgets::WeatherKind;
-        use crate::widgets::telemetry::PrayerPeriod;
-        use windows::Win32::System::Com::{
-            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
-        };
-
-        std::thread::spawn(|| {
-            // SAFETY: use a dedicated STA thread and drop all drawing resources before COM teardown.
-            unsafe {
-                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
-                {
-                    let buffer = DibBuffer::new(std::ptr::null_mut(), 24, 24).expect("DIB");
-                    let d2d = DcD2d::create().expect("D2D render target");
-                    let target = d2d.target();
-                    target
-                        .BindDC(
-                            WinHdc(buffer.dc as _),
-                            &WinRect {
-                                left: 0,
-                                top: 0,
-                                right: 24,
-                                bottom: 24,
-                            },
-                        )
-                        .unwrap();
-                    let noon = SkyTime::from_minutes(720);
-                    for scene in [
-                        SurfaceAtmosphere::Weather(WeatherKind::Clear, noon),
-                        SurfaceAtmosphere::Clock(noon),
-                        SurfaceAtmosphere::Prayer(PrayerPeriod::Dhuhr),
-                    ] {
-                        target.BeginDraw();
-                        target.Clear(Some(
-                            &windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-                                r: 1.0,
-                                g: 1.0,
-                                b: 1.0,
-                                a: 1.0,
-                            },
-                        ));
-                        crate::dock::dcomp::draw_atmosphere_motif_with_progress(
-                            d2d.factory(),
-                            target,
-                            12.0,
-                            12.0,
-                            scene,
-                            scene.palette(false),
-                            false,
-                            0.0,
-                            0.0,
-                        )
-                        .unwrap();
-                        target.EndDraw(None, None).unwrap();
-
-                        let pixels =
-                            std::slice::from_raw_parts(buffer.bits.cast::<u8>(), buffer.bytes);
-                        let blue = |x: usize, y: usize| pixels[(y * 24 + x) * 4];
-                        assert!(blue(12, 12) < 220, "the solar disc must be visible");
-                        assert!(
-                            blue(18, 11) < 240,
-                            "the solar ray must be visible outside the disc"
-                        );
-                        assert_eq!(blue(18, 8), 255, "the gap between rays must remain clear");
-                    }
-                }
-                CoUninitialize();
-            }
-        })
-        .join()
-        .unwrap();
-    }
-
-    pub fn paint_buffered_d2d(
+    /// Runs one buffered `WM_PAINT` cycle for `hwnd` through the thread-local
+    /// Direct2D renderer.
+    ///
+    /// # Safety
+    /// `hwnd` must be a live window owned by the calling thread; `draw` runs
+    /// between `BeginPaint`/`EndPaint` on that thread.
+    pub unsafe fn paint_buffered_d2d(
         hwnd: HWND,
         buffer: &mut Option<DibBuffer>,
         dcomp_fg: Option<&mut DCompForeground>,
@@ -1142,7 +1099,8 @@ mod dc_renderer {
             return;
         }
         if buffer.as_ref().map(|b| b.size) != Some((cw, ch)) {
-            let Some(next) = DibBuffer::new(screen_hdc, cw, ch) else {
+            // SAFETY: `screen_hdc` came from `BeginPaint` above on this thread.
+            let Some(next) = (unsafe { DibBuffer::new(screen_hdc, cw, ch) }) else {
                 return;
             };
             *buffer = Some(next);

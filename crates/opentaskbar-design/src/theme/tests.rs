@@ -406,8 +406,8 @@ fn sync_from_settings_loads_all_built_in_themes_and_clears_back_to_default() {
         theme_surface_tint("DockMaterial", "DockBorderMaterial"),
         (None, None)
     );
-    let baseline = crate::design::active_palette(true);
-    let stock = crate::design::palette(true);
+    let baseline = crate::active_palette(true);
+    let stock = crate::palette(true);
     assert_eq!(baseline.dock_pill, stock.dock_pill);
 
     let expected = [
@@ -426,7 +426,7 @@ fn sync_from_settings_loads_all_built_in_themes_and_clears_back_to_default() {
         };
         sync_from_settings(&settings);
         assert!(has_active_theme_customization(), "{id}");
-        let themed = crate::design::active_palette(true);
+        let themed = crate::active_palette(true);
         assert_eq!(themed.accent, expected_accent, "{id} accent");
         assert_eq!(themed.dock_pill, expected_pill, "{id} dock_pill");
         assert_ne!(themed.accent, stock.accent, "{id} accent changed");
@@ -446,6 +446,6 @@ fn sync_from_settings_loads_all_built_in_themes_and_clears_back_to_default() {
         theme_surface_tint("DockMaterial", "DockBorderMaterial"),
         (None, None)
     );
-    let restored = crate::design::active_palette(true);
+    let restored = crate::active_palette(true);
     assert_eq!(restored, baseline);
 }

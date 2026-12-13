@@ -47,7 +47,7 @@ fn read(root: &Path, relative: &str) -> Result<String, Vec<String>> {
 /// Every ISO code in the catalogue must have a bundled flag file and an embedded asset entry.
 fn check_flags(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>> {
     let catalogue = read(root, "crates/opentaskbar-platform/src/country_city.rs")?;
-    let assets = read(root, "crates/opentaskbar-app/src/design/fonts.rs")?;
+    let assets = read(root, "crates/opentaskbar-design/src/fonts.rs")?;
     let mut count = 0usize;
     for line in catalogue.lines() {
         let line = line.trim();

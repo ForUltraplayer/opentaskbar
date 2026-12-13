@@ -6,9 +6,9 @@
 //! set of app-coupled modules (`theme_packs`, `update`, `win32`).
 
 pub use opentaskbar_platform::{
-    brightness, core_audio, cursor_auth, explorer_tray, http, hud_monitor, json_ext, jumplist,
-    live_tray, logon_task, notification_listener, pins, privacy_dots, radio, render_mode,
-    shell_files, shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
+    brightness, core_audio, cursor_auth, explorer_tray, http, hud_monitor, jumplist, live_tray,
+    logon_task, notification_listener, pins, privacy_dots, radio, render_mode, shell_files,
+    shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
     taskbar_pin_monitor, toast, tray_host, win32_ex, win32_helpers, wireless_battery,
 };
 
@@ -61,8 +61,25 @@ pub mod icon_cache {
     }
 }
 
-pub mod theme_packs;
+pub use opentaskbar_design::theme_packs;
 pub mod update;
+
+#[cfg(test)]
+mod embedded_asset_tests {
+    /// Every country in the platform weather catalog must ship a bundled flag
+    /// asset (moved here from `opentaskbar-design`'s font asset tests, which
+    /// must not depend on the platform crate).
+    #[test]
+    fn every_country_has_a_bundled_flag() {
+        for (code, _) in opentaskbar_platform::country_city::COUNTRIES {
+            assert!(
+                opentaskbar_design::fonts::embedded_asset_bytes(&format!("flags/{code}.png"))
+                    .is_some(),
+                "missing bundled flag for {code}"
+            );
+        }
+    }
+}
 pub mod uri_protocol;
 pub mod volume_watch;
 pub mod win32;

@@ -49,7 +49,7 @@ macro_rules! resource {
 pub(crate) use resource;
 
 #[cfg(windows)]
-mod design;
+use opentaskbar_design as design;
 #[cfg(windows)]
 mod dock;
 #[cfg(windows)]

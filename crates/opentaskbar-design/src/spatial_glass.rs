@@ -208,9 +208,9 @@ pub struct SpatialGlassConfig {
     /// corners are rounded with `radius_px`.
     pub top_flush: bool,
     /// Optional theme-pack glass body tint (`None` keeps Clear Crystal neutral slate).
-    pub tint_rgb: Option<crate::design::Rgb>,
+    pub tint_rgb: Option<crate::Rgb>,
     /// Optional theme-pack rim & cursor-light accent (`None` keeps pure specular white).
-    pub rim_rgb: Option<crate::design::Rgb>,
+    pub rim_rgb: Option<crate::Rgb>,
     pub rim_style: GlassRimStyle,
     pub noise: f32,
     /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_curve`.
@@ -316,8 +316,8 @@ impl SpatialGlassConfig {
     /// Disabled modes (`Solid`, `None`, `TrueBlack`) ignore any theme tint.
     pub fn with_theme_tint(
         mut self,
-        tint_rgb: Option<crate::design::Rgb>,
-        rim_rgb: Option<crate::design::Rgb>,
+        tint_rgb: Option<crate::Rgb>,
+        rim_rgb: Option<crate::Rgb>,
     ) -> Self {
         if self.enabled {
             self.tint_rgb = tint_rgb;
@@ -435,7 +435,7 @@ mod imp {
 
     /// Returns the D3D11 device shared with the process-wide D2D resources.
     /// Exposed for DirectComposition surfaces that need the same device generation.
-    pub(crate) fn shared_d3d11_device() -> WinResult<ID3D11Device> {
+    pub fn shared_d3d11_device() -> WinResult<ID3D11Device> {
         // Ensure the shared generation exists before reading its D3D device.
         shared_d2d_resources()?;
         let slot = RENDERING_RESOURCES.get_or_init(|| Mutex::new(None));
@@ -455,7 +455,7 @@ mod imp {
     // The guard must stay held across device/factory creation so concurrent hosts
     // cannot publish two different generations of the same D3D/D2D pair.
     #[allow(clippy::significant_drop_tightening)]
-    pub(crate) fn shared_d2d_resources() -> WinResult<(ID2D1Factory1, ID2D1Device)> {
+    pub fn shared_d2d_resources() -> WinResult<(ID2D1Factory1, ID2D1Device)> {
         let resource_slot = RENDERING_RESOURCES.get_or_init(|| Mutex::new(None));
         let mut resource_guard = resource_slot
             .lock()
@@ -502,7 +502,7 @@ mod imp {
     /// Releases the calling thread's WinRT `DispatcherQueueController` before
     /// `CoUninitialize()` / `LdrShutdownProcess`. Call only after every
     /// `SpatialGlassHost` on this thread has already been dropped.
-    pub(crate) fn release_thread_resources() {
+    pub fn release_thread_resources() {
         THREAD_DISPATCHER.with(|slot| {
             if let Ok(mut guard) = slot.try_borrow_mut() {
                 *guard = None;
@@ -512,7 +512,7 @@ mod imp {
 
     /// Releases the process-wide shared D3D11/D2D devices once all composition
     /// hosts have been destroyed during process shutdown.
-    pub(crate) fn release_shared_resources() {
+    pub fn release_shared_resources() {
         if let Some(slot) = RENDERING_RESOURCES.get() {
             let mut guard = slot
                 .lock()
@@ -549,7 +549,7 @@ mod imp {
         }
     }
 
-    fn blend_with_white(rgb: crate::design::Rgb, tint_weight: f32) -> (u8, u8, u8) {
+    fn blend_with_white(rgb: crate::Rgb, tint_weight: f32) -> (u8, u8, u8) {
         let w = tint_weight.clamp(0.0, 1.0);
         let inv = 1.0 - w;
         let mix =
@@ -1317,10 +1317,8 @@ mod imp {
             };
 
             // Complementary weights keep the glass opaque to unblurred backdrop pixels.
-            let (c2, c3) = glass_body_weights(
-                p,
-                crate::design::windows_palette::system_transparency_enabled(),
-            );
+            let (c2, c3) =
+                glass_body_weights(p, crate::windows_palette::system_transparency_enabled());
             let tinted_glass: IGraphicsEffect = IGraphicsEffect::from(ArithmeticCompositeEffect {
                 name: RefCell::new(HSTRING::from("GlassBody")),
                 c1: 0.0,
@@ -1965,7 +1963,7 @@ mod imp {
             // EndDraw must run even if a gradient/brush creation fails below,
             // otherwise the surface stays locked and every later repaint fails.
             // Move `dc` into the draw closure so it is released before `EndDraw`.
-            crate::design::d2d::with_surface_draw(
+            crate::d2d::with_surface_draw(
                 move || unsafe {
                     let dc = dc;
                     dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -2211,7 +2209,7 @@ mod imp {
         let ox = offset.x as f32;
         let oy = offset.y as f32;
         let top_shift = if top_flush { -radius_px } else { 0.0 };
-        crate::design::d2d::with_surface_draw(
+        crate::d2d::with_surface_draw(
             move || unsafe {
                 let dc = dc;
                 dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -2254,7 +2252,7 @@ mod imp {
         let stroke_w = (1.35 * dpi).max(1.25);
         let inset = stroke_w * 0.5;
         let top_shift = if top_flush { -radius_px } else { 0.0 };
-        crate::design::d2d::with_surface_draw(
+        crate::d2d::with_surface_draw(
             move || unsafe {
                 let dc = dc;
                 dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -2641,7 +2639,7 @@ mod imp {
 
 pub use imp::{DCompForeground, SpatialGlassHost, configure_host_backdrop_window};
 #[cfg(windows)]
-pub(crate) use imp::{
+pub use imp::{
     release_shared_resources, release_thread_resources, shared_d2d_resources, shared_d3d11_device,
 };
 

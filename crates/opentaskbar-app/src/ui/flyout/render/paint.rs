@@ -4070,7 +4070,8 @@ impl FlyoutState<'_> {
                 );
             }
         };
-        paint_buffered_d2d(self.hwnd, &mut self.buffer, self.dcomp_fg.as_mut(), draw);
+        // SAFETY: `self.hwnd` is this flyout's own window, painted on its owner thread.
+        unsafe { paint_buffered_d2d(self.hwnd, &mut self.buffer, self.dcomp_fg.as_mut(), draw) };
     }
 }
 

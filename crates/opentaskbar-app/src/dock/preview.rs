@@ -856,164 +856,170 @@ impl PreviewPopup {
             .next()
             .unwrap_or('\u{E711}');
 
-        paint_dib_d2d(self.hwnd, self.dcomp_fg.as_mut(), |d2d, cw, ch| {
-            if let Some(glass) = spatial_glass {
-                glass.sync_rect(
-                    0.0,
-                    0.0,
-                    cw as f32,
-                    ch as f32,
-                    (14.0 * dpi).round(),
-                    dpi,
-                    0.0,
-                    0.0,
-                );
-            }
-            let bg = if use_spatial_glass {
-                d2d_rgba((0, 0, 0), 0.0)
-            } else if glass_mode {
-                let tint = if is_dark {
-                    (0x10_u8, 0x12_u8, 0x18_u8)
+        // SAFETY: `self.hwnd` is this preview popup's own window, painted on its owner thread.
+        unsafe {
+            paint_dib_d2d(self.hwnd, self.dcomp_fg.as_mut(), |d2d, cw, ch| {
+                if let Some(glass) = spatial_glass {
+                    glass.sync_rect(
+                        0.0,
+                        0.0,
+                        cw as f32,
+                        ch as f32,
+                        (14.0 * dpi).round(),
+                        dpi,
+                        0.0,
+                        0.0,
+                    );
+                }
+                let bg = if use_spatial_glass {
+                    d2d_rgba((0, 0, 0), 0.0)
+                } else if glass_mode {
+                    let tint = if is_dark {
+                        (0x10_u8, 0x12_u8, 0x18_u8)
+                    } else {
+                        (0xf6_u8, 0xf8_u8, 0xfc_u8)
+                    };
+                    d2d_rgba(tint, glass_tint_alpha.clamp(0.18, 0.48))
                 } else {
-                    (0xf6_u8, 0xf8_u8, 0xfc_u8)
+                    d2d_rgba(pal.surface, 1.0)
                 };
-                d2d_rgba(tint, glass_tint_alpha.clamp(0.18, 0.48))
-            } else {
-                d2d_rgba(pal.surface, 1.0)
-            };
-            d2d.clear(bg);
+                d2d.clear(bg);
 
-            // Subtle top specular highlight matching flyouts and menus.
-            let inset = 10.0 * dpi;
-            d2d.draw_line(
-                inset,
-                0.5,
-                (cw as f32 - inset).max(inset),
-                0.5,
-                d2d_rgba(pal.specular_top, if is_dark { 0.45 } else { 0.8 }),
-                1.0,
-            );
-
-            for (idx, card) in cards.iter().enumerate() {
-                let is_hovered = hovered_card == Some(idx);
-                let is_close_hovered = hovered_close == Some(idx);
-
-                let fill_col = d2d_rgba(if is_hovered { pal.hover } else { pal.elevated }, 1.0);
-                let stroke_col = if is_hovered {
-                    d2d_rgba(pal.selected_stroke, 1.0)
-                } else {
-                    d2d_rgba(pal.border_rgb, if is_dark { 0.65 } else { 0.9 })
-                };
-                d2d.fill_rrect_bordered(
-                    card.card_rect.left as f32,
-                    card.card_rect.top as f32,
-                    card.card_rect.right as f32,
-                    card.card_rect.bottom as f32,
-                    corner,
-                    fill_col,
-                    stroke_col,
+                // Subtle top specular highlight matching flyouts and menus.
+                let inset = 10.0 * dpi;
+                d2d.draw_line(
+                    inset,
+                    0.5,
+                    (cw as f32 - inset).max(inset),
+                    0.5,
+                    d2d_rgba(pal.specular_top, if is_dark { 0.45 } else { 0.8 }),
                     1.0,
                 );
 
-                if card.thumb == 0 {
-                    d2d.draw_text(
-                        &opentaskbar_core::i18n::t("PreviewUnavailable"),
-                        d2d_rect(
-                            card.card_rect.left as f32 + inner_pad,
-                            card.card_rect.top as f32 + header_h,
-                            card.card_rect.right as f32 - inner_pad,
-                            card.card_rect.bottom as f32 - inner_pad,
-                        ),
-                        11.0 * dpi,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        TextAlign::Center,
-                        d2d_rgba(pal.text_secondary, 1.0),
-                        false,
-                    );
-                }
+                for (idx, card) in cards.iter().enumerate() {
+                    let is_hovered = hovered_card == Some(idx);
+                    let is_close_hovered = hovered_close == Some(idx);
 
-                // Window title.
-                if !card.item.title.is_empty() {
-                    d2d.draw_text(
-                        &card.item.title,
-                        d2d_rect(
-                            card.card_rect.left as f32 + inner_pad,
-                            card.card_rect.top as f32,
-                            card.close_rect.left as f32 - 4.0 * dpi,
-                            card.card_rect.top as f32 + header_h,
-                        ),
-                        12.0 * dpi,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        TextAlign::Left,
-                        d2d_rgba(pal.text_primary, 1.0),
-                        false,
-                    );
-                }
-
-                // Anti-aliased close button (semantic `AppIcon::Close` glyph).
-                if is_hovered || is_close_hovered {
-                    let (btn_fill, btn_stroke, x_col) = if is_close_hovered {
-                        (
-                            d2d_rgba(pal.danger, 1.0),
-                            d2d_rgba(pal.danger, 1.0),
-                            d2d_rgba((0xff, 0xff, 0xff), 1.0),
-                        )
+                    let fill_col = d2d_rgba(if is_hovered { pal.hover } else { pal.elevated }, 1.0);
+                    let stroke_col = if is_hovered {
+                        d2d_rgba(pal.selected_stroke, 1.0)
                     } else {
-                        (
-                            d2d_rgba(pal.elevated, 0.9),
-                            d2d_rgba(pal.border_rgb, 0.85),
-                            d2d_rgba(pal.text_primary, 1.0),
-                        )
+                        d2d_rgba(pal.border_rgb, if is_dark { 0.65 } else { 0.9 })
                     };
                     d2d.fill_rrect_bordered(
-                        card.close_rect.left as f32,
-                        card.close_rect.top as f32,
-                        card.close_rect.right as f32,
-                        card.close_rect.bottom as f32,
-                        6.0 * dpi,
-                        btn_fill,
-                        btn_stroke,
+                        card.card_rect.left as f32,
+                        card.card_rect.top as f32,
+                        card.card_rect.right as f32,
+                        card.card_rect.bottom as f32,
+                        corner,
+                        fill_col,
+                        stroke_col,
                         1.0,
                     );
-                    d2d.draw_glyph(
-                        close_glyph,
-                        d2d_rect(
+
+                    if card.thumb == 0 {
+                        d2d.draw_text(
+                            &opentaskbar_core::i18n::t("PreviewUnavailable"),
+                            d2d_rect(
+                                card.card_rect.left as f32 + inner_pad,
+                                card.card_rect.top as f32 + header_h,
+                                card.card_rect.right as f32 - inner_pad,
+                                card.card_rect.bottom as f32 - inner_pad,
+                            ),
+                            11.0 * dpi,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Center,
+                            d2d_rgba(pal.text_secondary, 1.0),
+                            false,
+                        );
+                    }
+
+                    // Window title.
+                    if !card.item.title.is_empty() {
+                        d2d.draw_text(
+                            &card.item.title,
+                            d2d_rect(
+                                card.card_rect.left as f32 + inner_pad,
+                                card.card_rect.top as f32,
+                                card.close_rect.left as f32 - 4.0 * dpi,
+                                card.card_rect.top as f32 + header_h,
+                            ),
+                            12.0 * dpi,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Left,
+                            d2d_rgba(pal.text_primary, 1.0),
+                            false,
+                        );
+                    }
+
+                    // Anti-aliased close button (semantic `AppIcon::Close` glyph).
+                    if is_hovered || is_close_hovered {
+                        let (btn_fill, btn_stroke, x_col) = if is_close_hovered {
+                            (
+                                d2d_rgba(pal.danger, 1.0),
+                                d2d_rgba(pal.danger, 1.0),
+                                d2d_rgba((0xff, 0xff, 0xff), 1.0),
+                            )
+                        } else {
+                            (
+                                d2d_rgba(pal.elevated, 0.9),
+                                d2d_rgba(pal.border_rgb, 0.85),
+                                d2d_rgba(pal.text_primary, 1.0),
+                            )
+                        };
+                        d2d.fill_rrect_bordered(
                             card.close_rect.left as f32,
                             card.close_rect.top as f32,
                             card.close_rect.right as f32,
                             card.close_rect.bottom as f32,
-                        ),
-                        10.5 * dpi,
-                        x_col,
-                    );
-                }
+                            6.0 * dpi,
+                            btn_fill,
+                            btn_stroke,
+                            1.0,
+                        );
+                        d2d.draw_glyph(
+                            close_glyph,
+                            d2d_rect(
+                                card.close_rect.left as f32,
+                                card.close_rect.top as f32,
+                                card.close_rect.right as f32,
+                                card.close_rect.bottom as f32,
+                            ),
+                            10.5 * dpi,
+                            x_col,
+                        );
+                    }
 
-                // When more windows exist than fit in the hover preview, show a `+N` badge on
-                // the last card so users know additional windows are available in Window Picker.
-                if overflow_count > 0 && idx + 1 == cards.len() {
-                    let badge_txt = format!("+{overflow_count}");
-                    let bw = 34.0 * dpi;
-                    let bh = 18.0 * dpi;
-                    let br = card.card_rect.right as f32 - inner_pad;
-                    let bb = card.card_rect.bottom as f32 - inner_pad;
-                    let bl = (br - bw).max(card.card_rect.left as f32 + inner_pad);
-                    let bt = (bb - bh).max(card.card_rect.top as f32 + header_h);
-                    let accent =
-                        design::tokens::Rgba::from_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
-                    let fg = accent.contrast_foreground();
-                    d2d.fill_rrect(bl, bt, br, bb, 9.0 * dpi, d2d_rgba(pal.accent, 0.94));
-                    d2d.draw_text(
-                        &badge_txt,
-                        d2d_rect(bl, bt, br, bb),
-                        10.5 * dpi,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        TextAlign::Center,
-                        d2d_rgba((fg.r, fg.g, fg.b), 1.0),
-                        false,
-                    );
+                    // When more windows exist than fit in the hover preview, show a `+N` badge on
+                    // the last card so users know additional windows are available in Window Picker.
+                    if overflow_count > 0 && idx + 1 == cards.len() {
+                        let badge_txt = format!("+{overflow_count}");
+                        let bw = 34.0 * dpi;
+                        let bh = 18.0 * dpi;
+                        let br = card.card_rect.right as f32 - inner_pad;
+                        let bb = card.card_rect.bottom as f32 - inner_pad;
+                        let bl = (br - bw).max(card.card_rect.left as f32 + inner_pad);
+                        let bt = (bb - bh).max(card.card_rect.top as f32 + header_h);
+                        let accent = design::tokens::Rgba::from_rgb(
+                            pal.accent.0,
+                            pal.accent.1,
+                            pal.accent.2,
+                        );
+                        let fg = accent.contrast_foreground();
+                        d2d.fill_rrect(bl, bt, br, bb, 9.0 * dpi, d2d_rgba(pal.accent, 0.94));
+                        d2d.draw_text(
+                            &badge_txt,
+                            d2d_rect(bl, bt, br, bb),
+                            10.5 * dpi,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Center,
+                            d2d_rgba((fg.r, fg.g, fg.b), 1.0),
+                            false,
+                        );
+                    }
                 }
-            }
-        });
+            });
+        }
     }
 
     fn handle_mouse_move(&mut self, x: i32, y: i32) {

@@ -1,15 +1,14 @@
 use super::*;
-use crate::design::tokens::TokenValue;
+use crate::tokens::TokenValue;
 
 #[test]
 fn built_in_ids_and_install_manifest_count() {
     // Shares the bundled theme files with the widget-pack/i18n tests.
-    let _guard = crate::design::theme::theme_test_guard();
+    let _guard = crate::theme::theme_test_guard();
     assert_eq!(built_in_ids().len(), 12);
     assert!(is_built_in_theme("Tokyo-Night"));
     assert!(!is_built_in_theme("unknown"));
-    let assets = EmbeddedAssets;
-    assert_eq!(assets.list("themes").unwrap().len(), 26);
+    assert_eq!(crate::fonts::embedded_asset_paths("themes").len(), 26);
     for id in built_in_ids() {
         let manifest = ThemePack::load(&Path::new(crate::resource!("themes")).join(id))
             .unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -43,7 +42,7 @@ fn manifest_limits_and_safe_ids() {
 
 #[test]
 fn widget_override_is_typed() {
-    let _guard = crate::design::theme::theme_test_guard();
+    let _guard = crate::theme::theme_test_guard();
     let pack = ThemePack::load(Path::new(crate::resource!("themes/nord"))).unwrap();
     let tokens = widgets_override(&pack, opentaskbar_core::settings::AppTheme::Dark);
     assert!(tokens.contains_key("WidgetAccent"));
