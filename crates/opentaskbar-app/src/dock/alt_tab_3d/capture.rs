@@ -375,15 +375,19 @@ fn paint(
         if w <= 0.0 || h <= 0.0 || w > desc.Width as f32 || h > desc.Height as f32 {
             return Ok(false);
         }
-        let src = rect(0.0, 0.0, w, h);
-        let draw = |dc: &ID2D1DeviceContext, dest, mode: D2D1_INTERPOLATION_MODE| -> Result<()> {
+        let full_src = rect(0.0, 0.0, w, h);
+        let draw = |dc: &ID2D1DeviceContext,
+                    src_rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F,
+                    dest,
+                    mode: D2D1_INTERPOLATION_MODE|
+         -> Result<()> {
             let bitmap = dc.CreateBitmapFromDxgiSurface(&texture, None)?;
             dc.DrawBitmap(
                 &bitmap,
                 Some(&raw const dest),
                 1.0,
                 mode,
-                Some(&raw const src),
+                Some(&raw const src_rect),
                 None,
             );
             Ok(())
@@ -394,6 +398,7 @@ fn paint(
             let probe = engine.preview_pixels(12, 8, &mut |dc| {
                 draw(
                     dc,
+                    full_src,
                     rect(0.0, 0.0, 12.0, 8.0),
                     D2D1_INTERPOLATION_MODE_LINEAR,
                 )
@@ -405,18 +410,28 @@ fn paint(
                 return Ok(false);
             }
         }
-        let scale = (surface_w / w).min(surface_h / h);
-        let x = (surface_w - w * scale) * 0.5;
-        let y = (surface_h - h * scale) * 0.5;
-        let dest = rect(x, y, surface_w - x, surface_h - y);
+        // Center-crop (`cover`) via `src` so the preview fills the entire card edge-to-edge
+        // without stretching and without drawing outside the DComp surface atlas bounds.
+        let scale = (surface_w / w).max(surface_h / h);
+        let src_w = (surface_w / scale).min(w);
+        let src_h = (surface_h / scale).min(h);
+        let src_x = (w - src_w) * 0.5;
+        let src_y = (h - src_h) * 0.5;
+        let cover_src = rect(src_x, src_y, src_x + src_w, src_y + src_h);
+        let dest = rect(0.0, 0.0, surface_w, surface_h);
         let dc = begin(surface)?;
-        let result = draw(&dc, dest, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+        let result = draw(
+            &dc,
+            cover_src,
+            dest,
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        );
         surface.EndDraw()?;
         result?;
         if let Some(mirror) = mirror {
             let dc = begin(mirror)?;
             let result = draw_faded(&dc, surface_w, surface_h, || {
-                draw(&dc, dest, D2D1_INTERPOLATION_MODE_LINEAR)
+                draw(&dc, cover_src, dest, D2D1_INTERPOLATION_MODE_LINEAR)
             });
             mirror.EndDraw()?;
             result?;

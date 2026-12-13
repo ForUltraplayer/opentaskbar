@@ -643,8 +643,9 @@ fn handle(
         }
     };
     let hwnd = target
-        .map(|i| &session.windows[i])
-        .filter(|window| capture::live(window))
+        .and_then(|i| session.windows.get(i))
+        // SAFETY: read-only check that the target HWND still exists before activating.
+        .filter(|window| unsafe { IsWindow(window.hwnd as HWND) != 0 })
         .map(|window| window.hwnd);
     drop(slot.take());
     Ok(hwnd)
