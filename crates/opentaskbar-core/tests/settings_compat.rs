@@ -639,6 +639,77 @@ fn typed_authority_extra_variants_migrate_over_defaults_only() {
 }
 
 #[test]
+fn worldclock_and_finance_instance_lists_migrate_from_variant_spellings() {
+    // Cities picked under a variant spelling landed in `extra`, not the typed
+    // field; the finance lists likewise sat under spellings the exact-key
+    // readers miss (or as one comma-separated string). Migration adopts them
+    // so nobody has to redo the setup after upgrading.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "WorldClockCities": ["tokyo", "london"],
+            "currency_extra_pairs": ["EUR-TRY", "GBP-TRY"],
+            "CryptoWatchlist": "SOL,ETH",
+            "stockmarket_extra_symbols": ["NVDA"]
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+
+    assert_eq!(parsed.worldclock_cities, ["tokyo", "london"]);
+    assert_eq!(
+        parsed.currency_extra_pairs(),
+        [
+            ("EUR".to_owned(), "TRY".to_owned()),
+            ("GBP".to_owned(), "TRY".to_owned())
+        ]
+    );
+    assert!(parsed.crypto_watchlist().contains(&"SOL".to_owned()));
+    assert_eq!(parsed.stock_market_extra_symbols(), ["NVDA"]);
+    for key in [
+        "WorldClockCities",
+        "currency_extra_pairs",
+        "stockmarket_extra_symbols",
+    ] {
+        assert!(
+            !parsed.extra.contains_key(key),
+            "variant {key} must be dropped"
+        );
+    }
+    assert!(parsed.extra.contains_key("CurrencyExtraPairs"));
+    assert!(parsed.extra.contains_key("CryptoWatchlist"));
+    assert!(parsed.extra.contains_key("StockMarketExtraSymbols"));
+
+    // A canonical typed value always wins over a variant copy.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "WorldclockCities": ["tokyo"],
+            "WorldClockCities": ["london"],
+            "CurrencyExtraPairs": ["EUR-TRY"],
+            "currency_extra_pairs": ["GBP-TRY"]
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.worldclock_cities, ["tokyo"]);
+    assert_eq!(
+        parsed.currency_extra_pairs(),
+        [("EUR".to_owned(), "TRY".to_owned())]
+    );
+    assert!(!parsed.extra.contains_key("currency_extra_pairs"));
+
+    // The raw-JSON path adopts onto the canonical keys before serde as well.
+    let normalized = normalize_legacy_json(
+        r#"{"worldclock_cities": ["tokyo"], "currency_extra_pairs": ["EUR-TRY"]}"#,
+    );
+    assert!(normalized.contains("\"WorldclockCities\""), "{normalized}");
+    assert!(
+        normalized.contains("\"CurrencyExtraPairs\""),
+        "{normalized}"
+    );
+    assert!(!normalized.contains("currency_extra_pairs"), "{normalized}");
+}
+
+#[test]
 fn magnification_expands_dock_defaults_to_true_and_round_trips() {
     let (dir, path) = temp_settings("magnification-expands");
     assert!(DockSettings::default().magnification_expands_dock);

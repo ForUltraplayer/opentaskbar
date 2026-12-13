@@ -298,7 +298,8 @@ pub fn migrate_pinned_tray_icons(map: &mut Map<String, Value>) {
 pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "SettingsOpacity"];
 
 /// Keys whose typed fields are the single authority (`weather_unit`,
-/// `wireless_battery_listen_only`, `ignored_wireless_devices`, `ai_usage_ring`).
+/// `wireless_battery_listen_only`, `ignored_wireless_devices`, `ai_usage_ring`,
+/// `worldclock_cities`).
 /// Same retirement shape as [`SURFACE_OPACITY_KEYS`]: the canonical PascalCase
 /// spelling *is* the typed field in raw JSON and must survive normalization,
 /// while every other spelling (case/snake variants) is an `extra` copy that
@@ -307,11 +308,26 @@ pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "Se
 /// canonicalization drops any `extra` copy so it cannot round-trip.
 /// `AiUsageRingOverrides` is deliberately absent: it is an `extra`-only
 /// per-provider map and stays the authority for per-provider resolution.
-pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
+pub const TYPED_AUTHORITY_KEYS: [&str; 5] = [
     "WeatherUnit",
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
+    "WorldclockCities",
+];
+
+/// `extra` string-list keys behind the multi-instance finance chips (one dock
+/// chip per configured pair/symbol). Unlike the typed-authority keys these
+/// have no typed field — the canonical PascalCase key itself is the authority
+/// — but older files may carry them under case/snake variant spellings (or as
+/// one comma-separated string), which the exact-key readers miss. Load adopts
+/// the first plausible variant value onto the canonical key and drops the
+/// copies, so a pre-multi-instance configuration keeps its chips instead of
+/// silently reverting to the primary instrument only.
+pub const INSTANCE_LIST_KEYS: [&str; 3] = [
+    "CurrencyExtraPairs",
+    "CryptoWatchlist",
+    "StockMarketExtraSymbols",
 ];
 
 /// Settings keys retired with their features: formerly typed fields that no runtime
@@ -320,7 +336,7 @@ pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
 /// canonicalization, so old files keep loading (unknown keys are tolerated by serde)
 /// without carrying the dead keys forward on the next save. `AiUsageProviders` is in
 /// the list too, but only after the AiUsage migration has read its bits.
-pub const RETIRED_SETTINGS_KEYS: [&str; 37] = [
+pub const RETIRED_SETTINGS_KEYS: [&str; 38] = [
     "ShowMedia",
     "ShowFocus",
     "ShowAudio",
@@ -351,6 +367,7 @@ pub const RETIRED_SETTINGS_KEYS: [&str; 37] = [
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
+    "WorldclockCities",
     // `full_width` bool/alias retired in favour of `DockWidthMode::Fill` (migrated on load).
     "FullWidth",
     "Layout",
@@ -411,6 +428,60 @@ pub fn extra_variant_value(extra: &Map<String, Value>, key: &str) -> Option<Valu
     })
 }
 
+/// Converts a legacy string-list value (JSON array of strings, or one
+/// comma-separated string from older files) to its array form, or `None`
+/// when the value cannot represent a string list.
+fn string_list_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::Array(items) => Some(Value::Array(
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(|s| Value::String(s.to_owned())))
+                .collect(),
+        )),
+        Value::String(text) => {
+            let items: Vec<Value> = text
+                .split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(|token| Value::String(token.to_owned()))
+                .collect();
+            (!items.is_empty()).then(|| Value::Array(items))
+        }
+        _ => None,
+    }
+}
+
+/// Adopts variant spellings of the [`INSTANCE_LIST_KEYS`] onto their canonical
+/// `extra` keys in place: a canonical array always wins, a canonical
+/// comma-string converts to an array, and an absent canonical key adopts the
+/// first plausible variant value. Variant copies are dropped either way.
+fn migrate_instance_lists(extra: &mut Map<String, Value>) {
+    for key in INSTANCE_LIST_KEYS {
+        let variants: Vec<String> = extra
+            .keys()
+            .filter(|candidate| *candidate != key && is_surface_opacity_variant(candidate, key))
+            .cloned()
+            .collect();
+        if variants.is_empty() && !matches!(extra.get(key), Some(Value::String(_))) {
+            continue;
+        }
+        if !matches!(extra.get(key), Some(Value::Array(_)))
+            && let Some(list) = extra.get(key).and_then(string_list_value).or_else(|| {
+                variants
+                    .iter()
+                    .find_map(|variant| extra.get(variant))
+                    .and_then(string_list_value)
+            })
+        {
+            extra.insert(key.to_owned(), list);
+        }
+        for variant in variants {
+            extra.remove(&variant);
+        }
+    }
+}
+
 /// Canonicalizes a legacy `extra`-variant value of a typed-authority key to the
 /// typed field's JSON form, or `None` when the value cannot represent the
 /// field (the canonical typed key then wins, or the field default applies).
@@ -432,15 +503,7 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             )
         }),
         "WirelessBatteryListenOnly" => value.as_bool().map(Value::Bool),
-        "IgnoredWirelessDevices" => match value {
-            Value::Array(items) => Some(Value::Array(
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(|s| Value::String(s.to_owned())))
-                    .collect(),
-            )),
-            _ => None,
-        },
+        "IgnoredWirelessDevices" | "WorldclockCities" => string_list_value(value),
         "AiUsageRing" => value.as_str().and_then(|ring| {
             let canonical = match ring.trim().to_ascii_lowercase().as_str() {
                 "highest" => "Highest",
@@ -560,6 +623,11 @@ pub fn normalize_legacy_json(raw: &str) -> String {
             root.remove(&variant);
         }
     }
+
+    // Multi-instance finance lists could arrive under non-canonical spellings
+    // (or as one comma-separated string); adopt a plausible value onto the
+    // canonical key readers actually look up, then drop the copies.
+    migrate_instance_lists(&mut root);
 
     // DockIconPaddingX/Y briefly replaced the single horizontal-only padding.
     if let Some(padding) = root
@@ -813,6 +881,9 @@ impl DockSettings {
                 &mut profile.widget_order,
                 &mut profile.dock_item_order,
             );
+            // A snapshot's finance lists ride in `extra` and extend the live
+            // settings on profile apply, so migrate their spellings here too.
+            migrate_instance_lists(&mut profile.extra);
         }
         if legacy[0].0 {
             self.show_search_button = legacy[0].1;
@@ -942,6 +1013,24 @@ impl DockSettings {
                 _ => {}
             }
         }
+        // World Clock cities picked under a variant spelling landed in `extra`
+        // instead of the typed field; adopt them (over the empty default only)
+        // so the per-city chips expand without re-picking the watchlist.
+        // Canonicalization below drops the `extra` copies.
+        if self.worldclock_cities.is_empty()
+            && let Some(value) = extra_variant_value(&self.extra, "WorldclockCities")
+            && let Some(Value::Array(cities)) = typed_authority_value("WorldclockCities", &value)
+            && !cities.is_empty()
+        {
+            self.worldclock_cities = cities
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        // Multi-instance finance lists under variant spellings (or as one
+        // comma-separated string) adopt onto their canonical `extra` keys.
+        migrate_instance_lists(&mut self.extra);
 
         // Retired `full_width` (bool `FullWidth` or reference `Layout` spelling) was
         // deserialized into `extra` once the typed field was removed; a legacy `true`
