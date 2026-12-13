@@ -79,21 +79,7 @@ pub struct IslandStatsDetail {
     pub process_status_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IslandDevIcon {
-    GitHub,
-    PullRequest,
-    Issue,
-    Star,
-    GitBranch,
-    Linear,
-    Supabase,
-    Resend,
-    LeetCode,
-    Plausible,
-    DataFast,
-    Dub,
-}
+pub use opentaskbar_ui::chip_spec::IslandDevIcon;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandDevBadgeTone {

@@ -27,6 +27,7 @@ use opentaskbar_design as design;
 
 pub mod atmosphere;
 pub mod atmosphere_motif;
+pub mod chip_spec;
 pub mod context_menu;
 #[cfg(feature = "gpui")]
 pub mod drag;

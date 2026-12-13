@@ -1682,7 +1682,10 @@ impl IslandCardState<'_> {
                 let Some((entry, content)) = self.runtime.island_clip(index) else {
                     return;
                 };
-                if crate::dock::clipboard_history::write_clipboard_entry(self.hwnd, &content) {
+                // SAFETY: `self.hwnd` is this island card window, owned by the calling UI thread.
+                if unsafe {
+                    crate::dock::clipboard_history::write_clipboard_entry(self.hwnd, &content)
+                } {
                     self.copied_clip = Some((entry, now));
                 }
             }

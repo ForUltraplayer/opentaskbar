@@ -20,6 +20,7 @@
 pub mod app_identity;
 pub mod brightness;
 pub mod clipboard;
+pub mod clipboard_history;
 pub mod com;
 pub mod command_bridge;
 pub mod core_audio;

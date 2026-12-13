@@ -6,6 +6,8 @@
 use crate::widgets::*;
 use media_ambient::AmbientPalette;
 
+pub use opentaskbar_ui::chip_spec::{LiveAmbient, LiveChannelPill, VideoPlaybackPill};
+
 /// Platform of a live card; drives the brand mark, link host and ambient wash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LivePlatform {
@@ -112,32 +114,6 @@ impl PartialEq for IslandLiveDetail {
             && self.thumbnail.is_some() == other.thumbnail.is_some()
             && self.thumbnail_revision == other.thumbnail_revision
     }
-}
-
-/// Backdrop source captured with the foreground, so a channel switch cannot
-/// combine the previous video's colors with the new playback state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LiveAmbient {
-    pub palette: AmbientPalette,
-    pub playing: bool,
-}
-
-/// Compact pill readout for a live Twitch / Kick channel: avatar monogram, channel name
-/// and viewer count.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveChannelPill {
-    pub channel: String,
-    pub monogram: String,
-    pub viewers: String,
-    pub ambient: AmbientPalette,
-}
-
-/// Compact pill readout for a YouTube video currently playing from the configured channel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VideoPlaybackPill {
-    pub elapsed: String,
-    /// Fill ratio in thousandths, so chip specs stay `Eq` and cache keys stay stable.
-    pub ratio_permille: u16,
 }
 
 /// Ambient card wash: an opaque base fill plus two soft radial glows, with ink, muted

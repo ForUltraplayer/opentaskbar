@@ -3061,6 +3061,7 @@ dependencies = [
 name = "opentaskbar-platform"
 version = "0.3.5-stable"
 dependencies = [
+ "base64 0.23.1",
  "image",
  "opentaskbar-core",
  "opentaskbar-shell",

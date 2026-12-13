@@ -283,6 +283,37 @@ impl MotionTokens {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionPolicy {
+    Full,
+    Reduced,
+}
+
+impl MotionPolicy {
+    pub fn allows_motion(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
+/// Resolves the effective motion policy combining the in-app toggle, Focus Mode, and
+/// OS `SPI_GETCLIENTAREAANIMATION` preference.
+pub fn resolve_motion_policy(
+    animations_enabled: bool,
+    focus_mode: bool,
+    os_client_area_animations: bool,
+) -> MotionPolicy {
+    if animations_enabled && !focus_mode && os_client_area_animations {
+        MotionPolicy::Full
+    } else {
+        MotionPolicy::Reduced
+    }
+}
+
+/// `DockSettings.EffectiveAnimationsEnabled`: the app toggle plus Focus Mode.
+pub fn effective_animations_enabled(animations_enabled: bool, focus_mode: bool) -> bool {
+    animations_enabled && !focus_mode
+}
+
 /// Clamps an opacity into `0.0..=1.0`; non-finite values mean "no surface".
 pub fn clamp_opacity(opacity: f64) -> f64 {
     if !opacity.is_finite() {

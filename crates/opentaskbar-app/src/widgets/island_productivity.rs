@@ -11,6 +11,8 @@ use super::{
     telemetry,
 };
 
+pub use opentaskbar_ui::chip_spec::ProductivityChip;
+
 /// Separates a widget from its island instance, e.g. `worldclock@tokyo`.
 const INSTANCE_SEPARATOR: char = '@';
 /// Most notes or clips the expanded card lists.
@@ -23,23 +25,6 @@ const COMPACT_TEXT_CHARS: usize = 28;
 const ROW_TEXT_CHARS: usize = 96;
 /// Keep Awake durations offered in the expanded card (`0` = indefinite).
 pub(crate) const AWAKE_ISLAND_PRESETS: [u32; 4] = [30, 60, 120, 0];
-
-/// What a compact productivity capsule shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProductivityChip {
-    /// Flip-clock digits only; the city and offset live in the hover tooltip.
-    FlipClock {
-        hours: String,
-        minutes: String,
-        tooltip: String,
-    },
-    /// Note icon, latest note and note count.
-    Notes { latest: String, count: usize },
-    /// Clipboard icon and the latest clip in a monospace face.
-    Clipboard { latest: String },
-    /// Cup icon, `HH:MM:SS` countdown and the session switch.
-    Awake { countdown: String, active: bool },
-}
 
 /// One city of the expanded World Clock card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,30 +98,6 @@ pub enum ProductivityTarget {
     AwakeToggle,
     AwakePreset(u32),
     AwakeKeepDisplay,
-}
-
-impl ProductivityChip {
-    /// Primary and secondary text for surfaces without a dedicated capsule.
-    pub fn summary(&self) -> (String, String) {
-        match self {
-            Self::FlipClock {
-                hours,
-                minutes,
-                tooltip,
-            } => (format!("{hours}:{minutes}"), tooltip.clone()),
-            Self::Notes { latest, count } => (latest.clone(), count.to_string()),
-            Self::Clipboard { latest } => (latest.clone(), String::new()),
-            Self::Awake { countdown, .. } => (countdown.clone(), String::new()),
-        }
-    }
-
-    /// Hover tooltip of the capsule, when it hides information.
-    pub fn tooltip(&self) -> Option<&str> {
-        match self {
-            Self::FlipClock { tooltip, .. } => Some(tooltip),
-            _ => None,
-        }
-    }
 }
 
 impl ProductivityDetail {

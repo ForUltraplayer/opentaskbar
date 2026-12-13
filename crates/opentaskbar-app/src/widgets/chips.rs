@@ -56,78 +56,12 @@ pub fn media_chip_seek_bar(
     })
 }
 
-/// Visual rendering hints shared between `WidgetRuntime::chip_spec` and `dock/dcomp.rs`
-/// so enhanced chip visuals (Media art/progress/playing, Focus ring/phase, Countdown bar,
-/// Storage drive bars, Clock Below layout, OpenRouter credit bar) stay in sync with cache keys
-/// without breaking the public `WidgetChipSpec` enum layout consumed by `ui/settings.rs`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MediaChipHint {
-    pub playing: bool,
-    pub progress: f32,
-    pub cover_path: Option<String>,
-    pub cover_pixels: Option<Arc<(u32, u32, Vec<u8>)>>,
-    pub artwork_revision: u64,
-    pub timeline_status: telemetry::TimelineStatus,
-    pub has_media: bool,
-    /// True when the adaptive ambient gradient backdrop is actively composited behind the chip.
-    pub adaptive_backdrop_active: bool,
-    /// Accent RGB derived from album artwork when adaptive background is enabled.
-    pub ambient_accent: Option<Rgb>,
-}
-
-pub static CHIP_FOCUS_IS_BREAK: AtomicBool = AtomicBool::new(false);
-pub static CHIP_FOCUS_RATIO_BITS: AtomicU32 = AtomicU32::new(0);
-pub static CHIP_COUNTDOWN_RATIO_BITS: AtomicU32 = AtomicU32::new(0);
-pub static CHIP_MEDIA_HINT: LazyLock<Mutex<MediaChipHint>> =
-    LazyLock::new(|| Mutex::new(MediaChipHint::default()));
-pub static CHIP_STORAGE_RATIOS: LazyLock<Mutex<HashMap<String, f32>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn set_chip_focus_hint(is_break: bool, ratio: f32) {
-    CHIP_FOCUS_IS_BREAK.store(is_break, Ordering::Relaxed);
-    CHIP_FOCUS_RATIO_BITS.store(ratio.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-}
-
-pub fn chip_focus_hint() -> (bool, f32) {
-    let is_break = CHIP_FOCUS_IS_BREAK.load(Ordering::Relaxed);
-    let ratio = f32::from_bits(CHIP_FOCUS_RATIO_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-    (is_break, ratio)
-}
-
-pub fn set_chip_countdown_ratio(ratio: f32) {
-    CHIP_COUNTDOWN_RATIO_BITS.store(ratio.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-}
-
-pub fn chip_countdown_ratio() -> f32 {
-    f32::from_bits(CHIP_COUNTDOWN_RATIO_BITS.load(Ordering::Relaxed)).clamp(0.0, 1.0)
-}
-
-pub fn set_chip_media_hint(hint: MediaChipHint) {
-    if let Ok(mut guard) = CHIP_MEDIA_HINT.lock() {
-        *guard = hint;
-    }
-}
-
-pub fn chip_media_hint() -> MediaChipHint {
-    CHIP_MEDIA_HINT
-        .lock()
-        .ok()
-        .map(|g| g.clone())
-        .unwrap_or_default()
-}
-
-pub fn set_chip_storage_ratios(ratios: HashMap<String, f32>) {
-    if let Ok(mut guard) = CHIP_STORAGE_RATIOS.lock() {
-        *guard = ratios;
-    }
-}
-
-pub fn chip_storage_ratio(letter: &str) -> Option<f32> {
-    CHIP_STORAGE_RATIOS
-        .lock()
-        .ok()
-        .and_then(|g| g.get(letter).copied())
-}
+pub use opentaskbar_ui::chip_spec::{
+    CHIP_COUNTDOWN_RATIO_BITS, CHIP_FOCUS_IS_BREAK, CHIP_FOCUS_RATIO_BITS, CHIP_MEDIA_HINT,
+    CHIP_STORAGE_RATIOS, MediaChipHint, chip_countdown_ratio, chip_focus_hint, chip_media_hint,
+    chip_storage_ratio, set_chip_countdown_ratio, set_chip_focus_hint, set_chip_media_hint,
+    set_chip_storage_ratios,
+};
 
 /// Formats fixed drives for `WidgetChipSpec::Storage`, separating `StorageCompactMode`
 /// (`primary_only`: show only primary drive `C:`) from `WidgetDensityMode::Compact`

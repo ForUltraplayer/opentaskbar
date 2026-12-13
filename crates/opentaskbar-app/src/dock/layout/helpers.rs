@@ -36,36 +36,9 @@ pub fn overlap_scan_due(
 ///
 /// When `Reduced`, transitions resolve immediately to their final target state instead of
 /// running spring/frame loops (never freezing the dock or hiding target states).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MotionPolicy {
-    Full,
-    Reduced,
-}
-
-impl MotionPolicy {
-    pub fn allows_motion(self) -> bool {
-        matches!(self, Self::Full)
-    }
-}
-
-/// Resolves the effective motion policy combining the in-app toggle, Focus Mode, and
-/// OS `SPI_GETCLIENTAREAANIMATION` preference.
-pub fn resolve_motion_policy(
-    animations_enabled: bool,
-    focus_mode: bool,
-    os_client_area_animations: bool,
-) -> MotionPolicy {
-    if animations_enabled && !focus_mode && os_client_area_animations {
-        MotionPolicy::Full
-    } else {
-        MotionPolicy::Reduced
-    }
-}
-
-/// `DockSettings.EffectiveAnimationsEnabled`: the app toggle plus Focus Mode.
-pub fn effective_animations_enabled(animations_enabled: bool, focus_mode: bool) -> bool {
-    animations_enabled && !focus_mode
-}
+pub use opentaskbar_design::tokens::{
+    MotionPolicy, effective_animations_enabled, resolve_motion_policy,
+};
 
 /// Effective animation gate that also honors the Windows `SPI_GETCLIENTAREAANIMATION`
 /// accessibility preference for non-critical decorative motion (such as charging waves

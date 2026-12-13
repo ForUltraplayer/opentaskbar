@@ -1433,7 +1433,12 @@ impl WidgetRuntime {
                             });
                         let owner = owner_hwnd as _;
                         if content.is_ok_and(|content| {
-                            crate::dock::clipboard_history::write_clipboard_entry(owner, &content)
+                            // SAFETY: `owner` is the live flyout window on this UI thread.
+                            unsafe {
+                                crate::dock::clipboard_history::write_clipboard_entry(
+                                    owner, &content,
+                                )
+                            }
                         }) {
                             LiveOutcome::Close
                         } else {

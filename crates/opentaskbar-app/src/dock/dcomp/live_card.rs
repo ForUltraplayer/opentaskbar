@@ -9,6 +9,10 @@ use crate::widgets::{
     IslandDetailAction, IslandLiveDetail, LiveChannelPill, LivePlatform, LiveWash,
     VideoPlaybackPill, live_wash,
 };
+pub use opentaskbar_ui::chip_spec::{
+    PILL_AVATAR_SIZE, PILL_BAR_H, PILL_BAR_W, PILL_CHIP_H, PILL_CHIP_PAD, PILL_EYE_W, PILL_GAP,
+    PILL_LOGO_SIZE, PILL_LOGO_X, PILL_NAME_MAX_W, PILL_RIGHT_PAD, pill_chip_width, pill_name_left,
+};
 use windows::Win32::Graphics::Direct2D::{ID2D1Brush, ID2D1RenderTarget, ID2D1SolidColorBrush};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE;
 
@@ -17,18 +21,6 @@ const EYE_GLYPH: &str = "\u{E890}";
 /// Viewer badge chrome over the preview image (fixed: it sits on arbitrary artwork).
 const BADGE_FILL: (Rgb, f32) = ((0x11, 0x13, 0x19), 0.84);
 const BADGE_EDGE_ALPHA: f32 = 0.28;
-
-const PILL_LOGO_X: f32 = 10.0;
-const PILL_LOGO_SIZE: f32 = 16.0;
-const PILL_AVATAR_SIZE: f32 = 22.0;
-const PILL_NAME_MAX_W: f32 = 140.0;
-const PILL_GAP: f32 = 8.0;
-const PILL_RIGHT_PAD: f32 = 10.0;
-const PILL_CHIP_H: f32 = 20.0;
-const PILL_CHIP_PAD: f32 = 7.0;
-const PILL_EYE_W: f32 = 12.0;
-const PILL_BAR_W: f32 = 56.0;
-const PILL_BAR_H: f32 = 4.0;
 
 /// Text run options for [`DcompEngine::draw_live_text`].
 #[derive(Clone, Copy)]
@@ -837,58 +829,6 @@ impl DcompEngine {
     }
 }
 
-impl WidgetChipSpec {
-    /// Share pill geometry across the dock, island and settings preview. Only
-    /// text measurement differs between DirectWrite and GPUI.
-    pub(crate) fn live_pill_width_with(
-        &self,
-        measure: impl Fn(&str, f32, f32) -> Option<f32>,
-    ) -> Option<f32> {
-        match self {
-            Self::Twitch {
-                live: Some(pill), ..
-            }
-            | Self::Kick {
-                live: Some(pill), ..
-            } => {
-                let name_w = measure(&pill.channel, 13.0, PILL_NAME_MAX_W)?;
-                let count_w = measure(&pill.viewers, 11.5, 80.0)?;
-                Some(
-                    pill_name_left()
-                        + name_w
-                        + PILL_GAP
-                        + pill_chip_width(count_w)
-                        + PILL_RIGHT_PAD,
-                )
-            }
-            Self::Social {
-                label,
-                playback,
-                ambient: Some(_),
-                ..
-            } => {
-                let name_w = measure(label, 13.0, PILL_NAME_MAX_W)?;
-                let time_w = match playback {
-                    Some(p) => measure(&p.elapsed, 11.5, 80.0)?,
-                    None => 0.0,
-                };
-                Some(
-                    PILL_LOGO_X
-                        + PILL_LOGO_SIZE
-                        + PILL_GAP
-                        + name_w
-                        + PILL_GAP
-                        + PILL_BAR_W
-                        + PILL_GAP
-                        + time_w
-                        + PILL_RIGHT_PAD,
-                )
-            }
-            _ => None,
-        }
-    }
-}
-
 fn pill_logo_rect(cy: f32) -> D2D_RECT_F {
     rect(
         PILL_LOGO_X,
@@ -896,12 +836,4 @@ fn pill_logo_rect(cy: f32) -> D2D_RECT_F {
         PILL_LOGO_X + PILL_LOGO_SIZE,
         cy + PILL_LOGO_SIZE * 0.5,
     )
-}
-
-const fn pill_name_left() -> f32 {
-    PILL_LOGO_X + PILL_LOGO_SIZE + PILL_GAP + PILL_AVATAR_SIZE + PILL_GAP
-}
-
-fn pill_chip_width(count_w: f32) -> f32 {
-    PILL_CHIP_PAD + PILL_EYE_W + 4.0 + count_w + PILL_CHIP_PAD
 }

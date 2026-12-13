@@ -1,9 +1,9 @@
 use crate::widgets::*;
 
 /// Locale-aware percentage formatting (`"{0}%"` in English, `"%{0}"` in Turkish, etc.).
-pub fn format_percent(n: u32) -> String {
-    loc::t_fmt("OpacityPercent", &[&n.to_string()])
-}
+/// Canonical definition lives in `opentaskbar-ui`'s chip specs (shared with
+/// the dock cache-key details); re-exported for existing paths.
+pub use opentaskbar_ui::chip_spec::format_percent;
 
 /// Compact count for narrow widget chips.
 pub(super) fn compact_count(value: u64) -> String {

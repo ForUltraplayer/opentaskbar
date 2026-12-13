@@ -1136,7 +1136,10 @@ impl DynamicIslandWindow {
                 let Some((entry, content)) = self.runtime.get().island_clip(index) else {
                     return;
                 };
-                if crate::dock::clipboard_history::write_clipboard_entry(self.hwnd as _, &content) {
+                // SAFETY: `self.hwnd` is this dock window, owned by the calling UI thread.
+                if unsafe {
+                    crate::dock::clipboard_history::write_clipboard_entry(self.hwnd as _, &content)
+                } {
                     self.copied_clip = Some((entry, now));
                 }
             }
