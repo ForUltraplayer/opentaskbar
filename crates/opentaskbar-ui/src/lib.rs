@@ -35,6 +35,7 @@ pub mod flyout;
 pub mod host;
 pub mod hotkey_capture;
 pub mod launcher_compat;
+pub mod layout;
 pub mod menu;
 pub mod prompt;
 pub mod settings_search;

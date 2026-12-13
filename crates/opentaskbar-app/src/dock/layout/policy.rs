@@ -592,7 +592,4 @@ pub fn focus_return_target(flyout_open: bool, dock_item: Option<usize>) -> Optio
     if flyout_open { dock_item } else { None }
 }
 
-pub fn themed_full_width_active(settings: &DockSettings) -> bool {
-    settings.dock_width_mode == opentaskbar_core::settings::DockWidthMode::Fill
-        || settings.dock_shell_style == opentaskbar_core::settings::DockShellStyle::FullWidthBar
-}
+pub use opentaskbar_ui::layout::themed_full_width_active;

@@ -3012,7 +3012,6 @@ name = "opentaskbar-app"
 version = "0.3.5-stable"
 dependencies = [
  "base64 0.23.1",
- "cc",
  "embed-resource",
  "gpui",
  "image",
@@ -3063,6 +3062,7 @@ name = "opentaskbar-platform"
 version = "0.3.5-stable"
 dependencies = [
  "base64 0.23.1",
+ "cc",
  "image",
  "opentaskbar-core",
  "opentaskbar-shell",
@@ -3098,6 +3098,7 @@ dependencies = [
  "opentaskbar-shell",
  "opentaskbar-widgets",
  "raw-window-handle",
+ "serde_json",
  "windows 0.62.2",
  "windows-numerics 0.3.1",
  "windows-sys 0.61.2",

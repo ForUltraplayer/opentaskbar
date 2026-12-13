@@ -1,4 +1,5 @@
 use crate::dock::*;
+pub use opentaskbar_platform::monitors::strip_display_prefix;
 use crate::ui::flyout::FlyoutButton;
 
 #[derive(Eq, PartialEq)]
@@ -365,9 +366,7 @@ pub fn open_folder_in_explorer(path: &str) {
     pins::launch_with_args("explorer.exe".to_owned(), format!("\"{path}\""));
 }
 
-pub fn strip_display_prefix(value: &str) -> &str {
-    value.trim().trim_start_matches(r"\\.\").trim()
-}
+
 
 /// Folder-stack row title: the file name without a shortcut's `.lnk` / `.url`
 /// extension (case-insensitive). The row keeps the full path for launching.

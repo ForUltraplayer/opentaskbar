@@ -462,32 +462,9 @@ pub fn resolve_is_dark(theme: AppTheme) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellButton {
-    Start,
-    Search,
-    TaskView,
-}
+pub use opentaskbar_ui::chip_spec::ShellButton;
 
-impl ShellButton {
-    pub(crate) const ALL: [Self; 3] = [Self::Start, Self::Search, Self::TaskView];
 
-    pub(crate) fn label(self) -> String {
-        match self {
-            Self::Start => loc::t("Start"),
-            Self::Search => loc::t("SearchApps"),
-            Self::TaskView => loc::t("DesktopTaskView"),
-        }
-    }
-
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Start => 0,
-            Self::Search => 1,
-            Self::TaskView => 2,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BounceKind {

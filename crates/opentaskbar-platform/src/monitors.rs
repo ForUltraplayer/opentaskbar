@@ -20,6 +20,8 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
+use opentaskbar_core::settings::DockSettings;
+
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -1153,6 +1155,284 @@ pub fn monitor_for_point_px(x: i32, y: i32) -> MonitorInfo {
         .find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom)
         .cloned()
         .unwrap_or_else(|| monitors.first().cloned().unwrap())
+}
+
+pub fn monitor_matches_target(monitor: &MonitorInfo, target: &str) -> bool {
+    let target_trimmed = target.trim();
+    if target_trimmed.is_empty() {
+        return false;
+    }
+    let label = monitor.display_label();
+    if monitor.settings_id().eq_ignore_ascii_case(target_trimmed)
+        || monitor.device_name.eq_ignore_ascii_case(target_trimmed)
+        || label.eq_ignore_ascii_case(target_trimmed)
+    {
+        return true;
+    }
+    let target_short = strip_display_prefix(target_trimmed);
+    !target_short.is_empty()
+        && (strip_display_prefix(&monitor.device_name).eq_ignore_ascii_case(target_short)
+            || label.eq_ignore_ascii_case(target_short))
+}
+
+/// Upgrades connected legacy GDI references together. Disconnected and ambiguous
+/// legacy targets are retained, and a previously saved stable reference wins.
+pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[MonitorInfo]) -> bool {
+    let stable_for = |target: &str| {
+        if target.starts_with("monitor-") {
+            return None;
+        }
+        let mut matches = monitors
+            .iter()
+            .filter(|monitor| monitor_matches_target(monitor, target));
+        let monitor = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        monitor.stable_id.as_deref()
+    };
+    let mut changed = false;
+    if let Some(id) = settings.target_display.as_deref().and_then(stable_for) {
+        settings.target_display = Some(id.to_owned());
+        changed = true;
+    }
+    for placement in settings.dynamic_island_placements.values_mut() {
+        let (prefix, target) = placement
+            .split_once(':')
+            .filter(|(prefix, _)| {
+                prefix.eq_ignore_ascii_case("dock") || prefix.eq_ignore_ascii_case("both")
+            })
+            .map_or(("", placement.as_str()), |(prefix, target)| {
+                (prefix, target)
+            });
+        if let Some(id) = stable_for(target) {
+            *placement = if prefix.is_empty() {
+                id.to_owned()
+            } else {
+                format!("{prefix}:{id}")
+            };
+            changed = true;
+        }
+    }
+
+    let mut order_keys: Vec<_> = settings
+        .dynamic_island_widget_orders
+        .keys()
+        .filter(|key| stable_for(key).is_some())
+        .cloned()
+        .collect();
+    order_keys.sort();
+    for key in order_keys {
+        if let Some(id) = stable_for(&key)
+            && let Some(order) = settings.dynamic_island_widget_orders.remove(&key)
+        {
+            settings
+                .dynamic_island_widget_orders
+                .entry(id.to_owned())
+                .or_insert(order);
+            changed = true;
+        }
+    }
+    for field in [
+        "DynamicIslandDisplayEnabled",
+        "DynamicIslandCustomPositions",
+        opentaskbar_core::settings::DISPLAY_DOCK_SCALE_KEY,
+    ] {
+        let Some(map) = settings
+            .extra
+            .get_mut(field)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let keys: Vec<_> = map
+            .keys()
+            .filter(|key| stable_for(key).is_some())
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(id) = stable_for(&key)
+                && let Some(value) = map.remove(&key)
+            {
+                map.entry(id.to_owned()).or_insert(value);
+                changed = true;
+            }
+        }
+        if field == "DynamicIslandCustomPositions" {
+            for value in map.values_mut() {
+                if let Some(device) = value.get_mut("device")
+                    && let Some(id) = device.as_str().and_then(stable_for)
+                {
+                    *device = serde_json::Value::String(id.to_owned());
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Persist migration only against a readable configuration, so a failed
+/// identity query or an unreadable file cannot erase saved preferences.
+pub fn migrate_saved_monitor_bindings(path: &std::path::Path, monitors: &[MonitorInfo]) {
+    let result = opentaskbar_core::settings::update_settings(path, |latest| {
+        let Ok(mut settings) = latest else {
+            return Ok(None);
+        };
+        Ok(migrate_monitor_bindings(&mut settings, monitors).then_some(settings))
+    });
+    if let Err(error) = result {
+        opentaskbar_core::log::warn(format!("Could not migrate monitor bindings: {error}"));
+    }
+}
+
+/// Only acquire the settings write lock if this already-loaded snapshot has
+/// migratable references. The persistence step still re-reads under the lock.
+pub fn migrate_reloaded_monitor_bindings(
+    path: &std::path::Path,
+    loaded: &mut DockSettings,
+    monitors: &[MonitorInfo],
+) -> bool {
+    if !migrate_monitor_bindings(loaded, monitors) {
+        return false;
+    }
+    migrate_saved_monitor_bindings(path, monitors);
+    true
+}
+
+/// Resolves the index of the user's chosen main dock monitor in `all_monitors`.
+/// Falls back to the Windows primary display, then index 0.
+pub fn main_dock_monitor_index(
+    all_monitors: &[MonitorInfo],
+    settings: &DockSettings,
+) -> Option<usize> {
+    if all_monitors.is_empty() {
+        return None;
+    }
+    Some(
+        settings
+            .target_display
+            .as_deref()
+            .filter(|target| !target.trim().is_empty())
+            .and_then(|target| {
+                all_monitors
+                    .iter()
+                    .position(|monitor| monitor_matches_target(monitor, target))
+            })
+            .or_else(|| all_monitors.iter().position(|monitor| monitor.is_primary))
+            .unwrap_or(0),
+    )
+}
+
+pub fn strip_display_prefix(value: &str) -> &str {
+    value.trim().trim_start_matches(r"\\.\").trim()
+}
+
+/// Resolves which monitors host a Dynamic Island (and their assigned widgets) in
+/// per-monitor mode, respecting global `dynamic_island_enable`, automatic placements
+/// and fallback first, then applying explicit per-display overrides independently.
+///
+/// Shared by both `DynamicIslandManager::apply` and the Settings Displays preview so
+/// runtime and UI always agree.
+pub fn resolve_dynamic_island_displays(
+    monitors: &[MonitorInfo],
+    settings: &DockSettings,
+    selected_widgets: &[String],
+) -> Vec<(MonitorInfo, Vec<String>)> {
+    if !settings.dynamic_island_enable || monitors.is_empty() {
+        return Vec::new();
+    }
+
+    // Pass 1: resolve the automatic baseline before applying per-display overrides,
+    // so enabling or disabling one display never alters fallback behavior on others.
+    let per_monitor_widgets: Vec<Vec<String>> = monitors
+        .iter()
+        .map(|mon| {
+            opentaskbar_core::dynamic_island::widgets_for_display(
+                selected_widgets,
+                &settings.dynamic_island_placements,
+                mon.settings_id(),
+            )
+        })
+        .collect();
+    let any_assigned = per_monitor_widgets.iter().any(|ids| !ids.is_empty());
+    let main_idx = main_dock_monitor_index(monitors, settings);
+
+    // Pass 2: combine automatic eligibility with explicit per-display overrides.
+    let mut resolved = Vec::new();
+    for (idx, (mon, assigned)) in monitors.iter().zip(per_monitor_widgets).enumerate() {
+        let auto_active = if any_assigned {
+            !assigned.is_empty()
+        } else if settings.show_on_all_monitors {
+            true
+        } else {
+            main_idx == Some(idx)
+        };
+        let effective = match settings.dynamic_island_display_override(mon.settings_id()) {
+            Some(explicit) => explicit,
+            None => auto_active,
+        };
+        if effective {
+            resolved.push((mon.clone(), assigned));
+        }
+    }
+
+    resolved
+}
+
+/// Resolves the final target monitor for an island entry while guarding against legacy
+/// custom-position redirects onto explicitly disabled displays or onto a display that
+/// already hosts another island (which would create duplicate islands).
+pub fn resolve_island_target_monitor(
+    key: &str,
+    default_mon: MonitorInfo,
+    monitors: &[MonitorInfo],
+    settings: &DockSettings,
+    claimed_devices: &std::collections::HashSet<String>,
+) -> MonitorInfo {
+    if let Some((device, _, _)) = settings.dynamic_island_custom_position(key)
+        && let Some(saved) = monitors
+            .iter()
+            .find(|m| monitor_matches_target(m, &device))
+    {
+        let same_monitor =
+            monitor_matches_target(saved, default_mon.settings_id());
+        if same_monitor {
+            return saved.clone();
+        }
+        let saved_key = saved.settings_id().to_ascii_lowercase();
+        let saved_disabled = settings.dynamic_island_display_override(saved.settings_id())
+            == Some(false)
+            && !settings.dynamic_island_follow_mouse();
+        if !saved_disabled && !claimed_devices.contains(&saved_key) {
+            return saved.clone();
+        }
+    }
+    default_mon
+}
+
+/// Resolves the final `(manager_key, target_monitor, assigned_widgets)` set for
+/// per-monitor Dynamic Island mode, including legacy custom-position redirects guarded
+/// against disabled displays and duplicates. Shared by `DynamicIslandManager::apply`
+/// and the Settings Displays snapshot so UI and runtime always agree.
+pub fn resolve_effective_dynamic_island_displays(
+    monitors: &[MonitorInfo],
+    settings: &DockSettings,
+    selected_widgets: &[String],
+) -> Vec<(String, MonitorInfo, Vec<String>)> {
+    let base = resolve_dynamic_island_displays(monitors, settings, selected_widgets);
+    let mut claimed: std::collections::HashSet<String> = base
+        .iter()
+        .map(|(mon, _)| mon.settings_id().to_ascii_lowercase())
+        .collect();
+    let mut resolved = Vec::with_capacity(base.len());
+    for (default_mon, widget_ids) in base {
+        let key = default_mon.settings_id().to_ascii_lowercase();
+        let target = resolve_island_target_monitor(&key, default_mon, monitors, settings, &claimed);
+        claimed.insert(target.settings_id().to_ascii_lowercase());
+        resolved.push((key, target, widget_ids));
+    }
+    resolved
 }
 
 #[cfg(test)]

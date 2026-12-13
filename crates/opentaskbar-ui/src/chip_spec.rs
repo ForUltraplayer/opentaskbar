@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
 use opentaskbar_design::Rgb;
 use opentaskbar_widgets::media_ambient::AmbientPalette;
 
@@ -1463,4 +1464,45 @@ pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
 /// trimming the value to `%1…`.
 pub fn ai_dual_percent_dips() -> f32 {
     opentaskbar_design::fonts::scaled_size(28.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellButton {
+    Start,
+    Search,
+    TaskView,
+}
+
+impl ShellButton {
+    pub const ALL: [Self; 3] = [Self::Start, Self::Search, Self::TaskView];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Start => loc::t("Start"),
+            Self::Search => loc::t("SearchApps"),
+            Self::TaskView => loc::t("DesktopTaskView"),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::Search => 1,
+            Self::TaskView => 2,
+        }
+    }
+}
+
+/// The user's colour for a Start, Search or Task View icon. `None` (unset or
+/// unreadable) follows the theme.
+pub fn shell_button_color(
+    settings: &DockSettings,
+    kind: ShellButton,
+) -> Option<opentaskbar_design::tokens::Rgba> {
+    let value = match kind {
+        ShellButton::Start => &settings.start_button_color,
+        ShellButton::Search => &settings.search_button_color,
+        ShellButton::TaskView => &settings.task_view_button_color,
+    };
+    value.as_deref().and_then(opentaskbar_design::brush::parse_hex)
 }

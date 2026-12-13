@@ -15,6 +15,7 @@ store = []
 
 [dependencies]
 base64.workspace = true
+sha2.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
 
 [target.'cfg(windows)'.dependencies]
@@ -94,3 +95,6 @@ windows-sys = { workspace = true, features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+cc.workspace = true

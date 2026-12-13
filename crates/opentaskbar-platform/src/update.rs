@@ -20,7 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[cfg(not(feature = "store"))]
-use super::http::{self, Proxy};
+use crate::http::{self, Proxy};
 
 pub const REPOSITORY: &str = "alztrk/opentaskbar";
 pub const RELEASES_PAGE: &str = "https://github.com/alztrk/opentaskbar/releases/latest";
@@ -964,7 +964,7 @@ pub fn start_background_watcher() {
                             opentaskbar_core::i18n::t_fmt("UpdateToastBody", &[&release.version]);
                         let action =
                             opentaskbar_core::i18n::t_fmt("UpdateDownload", &[&release.version]);
-                        super::toast::show_update_toast(&title, &body, &action, &release.url);
+                        crate::toast::show_update_toast(&title, &body, &action, &release.url);
                         last_notified_tag = Some(release.tag);
                     }
                 }

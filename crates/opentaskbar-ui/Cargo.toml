@@ -24,6 +24,7 @@ opentaskbar-design = { path = "../opentaskbar-design" }
 opentaskbar-platform = { path = "../opentaskbar-platform" }
 opentaskbar-shell = { path = "../opentaskbar-shell" }
 opentaskbar-widgets = { path = "../opentaskbar-widgets" }
+serde_json.workspace = true
 gpui = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true }
 

@@ -94,19 +94,9 @@ pub fn is_shell_button_visible(settings: &DockSettings, kind: ShellButton) -> bo
     }
 }
 
-/// The user's colour for a Start, Search or Task View icon. `None` (unset or
-/// unreadable) follows the theme.
-pub fn shell_button_color(
-    settings: &DockSettings,
-    kind: ShellButton,
-) -> Option<design::tokens::Rgba> {
-    let value = match kind {
-        ShellButton::Start => &settings.start_button_color,
-        ShellButton::Search => &settings.search_button_color,
-        ShellButton::TaskView => &settings.task_view_button_color,
-    };
-    value.as_deref().and_then(design::brush::parse_hex)
-}
+pub use opentaskbar_ui::chip_spec::shell_button_color;
+
+
 
 pub fn is_lead_shell_button(settings: &DockSettings, kind: ShellButton) -> bool {
     is_shell_button_visible(settings, kind)

@@ -53,6 +53,7 @@ pub mod taskbar_pin_monitor;
 pub mod toast;
 pub mod tray_host;
 pub mod tray_icon_host;
+pub mod update;
 pub mod uri_protocol;
 pub mod volume_watch;
 pub mod win32_ex;
