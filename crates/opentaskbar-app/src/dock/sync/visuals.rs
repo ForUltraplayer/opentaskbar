@@ -5,6 +5,7 @@ use crate::dock::*;
 
 impl DockState {
     pub(crate) fn step_animations(&mut self, now: Instant) -> bool {
+        let edit_moving = self.step_edit_mode(now);
         let animations = self.icon_animations;
         let press_scale = press_scale_for(animations.press_depth);
         // With animations disabled there must be no spring/fisheye/bounce math on
@@ -58,6 +59,8 @@ impl DockState {
                 widget.slide_x = 0.0;
                 widget.slide_vel_x = 0.0;
             }
+            self.edit.tray_slide = 0.0;
+            self.edit.tray_velocity = 0.0;
             self.hover_effects.clear();
             self.shell_scales = [1.0; 3];
             self.shell_velocities = [0.0; 3];
@@ -137,7 +140,7 @@ impl DockState {
         // Continuous inertial scrolling matching reference DockScrollViewer (`tau = 0.045s`).
         let scroll_k = 1.0 - (-dt / 0.045).exp();
         // Stationary drag must NOT keep `moving = true` when no transition is running.
-        let mut moving = false;
+        let mut moving = edit_moving;
 
         let scroll_metrics = self.live_scroll_metrics();
         let max_scroll = scroll_metrics.max_scroll;
@@ -537,6 +540,15 @@ impl DockState {
                 SPRING_SLIDE,
             );
         }
+        if self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
+            moving |= step_scalar_spring(
+                &mut self.edit.tray_slide,
+                &mut self.edit.tray_velocity,
+                0.0,
+                dt,
+                SPRING_SLIDE,
+            );
+        }
         moving |= self.has_pending_hover_effect(now);
 
         // Keep resting geometry until both apps and folders have settled.
@@ -578,6 +590,7 @@ impl DockState {
             })
             .collect();
         self.scroll_target = self.scroll_offset;
+        self.arm_edit_hold();
         self.content_order_drag = Some(ContentOrderDrag {
             source,
             pointer_x,
@@ -623,7 +636,8 @@ impl DockState {
                 .widget_visuals
                 .get(index)
                 .map_or(0.0, |widget| widget.slide_x),
-            layout::ContentItem::Start | layout::ContentItem::Tray => 0.0,
+            layout::ContentItem::Tray => self.edit.tray_slide,
+            layout::ContentItem::Start => 0.0,
         }
     }
 
@@ -641,6 +655,9 @@ impl DockState {
                 .widget_visuals
                 .get_mut(index)
                 .map(|widget| (&mut widget.slide_x, &mut widget.slide_vel_x)),
+            layout::ContentItem::Tray if self.edit.active() => {
+                Some((&mut self.edit.tray_slide, &mut self.edit.tray_velocity))
+            }
             layout::ContentItem::Start | layout::ContentItem::Tray => None,
         }
     }
@@ -652,6 +669,7 @@ impl DockState {
     }
 
     pub(crate) fn update_content_order_drag(&mut self, pointer_x: f32) {
+        self.disarm_edit_hold();
         let Some(drag) = self.content_order_drag.as_ref() else {
             return;
         };
@@ -699,6 +717,9 @@ impl DockState {
             {
                 self.reorder_group_members(from, to);
             }
+            if self.edit.active() {
+                edit_mode::save_widget_order(&mut self.settings, &order);
+            }
             self.settings.dock_item_order = order;
             self.persist_pin_order();
         }
@@ -722,6 +743,8 @@ impl DockState {
         if let Some(drag) = self.content_order_drag.take() {
             self.hover_rest_sm = None;
             if drag.preview.is_some() {
+                self.edit.tray_slide = 0.0;
+                self.edit.tray_velocity = 0.0;
                 for slot in &mut self.slots {
                     slot.slide_x = 0.0;
                     slot.slide_vel_x = 0.0;
@@ -771,7 +794,9 @@ impl DockState {
             }
             // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x) {
+            if !self.edit.active()
+                && let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x)
+            {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
                     drag.merge_target = None;

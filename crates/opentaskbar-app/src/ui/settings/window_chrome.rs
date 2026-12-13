@@ -37,6 +37,30 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::platform::win32_helpers::{set_window_long_ptr, wide};
 
+/// Process-independent notification. Receivers verify the live window property.
+pub(crate) fn presence_message() -> u32 {
+    let name = wide("OpenTaskbar.SettingsWindowChanged");
+    // SAFETY: the message name is a live NUL-terminated UTF-16 string.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(name.as_ptr()) }
+}
+
+fn notify_settings_presence() {
+    let message = presence_message();
+    // SAFETY: asynchronous notification with no pointers or process-local payload.
+    if message == 0
+        || unsafe {
+            PostMessageW(
+                windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST,
+                message,
+                0,
+                0,
+            )
+        } == 0
+    {
+        opentaskbar_core::log::warn("Could not notify docks of Settings window change");
+    }
+}
+
 /// Window property that marks the live Settings HWND (cross-process, via a global atom).
 pub const SETTINGS_WINDOW_PROP: &str = "OpenTaskbarSettingsWindow";
 /// Per-session named mutex owned by the running `--settings` process.
@@ -313,7 +337,9 @@ unsafe extern "system" fn nc_subclass_proc(
             // SAFETY: `hwnd` is still valid during WM_NCDESTROY; removing a missing
             // property / our own subclass is a harmless no-op.
             unsafe {
-                RemovePropW(hwnd, prop.as_ptr());
+                if !RemovePropW(hwnd, prop.as_ptr()).is_null() {
+                    notify_settings_presence();
+                }
                 RemoveWindowSubclass(hwnd, Some(nc_subclass_proc), id);
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
@@ -411,11 +437,14 @@ pub fn mark_settings_window(hwnd: usize) {
     let prop = wide(SETTINGS_WINDOW_PROP);
     // SAFETY: the property is removed again in `nc_subclass_proc` on WM_NCDESTROY.
     unsafe {
-        SetPropW(
+        if SetPropW(
             hwnd as HWND,
             prop.as_ptr(),
             std::ptr::dangling_mut::<core::ffi::c_void>(),
-        );
+        ) != 0
+        {
+            notify_settings_presence();
+        }
     }
 }
 

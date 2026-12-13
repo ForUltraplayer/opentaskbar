@@ -237,6 +237,9 @@ impl DockState {
     /// moves, so the move and the new frame reach the screen together. Slow
     /// shell work waits for `settle_live_resize`.
     pub(crate) fn apply_sizing_live(&mut self, next: DockSettings) {
+        if self.settings.edge != next.edge {
+            self.clear_edit_visuals();
+        }
         let old_profile = self.effective.size_profile(&self.settings);
         let old_base = old_profile.cell;
         let old_pill_h = self
@@ -334,7 +337,7 @@ impl DockState {
         }
     }
 
-    fn cancel_size_settle(&mut self) {
+    pub(crate) fn cancel_size_settle(&mut self) {
         self.size_settle_pending = false;
         unsafe {
             let _ = KillTimer(self.hwnd as HWND, TIMER_SIZE_SETTLE);

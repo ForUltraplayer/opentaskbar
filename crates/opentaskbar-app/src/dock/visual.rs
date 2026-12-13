@@ -266,6 +266,7 @@ impl DockState {
     }
 
     pub(crate) fn pause_for_suspension(&mut self) {
+        self.cancel_edit_press();
         self.cancel_genie(false);
         // Cached snapshots and pooled overlays live in GPU memory and may not
         // survive a display loss.
@@ -390,7 +391,11 @@ impl DockState {
     }
 
     pub(crate) fn has_pending_motion(&self, now: Instant) -> bool {
-        if self.genie.is_some() {
+        if self.edit.moving()
+            || self.edit.tray_slide != 0.0
+            || self.edit.tray_velocity != 0.0
+            || self.genie.is_some()
+        {
             return true;
         }
         if self.has_pending_hover_effect(now) {
@@ -879,6 +884,7 @@ impl DockState {
             .add_child(&self.dcomp.root, &self.scroll_next_node);
         self.dcomp.add_child(&self.dcomp.root, &self.drag_ghost);
         self.dcomp.add_child(&self.dcomp.root, &self.tooltip_node);
+        self.dcomp.add_child(&self.dcomp.root, &self.edit_root);
         // Any structural rebuild invalidates the frozen resting layout.
         self.hover_rest_sm = None;
     }
@@ -1519,6 +1525,7 @@ impl DockState {
     }
 
     pub(crate) fn rebuild_theme_surfaces(&mut self) {
+        self.clear_edit_visuals();
         let dpi = self.dpi;
         let is_dark = self.is_dark;
         let base = self.size_profile().cell;
@@ -1951,8 +1958,14 @@ impl DockState {
         if !layout::take_deferred_reload(&mut self.settings_reload_pending) {
             return;
         }
+        let removed = self.commit_widget_removal();
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
             opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
+        } else if removed && self.reload_msg != 0 {
+            // SAFETY: same asynchronous reload broadcast as persisted dock drags.
+            unsafe {
+                PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+            }
         }
         self.reload_settings_live();
     }

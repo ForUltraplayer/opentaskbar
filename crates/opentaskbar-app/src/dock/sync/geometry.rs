@@ -441,7 +441,7 @@ impl DockState {
     pub(crate) fn sync_window_bounds(&mut self) {
         // Feed the live resting content width (dynamic widget widths, stacks) into
         // the window sizing so the HWND always holds the whole resting strip.
-        let live = self.rest_content_width_at(Instant::now());
+        let live = self.rest_content_width_at(Instant::now()) + self.edit_window_reserve();
         self.effective.live_rest_content_dips = Some(live);
         self.hover_rest_sm = None;
         let rect = self.window_rect_for_layout();
@@ -584,7 +584,7 @@ impl DockState {
             .iter()
             .map(|wv| self.widget_main_size(wv) + gap)
             .sum();
-        gap_before + cards_w
+        gap_before + cards_w - self.removal_gap(gap_before, gap)
     }
 
     pub(crate) fn live_trail_section_width(&self) -> f32 {
@@ -652,7 +652,7 @@ impl DockState {
         if layout::is_vertical(effective_edge(&self.settings)) {
             let (win_w, win_h) = self.window_dips_for_layout();
             let pill_w = self.size_profile().shelf.min(win_w);
-            let natural_h = self.rest_content_width_at(now);
+            let natural_h = self.rest_content_width_at(now) + self.edit.reserve(true);
             let pill_h = side_pill_height_dips(
                 layout::themed_full_width_active(&self.settings),
                 self.settings.dock_custom_width_dips,
@@ -686,7 +686,7 @@ impl DockState {
             } else {
                 self.app_strip_width_at(now, false)
             };
-            let live_content = self.pill_width_for_app_strip(icons_w);
+            let live_content = self.pill_width_for_app_strip(icons_w) + self.edit.reserve(false);
             let floor_w = scroll_min_pill_width(&self.settings).min(live_content);
             let target = self
                 .settings
@@ -894,7 +894,11 @@ impl DockState {
         // Flush with the outer rounded edges of the dock pill (matching `MainWindow.xaml`).
         let apps_w = self.app_strip_width_at(now, resting);
         compute_scroll_metrics_with_edge_pad(
-            pill_viewport(main_start, main_end - main_start),
+            pill_viewport(
+                main_start,
+                (main_end - main_start - self.edit.reserve(axis == layout::DockAxis::Vertical))
+                    .max(1.0),
+            ),
             apps_w,
             self.live_widgets_section_width(apps_w),
             shell_lead_width(&self.settings),
@@ -1057,6 +1061,7 @@ impl DockState {
             .and_then(|drag| drag.preview.as_deref())
             .unwrap_or(&self.settings.dock_item_order);
         let mut cells = layout::ordered_content_cells(cells, order);
+        self.close_widget_gap(&mut cells);
         // Left last, the group keeps its classic trailing place behind the
         // divider; moved among the widgets, it packs like a widget chip.
         if let Some(last) = cells.last_mut()
@@ -1121,15 +1126,20 @@ impl DockState {
                     .iter()
                     .find(|cell| cell.item == layout::ContentItem::Tray)?
                     .rect;
-                axis.main_span(rect).1
+                axis.main_span(rect).1 + self.edit.tray_slide
             }
         };
         let inset = layout::cell_inset_dips(cross_end - cross_start);
+        let lift = if self.edit.active() && self.tray_drag.is_some_and(|drag| drag.active) {
+            2.0
+        } else {
+            0.0
+        };
         Some(axis.rect(
             right - self.size_profile().cell,
-            cross_start + inset,
+            cross_start + inset - lift,
             right,
-            cross_end - inset,
+            cross_end - inset - lift,
         ))
     }
 
@@ -1916,7 +1926,7 @@ impl DockState {
         ) {
             return false;
         }
-        if any_drag {
+        if any_drag || self.edit.hits_control(mx, my) {
             return true;
         }
         let now = Instant::now();
@@ -2310,7 +2320,8 @@ impl DockState {
         if self.hwnd == 0 {
             return;
         }
-        let busy = self.pointer_over_content
+        let busy = self.edit.active()
+            || self.pointer_over_content
             || self.drag.is_some()
             || self.stack_drag.is_some()
             || self.widget_drag.is_some()

@@ -235,6 +235,9 @@ impl DockState {
             return;
         }
 
+        if self.edit.active() {
+            return;
+        }
         let resize_edge = self.hit_resize_edge(mx, my);
         if resize_edge != self.hovered_resize {
             self.hovered_resize = resize_edge;
@@ -699,6 +702,9 @@ impl DockState {
             restore_target_for_press(foreground, 0, self.hwnd).max(self.start_restore_hwnd);
         self.note_external_foreground();
         acquire_capture(self.hwnd as HWND, CAP_LEFT);
+        if self.edit_down(mx, my) {
+            return;
+        }
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let main = axis.main_coordinate(mx, my);
         if let Some(edge) = self.hit_resize_edge(mx, my) {
@@ -954,6 +960,9 @@ impl DockState {
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, mx: f32, my: f32) {
+        if self.edit_up(mx, my) {
+            return;
+        }
         let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
         if let Some(scrub) = self.media_scrub.take() {
             release_capture(CAP_LEFT);
@@ -1559,6 +1568,7 @@ impl DockState {
     /// Cancels an active or armed widget/folder-stack drag (`WM_CAPTURECHANGED` / `Esc`),
     /// restoring the dragged visual opacity and landing highlight without modifying order.
     pub(crate) fn cancel_widget_or_stack_drag(&mut self) -> bool {
+        self.cancel_edit_press();
         let mut cancelled = false;
         if self.media_scrub.take().is_some() {
             self.widget_runtime.cancel_media_drag();
@@ -1601,7 +1611,8 @@ impl DockState {
 
     /// True when any dock item gesture is active or merely armed by a press.
     pub(crate) fn any_drag_active(&self) -> bool {
-        self.drag.is_some()
+        self.edit.control_pressed()
+            || self.drag.is_some()
             || self.widget_drag.is_some()
             || self.stack_drag.is_some()
             || self.tray_drag.is_some()
@@ -1613,7 +1624,7 @@ impl DockState {
     /// True when a pointer gesture (drag, scrub or scroll-pan) is in progress;
     /// the dock must stay visible and interactive while it runs.
     pub(crate) fn interaction_locked(&self) -> bool {
-        self.any_drag_active() || self.scroll_pan.is_some()
+        self.edit.active() || self.any_drag_active() || self.scroll_pan.is_some()
     }
 
     /// Marks the follow-up release of an Escape-cancelled gesture to be swallowed.
@@ -1837,7 +1848,12 @@ impl DockState {
                     self.finish_widget_pointer_capture();
                     self.reconcile_pointer_after_interaction();
                 }
-                // Long-press and two-finger tap are both the right-click path.
+                Some(TouchGesture::LongPress { x, y }) if self.content_order_drag.is_some() => {
+                    self.handle_lbutton_up(x, y);
+                    self.finish_widget_pointer_capture();
+                    self.reconcile_pointer_after_interaction();
+                }
+                // Other long presses and two-finger taps use the right-click path.
                 // The single-finger press armed at Down must not survive as
                 // a ghost drag or a leaked left capture behind the menu.
                 Some(TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y }) => {

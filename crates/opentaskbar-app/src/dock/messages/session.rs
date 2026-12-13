@@ -28,6 +28,7 @@ impl DockState {
     pub(crate) fn reset_transient_ui(&mut self) {
         window_picker::request_close_all();
         self.island.reset_transient();
+        self.cancel_edit_press();
         self.keyboard_focus = None;
         self.keyboard_hovered_app = None;
         self.drag = None;

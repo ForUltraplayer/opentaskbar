@@ -170,7 +170,7 @@ pub unsafe extern "system" fn wnd_proc(
             && msg != WM_DESTROY
             // SAFETY: the pointer is the live `DockState` owned by this window
             // and no other frame on this thread is borrowing it.
-            && unsafe { &*ptr }.any_drag_active();
+            && unsafe { &*ptr }.needs_escape_hook();
         sync_escape_hook_for_drag(hwnd as usize, drag_active);
     }
     result
@@ -321,6 +321,10 @@ unsafe extern "system" fn dock_wnd_proc(
         }
     }
 
+    if msg != 0 && msg == SETTINGS_WINDOW_MSG.load(Ordering::Relaxed) {
+        state.sync_settings_presence();
+        return 0;
+    }
     if msg != 0 && msg == state.reload_msg {
         if wparam != state.hwnd {
             state.reload_settings_live();
@@ -395,7 +399,8 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_SETCURSOR => {
             let cursor_id = if state.hovered_resize.is_some() || state.resize_drag.is_some() {
                 IDC_SIZEWE
-            } else if state.hovered_shell.is_some()
+            } else if state.edit.active()
+                || state.hovered_shell.is_some()
                 || state.hovered_idx.is_some()
                 || state.hovered_tray
                 || state.hovered_tray_pin.is_some()
@@ -419,7 +424,7 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_LBUTTONDBLCLK => {
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
-            if state.hit_resize_edge(mx, my).is_some() {
+            if !state.edit.active() && state.hit_resize_edge(mx, my).is_some() {
                 state.settings.dock_custom_width_dips = None;
                 if let Err(error) = state.save_settings_change(&settings::settings_path()) {
                     opentaskbar_core::log::error(format!("Could not save dock width: {error}"));
@@ -675,10 +680,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_DOCK_ESCAPE => {
-            // Posted by the drag-scoped Escape hook: the dock rarely owns
-            // `WM_KEYDOWN` mid-drag. Cancels a dock item gesture only; with no
-            // gesture active it does nothing (flyouts keep their keyed path).
-            if state.cancel_active_drag() {
+            if state.dismiss_edit_mode() || state.cancel_active_drag() {
                 state.evaluate_auto_hide();
             }
             0
@@ -1054,6 +1056,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_TIMER if wparam == TIMER_EDIT_HOLD => {
+            state.check_edit_hold(Instant::now());
+            0
+        }
         WM_TIMER if wparam == TIMER_HOTKEY_CAPTURE => {
             HOTKEYS_SUSPENDED.set(false);
             unsafe {
@@ -1278,6 +1284,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if !state.is_secondary {
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }
+            state.check_settings_window_lifetime();
             // Track the user's real target app for the Keyboard Layout widget.
             state.note_external_foreground();
             state.reconcile_pointer_after_interaction();
@@ -2584,6 +2591,9 @@ impl DockState {
     /// Keyboard navigation over dock items: Tab/arrows move focus, Escape closes any
     /// transient island/flyout/stack and returns focus to the originating dock item.
     pub(crate) fn handle_key_down(&mut self, vk: u16) {
+        if vk == VK_ESCAPE && self.dismiss_edit_mode() {
+            return;
+        }
         if self.handle_tray_keyboard(vk) {
             return;
         }

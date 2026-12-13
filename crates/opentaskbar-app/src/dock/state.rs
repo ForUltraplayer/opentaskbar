@@ -1051,6 +1051,8 @@ pub struct DockState {
     pub(crate) ai_reset_alerts: Vec<&'static str>,
     pub(crate) pressed_scroll: Option<bool>,
     pub(crate) drag: Option<DragState>,
+    pub(super) edit: edit_mode::EditMode,
+    pub(super) edit_root: VisualNode,
     pub(crate) widget_drag: Option<WidgetDragState>,
     pub(crate) tray_drag: Option<TrayDragState>,
     pub(crate) media_scrub: Option<MediaScrubState>,
@@ -1357,6 +1359,7 @@ impl DockState {
         let pill_scroll_container = dcomp.create_node()?;
         let pill_scroll_clip = dcomp.create_rect_clip()?;
         pill_scroll_container.set_clip(&pill_scroll_clip);
+        let edit_root = dcomp.create_node()?;
         let keyboard_focus_pill_node = dcomp.create_node()?;
         keyboard_focus_pill_node.hide();
         let se_w_px = (SCROLL_EDGE_W_DIPS * dpi).ceil() as u32;
@@ -1657,6 +1660,8 @@ impl DockState {
             ai_reset_alerts: Vec::new(),
             pressed_scroll: None,
             drag: None,
+            edit: edit_mode::EditMode::default(),
+            edit_root,
             widget_drag: None,
             tray_drag: None,
             media_scrub: None,
@@ -1745,6 +1750,7 @@ impl DockState {
         state.request_missing_icons();
         state.update_visuals();
         state.spawn_vsync_thread();
+        state.sync_settings_presence();
         Ok(state)
     }
 
