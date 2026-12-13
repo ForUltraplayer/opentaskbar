@@ -269,22 +269,34 @@ fn preview_grace_is_short_but_nonzero() {
 }
 
 #[test]
-fn peek_activation_skips_minimized_and_invalid_targets() {
+fn peek_activation_raises_minimized_and_skips_invalid_targets() {
     let idle = PeekState::default();
     let existing = PeekState {
         target: 0x1001,
         previous: 0x2002,
     };
 
-    // Minimized window must never be raised or restored on hover; instead any
-    // previously active peek must be deactivated cleanly.
+    // Minimized targets peek like any other window: the caller shows them
+    // with `SW_SHOWNOACTIVATE` (never activating) and re-minimizes them when
+    // the peek ends, so the plan is a plain raise that tracks the previous
+    // foreground window for z-order restoration.
     assert_eq!(
         plan_peek_activation(idle, 0x3003, true, true, 0x2002),
-        PeekActivationPlan::DeactivateForMinimized
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x3003,
+                previous: 0x2002,
+            }
+        }
     );
     assert_eq!(
         plan_peek_activation(existing, 0x3003, true, true, 0x2002),
-        PeekActivationPlan::DeactivateForMinimized
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x3003,
+                previous: 0x2002,
+            }
+        }
     );
 
     // Invalid or zero handles are ignored without touching existing state.

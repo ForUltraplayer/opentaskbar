@@ -45,9 +45,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IsIconic, IsWindow, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
+    IsIconic, IsWindow, LoadCursorW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow,
+    WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -70,8 +70,6 @@ struct PeekState {
 enum PeekActivationPlan {
     /// Target handle is invalid or recycled; leave current peek state alone.
     Skip,
-    /// Target is minimized; deactivate any earlier peek and never raise/restore it.
-    DeactivateForMinimized,
     /// Raise the target with `SWP_NOACTIVATE` and record `next_state`.
     RaiseNoActivate { next_state: PeekState },
 }
@@ -92,15 +90,16 @@ const fn plan_peek_activation(
     current: PeekState,
     target: usize,
     is_valid: bool,
-    is_minimized: bool,
+    _is_minimized: bool,
     foreground: usize,
 ) -> PeekActivationPlan {
     if !is_valid || target == 0 {
         return PeekActivationPlan::Skip;
     }
-    if is_minimized {
-        return PeekActivationPlan::DeactivateForMinimized;
-    }
+    // Minimized targets peek too: the caller shows them with
+    // `SW_SHOWNOACTIVATE` (no activation) and re-minimizes on deactivate,
+    // matching native Aero Peek without stealing focus or permanently
+    // restoring the window.
     if current.target != 0 && current.target == target {
         return PeekActivationPlan::RaiseNoActivate {
             next_state: current,
@@ -152,12 +151,40 @@ const fn hover_peek_action(
     }
 }
 
+thread_local! {
+    /// HWND a peek temporarily un-minimized via `SW_SHOWNOACTIVATE`, or 0.
+    /// Tracked separately from `PEEK_FRONT` so a click commit can drop the
+    /// marker without re-minimizing the window it is about to activate.
+    static PEEK_TEMP_RESTORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Re-minimizes the window an earlier peek temporarily restored, unless it
+/// is `except` (still the peek target). Guarded so a window the user has
+/// since activated (now foreground) or closed is left alone.
+fn end_temp_restore(except: usize) {
+    let restored = PEEK_TEMP_RESTORED.with(std::cell::Cell::get);
+    if restored == 0 || restored == except {
+        return;
+    }
+    PEEK_TEMP_RESTORED.with(|cell| cell.set(0));
+    let hwnd = restored as HWND;
+    // SAFETY: `IsWindow`/`IsIconic`/`GetForegroundWindow` only inspect the
+    // handle; `SW_MINIMIZE` re-minimizes without activating any window.
+    unsafe {
+        if IsWindow(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() as usize != restored
+        {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        }
+    }
+}
+
 /// Discards tracked peek state without rolling back z-order (used when an
 /// explicit click commits to activating a previewed window).
 fn clear_live_preview_state() {
     PEEK_FRONT.with(|cell| {
         *cell.borrow_mut() = PeekState::default();
     });
+    PEEK_TEMP_RESTORED.with(|cell| cell.set(0));
 }
 
 fn raise_window_noactivate(hwnd: HWND) {
@@ -168,8 +195,8 @@ fn raise_window_noactivate(hwnd: HWND) {
     // SAFETY: HWND_TOP without move/size changes only z-order; NOACTIVATE
     // preserves the current foreground window while making `hwnd` visible
     // above the other ordinary windows.
-    unsafe {
-        let _ = SetWindowPos(
+    let raised = unsafe {
+        SetWindowPos(
             hwnd,
             HWND_TOP,
             0,
@@ -177,13 +204,20 @@ fn raise_window_noactivate(hwnd: HWND) {
             0,
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        )
+    };
+    if raised == 0 {
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        opentaskbar_core::log::warn(format!(
+            "Peek raise failed hwnd={hwnd:?} GetLastError={err}"
+        ));
     }
 }
 
 /// Ends any active Aero Peek without stealing focus (used by popup hide and
 /// the window picker activation path).
 pub fn deactivate_live_preview() {
+    end_temp_restore(0);
     let state = PEEK_FRONT.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     // SAFETY: `GetForegroundWindow` takes no arguments.
     let foreground = unsafe { GetForegroundWindow() as usize };
@@ -690,10 +724,10 @@ impl PreviewPopup {
     /// Cross-process cloaking returns `ACCESS_DENIED` on current Windows, so
     /// instead move the target to the top of its z-order band while leaving
     /// the foreground window untouched, then put this topmost popup back on
-    /// top. Minimized windows are never un-minimized or raised on hover; any
-    /// earlier peek is deactivated cleanly instead. `deactivate_peek` raises
-    /// the window that was foreground when the peek began without activating
-    /// it, restoring the user's previous stacking order.
+    /// top. Minimized targets are shown with `SW_SHOWNOACTIVATE` (never
+    /// activated) and re-minimized when the peek ends, matching native Aero
+    /// Peek. `deactivate_peek` raises the window that was foreground when
+    /// the peek began without activating it, restoring the previous order.
     pub fn activate_peek(&mut self, item: &PreviewItem) -> bool {
         let target = item.hwnd;
         let target_hwnd = target as HWND;
@@ -710,14 +744,23 @@ impl PreviewPopup {
         };
         match plan_peek_activation(current, target, is_valid, is_minimized, foreground) {
             PeekActivationPlan::Skip => false,
-            PeekActivationPlan::DeactivateForMinimized => {
-                self.deactivate_peek();
-                false
-            }
             PeekActivationPlan::RaiseNoActivate { next_state } => {
                 PEEK_FRONT.with(|cell| {
                     *cell.borrow_mut() = next_state;
                 });
+                if is_minimized {
+                    // Put any earlier peek-restored window back first, then
+                    // show this minimized target without activating it.
+                    end_temp_restore(target);
+                    // SAFETY: `target_hwnd` was just validated by `IsWindow`;
+                    // `SW_SHOWNOACTIVATE` restores without stealing focus.
+                    unsafe {
+                        let _ = ShowWindow(target_hwnd, SW_SHOWNOACTIVATE);
+                    }
+                    PEEK_TEMP_RESTORED.with(|cell| cell.set(target));
+                } else {
+                    end_temp_restore(target);
+                }
                 raise_window_noactivate(target_hwnd);
                 // The peeked window may itself be in the topmost band; ensure the
                 // thumbnail popup remains above it so the card under the pointer can
