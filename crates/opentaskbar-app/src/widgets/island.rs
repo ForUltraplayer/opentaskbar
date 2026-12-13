@@ -1377,7 +1377,7 @@ impl WidgetRuntime {
                 )
             }
             "gitstatus" => {
-                let display = git_status_display_from_shared(&self.git_status);
+                let display = self.git_status_display_for_id(widget_id);
                 // Without a repository the body states why; the header keeps the widget name.
                 let headline = display
                     .branch
@@ -1426,7 +1426,11 @@ impl WidgetRuntime {
                         .clone()
                         .unwrap_or_else(|| loc::t(display.state_key)),
                     rows,
-                    refresh_or_setup(settings.git_status_repo_path().trim().is_empty()),
+                    refresh_or_setup(
+                        Self::git_status_path_for_id(settings, widget_id)
+                            .trim()
+                            .is_empty(),
+                    ),
                 );
                 let mut cells = Vec::new();
                 if let Some(changed_files) = display.changed_files {
@@ -1477,7 +1481,7 @@ impl WidgetRuntime {
                 spec
             }
             "githubactivity" => {
-                let display = github_activity_display_from_shared(&self.github_activity);
+                let display = self.github_activity_display_for_id(widget_id);
                 let headline = display.repository.clone().unwrap_or_else(|| title.clone());
                 let mut rows = Vec::new();
                 if let Some(account) = &display.account_login {
@@ -2826,13 +2830,11 @@ impl WidgetRuntime {
                 true
             }
             ("githubactivity", "refresh") => {
-                telemetry::refresh_github_activity(
-                    &self.github_activity,
-                    &settings.github_activity_repositories(),
-                    settings.github_activity_credential_revision(),
-                    settings.github_activity_refresh_minutes(),
-                    true,
-                );
+                self.refresh_github_activity_instance(widget_id, settings, true);
+                true
+            }
+            ("gitstatus", "refresh") => {
+                self.refresh_git_status_instance(widget_id, settings, true);
                 true
             }
             ("email", "refresh") => {

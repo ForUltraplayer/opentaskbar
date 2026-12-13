@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Укажите репозиторий GitHub в формате owner/repo.",
     "GitHubActivityInvalidRepository": "Недопустимый репозиторий. Используйте owner/repo.",
     "GitHubActivityAccount": "Учетная запись",
+    "GitHubActivityExtraAccountDescription": "Введите имя пользователя GitHub, чтобы отслеживать его отдельным чипом.",
+    "GitHubActivityInvalidUsername": "Введите допустимое имя пользователя GitHub.",
     "GitHubActivityTokenDescription": "Вставьте персональный токен с точечными разрешениями на чтение Actions в этом репозитории. Токен хранится на этом устройстве.",
     "GitHubActivityTokenPlaceholder": "Вставить персональный токен GitHub",
     "GitHubActivityTokenStored": "Токен безопасно сохранен на этом устройстве.",

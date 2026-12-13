@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Informe um repositório do GitHub no formato owner/repo.",
     "GitHubActivityInvalidRepository": "Repositório inválido. Use owner/repo.",
     "GitHubActivityAccount": "Conta",
+    "GitHubActivityExtraAccountDescription": "Digite um nome de usuário do GitHub para acompanhá-lo em seu próprio chip.",
+    "GitHubActivityInvalidUsername": "Digite um nome de usuário do GitHub válido.",
     "GitHubActivityTokenDescription": "Cole um token de acesso pessoal granular com permissão de leitura para Actions neste repositório. O token fica armazenado neste dispositivo.",
     "GitHubActivityTokenPlaceholder": "Colar token pessoal do GitHub",
     "GitHubActivityTokenStored": "Token salvo com segurança neste dispositivo.",

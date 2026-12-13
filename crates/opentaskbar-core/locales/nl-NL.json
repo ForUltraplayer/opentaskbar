@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Voer een GitHub-repository in als owner/repo.",
     "GitHubActivityInvalidRepository": "Ongeldige repository. Gebruik owner/repo.",
     "GitHubActivityAccount": "Account",
+    "GitHubActivityExtraAccountDescription": "Voer een GitHub-gebruikersnaam in om deze als eigen chip te volgen.",
+    "GitHubActivityInvalidUsername": "Voer een geldige GitHub-gebruikersnaam in.",
     "GitHubActivityTokenDescription": "Plak een fijnmazig persoonlijk toegangstoken met leestoegang tot Actions in deze repository. Het token wordt op dit apparaat opgeslagen.",
     "GitHubActivityTokenPlaceholder": "GitHub persoonlijk toegangstoken plakken",
     "GitHubActivityTokenStored": "Token veilig opgeslagen op dit apparaat.",

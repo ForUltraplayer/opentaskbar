@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Enter a GitHub repository as owner/repo.",
     "GitHubActivityInvalidRepository": "Invalid repository. Use owner/repo.",
     "GitHubActivityAccount": "Account",
+    "GitHubActivityExtraAccountDescription": "Enter a GitHub username to track as its own chip.",
+    "GitHubActivityInvalidUsername": "Enter a valid GitHub username.",
     "GitHubActivityTokenDescription": "Paste a fine-grained personal access token with Actions: read access to this repository. The token is stored on this device.",
     "GitHubActivityTokenPlaceholder": "Paste GitHub personal access token",
     "GitHubActivityTokenStored": "Token saved securely on this device.",

@@ -2366,6 +2366,41 @@ fn git_status_settings_normalize_refresh_and_keep_local_repository_path() {
 
     settings.set_git_status_refresh_seconds(1);
     assert_eq!(settings.git_status_refresh_seconds(), 15);
+
+    // Extra repositories: trimmed, deduped (case-insensitively), the primary
+    // excluded, and the total (primary + extras) capped at four.
+    assert_eq!(
+        settings.git_status_extra_repo_paths(),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(settings.git_status_instance_ids(), ["gitstatus"]);
+    settings.set_git_status_extra_repo_paths(vec![
+        " D:\\repos\\other ".to_owned(),
+        "d:\\repos\\OTHER".to_owned(),
+        "C:\\repos\\OpenTaskbar".to_owned(),
+        " D:\\repos\\third ".to_owned(),
+        " D:\\repos\\fourth ".to_owned(),
+        " D:\\repos\\fifth ".to_owned(),
+    ]);
+    assert_eq!(
+        settings.git_status_extra_repo_paths(),
+        ["D:\\repos\\other", "D:\\repos\\third", "D:\\repos\\fourth"]
+    );
+    assert_eq!(
+        settings.git_status_instance_ids(),
+        ["gitstatus", "gitstatus:1", "gitstatus:2", "gitstatus:3"]
+    );
+    assert_eq!(parse_git_status_instance_id("gitstatus:2"), Some(2));
+    assert_eq!(parse_git_status_instance_id("gitstatus"), None);
+    assert_eq!(parse_git_status_instance_id("gitstatus:0"), None);
+    assert_eq!(parse_git_status_instance_id("gitstatus:x"), None);
+    assert!(settings.remove_git_status_instance("gitstatus:2"));
+    assert_eq!(
+        settings.git_status_extra_repo_paths(),
+        ["D:\\repos\\other", "D:\\repos\\fourth"]
+    );
+    assert!(!settings.remove_git_status_instance("gitstatus"));
+    assert!(!settings.remove_git_status_instance("gitstatus:9"));
 }
 
 #[test]
@@ -2390,6 +2425,55 @@ fn github_activity_settings_validate_repository_and_track_credentials() {
     assert_eq!(settings.github_activity_repository(), "alztrk/OpenTaskbar");
     assert_eq!(settings.github_activity_refresh_minutes(), 5);
     assert!(normalized_github_repository("owner/repo+filter").is_none());
+
+    // Extra usernames: GitHub login validation, deduped, capped at three
+    // extras (four instances in total including the primary account chip).
+    assert_eq!(
+        settings.github_activity_extra_usernames(),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(settings.github_activity_instance_ids(), ["githubactivity"]);
+    assert_eq!(
+        normalized_github_username(" @Octo-Cat "),
+        Some("Octo-Cat".to_owned())
+    );
+    assert_eq!(normalized_github_username("-octocat"), None);
+    assert_eq!(normalized_github_username("octocat-"), None);
+    assert_eq!(normalized_github_username("octo cat"), None);
+    assert_eq!(normalized_github_username("owner/repo"), None);
+    assert_eq!(normalized_github_username(&"a".repeat(40)), None);
+    settings.set_github_activity_extra_usernames(vec![
+        "octocat".to_owned(),
+        "OCTOCAT".to_owned(),
+        "-bad".to_owned(),
+        "hubber".to_owned(),
+        "mona".to_owned(),
+        "extra".to_owned(),
+    ]);
+    assert_eq!(
+        settings.github_activity_extra_usernames(),
+        ["octocat", "hubber", "mona"]
+    );
+    assert_eq!(
+        settings.github_activity_instance_ids(),
+        [
+            "githubactivity",
+            "githubactivity:1",
+            "githubactivity:2",
+            "githubactivity:3"
+        ]
+    );
+    assert_eq!(
+        parse_github_activity_instance_id("githubactivity:1"),
+        Some(1)
+    );
+    assert_eq!(parse_github_activity_instance_id("githubactivity:0"), None);
+    assert!(settings.remove_github_activity_instance("githubactivity:1"));
+    assert_eq!(
+        settings.github_activity_extra_usernames(),
+        ["hubber", "mona"]
+    );
+    assert!(!settings.remove_github_activity_instance("githubactivity"));
 }
 
 #[test]

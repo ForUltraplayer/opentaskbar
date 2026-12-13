@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "請輸入 owner/repo 格式的 GitHub 儲存庫。",
     "GitHubActivityInvalidRepository": "儲存庫無效。請使用 owner/repo 格式。",
     "GitHubActivityAccount": "帳戶",
+    "GitHubActivityExtraAccountDescription": "輸入要以獨立晶片追蹤的 GitHub 使用者名稱。",
+    "GitHubActivityInvalidUsername": "請輸入有效的 GitHub 使用者名稱。",
     "GitHubActivityTokenDescription": "貼上對此儲存庫具有 Actions 讀取權限的細粒度個人存取權杖。權杖僅儲存在此裝置上。",
     "GitHubActivityTokenPlaceholder": "貼上 GitHub 個人存取權杖",
     "GitHubActivityTokenStored": "權杖已安全儲存在此裝置上。",

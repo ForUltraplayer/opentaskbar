@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "GitHub deposunu owner/repo biçiminde girin.",
     "GitHubActivityInvalidRepository": "Depo geçersiz. owner/repo biçimini kullanın.",
     "GitHubActivityAccount": "Hesap",
+    "GitHubActivityExtraAccountDescription": "Kendi simgesiyle izlemek için bir GitHub kullanıcı adı girin.",
+    "GitHubActivityInvalidUsername": "Geçerli bir GitHub kullanıcı adı girin.",
     "GitHubActivityTokenDescription": "Bu depoda Actions okuma izni olan ayrıntılı bir kişisel erişim belirteci yapıştırın. Belirteç bu cihazda saklanır.",
     "GitHubActivityTokenPlaceholder": "GitHub kişisel erişim belirtecini yapıştırın",
     "GitHubActivityTokenStored": "Belirteç bu cihazda güvenle saklandı.",

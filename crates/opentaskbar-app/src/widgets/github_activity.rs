@@ -75,7 +75,104 @@ pub(crate) fn github_activity_chip_text(display: &GitHubActivityDisplay) -> (Str
     (top, bottom)
 }
 
+/// Instance index of a GitHub Activity chip id: plain `githubactivity` is 0,
+/// `githubactivity:<n>` is n (1-based over the extra usernames).
+pub(crate) fn github_activity_instance_index(id: &str) -> Option<usize> {
+    let trimmed = id.trim();
+    if trimmed.eq_ignore_ascii_case("githubactivity") {
+        return Some(0);
+    }
+    opentaskbar_core::settings::parse_github_activity_instance_id(trimmed)
+}
+
 impl WidgetRuntime {
+    fn ensure_github_activity_extra_caches(&mut self, count: usize) {
+        self.github_activity_extra.resize_with(count, || {
+            std::sync::Arc::new(std::sync::Mutex::new(
+                telemetry::GitHubActivityCache::default(),
+            ))
+        });
+    }
+
+    /// Cache of one chip; `None` until the extra caches are sized by a poll.
+    pub(crate) fn github_activity_cache_for_id(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<telemetry::GitHubActivityCache>>> {
+        match github_activity_instance_index(id) {
+            Some(0) | None => Some(std::sync::Arc::clone(&self.github_activity)),
+            Some(index) => self.github_activity_extra.get(index - 1).cloned(),
+        }
+    }
+
+    pub(crate) fn github_activity_display_for_id(&self, id: &str) -> GitHubActivityDisplay {
+        match self.github_activity_cache_for_id(id) {
+            Some(cache) => github_activity_display_from_shared(&cache),
+            None => GitHubActivityDisplay {
+                state_key: "GitHubActivityLoading",
+                ..GitHubActivityDisplay::default()
+            },
+        }
+    }
+
+    /// Polls the primary account and each extra username. Every cache keeps
+    /// the configured refresh interval, so extras do not raise the per-user
+    /// request rate (still at most four users at that cadence).
+    pub(crate) fn poll_github_activity(&mut self, settings: &DockSettings, force: bool) {
+        let extras = settings.github_activity_extra_usernames();
+        self.ensure_github_activity_extra_caches(extras.len());
+        telemetry::refresh_github_activity(
+            &self.github_activity,
+            &settings.github_activity_repositories(),
+            settings.github_activity_credential_revision(),
+            settings.github_activity_refresh_minutes(),
+            force,
+        );
+        for (cache, username) in self.github_activity_extra.iter().zip(&extras) {
+            telemetry::refresh_github_activity_user(
+                cache,
+                username,
+                settings.github_activity_credential_revision(),
+                settings.github_activity_refresh_minutes(),
+                force,
+            );
+        }
+    }
+
+    /// Refreshes only the clicked chip (middle-click / flyout / island).
+    pub(crate) fn refresh_github_activity_instance(
+        &mut self,
+        id: &str,
+        settings: &DockSettings,
+        force: bool,
+    ) {
+        let extras = settings.github_activity_extra_usernames();
+        self.ensure_github_activity_extra_caches(extras.len());
+        match github_activity_instance_index(id) {
+            Some(0) | None => telemetry::refresh_github_activity(
+                &self.github_activity,
+                &settings.github_activity_repositories(),
+                settings.github_activity_credential_revision(),
+                settings.github_activity_refresh_minutes(),
+                force,
+            ),
+            Some(index) => {
+                if let (Some(username), Some(cache)) = (
+                    extras.get(index - 1),
+                    self.github_activity_extra.get(index - 1),
+                ) {
+                    telemetry::refresh_github_activity_user(
+                        cache,
+                        username,
+                        settings.github_activity_credential_revision(),
+                        settings.github_activity_refresh_minutes(),
+                        force,
+                    );
+                }
+            }
+        }
+    }
+
     pub(crate) fn poll_github_activity_review_alerts(&mut self, settings: &DockSettings) {
         let snapshot = self
             .github_activity
@@ -172,7 +269,7 @@ impl WidgetRuntime {
             blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
         }
         let mut actions = Vec::new();
-        if !settings.github_activity_repository().is_empty() {
+        if !settings.github_activity_repository().is_empty() || display.repository.is_some() {
             actions.push(
                 FlyoutButton::new(1, loc::t("GitHubActivityOpenRepository"), false)
                     .with_glyph(0xE8A7),

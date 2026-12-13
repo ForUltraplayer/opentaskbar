@@ -198,6 +198,11 @@ fn remove_widget(settings: &mut DockSettings, id: &str) {
     if settings.remove_currency_instance(id) {
         return;
     }
+    // Removing an extra Git Status / GitHub Activity chip drops only that
+    // repository/username; the plain chip still toggles the whole widget.
+    if settings.remove_git_status_instance(id) || settings.remove_github_activity_instance(id) {
+        return;
+    }
     // Removing a per-city World Clock chip drops that city from the watchlist
     // instead of disabling the whole widget (the primary chip still toggles it).
     let (base, instance) = crate::widgets::island_productivity::split_instance(id);

@@ -117,6 +117,74 @@ pub fn refresh_github_activity(
     );
 }
 
+/// Refreshes one additional username's public activity on a worker thread,
+/// reusing this cache's interval/back-off guards so each instance keeps the
+/// configured per-user refresh rate. The cache key is the synthetic
+/// `user:<login>` entry (never a repository), replaced whenever it changes.
+pub fn refresh_github_activity_user(
+    cache: &Arc<Mutex<GitHubActivityCache>>,
+    username: &str,
+    credential_revision: u32,
+    refresh_minutes: u32,
+    force: bool,
+) {
+    let Some(username) = opentaskbar_core::settings::normalized_github_username(username) else {
+        if let Ok(mut guard) = cache.lock() {
+            clear_github_activity_cache(&mut guard);
+            guard.state = GitHubActivityState::Unconfigured;
+        }
+        return;
+    };
+    let key = vec![format!("user:{username}")];
+    let now = Instant::now();
+    let generation = {
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        let refresh_minutes = refresh_minutes.clamp(5, 60);
+        if guard.repositories != key
+            || guard.credential_revision != credential_revision
+            || guard.refresh_minutes != refresh_minutes
+        {
+            clear_github_activity_cache(&mut guard);
+            guard.repositories.clone_from(&key);
+            guard.credential_revision = credential_revision;
+            guard.refresh_minutes = refresh_minutes;
+        }
+        let retry_due = guard.retry_at.is_some_and(|retry_at| now >= retry_at);
+        let retry_blocked = guard.retry_at.is_some_and(|retry_at| now < retry_at);
+        let refresh_due = guard.retry_at.is_none()
+            && guard.last_success.is_none_or(|last| {
+                now.duration_since(last) >= Duration::from_secs(u64::from(refresh_minutes) * 60)
+            });
+        if guard.loading || retry_blocked || (!force && !retry_due && !refresh_due) {
+            return;
+        }
+        guard.loading = true;
+        if guard.snapshot.is_none() {
+            guard.state = GitHubActivityState::Loading;
+        }
+        guard.generation
+    };
+    let worker_cache = Arc::clone(cache);
+    let work = Box::new(move || {
+        let result = fetch_github_activity_for_user(&username);
+        complete_github_activity_refresh(&worker_cache, generation, &key, result, Instant::now());
+    });
+    if std::thread::Builder::new()
+        .name("opentaskbar-github-activity-user".to_owned())
+        .spawn(work)
+        .is_err()
+        && let Ok(mut guard) = cache.lock()
+        && guard.generation == generation
+    {
+        guard.loading = false;
+        guard.state = GitHubActivityState::Failed;
+        guard.retry_at = Some(now + Duration::from_mins(1));
+        guard.failures = guard.failures.saturating_add(1);
+    }
+}
+
 fn refresh_github_activity_with<F, S>(
     cache: &Arc<Mutex<GitHubActivityCache>>,
     request: GitHubActivityRefreshRequest<'_>,
@@ -307,6 +375,54 @@ fn fetch_github_activity(
         latest_workflow,
         retrieved_at_unix,
     })
+}
+
+/// Per-username snapshot for an additional chip, using the same saved token:
+/// open PRs/issues authored by the user and open PRs they have reviewed.
+/// There is no single repository (or workflow) for a user, so `repository`
+/// carries the login and `latest_workflow` stays `None`.
+fn fetch_github_activity_for_user(
+    username: &str,
+) -> Result<GitHubActivitySnapshot, GitHubFetchError> {
+    let token = read_dpapi_secret(GITHUB_ACTIVITY_TOKEN_SECRET)
+        .or_else(|| read_dpapi_secret(LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET))
+        .filter(|token| !token.trim().is_empty())
+        .ok_or(GitHubFetchError::Unconfigured)?;
+    if token.len() > 4096 || token.chars().any(char::is_control) {
+        return Err(GitHubFetchError::InvalidToken);
+    }
+    let Some(login) = opentaskbar_core::settings::normalized_github_username(username) else {
+        return Err(GitHubFetchError::Unconfigured);
+    };
+    let open_pull_requests = request_user_search_count(&login, "is:pr+author", &token)?;
+    let open_issues = request_user_search_count(&login, "is:issue+author", &token)?;
+    let reviews_requested = request_user_search_count(&login, "is:pr+reviewed-by", &token)?;
+    let retrieved_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| GitHubFetchError::Failed)?
+        .as_secs();
+    Ok(GitHubActivitySnapshot {
+        repository: login.clone(),
+        account_login: login,
+        open_pull_requests,
+        open_issues,
+        reviews_requested,
+        latest_workflow: None,
+        retrieved_at_unix,
+    })
+}
+
+fn request_user_search_count(
+    login: &str,
+    qualifier: &str,
+    token: &str,
+) -> Result<u32, GitHubFetchError> {
+    // `qualifier` is one of the fixed `is:pr+author` / `is:issue+author` /
+    // `is:pr+reviewed-by` spellings built by the caller above.
+    let (kind, who) = qualifier.split_once('+').ok_or(GitHubFetchError::Failed)?;
+    let path = format!("/search/issues?q={who}:{login}+is:open+{kind}&per_page=1");
+    let value = request_github_json(&path, token)?;
+    parse_search_count(&value)
 }
 
 fn request_search_count(

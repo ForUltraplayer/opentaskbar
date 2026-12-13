@@ -251,8 +251,8 @@ impl WidgetRuntime {
         }
     }
 
-    fn gitstatus_dev_pill(&self) -> WidgetChipSpec {
-        let display = git_status_display_from_shared(&self.git_status);
+    fn gitstatus_dev_pill(&self, id: &str) -> WidgetChipSpec {
+        let display = self.git_status_display_for_id(id);
         let primary = display
             .branch
             .clone()
@@ -276,8 +276,8 @@ impl WidgetRuntime {
         }
     }
 
-    fn githubactivity_dev_pill(&self) -> WidgetChipSpec {
-        let display = github_activity_display_from_shared(&self.github_activity);
+    fn githubactivity_dev_pill(&self, id: &str) -> WidgetChipSpec {
+        let display = self.github_activity_display_for_id(id);
         let primary = display
             .open_pull_requests
             .map(|count| format::compact_count(u64::from(count)))
@@ -342,8 +342,8 @@ impl WidgetRuntime {
             };
         }
         match canonical {
-            "gitstatus" => self.gitstatus_dev_pill(),
-            "githubactivity" => self.githubactivity_dev_pill(),
+            "gitstatus" => self.gitstatus_dev_pill(id),
+            "githubactivity" => self.githubactivity_dev_pill(id),
             "crypto" => self.crypto_chip("crypto", settings, true),
             "markets" => self.chip_spec("stockmarket", settings, is_dark),
             _ => self.chip_spec(id, settings, is_dark),
@@ -736,8 +736,8 @@ impl WidgetRuntime {
                     status: loc::t(display.status_key),
                 }
             }
-            "gitstatus" => self.gitstatus_dev_pill(),
-            "githubactivity" => self.githubactivity_dev_pill(),
+            "gitstatus" => self.gitstatus_dev_pill(raw_id),
+            "githubactivity" => self.githubactivity_dev_pill(raw_id),
             "email" => {
                 let display = email_activity_display_from_shared(&self.email_activity);
                 let account = email::email_account_for_page(&display, raw_id);
@@ -1538,6 +1538,18 @@ impl WidgetRuntime {
                 (Some(price), None) => format!("{} · {price}", display.symbol),
                 (None, _) => format!("{} · {}", display.symbol, loc::t(display.status_key)),
             };
+        }
+        // Per-instance chips (`gitstatus:<n>`, `githubactivity:<n>`) keep their
+        // own id here, so resolve them before the literal-id match below.
+        if opentaskbar_core::settings::parse_git_status_instance_id(id).is_some() {
+            let display = self.git_status_display_for_id(id);
+            let (top, bottom) = git_status_chip_text(&display, settings);
+            return format!("{top} · {bottom}");
+        }
+        if opentaskbar_core::settings::parse_github_activity_instance_id(id).is_some() {
+            let display = self.github_activity_display_for_id(id);
+            let (top, bottom) = github_activity_chip_text(&display);
+            return format!("{top} · {bottom}");
         }
         if let Some(analytics) = telemetry::analytics_provider_meta(id) {
             let snap = self
@@ -2473,23 +2485,14 @@ impl WidgetRuntime {
                 self.refresh_stock_market_symbols(settings, true);
                 true
             }
+            // Middle-click refreshes only the clicked instance; other
+            // instances keep their own schedules (see poll_* methods).
             "gitstatus" => {
-                telemetry::refresh_git_status(
-                    &self.git_status,
-                    &settings.git_status_repo_path(),
-                    settings.git_status_refresh_seconds(),
-                    true,
-                );
+                self.refresh_git_status_instance(widget_id, settings, true);
                 true
             }
             "githubactivity" => {
-                telemetry::refresh_github_activity(
-                    &self.github_activity,
-                    &settings.github_activity_repositories(),
-                    settings.github_activity_credential_revision(),
-                    settings.github_activity_refresh_minutes(),
-                    true,
-                );
+                self.refresh_github_activity_instance(widget_id, settings, true);
                 true
             }
             "email" => {

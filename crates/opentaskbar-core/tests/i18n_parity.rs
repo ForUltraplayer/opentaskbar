@@ -278,6 +278,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "GitHubActivityRepositoryDescription",
     "GitHubActivityInvalidRepository",
     "GitHubActivityAccount",
+    "GitHubActivityExtraAccountDescription",
+    "GitHubActivityInvalidUsername",
     "GitHubActivityTokenDescription",
     "GitHubActivityTokenPlaceholder",
     "GitHubActivityTokenStored",

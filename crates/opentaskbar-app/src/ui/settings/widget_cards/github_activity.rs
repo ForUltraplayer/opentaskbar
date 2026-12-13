@@ -353,7 +353,7 @@ impl SettingsView {
             .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
             .collect();
 
-        vec![
+        let mut rows = vec![
             self.account_link_row("github", loc::t("GitHubActivityAccount"), t, cx),
             self.setting_row(
                 None,
@@ -396,6 +396,100 @@ impl SettingsView {
                 ),
                 SettingRowLayout::Inline,
             ),
-        ]
+        ];
+
+        // Additional usernames, each with its own dock chip (`githubactivity:<n>`).
+        // The setter validates GitHub logins, dedupes and caps the total at 4.
+        let settings_writable = self.settings_unreadable.is_none();
+        let add_username_button = button_with_state(
+            "github-activity-add-username",
+            t,
+            loc::t("GitHubActivityAccount"),
+            ButtonVariant::Secondary,
+            settings_writable,
+            cx.listener(|this, _, _, cx| {
+                let title = loc::t("GitHubActivityAccount");
+                let hint = loc::t("GitHubActivityExtraAccountDescription");
+                let is_dark = this.is_dark();
+                run_modal_then(
+                    cx,
+                    move || prompt::ask_name(0, is_dark, &title, &hint, ""),
+                    |this, entered, cx| {
+                        let Some(entered) = entered else { return };
+                        let Some(username) = settings::normalized_github_username(&entered) else {
+                            this.github_activity_repository_status =
+                                Some(loc::t("GitHubActivityInvalidUsername"));
+                            cx.notify();
+                            return;
+                        };
+                        let mut usernames = this.settings.github_activity_extra_usernames();
+                        if usernames
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&username))
+                        {
+                            this.github_activity_repository_status =
+                                Some(loc::t("GitHubActivityRepositoryDuplicate"));
+                            cx.notify();
+                            return;
+                        }
+                        if usernames.len() + 1 >= settings::MAX_GITHUB_ACTIVITY_INSTANCES {
+                            this.github_activity_repository_status =
+                                Some(loc::t("GitHubActivityRepositoryLimit"));
+                            cx.notify();
+                            return;
+                        }
+                        usernames.push(username);
+                        this.settings.set_github_activity_extra_usernames(usernames);
+                        this.github_activity_repository_status = None;
+                        this.auto_save(cx);
+                    },
+                );
+            }),
+        );
+        let username_description = self
+            .github_activity_repository_status
+            .clone()
+            .unwrap_or_else(|| loc::t("GitHubActivityExtraAccountDescription"));
+        rows.push(
+            self.setting_row(
+                None,
+                t,
+                Some("\u{E8D7}"),
+                loc::t("GitHubActivityAccount"),
+                Some(username_description.into()),
+                add_username_button,
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
+        );
+        for username in self.settings.github_activity_extra_usernames() {
+            let remove_username = username.clone();
+            let remove_button = button(
+                SharedString::from(format!("github-activity-remove-username-{username}")),
+                t,
+                loc::t("AiUsageApiKeyClear"),
+                ButtonVariant::DangerSubtle,
+                cx.listener(move |this, _, _, cx| {
+                    let mut usernames = this.settings.github_activity_extra_usernames();
+                    usernames.retain(|value| !value.eq_ignore_ascii_case(&remove_username));
+                    this.settings.set_github_activity_extra_usernames(usernames);
+                    this.github_activity_repository_status = None;
+                    this.auto_save(cx);
+                }),
+            );
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    None,
+                    loc::t("GitHubActivityAccount"),
+                    Some(format!("@{username}").into()),
+                    remove_button,
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+        }
+        rows
     }
 }

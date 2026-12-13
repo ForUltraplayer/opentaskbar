@@ -2086,6 +2086,140 @@ fn dock_expands_one_email_chip_per_connected_account() {
 }
 
 #[test]
+fn dock_expands_one_gitstatus_and_githubactivity_chip_per_extra_instance() {
+    let mut settings = DockSettings::default();
+    let gitstatus = descriptor_for("gitstatus").expect("gitstatus descriptor");
+    let githubactivity = descriptor_for("githubactivity").expect("githubactivity descriptor");
+    let expanded = |settings: &DockSettings| {
+        registry::expand_widget_instances(vec![gitstatus, githubactivity], settings)
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>()
+    };
+
+    // No extras: exactly the two primary chips (unchanged old behavior).
+    assert_eq!(expanded(&settings), ["gitstatus", "githubactivity"]);
+
+    settings.set_git_status_extra_repo_paths(vec![
+        "D:\\repos\\one".to_owned(),
+        "D:\\repos\\two".to_owned(),
+    ]);
+    settings.set_github_activity_extra_usernames(vec!["octocat".to_owned()]);
+    assert_eq!(
+        expanded(&settings),
+        [
+            "gitstatus",
+            "gitstatus:1",
+            "gitstatus:2",
+            "githubactivity",
+            "githubactivity:1"
+        ]
+    );
+    for (id, expected_index) in [("gitstatus:1", 1_usize), ("gitstatus:2", 2_usize)] {
+        let instance = registry::expand_widget_instances(vec![gitstatus], &settings)
+            .into_iter()
+            .find(|w| w.id == id)
+            .expect("instance descriptor");
+        assert!(!instance.catalog, "instances never add catalog cards");
+        assert_eq!(canonical_widget_id(id), "gitstatus");
+        assert_eq!(git_status_instance_index(id), Some(expected_index));
+    }
+    assert_eq!(git_status_instance_index("gitstatus"), Some(0));
+    assert_eq!(canonical_widget_id("githubactivity:1"), "githubactivity");
+    assert_eq!(github_activity_instance_index("githubactivity:1"), Some(1));
+    assert_eq!(github_activity_instance_index("githubactivity"), Some(0));
+    // Interned: the same instance always yields the same descriptor.
+    assert!(std::ptr::eq(
+        registry::expand_widget_instances(vec![gitstatus], &settings)[1],
+        registry::expand_widget_instances(vec![gitstatus], &settings)[1]
+    ));
+}
+
+#[test]
+fn git_instance_chips_render_from_seeded_snapshots() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    settings.set_git_status_repo_path("D:\\repos\\main".to_owned());
+    settings.set_git_status_extra_repo_paths(vec!["D:\\repos\\extra".to_owned()]);
+    settings.set_github_activity_extra_usernames(vec!["octocat".to_owned()]);
+
+    // Seed the extra caches directly: no live git/GitHub polling in unit tests.
+    let git_extra =
+        std::sync::Arc::new(std::sync::Mutex::new(telemetry::GitStatusCache::default()));
+    {
+        let mut guard = git_extra.lock().unwrap();
+        guard.snapshot = Some(telemetry::GitStatusSnapshot {
+            repository_name: "extra".to_owned(),
+            branch: Some("feature".to_owned()),
+            ahead: Some(1),
+            behind: Some(0),
+            changed_files: 3,
+            last_commit: None,
+            retrieved_at_unix: 0,
+        });
+        guard.state = telemetry::GitStatusState::Available;
+    }
+    runtime.git_status_extra = vec![git_extra];
+    let gh_extra = std::sync::Arc::new(std::sync::Mutex::new(
+        telemetry::GitHubActivityCache::default(),
+    ));
+    {
+        let mut guard = gh_extra.lock().unwrap();
+        guard.snapshot = Some(telemetry::GitHubActivitySnapshot {
+            repository: "octocat".to_owned(),
+            account_login: "octocat".to_owned(),
+            open_pull_requests: 7,
+            open_issues: 2,
+            reviews_requested: 1,
+            latest_workflow: None,
+            retrieved_at_unix: 0,
+        });
+        guard.state = telemetry::GitHubActivityState::Available;
+    }
+    runtime.github_activity_extra = vec![gh_extra];
+
+    let spec = runtime.chip_spec("gitstatus:1", &settings, true);
+    let WidgetChipSpec::IslandDevPill {
+        primary, secondary, ..
+    } = &spec
+    else {
+        panic!("expected IslandDevPill for gitstatus:1, got {spec:?}");
+    };
+    assert_eq!(primary, "feature");
+    assert!(
+        secondary.as_deref().is_some_and(|text| text.contains('3')),
+        "{secondary:?}"
+    );
+    assert!(
+        runtime
+            .build_hover_tooltip("gitstatus:1", None, &settings)
+            .starts_with("feature ·")
+    );
+
+    let spec = runtime.chip_spec("githubactivity:1", &settings, true);
+    let WidgetChipSpec::IslandDevPill { primary, .. } = &spec else {
+        panic!("expected IslandDevPill for githubactivity:1, got {spec:?}");
+    };
+    assert_eq!(primary, "7");
+    assert!(
+        runtime
+            .build_hover_tooltip("githubactivity:1", None, &settings)
+            .starts_with("octocat ·")
+    );
+
+    // Flyout specs are built from the same per-instance snapshot.
+    let git_spec = runtime.git_status_spec(
+        &runtime.git_status_display_for_id("gitstatus:1"),
+        &settings,
+        true,
+    );
+    assert!(
+        format!("{:?}", git_spec.blocks).contains("feature"),
+        "gitstatus:1 flyout must show its own branch"
+    );
+}
+
+#[test]
 fn currency_click_opens_single_pair_flyout() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();

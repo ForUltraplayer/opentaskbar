@@ -752,6 +752,14 @@ impl WidgetRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             telemetry::clear_git_status_cache(&mut cache);
+            drop(cache);
+            for extra in &self.git_status_extra {
+                telemetry::clear_git_status_cache(
+                    &mut extra
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+            }
         }
         if released & REL_GITHUB_ACTIVITY != 0 {
             let mut cache = self
@@ -759,6 +767,14 @@ impl WidgetRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             telemetry::clear_github_activity_cache(&mut cache);
+            drop(cache);
+            for extra in &self.github_activity_extra {
+                telemetry::clear_github_activity_cache(
+                    &mut extra
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+            }
             self.github_activity_alert_repository = None;
             self.github_activity_alert_account = None;
             self.github_activity_alert_credential_revision = None;
@@ -1382,21 +1398,10 @@ impl WidgetRuntime {
             self.refresh_stock_market_symbols(settings, false);
         }
         if settings.is_widget_enabled("gitstatus") {
-            telemetry::refresh_git_status(
-                &self.git_status,
-                &settings.git_status_repo_path(),
-                settings.git_status_refresh_seconds(),
-                false,
-            );
+            self.poll_git_status(settings, false);
         }
         if settings.is_widget_enabled("githubactivity") {
-            telemetry::refresh_github_activity(
-                &self.github_activity,
-                &settings.github_activity_repositories(),
-                settings.github_activity_credential_revision(),
-                settings.github_activity_refresh_minutes(),
-                false,
-            );
+            self.poll_github_activity(settings, false);
             self.poll_github_activity_review_alerts(settings);
         }
         if settings.is_widget_enabled("email") {

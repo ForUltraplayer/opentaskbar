@@ -740,6 +740,7 @@ impl WidgetRuntime {
             return false;
         }
 
+        let raw_id = id;
         let id = canonical_widget_id(id);
         if matches!(id, "quicknotes" | "todo" | "filedrop" | "clipboardhistory")
             && let Ok(mut store) = self.local_widget_store.lock()
@@ -2421,23 +2422,26 @@ impl WidgetRuntime {
             }
             "gitstatus" => {
                 let init = self.git_status_spec(
-                    &git_status_display_from_shared(&self.git_status),
+                    &self.git_status_display_for_id(raw_id),
                     settings,
                     is_dark,
                 );
-                let cache = Arc::clone(&self.git_status);
+                let cache = self
+                    .git_status_cache_for_id(raw_id)
+                    .unwrap_or_else(|| Arc::clone(&self.git_status));
+                let instance_path = Self::git_status_path_for_id(settings, raw_id);
                 show_live!("gitstatus", init, |event| match event {
                     LiveEvent::Click(1) => {
-                        let path = settings.git_status_repo_path();
-                        if !path.is_empty() {
-                            pins::launch(path);
+                        if !instance_path.is_empty() {
+                            pins::launch(instance_path.clone());
                         }
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(2) => {
+                        // Flyout refresh targets this chip's repository only.
                         telemetry::refresh_git_status(
                             &cache,
-                            &settings.git_status_repo_path(),
+                            &instance_path,
                             settings.git_status_refresh_seconds(),
                             true,
                         );
@@ -2457,14 +2461,25 @@ impl WidgetRuntime {
             }
             "githubactivity" => {
                 let init = self.github_activity_spec(
-                    &github_activity_display_from_shared(&self.github_activity),
+                    &self.github_activity_display_for_id(raw_id),
                     settings,
                     is_dark,
                 );
-                let cache = Arc::clone(&self.github_activity);
+                let cache = self
+                    .github_activity_cache_for_id(raw_id)
+                    .unwrap_or_else(|| Arc::clone(&self.github_activity));
+                let instance_username = match github_activity_instance_index(raw_id) {
+                    Some(index @ 1..) => settings
+                        .github_activity_extra_usernames()
+                        .get(index - 1)
+                        .cloned(),
+                    _ => None,
+                };
                 show_live!("githubactivity", init, |event| match event {
                     LiveEvent::Click(1) => {
-                        if let Some(repository) =
+                        if let Some(username) = &instance_username {
+                            pins::launch(format!("https://github.com/{username}"));
+                        } else if let Some(repository) =
                             opentaskbar_core::settings::normalized_github_repository(
                                 &settings.github_activity_repository(),
                             )
@@ -2474,13 +2489,24 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(2) => {
-                        telemetry::refresh_github_activity(
-                            &cache,
-                            &settings.github_activity_repositories(),
-                            settings.github_activity_credential_revision(),
-                            settings.github_activity_refresh_minutes(),
-                            true,
-                        );
+                        // Flyout refresh targets this chip's user only.
+                        if let Some(username) = &instance_username {
+                            telemetry::refresh_github_activity_user(
+                                &cache,
+                                username,
+                                settings.github_activity_credential_revision(),
+                                settings.github_activity_refresh_minutes(),
+                                true,
+                            );
+                        } else {
+                            telemetry::refresh_github_activity(
+                                &cache,
+                                &settings.github_activity_repositories(),
+                                settings.github_activity_credential_revision(),
+                                settings.github_activity_refresh_minutes(),
+                                true,
+                            );
+                        }
                         LiveOutcome::Update(self.github_activity_spec(
                             &github_activity_display_from_shared(&cache),
                             settings,

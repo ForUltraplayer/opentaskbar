@@ -324,10 +324,12 @@ pub const TYPED_AUTHORITY_KEYS: [&str; 5] = [
 /// the first plausible variant value onto the canonical key and drops the
 /// copies, so a pre-multi-instance configuration keeps its chips instead of
 /// silently reverting to the primary instrument only.
-pub const INSTANCE_LIST_KEYS: [&str; 3] = [
+pub const INSTANCE_LIST_KEYS: [&str; 5] = [
     "CurrencyExtraPairs",
     "CryptoWatchlist",
     "StockMarketExtraSymbols",
+    "GitStatusExtraRepoPaths",
+    "GitHubActivityExtraUsernames",
 ];
 
 /// Settings keys retired with their features: formerly typed fields that no runtime

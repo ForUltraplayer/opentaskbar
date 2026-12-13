@@ -934,6 +934,12 @@ pub fn canonical_widget_id(id: &str) -> &str {
     if opentaskbar_core::settings::parse_stock_market_instance_id(id).is_some() {
         return "stockmarket";
     }
+    if opentaskbar_core::settings::parse_git_status_instance_id(id).is_some() {
+        return "gitstatus";
+    }
+    if opentaskbar_core::settings::parse_github_activity_instance_id(id).is_some() {
+        return "githubactivity";
+    }
     // Fast path: exact case-insensitive match against built-in IDs (covers 99% of hot-path calls).
     if let Some(w) = BUILTINS.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
         return w.id;
@@ -1109,6 +1115,24 @@ pub fn expand_widget_instances(
                         .iter()
                         .skip(1)
                         .filter_map(|id| instance_descriptor("stockmarket", id)),
+                );
+            }
+            "gitstatus" => {
+                out.extend(
+                    settings
+                        .git_status_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("gitstatus", id)),
+                );
+            }
+            "githubactivity" => {
+                out.extend(
+                    settings
+                        .github_activity_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("githubactivity", id)),
                 );
             }
             "worldclock" if !settings.worldclock_cities.is_empty() => {

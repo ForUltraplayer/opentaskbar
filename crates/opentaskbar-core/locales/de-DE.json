@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "GitHub-Repository im Format owner/repo eingeben",
     "GitHubActivityInvalidRepository": "Ungültiges Repository. Verwende owner/repo",
     "GitHubActivityAccount": "Konto",
+    "GitHubActivityExtraAccountDescription": "Gib einen GitHub-Benutzernamen ein, um ihn als eigenen Chip zu verfolgen.",
+    "GitHubActivityInvalidUsername": "Gib einen gültigen GitHub-Benutzernamen ein.",
     "GitHubActivityTokenDescription": "Füge einen fein abgestuften persönlichen Zugriffstoken mit Leseberechtigung für Actions in diesem Repository ein. Der Token wird auf diesem Gerät gespeichert.",
     "GitHubActivityTokenPlaceholder": "GitHub Personal Access Token einfügen",
     "GitHubActivityTokenStored": "Token sicher auf diesem Gerät gespeichert",

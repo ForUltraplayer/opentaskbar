@@ -1288,6 +1288,47 @@ impl DockSettings {
         self.set_extra_bool("GitStatusShowChanges", show);
     }
 
+    /// Additional repositories, each shown as its own `gitstatus:<n>` chip
+    /// (the primary repository keeps the plain `gitstatus` chip).
+    pub fn git_status_extra_repo_paths(&self) -> Vec<String> {
+        normalized_git_status_extra_repo_paths(
+            &self.extra_string_list("GitStatusExtraRepoPaths"),
+            &self.git_status_repo_path(),
+        )
+    }
+
+    pub fn set_git_status_extra_repo_paths(&mut self, paths: Vec<String>) {
+        let primary = self.git_status_repo_path();
+        let cleaned = normalized_git_status_extra_repo_paths(&paths, &primary);
+        self.set_extra_string_list("GitStatusExtraRepoPaths", cleaned);
+    }
+
+    /// Dock widget IDs of the configured Git Status instances (`gitstatus`, `gitstatus:1`, ...).
+    pub fn git_status_instance_ids(&self) -> Vec<String> {
+        std::iter::once("gitstatus".to_owned())
+            .chain(
+                self.git_status_extra_repo_paths()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("gitstatus:{}", index + 1)),
+            )
+            .collect()
+    }
+
+    /// Removes the additional repository behind a `gitstatus:<n>` chip.
+    pub fn remove_git_status_instance(&mut self, id: &str) -> bool {
+        let Some(index) = parse_git_status_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.git_status_extra_repo_paths();
+        if index == 0 || index > extra.len() {
+            return false;
+        }
+        extra.remove(index - 1);
+        self.set_git_status_extra_repo_paths(extra);
+        true
+    }
+
     // ---- GitHub Activity widget ----
 
     pub fn github_activity_repositories(&self) -> Vec<String> {
@@ -1333,6 +1374,43 @@ impl DockSettings {
         if let Some(repository) = normalized_github_repository(&repository) {
             self.set_github_activity_repositories(vec![repository]);
         }
+    }
+
+    /// Additional GitHub usernames, each shown as its own `githubactivity:<n>`
+    /// chip (the primary, token-account chip keeps the plain id).
+    pub fn github_activity_extra_usernames(&self) -> Vec<String> {
+        normalized_github_usernames(&self.extra_string_list("GitHubActivityExtraUsernames"))
+    }
+
+    pub fn set_github_activity_extra_usernames(&mut self, usernames: Vec<String>) {
+        let cleaned = normalized_github_usernames(&usernames);
+        self.set_extra_string_list("GitHubActivityExtraUsernames", cleaned);
+    }
+
+    /// Dock widget IDs of the configured GitHub Activity instances.
+    pub fn github_activity_instance_ids(&self) -> Vec<String> {
+        std::iter::once("githubactivity".to_owned())
+            .chain(
+                self.github_activity_extra_usernames()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| format!("githubactivity:{}", index + 1)),
+            )
+            .collect()
+    }
+
+    /// Removes the additional username behind a `githubactivity:<n>` chip.
+    pub fn remove_github_activity_instance(&mut self, id: &str) -> bool {
+        let Some(index) = parse_github_activity_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.github_activity_extra_usernames();
+        if index == 0 || index > extra.len() {
+            return false;
+        }
+        extra.remove(index - 1);
+        self.set_github_activity_extra_usernames(extra);
+        true
     }
 
     pub fn github_activity_refresh_minutes(&self) -> u32 {
@@ -2000,6 +2078,90 @@ pub fn normalized_github_repositories(values: &[String]) -> Vec<String> {
         }
     }
     repositories
+}
+
+/// Total Git Status instances (primary repository + extras) shown as dock chips.
+pub const MAX_GIT_STATUS_INSTANCES: usize = 4;
+/// Total GitHub Activity instances (primary account + extra usernames) shown as dock chips.
+pub const MAX_GITHUB_ACTIVITY_INSTANCES: usize = 4;
+
+fn normalized_git_status_extra_repo_paths(values: &[String], primary: &str) -> Vec<String> {
+    let primary = primary.trim();
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let path = value.trim();
+        if path.is_empty()
+            || path.eq_ignore_ascii_case(primary)
+            || out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(path))
+        {
+            continue;
+        }
+        out.push(path.to_owned());
+        if out.len() + 1 >= MAX_GIT_STATUS_INSTANCES {
+            break;
+        }
+    }
+    out
+}
+
+/// GitHub login rules: 1-39 ASCII alphanumerics/hyphens, no leading/trailing hyphen.
+pub fn normalized_github_username(value: &str) -> Option<String> {
+    let username = value
+        .trim()
+        .strip_prefix('@')
+        .unwrap_or_else(|| value.trim());
+    (!username.is_empty()
+        && username.len() <= 39
+        && !username.starts_with('-')
+        && !username.ends_with('-')
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then(|| username.to_owned())
+}
+
+pub fn normalized_github_usernames(values: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for value in values {
+        let Some(username) = normalized_github_username(value) else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&username))
+        {
+            continue;
+        }
+        out.push(username);
+        if out.len() + 1 >= MAX_GITHUB_ACTIVITY_INSTANCES {
+            break;
+        }
+    }
+    out
+}
+
+fn parse_indexed_instance_id(id: &str, base: &str) -> Option<usize> {
+    let (prefix, index) = id.trim().split_once(':')?;
+    if !prefix.eq_ignore_ascii_case(base) {
+        return None;
+    }
+    match index.trim().parse::<usize>() {
+        Ok(value @ 1..) => Some(value),
+        _ => None,
+    }
+}
+
+/// Parses an additional Git Status chip id (`gitstatus:1`, ...); indexes are
+/// 1-based over the extra repo list (the plain `gitstatus` chip is index 0).
+pub fn parse_git_status_instance_id(id: &str) -> Option<usize> {
+    parse_indexed_instance_id(id, "gitstatus")
+}
+
+/// Parses an additional GitHub Activity chip id (`githubactivity:1`, ...).
+pub fn parse_github_activity_instance_id(id: &str) -> Option<usize> {
+    parse_indexed_instance_id(id, "githubactivity")
 }
 
 pub fn normalized_microsoft_client_id(value: &str) -> Option<String> {

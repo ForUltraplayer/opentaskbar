@@ -96,7 +96,98 @@ pub(crate) fn git_status_chip_text(
     (primary, secondary)
 }
 
+/// Instance index of a Git Status chip id: plain `gitstatus` is 0,
+/// `gitstatus:<n>` is n (1-based over the extra repositories).
+pub(crate) fn git_status_instance_index(id: &str) -> Option<usize> {
+    let trimmed = id.trim();
+    if trimmed.eq_ignore_ascii_case("gitstatus") {
+        return Some(0);
+    }
+    opentaskbar_core::settings::parse_git_status_instance_id(trimmed)
+}
+
 impl WidgetRuntime {
+    /// Repository path for one chip id (primary path or the matching extra).
+    pub(crate) fn git_status_path_for_id(settings: &DockSettings, id: &str) -> String {
+        match git_status_instance_index(id) {
+            Some(0) | None => settings.git_status_repo_path(),
+            Some(index) => settings
+                .git_status_extra_repo_paths()
+                .get(index - 1)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn ensure_git_status_extra_caches(&mut self, count: usize) {
+        self.git_status_extra.resize_with(count, || {
+            std::sync::Arc::new(std::sync::Mutex::new(telemetry::GitStatusCache::default()))
+        });
+    }
+
+    /// Cache of one chip; `None` until the extra caches are sized by a poll.
+    pub(crate) fn git_status_cache_for_id(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<telemetry::GitStatusCache>>> {
+        match git_status_instance_index(id) {
+            Some(0) | None => Some(std::sync::Arc::clone(&self.git_status)),
+            Some(index) => self.git_status_extra.get(index - 1).cloned(),
+        }
+    }
+
+    pub(crate) fn git_status_display_for_id(&self, id: &str) -> GitStatusDisplay {
+        match self.git_status_cache_for_id(id) {
+            Some(cache) => git_status_display_from_shared(&cache),
+            None => GitStatusDisplay {
+                state_key: "GitStatusLoading",
+                ..GitStatusDisplay::default()
+            },
+        }
+    }
+
+    /// Polls the primary repository and each extra (bounded by the settings
+    /// cap) through the existing per-cache refresh guards.
+    pub(crate) fn poll_git_status(&mut self, settings: &DockSettings, force: bool) {
+        let extras = settings.git_status_extra_repo_paths();
+        self.ensure_git_status_extra_caches(extras.len());
+        telemetry::refresh_git_status(
+            &self.git_status,
+            &settings.git_status_repo_path(),
+            settings.git_status_refresh_seconds(),
+            force,
+        );
+        for (cache, path) in self.git_status_extra.iter().zip(&extras) {
+            telemetry::refresh_git_status(
+                cache,
+                path,
+                settings.git_status_refresh_seconds(),
+                force,
+            );
+        }
+    }
+
+    /// Refreshes only the clicked chip's repository (middle-click / flyout).
+    /// Other instances keep their own schedules; a background poll covers them.
+    pub(crate) fn refresh_git_status_instance(
+        &mut self,
+        id: &str,
+        settings: &DockSettings,
+        force: bool,
+    ) {
+        let extras = settings.git_status_extra_repo_paths();
+        self.ensure_git_status_extra_caches(extras.len());
+        let path = Self::git_status_path_for_id(settings, id);
+        if let Some(cache) = self.git_status_cache_for_id(id) {
+            telemetry::refresh_git_status(
+                &cache,
+                &path,
+                settings.git_status_refresh_seconds(),
+                force,
+            );
+        }
+    }
+
     pub(crate) fn git_status_spec(
         &self,
         display: &GitStatusDisplay,
@@ -150,7 +241,7 @@ impl WidgetRuntime {
             blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
         }
         let mut actions = Vec::new();
-        if !settings.git_status_repo_path().is_empty() {
+        if !settings.git_status_repo_path().is_empty() || display.repository_name.is_some() {
             actions.push(
                 FlyoutButton::new(1, loc::t("GitStatusOpenRepository"), false).with_glyph(0xE8A7),
             );

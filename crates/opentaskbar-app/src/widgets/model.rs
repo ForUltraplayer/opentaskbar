@@ -345,7 +345,11 @@ pub struct WidgetRuntime {
     /// Caches of additional Stock Market symbols (`stockmarket:<SYMBOL>` dock chips).
     pub(crate) stock_market_extra: Arc<Mutex<telemetry::StockMarketCaches>>,
     pub(crate) git_status: Arc<Mutex<telemetry::GitStatusCache>>,
+    /// Caches of the additional Git Status repositories (`gitstatus:<n>` chips).
+    pub(crate) git_status_extra: Vec<Arc<Mutex<telemetry::GitStatusCache>>>,
     pub(crate) github_activity: Arc<Mutex<telemetry::GitHubActivityCache>>,
+    /// Caches of the additional GitHub usernames (`githubactivity:<n>` chips).
+    pub(crate) github_activity_extra: Vec<Arc<Mutex<telemetry::GitHubActivityCache>>>,
     pub(crate) github_activity_alert_repository: Option<String>,
     pub(crate) github_activity_alert_account: Option<String>,
     pub(crate) github_activity_alert_credential_revision: Option<u32>,
@@ -632,7 +636,9 @@ impl WidgetRuntime {
             stock_market: Arc::new(Mutex::new(telemetry::StockMarketCache::default())),
             stock_market_extra: Arc::new(Mutex::new(telemetry::StockMarketCaches::default())),
             git_status: Arc::new(Mutex::new(telemetry::GitStatusCache::default())),
+            git_status_extra: Vec::new(),
             github_activity: Arc::new(Mutex::new(telemetry::GitHubActivityCache::default())),
+            github_activity_extra: Vec::new(),
             github_activity_alert_repository: None,
             github_activity_alert_account: None,
             github_activity_alert_credential_revision: None,

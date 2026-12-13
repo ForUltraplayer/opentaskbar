@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Saisissez un dépôt GitHub au format owner/repo.",
     "GitHubActivityInvalidRepository": "Dépôt invalide. Utilisez owner/repo.",
     "GitHubActivityAccount": "Compte",
+    "GitHubActivityExtraAccountDescription": "Saisis un nom d’utilisateur GitHub à suivre dans son propre chip.",
+    "GitHubActivityInvalidUsername": "Saisis un nom d’utilisateur GitHub valide.",
     "GitHubActivityTokenDescription": "Collez un jeton personnel à granularité fine avec un accès Actions en lecture à ce dépôt. Il est stocké sur cet appareil.",
     "GitHubActivityTokenPlaceholder": "Coller un jeton personnel GitHub",
     "GitHubActivityTokenStored": "Jeton enregistré en sécurité sur cet appareil.",

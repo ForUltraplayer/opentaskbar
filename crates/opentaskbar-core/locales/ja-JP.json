@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "owner/repo 形式で GitHub リポジトリを入力してください。",
     "GitHubActivityInvalidRepository": "無効なリポジトリです。owner/repo を指定してください。",
     "GitHubActivityAccount": "アカウント",
+    "GitHubActivityExtraAccountDescription": "GitHubユーザー名を入力すると、専用チップで追跡します。",
+    "GitHubActivityInvalidUsername": "有効なGitHubユーザー名を入力してください。",
     "GitHubActivityTokenDescription": "このリポジトリで Actions の読み取り権限を持つ細粒度の個人用アクセストークンを貼り付けてください。トークンはこのデバイスに保存されます。",
     "GitHubActivityTokenPlaceholder": "GitHub 個人用アクセストークンを貼り付け",
     "GitHubActivityTokenStored": "トークンをこのデバイスに安全に保存しました。",

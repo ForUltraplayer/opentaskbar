@@ -710,6 +710,59 @@ fn worldclock_and_finance_instance_lists_migrate_from_variant_spellings() {
 }
 
 #[test]
+fn git_instance_lists_migrate_from_variant_spellings() {
+    // Extra repo paths / usernames under variant spellings (or one
+    // comma-separated string) adopt onto the canonical `extra` keys.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "GitStatusRepoPath": "D:\\repos\\main",
+            "git_status_extra_repo_paths": ["D:\\repos\\other"],
+            "GitHubActivityExtraUsernames": "octocat,hubber"
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+
+    assert_eq!(parsed.git_status_extra_repo_paths(), ["D:\\repos\\other"]);
+    assert_eq!(
+        parsed.github_activity_extra_usernames(),
+        ["octocat", "hubber"]
+    );
+    assert!(!parsed.extra.contains_key("git_status_extra_repo_paths"));
+    assert!(parsed.extra.contains_key("GitStatusExtraRepoPaths"));
+    assert!(parsed.extra.contains_key("GitHubActivityExtraUsernames"));
+
+    // A canonical array always wins over a variant copy.
+    let mut parsed: DockSettings = serde_json::from_str(
+        r#"{
+            "GitStatusExtraRepoPaths": ["D:\\repos\\kept"],
+            "git_status_extra_repo_paths": ["D:\\repos\\dropped"]
+        }"#,
+    )
+    .unwrap();
+    parsed.migrate_legacy();
+    assert_eq!(parsed.git_status_extra_repo_paths(), ["D:\\repos\\kept"]);
+    assert!(!parsed.extra.contains_key("git_status_extra_repo_paths"));
+
+    // The raw-JSON path adopts onto the canonical keys before serde as well.
+    let normalized = normalize_legacy_json(
+        r#"{"github_activity_extra_usernames": ["octocat"], "gitstatus_extra_repo_paths": ["D:\\repos\\x"]}"#,
+    );
+    assert!(
+        normalized.contains("\"GitHubActivityExtraUsernames\""),
+        "{normalized}"
+    );
+    assert!(
+        normalized.contains("\"GitStatusExtraRepoPaths\""),
+        "{normalized}"
+    );
+    assert!(
+        !normalized.contains("github_activity_extra_usernames"),
+        "{normalized}"
+    );
+}
+
+#[test]
 fn magnification_expands_dock_defaults_to_true_and_round_trips() {
     let (dir, path) = temp_settings("magnification-expands");
     assert!(DockSettings::default().magnification_expands_dock);

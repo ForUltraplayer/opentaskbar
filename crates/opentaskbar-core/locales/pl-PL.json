@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Wpisz repozytorium GitHub w formacie owner/repo.",
     "GitHubActivityInvalidRepository": "Nieprawidłowe repozytorium. Użyj owner/repo.",
     "GitHubActivityAccount": "Konto",
+    "GitHubActivityExtraAccountDescription": "Wpisz nazwę użytkownika GitHub, aby śledzić ją jako osobny chip.",
+    "GitHubActivityInvalidUsername": "Wpisz prawidłową nazwę użytkownika GitHub.",
     "GitHubActivityTokenDescription": "Wklej szczegółowy token dostępu osobistego z uprawnieniami do odczytu Actions w tym repozytorium. Token jest przechowywany na tym urządzeniu.",
     "GitHubActivityTokenPlaceholder": "Wklej token dostępu osobistego GitHub",
     "GitHubActivityTokenStored": "Token zapisano bezpiecznie na tym urządzeniu.",

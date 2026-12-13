@@ -47,7 +47,7 @@ impl SettingsView {
             })
             .collect();
 
-        vec![
+        let mut rows = vec![
             self.setting_row(
                 None,
                 t,
@@ -120,6 +120,74 @@ impl SettingsView {
                 ),
                 SettingRowLayout::Inline,
             ),
-        ]
+        ];
+
+        // Additional repositories, each with its own dock chip (`gitstatus:<n>`).
+        // The setter dedupes, excludes the primary path and caps the total at 4.
+        let add_button = button(
+            "gitstatus-add-repository",
+            t,
+            loc::t("GitStatusPickRepository"),
+            ButtonVariant::Secondary,
+            cx.listener(|_, _, _, cx| {
+                let title = loc::t("GitStatusChooseRepository");
+                run_modal_then(
+                    cx,
+                    move || prompt::open_folder(&title),
+                    |this, selected, cx| {
+                        let Some(path) = selected else {
+                            return;
+                        };
+                        let Some(path) = path.to_str() else {
+                            return;
+                        };
+                        let mut extras = this.settings.git_status_extra_repo_paths();
+                        extras.push(path.to_owned());
+                        this.settings.set_git_status_extra_repo_paths(extras);
+                        this.auto_save(cx);
+                    },
+                );
+            }),
+        );
+        rows.push(
+            self.setting_row(
+                None,
+                t,
+                Some("\u{E8B7}"),
+                loc::t("GitStatusRepository"),
+                Some(loc::t("GitStatusRepositoryDescription").into()),
+                add_button,
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
+        );
+        for extra_path in self.settings.git_status_extra_repo_paths() {
+            let remove_path = extra_path.clone();
+            let remove_button = button(
+                SharedString::from(format!("gitstatus-remove-extra-{extra_path}")),
+                t,
+                loc::t("AiUsageApiKeyClear"),
+                ButtonVariant::DangerSubtle,
+                cx.listener(move |this, _, _, cx| {
+                    let mut extras = this.settings.git_status_extra_repo_paths();
+                    extras.retain(|value| !value.eq_ignore_ascii_case(&remove_path));
+                    this.settings.set_git_status_extra_repo_paths(extras);
+                    this.auto_save(cx);
+                }),
+            );
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    None,
+                    loc::t("GitStatusRepository"),
+                    Some(loc::t_fmt("GitStatusRepositorySelected", &[&extra_path]).into()),
+                    remove_button,
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+        }
+        rows
     }
 }

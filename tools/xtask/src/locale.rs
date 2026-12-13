@@ -325,6 +325,8 @@ const REQUIRED: &[&str] = &[
     "SocialFollowerTokenLabel",
     "SocialFollowerTokenPlaceholder",
     "GitHubActivityAccount",
+    "GitHubActivityExtraAccountDescription",
+    "GitHubActivityInvalidUsername",
     "GitHubActivityTokenDescription",
     "GitHubActivityTokenPlaceholder",
     "GitHubActivityTokenStored",

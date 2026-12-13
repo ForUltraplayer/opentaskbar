@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "请输入 owner/repo 格式的 GitHub 仓库。",
     "GitHubActivityInvalidRepository": "仓库无效。请使用 owner/repo 格式。",
     "GitHubActivityAccount": "账户",
+    "GitHubActivityExtraAccountDescription": "输入要以独立芯片跟踪的 GitHub 用户名。",
+    "GitHubActivityInvalidUsername": "请输入有效的 GitHub 用户名。",
     "GitHubActivityTokenDescription": "粘贴对此仓库具有 Actions 读取权限的细粒度个人访问令牌。令牌仅保存在此设备上。",
     "GitHubActivityTokenPlaceholder": "粘贴 GitHub 个人访问令牌",
     "GitHubActivityTokenStored": "令牌已安全保存在此设备上。",

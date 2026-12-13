@@ -1847,6 +1847,8 @@
     "GitHubActivityRepositoryDescription": "Inserisci un repository GitHub nel formato owner/repo.",
     "GitHubActivityInvalidRepository": "Repository non valido. Usa owner/repo.",
     "GitHubActivityAccount": "Account",
+    "GitHubActivityExtraAccountDescription": "Inserisci un nome utente GitHub da seguire nel suo chip.",
+    "GitHubActivityInvalidUsername": "Inserisci un nome utente GitHub valido.",
     "GitHubActivityTokenDescription": "Incolla un token personale con granularità fine e accesso Actions in lettura a questo repository. Viene salvato su questo dispositivo.",
     "GitHubActivityTokenPlaceholder": "Incolla il token personale GitHub",
     "GitHubActivityTokenStored": "Token salvato in modo sicuro su questo dispositivo.",
