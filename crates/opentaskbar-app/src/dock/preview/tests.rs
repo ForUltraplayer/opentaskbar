@@ -20,6 +20,27 @@ fn invalid_windows_produce_unavailable_thumbnail() {
 }
 
 #[test]
+fn preview_card_items_match_detects_opened_and_closed_windows() {
+    let item = |hwnd: usize, pid: u32| PreviewItem {
+        hwnd,
+        pid,
+        title: String::new(),
+    };
+    let items = [item(10, 100), item(20, 200), item(30, 300)];
+    // Same leading sequence (overflow beyond the shown cards is ignored).
+    assert!(preview_card_items_match(&[(10, 100), (20, 200)], &items));
+    assert!(preview_card_items_match(&[], &items));
+    // A window closed behind the icon, a recycled HWND (same handle, new
+    // PID), and more shown cards than current items all count as stale.
+    assert!(!preview_card_items_match(&[(10, 100), (99, 900)], &items));
+    assert!(!preview_card_items_match(&[(10, 999)], &items));
+    assert!(!preview_card_items_match(
+        &[(10, 100), (20, 200), (30, 300), (40, 400)],
+        &items
+    ));
+}
+
+#[test]
 fn side_preview_sits_beside_the_icon_on_the_main_axis() {
     // Left dock: popup starts at the pill's right edge, vertically centered
     // on the icon (400x200 on a 1920x1080 work area).

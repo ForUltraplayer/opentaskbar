@@ -33,7 +33,7 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
-    DWMWA_BORDER_COLOR, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_BORDER_COLOR, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush,
     DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties,
 };
@@ -417,6 +417,16 @@ pub struct PreviewPopup {
     on_pointer_leave: Box<dyn FnMut()>,
 }
 
+/// Pure comparison behind [`PreviewPopup::matches_items`]: the shown cards
+/// must be exactly the leading `items` by (HWND, PID).
+fn preview_card_items_match(cards: &[(usize, u32)], items: &[PreviewItem]) -> bool {
+    cards.len() <= items.len()
+        && cards
+            .iter()
+            .zip(items)
+            .all(|(&(hwnd, pid), item)| hwnd == item.hwnd && pid == item.pid)
+}
+
 fn unregister_unusable_thumbnail(thumb: isize) {
     let result = unsafe { DwmUnregisterThumbnail(thumb) };
     if result < 0 {
@@ -438,8 +448,17 @@ pub(super) fn register_dwm_thumbnail(dest_hwnd: HWND, item: &PreviewItem, bounds
     let mut src = SIZE { cx: 0, cy: 0 };
     let query_result = unsafe { DwmQueryThumbnailSourceSize(thumb, &mut src) };
     if query_result < 0 || src.cx <= 0 || src.cy <= 0 {
-        unregister_unusable_thumbnail(thumb);
-        return 0;
+        // DWM binds a fresh thumbnail to its source asynchronously; querying
+        // in the same instant (minimized or just-shown windows especially)
+        // can report no source size yet. Wait one compositor frame and ask
+        // once more before giving up — the watch timer retries later shows
+        // that still fail, but they should not have to wait for a re-hover.
+        let _ = unsafe { DwmFlush() };
+        let retry_result = unsafe { DwmQueryThumbnailSourceSize(thumb, &mut src) };
+        if retry_result < 0 || src.cx <= 0 || src.cy <= 0 {
+            unregister_unusable_thumbnail(thumb);
+            return 0;
+        }
     }
     let avail_w = (bounds.right - bounds.left).max(16);
     let avail_h = (bounds.bottom - bounds.top).max(16);
@@ -608,6 +627,52 @@ impl PreviewPopup {
             windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc)
         };
         (ok != 0).then_some(rc)
+    }
+
+    /// True when the registered cards still are the leading `items` (same
+    /// HWND + PID sequence), i.e. no window opened/closed behind this icon
+    /// since the show. Overflow beyond the shown cards is not compared.
+    pub fn matches_items(&self, items: &[PreviewItem]) -> bool {
+        preview_card_items_match(
+            &self
+                .cards
+                .iter()
+                .map(|card| (card.item.hwnd, card.item.pid))
+                .collect::<Vec<_>>(),
+            items,
+        )
+    }
+
+    /// Re-registers thumbnails that failed on the show that opened this popup
+    /// (the cold-source race in `register_dwm_thumbnail`). Bounded by the
+    /// watch timer cadence while the preview stays open; a card whose source
+    /// window is gone keeps its unavailable placeholder via `is_current`.
+    pub fn retry_failed_thumbnails(&mut self) {
+        let header_h = (HEADER_H_DIPS * self.dpi).round() as i32;
+        let inner_pad = (6.0 * self.dpi).round() as i32;
+        let mut changed = false;
+        for card in &mut self.cards {
+            if card.thumb != 0 || !card.item.is_current() {
+                continue;
+            }
+            let thumb_bounds = RECT {
+                left: card.card_rect.left + inner_pad,
+                top: card.card_rect.top + header_h,
+                right: card.card_rect.right - inner_pad,
+                bottom: card.card_rect.bottom - inner_pad,
+            };
+            let item = card.item.clone();
+            let thumb = register_dwm_thumbnail(self.hwnd, &item, thumb_bounds);
+            if thumb != 0 {
+                card.thumb = thumb;
+                changed = true;
+            }
+        }
+        if changed {
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 1);
+            }
+        }
     }
 
     fn clear_thumbnails(&mut self) {

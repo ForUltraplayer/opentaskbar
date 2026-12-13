@@ -1713,7 +1713,12 @@ impl DockState {
                 .as_deref()
                 .and_then(|p| p.try_borrow().ok())
                 .is_some_and(|p| {
-                    p.is_visible() && p.owner_key() == Some(self.slots[idx].key.as_str())
+                    // A window opened/closed behind this icon since the show
+                    // must re-show (fresh thumbnails) instead of keeping the
+                    // stale card set for the whole hover.
+                    p.is_visible()
+                        && p.owner_key() == Some(self.slots[idx].key.as_str())
+                        && p.matches_items(&self.slots[idx].windows)
                 });
             if already_showing_this {
                 return;

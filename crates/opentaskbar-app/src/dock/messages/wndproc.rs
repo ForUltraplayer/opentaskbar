@@ -1176,6 +1176,16 @@ unsafe extern "system" fn dock_wnd_proc(
                 .and_then(|p| p.try_borrow().ok())
                 .is_some_and(|p| p.is_visible())
             {
+                // Cold-source registrations that failed at show time get a
+                // bounded retry on each watch tick while the preview is open,
+                // instead of staying blank until the next hover.
+                if let Some(mut preview) = state
+                    .preview
+                    .as_deref()
+                    .and_then(|p| p.try_borrow_mut().ok())
+                {
+                    preview.retry_failed_thumbnails();
+                }
                 if !state.is_cursor_over_dock_or_preview() {
                     state.hide_preview_now();
                     state.hover_mouse_x = None;
