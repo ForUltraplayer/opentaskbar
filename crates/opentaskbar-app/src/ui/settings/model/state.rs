@@ -515,6 +515,11 @@ impl SettingsView {
             while let Some(changes) = window_chrome::next_window_change().await {
                 if this
                     .update(cx, |view, cx| {
+                        if changes.drag_ended
+                            && let Some(ref mut glass) = view.spatial_glass
+                        {
+                            glass.set_dragging(false);
+                        }
                         if changes.display {
                             view.refresh_display_monitors(cx);
                         }

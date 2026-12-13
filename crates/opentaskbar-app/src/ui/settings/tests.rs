@@ -1721,19 +1721,28 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     let display = WindowChanges {
         display: true,
         theme: false,
+        drag_ended: false,
     };
     let theme = WindowChanges {
         display: false,
         theme: true,
+        drag_ended: false,
+    };
+    let drag_ended = WindowChanges {
+        display: false,
+        theme: false,
+        drag_ended: true,
     };
     notify_window_change(display);
     notify_window_change(display);
     notify_window_change(theme);
+    notify_window_change(drag_ended);
     assert_eq!(
         fut.as_mut().poll(&mut cx),
         Poll::Ready(Some(WindowChanges {
             display: true,
-            theme: true
+            theme: true,
+            drag_ended: true,
         }))
     );
     let mut theme_future = std::pin::pin!(next_window_change());

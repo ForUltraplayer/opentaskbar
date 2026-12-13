@@ -1204,9 +1204,15 @@ impl Render for SettingsView {
                         .flex()
                         .flex_col()
                         .gap(px(3.0))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            crate::platform::win32::start_native_window_drag(window);
-                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, _| {
+                                if let Some(ref mut glass) = this.spatial_glass {
+                                    glass.set_dragging(true);
+                                }
+                                crate::platform::win32::start_native_window_drag(window);
+                            }),
+                        )
                         .child(
                             div()
                                 .text_size(px(fonts::scaled_role_size(TypeRole::PageTitle)))
@@ -1379,9 +1385,15 @@ impl Render for SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        crate::platform::win32::start_native_window_drag(window);
-                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, _| {
+                            if let Some(ref mut glass) = this.spatial_glass {
+                                glass.set_dragging(true);
+                            }
+                            crate::platform::win32::start_native_window_drag(window);
+                        }),
+                    )
                     .child(
                         div()
                             .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
@@ -1758,6 +1770,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.end_stepper_repeat(cx);
+        if let Some(ref mut glass) = self.spatial_glass {
+            glass.set_dragging(false);
+        }
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }
