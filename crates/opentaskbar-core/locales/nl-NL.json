@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad."
   },
   "other": {
+    "AccountAnalytics": "Analyse",
+    "AccountSocial": "Sociale media",
     "TodoRemainingCount": "{0} over",
     "TodoAddEnter": "Toevoegen ↵",
     "ScreenshotModeRegion": "Gebied",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Widgets of instellingen zoeken",
     "WidgetViewCards": "Kaarten",
     "WidgetViewList": "Lijst",
-    "WidgetGallerySamples": "Voorbeelden bevatten voorbeeldgegevens.",
     "WidgetNoResults": "Geen overeenkomende widgets gevonden.",
     "WidgetAvailable": "Beschikbaar",
     "WidgetInstalled": "Geïnstalleerd",

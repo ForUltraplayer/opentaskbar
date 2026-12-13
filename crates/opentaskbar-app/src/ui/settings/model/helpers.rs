@@ -882,6 +882,13 @@ pub(crate) struct WidgetPanel {
     pub scroll: ScrollHandle,
 }
 
+pub(crate) struct SettingsScrollDrag {
+    pub id: &'static str,
+    pub handle: ScrollHandle,
+    pub start_y: f32,
+    pub start_offset: f32,
+}
+
 pub struct SettingsView {
     pub page: SettingsPage,
     pub(crate) selected_account_provider: &'static str,
@@ -993,8 +1000,8 @@ pub struct SettingsView {
     pub uri_protocol_status: String,
     pub scroll_handle: ScrollHandle,
     pub sidebar_scroll_handle: ScrollHandle,
-    pub(crate) scrollbar_drag: Option<(f32, f32)>,
-    pub(crate) sidebar_scrollbar_drag: Option<(f32, f32)>,
+    pub(crate) account_list_scroll: ScrollHandle,
+    pub(crate) scrollbar_drag: Option<SettingsScrollDrag>,
     /// Row targeted by the most recent Settings search result. Rendered with a transient
     /// highlight and used to select which row receives the scroll anchor.
     pub highlight_row: Option<String>,

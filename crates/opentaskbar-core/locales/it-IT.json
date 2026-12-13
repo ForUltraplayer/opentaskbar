@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Digita un distretto o un quartiere per una previsione più precisa in una grande città."
   },
   "other": {
+    "AccountAnalytics": "Analisi",
+    "AccountSocial": "Social media",
     "TodoRemainingCount": "{0} rimanenti",
     "TodoAddEnter": "Aggiungi ↵",
     "ScreenshotModeRegion": "Area",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Cerca widget o impostazioni",
     "WidgetViewCards": "Schede",
     "WidgetViewList": "Elenco",
-    "WidgetGallerySamples": "Le anteprime includono dati di esempio.",
     "WidgetNoResults": "Nessun widget corrispondente alla ricerca.",
     "WidgetAvailable": "Non installato",
     "WidgetInstalled": "Installato",

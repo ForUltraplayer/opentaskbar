@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。"
   },
   "other": {
+    "AccountAnalytics": "アクセス解析",
+    "AccountSocial": "ソーシャルメディア",
     "TodoRemainingCount": "残り {0}",
     "TodoAddEnter": "追加 ↵",
     "ScreenshotModeRegion": "範囲",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "ウィジェットや設定を検索",
     "WidgetViewCards": "カード",
     "WidgetViewList": "リスト",
-    "WidgetGallerySamples": "プレビューにはサンプルデータが含まれます。",
     "WidgetNoResults": "検索に一致するウィジェットがありません。",
     "WidgetAvailable": "未インストール",
     "WidgetInstalled": "インストール済み",

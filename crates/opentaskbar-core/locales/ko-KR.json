@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "대도시에서 더 정확한 날씨를 보려면 구나 동네 이름을 입력하세요."
   },
   "other": {
+    "AccountAnalytics": "분석",
+    "AccountSocial": "소셜 미디어",
     "TodoRemainingCount": "{0}개 남음",
     "TodoAddEnter": "추가 ↵",
     "ScreenshotModeRegion": "영역",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "위젯 또는 설정 검색",
     "WidgetViewCards": "카드",
     "WidgetViewList": "목록",
-    "WidgetGallerySamples": "미리 보기에 예시 데이터가 포함되어 있습니다.",
     "WidgetNoResults": "일치하는 위젯이 없습니다.",
     "WidgetAvailable": "미설치",
     "WidgetInstalled": "설치됨",

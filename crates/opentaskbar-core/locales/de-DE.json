@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten."
   },
   "other": {
+    "AccountAnalytics": "Webanalyse",
+    "AccountSocial": "Soziale Netzwerke",
     "TodoRemainingCount": "{0} offen",
     "TodoAddEnter": "Hinzufügen ↵",
     "ScreenshotModeRegion": "Bereich",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Widget oder Einstellung suchen",
     "WidgetViewCards": "Karten",
     "WidgetViewList": "Liste",
-    "WidgetGallerySamples": "Vorschauen enthalten Beispieldaten.",
     "WidgetNoResults": "Keine passenden Widgets gefunden.",
     "WidgetAvailable": "Nicht hinzugefügt",
     "WidgetInstalled": "Hinzugefügt",

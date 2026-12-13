@@ -616,16 +616,8 @@ impl SettingsView {
             t,
             loc::t("AiAccountsHeading"),
             ButtonVariant::Secondary,
-            cx.listener(|this, _, _, cx| {
-                this.finish_stepper_edit(cx);
-                this.page = SettingsPage::AiAccounts;
-                this.open_dropdown = None;
-                this.highlight_row = None;
-                this.scroll_anchor = None;
-                this.search_text.clear();
-                this.search_selection = 0..0;
-                this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-                cx.notify();
+            cx.listener(move |this, _, _, cx| {
+                this.open_account_provider(wid, cx);
             }),
         ));
         rows.push(

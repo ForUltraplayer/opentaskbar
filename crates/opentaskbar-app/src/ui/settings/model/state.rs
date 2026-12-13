@@ -397,7 +397,7 @@ impl SettingsView {
             scroll_handle,
             sidebar_scroll_handle: ScrollHandle::new(),
             scrollbar_drag: None,
-            sidebar_scrollbar_drag: None,
+            account_list_scroll: ScrollHandle::new(),
             highlight_row: None,
             scroll_anchor: None,
             // Surface a rejected settings file from the first frame: saving is

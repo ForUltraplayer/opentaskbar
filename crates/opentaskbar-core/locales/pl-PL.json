@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Wpisz dzielnicę lub osiedle, aby uzyskać dokładniejszą prognozę w dużym mieście."
   },
   "other": {
+    "AccountAnalytics": "Analityka",
+    "AccountSocial": "Media społecznościowe",
     "TodoRemainingCount": "Pozostało: {0}",
     "TodoAddEnter": "Dodaj ↵",
     "ScreenshotModeRegion": "Obszar",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Szukaj widżetów i ustawień",
     "WidgetViewCards": "Karty",
     "WidgetViewList": "Lista",
-    "WidgetGallerySamples": "Podglądy zawierają przykładowe dane.",
     "WidgetNoResults": "Nie znaleziono pasujących widżetów.",
     "WidgetAvailable": "Dostępne",
     "WidgetInstalled": "Zainstalowane",

@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın."
   },
   "other": {
+    "AccountAnalytics": "Analiz",
+    "AccountSocial": "Sosyal medya",
     "TodoRemainingCount": "{0} kalan",
     "TodoAddEnter": "Ekle ↵",
     "ScreenshotModeRegion": "Bölge",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Widget veya ayar ara",
     "WidgetViewCards": "Kartlar",
     "WidgetViewList": "Liste",
-    "WidgetGallerySamples": "Önizlemeler örnek veriler içerir.",
     "WidgetNoResults": "Aramanızla eşleşen widget yok.",
     "WidgetAvailable": "Kurulmadı",
     "WidgetInstalled": "Kurulu",

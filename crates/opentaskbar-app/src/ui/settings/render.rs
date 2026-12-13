@@ -317,7 +317,7 @@ impl Render for SettingsView {
         let sidebar_width = if icon_rail {
             SIDEBAR_ICON_RAIL_WIDTH
         } else if gallery {
-            (f32::from(width) * 0.2).clamp(220.0, 260.0)
+            (f32::from(width) * 0.2).clamp(SIDEBAR_WIDTH, 270.0)
         } else {
             SIDEBAR_WIDTH
         };
@@ -367,7 +367,7 @@ impl Render for SettingsView {
                         .flex()
                         .items_center()
                         .flex_shrink_0()
-                        .h(px(if icon_rail { 44.0 } else { 62.0 }))
+                        .h(px(42.0))
                         .gap(px(10.0))
                         .px(px(10.0))
                         .rounded(px(8.0))
@@ -377,31 +377,13 @@ impl Render for SettingsView {
                     FocusPolicy::FocusVisible,
                 )
                 .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
-                .when(!icon_rail, |brand| {
-                    let mark =
-                        include_str!("../../../../../resources/assets/brand/app-icon-light.svg")
-                            .split_once(" d=\"")
-                            .and_then(|(_, rest)| rest.split_once('"'))
-                            .and_then(|(path, _)| path_data_canvas(path, (20, 34, 57), 27.0));
-                    brand
-                        .when_some(mark, |brand, logo| {
-                            brand.child(
-                                div()
-                                    .size(px(33.0))
-                                    .rounded(px(9.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(rgba(t.accent))
-                                    .child(logo),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(fonts::scaled_role_size(TypeRole::SectionTitle)))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(opentaskbar_core::paths::APP_DATA_FOLDER_NAME),
-                        )
+                .when(!icon_rail, |row| {
+                    row.child(
+                        div()
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(loc::t("Settings")),
+                    )
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.clear_search();
@@ -411,7 +393,6 @@ impl Render for SettingsView {
                 }))
                 .into_any_element(),
             );
-            let catalog: Vec<_> = widgets::catalog_widgets().collect();
             for (index, category) in ["All", "Active"]
                 .into_iter()
                 .chain(widgets::WIDGET_CATEGORIES.iter().copied())
@@ -442,14 +423,6 @@ impl Render for SettingsView {
                     _ => "\u{F246}",
                 };
 
-                let count = catalog
-                    .iter()
-                    .filter(|widget| match category {
-                        "All" => true,
-                        "Active" => self.settings.is_widget_enabled(widget.id),
-                        _ => category == widget.category,
-                    })
-                    .count();
                 items.push(
                     sidebar_nav_item(
                         SharedString::from(format!("nav-widget-category-{index}")),
@@ -461,7 +434,7 @@ impl Render for SettingsView {
                             category_label(category)
                         },
                         SidebarNavState {
-                            count_badge: Some(count.to_string()),
+                            count_badge: None,
                             active: self.widget_category == category,
                             icon_only: icon_rail,
                         },
@@ -504,6 +477,7 @@ impl Render for SettingsView {
             )
         };
         let search_query = self.search_text.trim().to_owned();
+        let mut account_choices = None;
         let content_blocks = if !gallery && !search_query.is_empty() {
             self.render_search_results(&search_query, &t, cx)
         } else {
@@ -520,18 +494,18 @@ impl Render for SettingsView {
                     let effective_content_width = (f32::from(content_width)
                         - root_border_width.unwrap_or(0.0) * 2.0)
                         .max(0.0);
-                    let columns = crate::ui::settings::pages::widgets::widget_grid_columns(
-                        effective_content_width,
-                        fonts::scaled_size(1.0),
-                    );
-                    self.render_widgets(&t, is_dark, columns, cx)
+                    self.render_widgets(&t, is_dark, effective_content_width, cx)
                 }
                 SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
                 SettingsPage::Displays => {
                     self.render_displays(&t, f32::from(content_width).max(320.0), cx)
                 }
                 SettingsPage::Themes => self.render_themes(&t, is_dark, window, cx),
-                SettingsPage::AiAccounts => self.render_ai_accounts(&t, window, cx),
+                SettingsPage::AiAccounts => {
+                    let (choices, detail) = self.render_ai_accounts(&t, window, cx);
+                    account_choices = Some(choices);
+                    detail
+                }
                 SettingsPage::Preferences => self.render_preferences(&t, cx),
                 SettingsPage::About => self.render_about(&t),
             }
@@ -550,135 +524,14 @@ impl Render for SettingsView {
             });
         }
 
-        let scrollbar_geometry = ScrollbarGeometry::from_handle(&self.scroll_handle);
-        let cur_off: f32 = (-self.scroll_handle.offset().y).into();
-        let scrollbar_el = scrollbar_geometry.map(|geometry| {
-            let active_alpha = ((t.scrollbar_thumb & 0xff) + 0x40).min(0xff);
-            let active_fill = rgba(t.scrollbar_thumb & 0xffff_ff00 | active_alpha);
-            let active = self.scrollbar_drag.is_some();
-
-            div()
-                .id("settings-scrollbar")
-                .group("settings-scrollbar")
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(14.0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                        if let Some(geometry) = ScrollbarGeometry::from_handle(&this.scroll_handle)
-                        {
-                            let mouse_y = f32::from(ev.position.y);
-                            let viewport_y =
-                                f32::from(ev.position.y - this.scroll_handle.bounds().origin.y);
-                            let offset = geometry.click_offset(viewport_y);
-                            this.set_scrollbar_offset(offset);
-                            this.scrollbar_drag = Some((mouse_y, offset));
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(geometry.thumb_top(cur_off)))
-                        .w_full()
-                        .h(px(geometry.thumb_h))
-                        .flex()
-                        .justify_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                let offset = f32::from(-this.scroll_handle.offset().y);
-                                this.scrollbar_drag = Some((f32::from(ev.position.y), offset));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(6.0))
-                                .rounded(px(4.0))
-                                .bg(rgba(t.scrollbar_thumb))
-                                .group_hover("settings-scrollbar", move |style| {
-                                    style.bg(active_fill)
-                                })
-                                .when(active, |thumb| thumb.w(px(8.0)).bg(active_fill)),
-                        ),
-                )
-        });
-
-        let sidebar_scrollbar_geometry =
-            ScrollbarGeometry::from_handle(&self.sidebar_scroll_handle);
-        let sidebar_cur_off: f32 = (-self.sidebar_scroll_handle.offset().y).into();
-        let sidebar_scrollbar_el = sidebar_scrollbar_geometry.map(|geometry| {
-            let active_alpha = ((t.scrollbar_thumb & 0xff) + 0x40).min(0xff);
-            let active_fill = rgba(t.scrollbar_thumb & 0xffff_ff00 | active_alpha);
-            let active = self.sidebar_scrollbar_drag.is_some();
-
-            div()
-                .id("settings-sidebar-scrollbar")
-                .group("settings-sidebar-scrollbar")
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(10.0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                        if let Some(geometry) =
-                            ScrollbarGeometry::from_handle(&this.sidebar_scroll_handle)
-                        {
-                            let mouse_y = f32::from(ev.position.y);
-                            let viewport_y = f32::from(
-                                ev.position.y - this.sidebar_scroll_handle.bounds().origin.y,
-                            );
-                            let offset = geometry.click_offset(viewport_y);
-                            this.set_sidebar_scrollbar_offset(offset);
-                            this.sidebar_scrollbar_drag = Some((mouse_y, offset));
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(geometry.thumb_top(sidebar_cur_off)))
-                        .w_full()
-                        .h(px(geometry.thumb_h))
-                        .flex()
-                        .justify_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                                let offset = f32::from(-this.sidebar_scroll_handle.offset().y);
-                                this.sidebar_scrollbar_drag =
-                                    Some((f32::from(ev.position.y), offset));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(4.0))
-                                .rounded(px(3.0))
-                                .bg(rgba(t.scrollbar_thumb))
-                                .group_hover("settings-sidebar-scrollbar", move |style| {
-                                    style.bg(active_fill)
-                                })
-                                .when(active, |thumb| thumb.w(px(6.0)).bg(active_fill)),
-                        ),
-                )
-        });
+        let scrollbar_el =
+            self.settings_scrollbar("settings-scrollbar", &self.scroll_handle, &t, cx);
+        let sidebar_scrollbar_el = self.settings_scrollbar(
+            "settings-sidebar-scrollbar",
+            &self.sidebar_scroll_handle,
+            &t,
+            cx,
+        );
 
         let sidebar = div()
             .flex_shrink_0()
@@ -771,27 +624,14 @@ impl Render for SettingsView {
             page_content.into_any_element()
         };
 
-        let scroll_handle = self.scroll_handle.clone();
-        let settings_view = cx.entity().downgrade();
         let mut scroll_wrap = div().flex_1().min_h_0().w_full().relative().child(
-            div()
-                .on_children_prepainted(move |_, window, _| {
-                    if ScrollbarGeometry::from_handle(&scroll_handle) != scrollbar_geometry {
-                        let settings_view = settings_view.clone();
-                        window.on_next_frame(move |_, cx| {
-                            let _ = settings_view.update(cx, |_, cx| cx.notify());
-                        });
-                    }
+            Self::settings_scroll_view("settings-scroll", &self.scroll_handle, cx)
+                .pl(if account_choices.is_some() {
+                    px(6.0)
+                } else {
+                    inset
                 })
-                .id("settings-scroll")
-                .w_full()
-                .h_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll_handle)
-                .on_scroll_wheel(cx.listener(|_, _, _, cx| {
-                    cx.notify();
-                }))
-                .px(inset)
+                .pr(inset)
                 .pt(px(20.0))
                 .pb(px(40.0))
                 .child(page_content),
@@ -799,6 +639,39 @@ impl Render for SettingsView {
 
         if let Some(sb) = scrollbar_el {
             scroll_wrap = scroll_wrap.child(sb);
+        }
+
+        let account_choices_hidden = account_choices.is_none();
+        if let Some(choices) = account_choices {
+            let selector = div()
+                .relative()
+                .h_full()
+                .flex_shrink_0()
+                .ml(inset)
+                .w(px((f32::from(content_width) * 0.30).clamp(158.0, 218.0)))
+                .child(
+                    Self::settings_scroll_view(
+                        "account-provider-list",
+                        &self.account_list_scroll,
+                        cx,
+                    )
+                    .py(px(20.0))
+                    .pr(px(12.0))
+                    .child(choices),
+                )
+                .children(self.settings_scrollbar(
+                    "account-scrollbar",
+                    &self.account_list_scroll,
+                    &t,
+                    cx,
+                ));
+            scroll_wrap = div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(selector)
+                .child(scroll_wrap);
         }
 
         // Header search: icon on the left, a native text input in the middle and a clear
@@ -1065,12 +938,14 @@ impl Render for SettingsView {
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(header_title),
                         )
-                        .child(
-                            div()
-                                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
-                                .text_color(rgba(t.text_secondary))
-                                .child(header_subtitle),
-                        ),
+                        .when(account_choices_hidden, |header| {
+                            header.child(
+                                div()
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
+                                    .text_color(rgba(t.text_secondary))
+                                    .child(header_subtitle),
+                            )
+                        }),
                 )
             })
             .when_some(self.save_error.clone(), |panel, reason| {
@@ -1125,17 +1000,6 @@ impl Render for SettingsView {
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
-                    .when(
-                        gallery && !settings_dirty && !self.saved_confirmation,
-                        |bar| {
-                            bar.child(
-                                div()
-                                    .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                                    .text_color(rgba(t.text_secondary))
-                                    .child(loc::t("WidgetGallerySamples")),
-                            )
-                        },
-                    )
                     .child(div().flex_1())
                     .when(settings_dirty, |bar| {
                         bar.child(
@@ -1380,27 +1244,13 @@ impl Render for SettingsView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_scrollbar_drag))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_scrollbar_drag))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
-                if let Some((start_y, start_offset)) = this.scrollbar_drag {
+                if let Some(drag) = &this.scrollbar_drag {
                     if !ev.dragging() {
                         this.scrollbar_drag = None;
-                    } else if let Some(geometry) =
-                        ScrollbarGeometry::from_handle(&this.scroll_handle)
-                    {
-                        let delta_y = f32::from(ev.position.y) - start_y;
-                        this.set_scrollbar_offset(geometry.drag_offset(start_offset, delta_y));
-                    }
-                    cx.notify();
-                }
-                if let Some((start_y, start_offset)) = this.sidebar_scrollbar_drag {
-                    if !ev.dragging() {
-                        this.sidebar_scrollbar_drag = None;
-                    } else if let Some(geometry) =
-                        ScrollbarGeometry::from_handle(&this.sidebar_scroll_handle)
-                    {
-                        let delta_y = f32::from(ev.position.y) - start_y;
-                        this.set_sidebar_scrollbar_offset(
-                            geometry.drag_offset(start_offset, delta_y),
-                        );
+                    } else if let Some(geometry) = ScrollbarGeometry::from_handle(&drag.handle) {
+                        let delta_y = f32::from(ev.position.y) - drag.start_y;
+                        let offset = geometry.drag_offset(drag.start_offset, delta_y);
+                        drag.handle.set_offset(gpui::point(px(0.0), px(-offset)));
                     }
                     cx.notify();
                 }
@@ -1468,14 +1318,113 @@ impl Render for SettingsView {
 }
 
 impl SettingsView {
-    fn set_scrollbar_offset(&self, offset: f32) {
-        self.scroll_handle
-            .set_offset(gpui::point(px(0.0), px(-offset)));
+    fn settings_scroll_view(
+        id: &'static str,
+        handle: &ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let geometry = ScrollbarGeometry::from_handle(handle);
+        let measured = handle.clone();
+        let view = cx.entity().downgrade();
+        div()
+            .on_children_prepainted(move |_, window, _| {
+                if ScrollbarGeometry::from_handle(&measured) != geometry {
+                    let view = view.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
+            .id(id)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(handle)
+            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
     }
 
-    fn set_sidebar_scrollbar_offset(&self, offset: f32) {
-        self.sidebar_scroll_handle
-            .set_offset(gpui::point(px(0.0), px(-offset)));
+    fn settings_scrollbar(
+        &self,
+        id: &'static str,
+        handle: &ScrollHandle,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let cur_off: f32 = (-handle.offset().y).into();
+        ScrollbarGeometry::from_handle(handle).map(|geometry| {
+            let active_alpha = ((t.scrollbar_thumb & 0xff) + 0x40).min(0xff);
+            let active_fill = rgba(t.scrollbar_thumb & 0xffff_ff00 | active_alpha);
+            let active = self
+                .scrollbar_drag
+                .as_ref()
+                .is_some_and(|drag| drag.id == id);
+            let track = handle.clone();
+            let thumb = handle.clone();
+            let thin = id != "settings-scrollbar";
+
+            div()
+                .id(id)
+                .group(id)
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(if thin { 10.0 } else { 14.0 }))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(geometry) = ScrollbarGeometry::from_handle(&track) {
+                            let mouse_y = f32::from(ev.position.y);
+                            let viewport_y = f32::from(ev.position.y - track.bounds().origin.y);
+                            let offset = geometry.click_offset(viewport_y);
+                            track.set_offset(gpui::point(px(0.0), px(-offset)));
+                            this.scrollbar_drag = Some(SettingsScrollDrag {
+                                id,
+                                handle: track.clone(),
+                                start_y: mouse_y,
+                                start_offset: offset,
+                            });
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(geometry.thumb_top(cur_off)))
+                        .w_full()
+                        .h(px(geometry.thumb_h))
+                        .flex()
+                        .justify_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                let offset = f32::from(-thumb.offset().y);
+                                this.scrollbar_drag = Some(SettingsScrollDrag {
+                                    id,
+                                    handle: thumb.clone(),
+                                    start_y: f32::from(ev.position.y),
+                                    start_offset: offset,
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(if thin { 4.0 } else { 6.0 }))
+                                .rounded(px(4.0))
+                                .bg(rgba(t.scrollbar_thumb))
+                                .group_hover(id, move |style| style.bg(active_fill))
+                                .when(active, |thumb| {
+                                    thumb.w(px(if thin { 6.0 } else { 8.0 })).bg(active_fill)
+                                }),
+                        ),
+                )
+                .into_any_element()
+        })
     }
 
     fn end_scrollbar_drag(
@@ -1485,9 +1434,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.end_stepper_repeat(cx);
-        let ended_main = self.scrollbar_drag.take().is_some();
-        let ended_sidebar = self.sidebar_scrollbar_drag.take().is_some();
-        if ended_main || ended_sidebar {
+        if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }
     }

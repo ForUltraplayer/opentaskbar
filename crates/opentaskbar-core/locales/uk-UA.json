@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Введіть район або квартал, щоб отримати точніший прогноз у великому місті."
   },
   "other": {
+    "AccountAnalytics": "Аналітика",
+    "AccountSocial": "Соціальні мережі",
     "TodoRemainingCount": "Залишилося {0}",
     "TodoAddEnter": "Додати ↵",
     "ScreenshotModeRegion": "Область",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Пошук віджетів і налаштувань",
     "WidgetViewCards": "Картки",
     "WidgetViewList": "Список",
-    "WidgetGallerySamples": "Попередній перегляд містить приклади даних.",
     "WidgetNoResults": "Відповідних віджетів не знайдено.",
     "WidgetAvailable": "Доступні",
     "WidgetInstalled": "Встановлені",

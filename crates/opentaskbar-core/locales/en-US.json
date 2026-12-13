@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city."
   },
   "other": {
+    "AccountAnalytics": "Analytics",
+    "AccountSocial": "Social media",
     "TodoRemainingCount": "{0} left",
     "TodoAddEnter": "Add ↵",
     "ScreenshotModeRegion": "Region",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Search widgets or settings",
     "WidgetViewCards": "Cards",
     "WidgetViewList": "List",
-    "WidgetGallerySamples": "Previews include sample data.",
     "WidgetNoResults": "No widgets match your search.",
     "WidgetAvailable": "Not installed",
     "WidgetInstalled": "Installed",

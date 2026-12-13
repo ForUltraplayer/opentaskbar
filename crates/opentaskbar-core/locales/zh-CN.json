@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "输入区或街区名称，以获得大城市中更精确的天气预报。"
   },
   "other": {
+    "AccountAnalytics": "数据分析",
+    "AccountSocial": "社交媒体",
     "TodoRemainingCount": "剩余 {0}",
     "TodoAddEnter": "添加 ↵",
     "ScreenshotModeRegion": "区域",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "搜索小组件或设置",
     "WidgetViewCards": "卡片",
     "WidgetViewList": "列表",
-    "WidgetGallerySamples": "预览包含示例数据。",
     "WidgetNoResults": "未找到匹配的小组件。",
     "WidgetAvailable": "未安装",
     "WidgetInstalled": "已安装",

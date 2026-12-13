@@ -408,19 +408,18 @@ impl SettingsView {
             t.border
         };
         let title = div()
-            .flex()
-            .min_w_0()
             .flex_1()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(fonts::scaled_size(13.0)))
+            .min_w_0()
+            .text_size(px(fonts::scaled_role_size(
+                crate::design::tokens::TypeRole::Control,
+            )))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(div().min_w_0().child(widgets::widget_name(wid)))
-            .child(icon_glyph("\u{E76C}", 11.0, t.text_secondary));
+            .child(div().w_full().child(widgets::widget_name(wid)));
         let caption = div()
             .w_full()
             .flex()
             .items_center()
+            .flex_1()
             .min_h(px(if list { 64.0 } else { 52.0 }))
             .gap(px(10.0))
             .px(px(14.0))
@@ -430,6 +429,7 @@ impl SettingsView {
                 row.child(
                     div()
                         .min_w_0()
+                        .max_w(gpui::relative(0.45))
                         .overflow_hidden()
                         .child(self.render_widget_preview(wid, t, is_dark)),
                 )
@@ -443,7 +443,11 @@ impl SettingsView {
                 )
             })
             .when(available || enabled, |row| {
-                row.child(self.widget_enable_switch(wid, false, t, cx))
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .child(self.widget_enable_switch(wid, false, t, cx)),
+                )
             });
         apply_focus_ring(
             div()

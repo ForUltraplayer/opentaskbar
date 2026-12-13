@@ -314,6 +314,8 @@
     "SettingDescWeatherPlace": "Saisissez un arrondissement ou un quartier pour une prévision plus précise dans une grande ville."
   },
   "other": {
+    "AccountAnalytics": "Statistiques",
+    "AccountSocial": "Réseaux sociaux",
     "TodoRemainingCount": "{0} restantes",
     "TodoAddEnter": "Ajouter ↵",
     "ScreenshotModeRegion": "Zone",
@@ -1026,7 +1028,6 @@
     "WidgetGallerySearch": "Rechercher un widget ou un réglage",
     "WidgetViewCards": "Cartes",
     "WidgetViewList": "Liste",
-    "WidgetGallerySamples": "Les aperçus utilisent des données d’exemple.",
     "WidgetNoResults": "Aucun widget ne correspond à votre recherche.",
     "WidgetAvailable": "Non installé",
     "WidgetInstalled": "Installé",

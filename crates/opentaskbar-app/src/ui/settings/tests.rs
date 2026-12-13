@@ -1838,6 +1838,17 @@ fn widget_grid_columns_and_widths_adapt_to_viewport_and_font_scale() {
 }
 
 #[test]
+fn widget_cards_use_the_same_slot_width_for_every_row() {
+    use crate::ui::settings::pages::widgets::widget_grid_layout;
+
+    assert_eq!(widget_grid_layout(748.0, 1.25, false), (2, 367.0));
+    assert_eq!(widget_grid_layout(748.0, 1.0, false), (3, 240.0));
+    assert_eq!(widget_grid_layout(748.0, 1.8, false), (1, 748.0));
+    assert_eq!(widget_grid_layout(748.0, 1.0, true), (1, 748.0));
+    assert_eq!(widget_grid_layout(f32::INFINITY, 1.0, false), (1, 0.0));
+}
+
+#[test]
 fn social_youtube_widget_exposes_glyph_search_entries_and_descriptions() {
     assert_ne!(widget_glyph("social_youtube"), FALLBACK_WIDGET_GLYPH);
     for key in ["SocialYoutubeChannelLabel", "SocialYoutubeApiKeyLabel"] {

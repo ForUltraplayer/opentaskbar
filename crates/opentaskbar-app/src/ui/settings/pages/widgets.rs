@@ -16,6 +16,19 @@ pub(crate) fn widget_grid_columns(available_width: f32, font_scale: f32) -> usiz
     }
 }
 
+pub(crate) fn widget_grid_layout(width: f32, font_scale: f32, list: bool) -> (usize, f32) {
+    if !width.is_finite() || width <= 0.0 {
+        return (1, 0.0);
+    }
+    let columns = if list {
+        1
+    } else {
+        widget_grid_columns(width, font_scale)
+    };
+    let gaps = widget_card::COLUMN_GAP * (columns - 1) as f32;
+    (columns, (width - gaps) / columns as f32)
+}
+
 // Reset only settings owned by this editor. Account links, saved credentials,
 // shared repositories and the enable switch are independent of presentation.
 fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
@@ -338,10 +351,11 @@ impl SettingsView {
         &self,
         t: &UiTheme,
         is_dark: bool,
-        columns: usize,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let columns = if self.widget_list_view { 1 } else { columns };
+        let (columns, slot_width) =
+            widget_grid_layout(width, fonts::scaled_size(1.0), self.widget_list_view);
         let mut out = Vec::new();
         let query = self.search_text.trim();
         let entries = (!query.is_empty()).then(|| self.search_catalog());
@@ -414,18 +428,15 @@ impl SettingsView {
                     .flex_shrink_0()
                     .flex()
                     .gap(px(widget_card::COLUMN_GAP));
-                // Equal, undecorated flex slots also keep the incomplete last row aligned.
+                // Give GPUI a definite measurement width even on a partially filled row.
                 for widget in cards {
                     row = row.child(
                         div()
-                            .flex_1()
+                            .w(px(slot_width))
                             .min_w_0()
                             .flex()
                             .child(self.render_widget_card(widget.id, t, is_dark, cx)),
                     );
-                }
-                for _ in cards.len()..columns {
-                    row = row.child(div().flex_1().min_w_0());
                 }
                 out.push(row.into_any_element());
             }

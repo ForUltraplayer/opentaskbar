@@ -18,9 +18,7 @@ impl SettingsView {
             loc::t("AiAccountsHeading"),
             ButtonVariant::Secondary,
             cx.listener(move |this, _, _, cx| {
-                this.selected_account_provider = provider;
-                this.page = SettingsPage::AiAccounts;
-                cx.notify();
+                this.open_account_provider(provider, cx);
             }),
         );
         self.setting_row(
