@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "Hide the Windows taskbar while OpenTaskbar runs. Changes take effect after you restart OpenTaskbar.",
-    "SettingsPageAnimationsDescription": "Choose and tune the effects of dock icons.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use the Dynamic Island volume overlay when you press the volume keys.",
     "SettingDescTrayPinsInFlyoutOnly": "Pinned background apps appear at the top of the background apps menu instead of on the taskbar.",
     "Settings": "Settings",
     "Settings3dAltTab": "3D window switcher",
     "SettingDescEnable3dAltTab": "Use a 3D carousel instead of the Windows Alt+Tab switcher. Release Alt to switch windows.",
+    "SettingsAltTabStyle": "Window switcher style",
+    "SettingDescAltTabStyle": "Choose the layout and transition style used by the Alt+Tab window switcher.",
     "SettingsTitle": "OpenTaskbar settings",
     "ClockFormat24Hour": "24-hour (14:32)",
     "ClockShowSeconds": "Show seconds",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Adjust the dock layout and how it behaves on your displays.",
     "SettingsPageWidgetsDescription": "Choose which widgets appear on the dock and configure them.",
-    "SettingsPageThemesDescription": "Customize the dock colors, materials, and effects.",
+    "SettingsPageThemesDescription": "Customize dock colors, materials, themes, and animations.",
+    "SettingsPageCustomizationTitle": "Customization & Animations",
     "SettingsPagePreferencesDescription": "Manage startup and settings backups.",
     "SettingsPageAboutDescription": "View the version and open local application files.",
     "SettingsBackup": "Settings backup",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Offline",
     "TwitchSave": "Save",
     "TwitchClear": "Clear",
-    "TwitchFollowers": "{0} followers"
+    "TwitchFollowers": "{0} followers",
+    "AltTabStyleCoverFlow": "Cover flow",
+    "AltTabStyleReflectiveDeck": "Reflective deck",
+    "AltTabStyleOverviewGrid": "Overview grid",
+    "AltTabStyleIconStrip": "Icon strip",
+    "AltTabStyleRadialWheel": "Radial wheel"
   },
   "widgets": {
     "IslandDoNotDisturb": "Do not disturb",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Angle",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Opacity",
-    "Themes": "Themes",
     "ThemeWindowsAppearance": "Windows appearance",
     "ThemeSectionIcons": "Icons",
     "ThemeSectionTypography": "Typography & Geometry",

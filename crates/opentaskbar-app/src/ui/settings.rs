@@ -26,11 +26,11 @@ use opentaskbar_core::hotkey;
 use opentaskbar_core::i18n::{self as loc, LANGUAGES};
 use opentaskbar_core::paths;
 use opentaskbar_core::settings::{
-    self, AiUsageRing, AppTheme, AutoHideMode, ClockDateFormat, ClockDateLayout, ClockDateStyle,
-    DockContentAlignment, DockGapUnit, DockHeightMode, DockPosition, DockSettings, DockSize,
-    DockWidthMode, DynamicIslandClosedDisplay, DynamicIslandIdleMode, DynamicIslandLayout,
-    DynamicIslandStyle, DynamicIslandVisibilityMode, MiddleClickAction, SecondaryAppScope,
-    StartButtonPlacement, SurfaceBackground, TemperatureUnit, WidgetDensityMode,
+    self, AiUsageRing, AltTabStyle, AppTheme, AutoHideMode, ClockDateFormat, ClockDateLayout,
+    ClockDateStyle, DockContentAlignment, DockGapUnit, DockHeightMode, DockPosition, DockSettings,
+    DockSize, DockWidthMode, DynamicIslandClosedDisplay, DynamicIslandIdleMode,
+    DynamicIslandLayout, DynamicIslandStyle, DynamicIslandVisibilityMode, MiddleClickAction,
+    SecondaryAppScope, StartButtonPlacement, SurfaceBackground, TemperatureUnit, WidgetDensityMode,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Map, Value, json};

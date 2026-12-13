@@ -570,7 +570,7 @@ fn settings_navigation_switches_to_an_icon_rail_at_the_design_breakpoints() {
         settings_layout_mode(f32::NAN),
         SettingsLayoutMode::FullSidebar
     );
-    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 9);
+    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 8);
 }
 
 #[test]
@@ -604,7 +604,6 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("pages/mod.rs"),
         include_str!("pages/about.rs"),
         include_str!("pages/ai_auth.rs"),
-        include_str!("pages/animations.rs"),
         include_str!("pages/backup_ui.rs"),
         include_str!("pages/displays.rs"),
         include_str!("pages/dock.rs"),
@@ -614,6 +613,7 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("pages/search.rs"),
         include_str!("pages/themes.rs"),
         include_str!("pages/themes/accent.rs"),
+        include_str!("pages/themes/animations.rs"),
         include_str!("pages/themes/brush_picker.rs"),
         include_str!("pages/themes/cards.rs"),
         include_str!("pages/themes/page.rs"),
@@ -1005,7 +1005,7 @@ fn size_controls_take_the_height_back_from_a_fixed_value() {
 
 #[test]
 fn animation_sliders_cover_their_whole_range() {
-    use crate::ui::settings::pages::animations::range_slider_position;
+    use crate::ui::settings::pages::themes::range_slider_position;
     use opentaskbar_core::settings::animation_limits as limits;
 
     for ((min, max), step) in [
@@ -2195,5 +2195,5 @@ fn catalog_matches_rendered_rows() {
         .filter(|entry| entry.row_id == "AnimationFps")
         .collect();
     assert_eq!(fps.len(), 1, "exactly one FPS catalog entry may exist");
-    assert!(matches!(fps[0].page, SettingsPage::Animations));
+    assert!(matches!(fps[0].page, SettingsPage::Themes));
 }

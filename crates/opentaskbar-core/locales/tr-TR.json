@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar çalışırken Windows görev çubuğunu gizler. Değişiklikler OpenTaskbar yeniden başlatıldığında uygulanır.",
-    "SettingsPageAnimationsDescription": "Dock simgelerinin efektlerini seçip ayarlayın.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Ses tuşlarına bastığınızda Dynamic Island’ın ses düzeyi göstergesini kullan.",
     "SettingDescTrayPinsInFlyoutOnly": "Sabitlenmiş arka plan uygulamaları görev çubuğu yerine arka plan uygulamaları menüsünün en üstünde gösterilir.",
     "Settings": "Ayarlar",
     "Settings3dAltTab": "3B pencere değiştirici",
     "SettingDescEnable3dAltTab": "Alt+Tab ile açık pencereler arasında üç boyutlu görünümde gezinin. Seçili pencereye geçmek için Alt tuşunu bırakın.",
+    "SettingsAltTabStyle": "Pencere değiştirici stili",
+    "SettingDescAltTabStyle": "Alt+Tab pencere değiştirici için düzen ve geçiş stilini seçin.",
     "SettingsTitle": "OpenTaskbar ayarları",
     "ClockFormat24Hour": "24 saat (14:32)",
     "ClockShowSeconds": "Saniyeyi göster",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Dock düzenini ve ekranlarınızdaki davranışını ayarlayın.",
     "SettingsPageWidgetsDescription": "Dock'ta hangi widget'ların görüneceğini seçin ve yapılandırın.",
-    "SettingsPageThemesDescription": "Dock renklerini, malzemelerini ve efektlerini özelleştirin.",
+    "SettingsPageThemesDescription": "Dock renklerini, malzemelerini, temalarını ve animasyonlarını özelleştirin.",
+    "SettingsPageCustomizationTitle": "Özelleştirme ve Animasyonlar",
     "SettingsPagePreferencesDescription": "Otomatik başlatmayı ve ayar yedeklerini yönetin.",
     "SettingsPageAboutDescription": "Sürümü görüntüleyin ve yerel uygulama dosyalarını açın.",
     "SettingsBackup": "Ayar yedeği",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Çevrimdışı",
     "TwitchSave": "Kaydet",
     "TwitchClear": "Temizle",
-    "TwitchFollowers": "{0} takipçi"
+    "TwitchFollowers": "{0} takipçi",
+    "AltTabStyleCoverFlow": "Kart akışı",
+    "AltTabStyleReflectiveDeck": "Yansımalı deste",
+    "AltTabStyleOverviewGrid": "Genel bakış ızgarası",
+    "AltTabStyleIconStrip": "Simge şeridi",
+    "AltTabStyleRadialWheel": "Dairesel çark"
   },
   "widgets": {
     "IslandDoNotDisturb": "Rahatsız etme",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Açı",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Opaklık",
-    "Themes": "Temalar",
     "ThemeWindowsAppearance": "Windows görünümü",
     "ThemeSectionIcons": "Simgeler",
     "ThemeSectionTypography": "Yazı tipi ve geometri",

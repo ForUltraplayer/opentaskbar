@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "Приховувати панель завдань Windows під час роботи OpenTaskbar. Зміни наберуть чинності після перезапуску OpenTaskbar.",
-    "SettingsPageAnimationsDescription": "Виберіть і налаштуйте ефекти значків дока.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показувати індикатор гучності Dynamic Island після натискання клавіш гучності.",
     "SettingDescTrayPinsInFlyoutOnly": "Закріплені фонові програми показуються вгорі меню фонових програм, а не на панелі завдань.",
     "Settings": "Налаштування",
     "Settings3dAltTab": "Тривимірний перемикач вікон",
     "SettingDescEnable3dAltTab": "Alt+Tab показує вікна у тривимірній каруселі. Відпустіть Alt, щоб перейти до вибраного вікна.",
+    "SettingsAltTabStyle": "Стиль перемикача вікон",
+    "SettingDescAltTabStyle": "Виберіть макет і анімацію перемикача вікон Alt+Tab.",
     "SettingsTitle": "Налаштування OpenTaskbar",
     "ClockFormat24Hour": "24-годинний (14:32)",
     "ClockShowSeconds": "Показувати секунди",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Налаштуйте розташування доку та його поведінку на моніторах.",
     "SettingsPageWidgetsDescription": "Виберіть, які віджети відображаються в доці, та налаштуйте їх.",
-    "SettingsPageThemesDescription": "Налаштуйте кольори, матеріали та ефекти доку.",
+    "SettingsPageThemesDescription": "Налаштуйте кольори, матеріали, теми та анімації доку.",
+    "SettingsPageCustomizationTitle": "Персоналізація та анімації",
     "SettingsPagePreferencesDescription": "Керуйте автозапуском і резервними копіями налаштувань.",
     "SettingsPageAboutDescription": "Перегляд версії та відкриття локальних файлів застосунку.",
     "SettingsBackup": "Резервна копія налаштувань",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Офлайн",
     "TwitchSave": "Зберегти",
     "TwitchClear": "Очистити",
-    "TwitchFollowers": "{0} підписників"
+    "TwitchFollowers": "{0} підписників",
+    "AltTabStyleCoverFlow": "Потік карток",
+    "AltTabStyleReflectiveDeck": "Дзеркальна колода",
+    "AltTabStyleOverviewGrid": "Оглядова сітка",
+    "AltTabStyleIconStrip": "Стрічка значків",
+    "AltTabStyleRadialWheel": "Радіальне колесо"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ ÑÑÑÐ±ÑÐ²Ð°ÑÐ¸",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Кут",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Прозорість док-панелі",
-    "Themes": "Теми",
     "ThemeWindowsAppearance": "Вигляд Windows",
     "ThemeSectionIcons": "Іконки",
     "ThemeSectionTypography": "Шрифти та геометрія",

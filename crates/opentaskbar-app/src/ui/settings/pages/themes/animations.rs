@@ -1,5 +1,5 @@
-//! The Animations page: one card per dock icon animation, showing only the
-//! controls that the chosen effect actually uses.
+//! The animations section of the customization page: one card per dock icon
+//! animation, showing only the controls that the chosen effect actually uses.
 
 use crate::ui::settings::*;
 use opentaskbar_core::settings::{
@@ -558,8 +558,61 @@ impl SettingsView {
         section_card(t, loc::t("AnimVanishSection"), rows).into_any_element()
     }
 
+    /// The two Alt+Tab switcher rows: the opt-in toggle and its style picker.
+    fn alt_tab_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let active = self.settings.alt_tab_style;
+        let options: Vec<DropdownOption> = AltTabStyle::ALL
+            .into_iter()
+            .map(|style| {
+                let entity = cx.entity().downgrade();
+                DropdownOption {
+                    label: SharedString::from(loc::t(style.locale_key())),
+                    flag_path: None,
+                    glyph: None,
+                    selected: active == style,
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let _ = entity.update(app, |this, cx| {
+                            this.open_dropdown = None;
+                            this.settings.alt_tab_style = style;
+                            this.auto_save(cx);
+                        });
+                    }),
+                }
+            })
+            .collect();
+        [
+            self.setting_row(
+                Some("Settings3dAltTab"),
+                t,
+                Some("\u{E7C4}"),
+                loc::t("Settings3dAltTab"),
+                Some(loc::t("SettingDescEnable3dAltTab").into()),
+                self.bool_switch(
+                    "sw-3d-alt-tab",
+                    t,
+                    BoolSwitchBinding::Field {
+                        checked: self.settings.enable_3d_alt_tab,
+                        field: |s| &mut s.enable_3d_alt_tab,
+                    },
+                    cx,
+                ),
+                SettingRowLayout::Inline,
+            ),
+            self.setting_row(
+                Some("SettingsAltTabStyle"),
+                t,
+                Some("\u{E8A9}"),
+                loc::t("SettingsAltTabStyle"),
+                Some(loc::t("SettingDescAltTabStyle").into()),
+                self.make_dropdown("prefs-alt-tab-style", t, options, cx),
+                SettingRowLayout::Inline,
+            ),
+        ]
+    }
+
     pub(crate) fn render_animations(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let enabled = self.settings.animations_enabled;
+        let [alt_tab_switch, alt_tab_style] = self.alt_tab_rows(t, cx);
         let master = section_card(
             t,
             loc::t("Animations"),
@@ -702,6 +755,8 @@ impl SettingsView {
                     ),
                     SettingRowLayout::Inline,
                 ),
+                alt_tab_switch,
+                alt_tab_style,
             ],
         )
         .into_any_element();

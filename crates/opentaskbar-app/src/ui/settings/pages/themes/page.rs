@@ -66,6 +66,10 @@ impl SettingsView {
             self.theme_nav_filter,
             ThemeNavFilter::All | ThemeNavFilter::TypographyOled
         );
+        let show_animations = matches!(
+            self.theme_nav_filter,
+            ThemeNavFilter::All | ThemeNavFilter::Animations
+        );
 
         let mut out: Vec<AnyElement> = Vec::new();
 
@@ -1505,6 +1509,10 @@ impl SettingsView {
                 )
                 .into_any_element(),
             );
+        }
+
+        if show_animations {
+            out.extend(self.render_animations(t, cx));
         }
 
         out

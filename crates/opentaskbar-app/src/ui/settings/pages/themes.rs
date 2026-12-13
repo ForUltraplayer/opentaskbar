@@ -10,6 +10,7 @@ pub struct ThemeCardSpec {
 
 // Modularized facade: implementation lives in the sibling `mod` files below.
 mod accent;
+mod animations;
 mod brush_picker;
 mod cards;
 mod page;
@@ -18,6 +19,7 @@ mod preview;
 mod studio;
 
 pub use self::accent::*;
+pub use self::animations::*;
 pub use self::brush_picker::*;
 pub use self::cards::*;
 pub use self::page::*;

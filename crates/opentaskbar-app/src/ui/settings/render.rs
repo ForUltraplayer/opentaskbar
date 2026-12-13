@@ -622,6 +622,14 @@ impl Render for SettingsView {
                 None,
                 cx,
             ));
+            items.push(make_theme_nav(
+                "nav-theme-animations",
+                "\u{E945}",
+                loc::t("Animations"),
+                ThemeNavFilter::Animations,
+                None,
+                cx,
+            ));
             let bottom = vec![
                 sidebar_nav_item(
                     "theme-rail-new",
@@ -689,7 +697,6 @@ impl Render for SettingsView {
         } else {
             match self.page {
                 SettingsPage::Dock => self.render_dock(&t, cx),
-                SettingsPage::Animations => self.render_animations(&t, cx),
                 SettingsPage::Widgets => {
                     if !self.custom_widget_errors.is_empty() {
                         prune_stale_custom_widget_errors(

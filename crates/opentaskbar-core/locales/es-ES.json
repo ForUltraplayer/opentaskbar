@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "Oculta la barra de tareas de Windows mientras se ejecuta OpenTaskbar. Los cambios se aplican al reiniciar OpenTaskbar.",
-    "SettingsPageAnimationsDescription": "Elige y ajusta los efectos de los iconos del dock.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Usa el indicador de volumen de Dynamic Island al pulsar las teclas de volumen.",
     "SettingDescTrayPinsInFlyoutOnly": "Las apps en segundo plano ancladas aparecen al principio del menú de apps en segundo plano en lugar de en la barra de tareas.",
     "Settings": "Configuración",
     "Settings3dAltTab": "Selector de ventanas en 3D",
     "SettingDescEnable3dAltTab": "Alt+Tab muestra las ventanas en un carrusel 3D. Suelta Alt para cambiar de ventana.",
+    "SettingsAltTabStyle": "Estilo del selector de ventanas",
+    "SettingDescAltTabStyle": "Elige el diseño y la transición del selector de ventanas Alt+Tab.",
     "SettingsTitle": "Configuración de OpenTaskbar",
     "ClockFormat24Hour": "24 horas (14:32)",
     "ClockShowSeconds": "Mostrar segundos",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Ajusta la distribución del dock y su comportamiento en tus pantallas.",
     "SettingsPageWidgetsDescription": "Elige qué widgets aparecen en el dock y configúralos.",
-    "SettingsPageThemesDescription": "Personaliza los colores, materiales y efectos del dock.",
+    "SettingsPageThemesDescription": "Personaliza los colores, materiales, temas y animaciones del dock.",
+    "SettingsPageCustomizationTitle": "Personalización y animaciones",
     "SettingsPagePreferencesDescription": "Gestiona el inicio automático y las copias de seguridad de ajustes.",
     "SettingsPageAboutDescription": "Ver la versión y abrir los archivos locales de la aplicación.",
     "SettingsBackup": "Copia de seguridad de ajustes",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Sin conexión",
     "TwitchSave": "Guardar",
     "TwitchClear": "Borrar",
-    "TwitchFollowers": "{0} seguidores"
+    "TwitchFollowers": "{0} seguidores",
+    "AltTabStyleCoverFlow": "Flujo de tarjetas",
+    "AltTabStyleReflectiveDeck": "Baraja reflectante",
+    "AltTabStyleOverviewGrid": "Cuadrícula general",
+    "AltTabStyleIconStrip": "Tira de iconos",
+    "AltTabStyleRadialWheel": "Rueda radial"
   },
   "widgets": {
     "IslandDoNotDisturb": "No molestar",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Ángulo",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Opacidad del dock",
-    "Themes": "Temas",
     "ThemeWindowsAppearance": "Apariencia de Windows",
     "ThemeSectionIcons": "Iconos",
     "ThemeSectionTypography": "Tipografía y geometría",

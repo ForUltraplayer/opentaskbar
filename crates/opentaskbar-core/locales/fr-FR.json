@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "Masque la barre des tâches Windows pendant l’exécution d’OpenTaskbar. Les modifications prennent effet au redémarrage d’OpenTaskbar.",
-    "SettingsPageAnimationsDescription": "Choisissez et réglez les effets des icônes du dock.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Affiche l’indicateur de volume de Dynamic Island lorsque vous appuyez sur les touches de volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Les applications d’arrière-plan épinglées apparaissent en haut du menu des applications d’arrière-plan au lieu de la barre des tâches.",
     "Settings": "Paramètres",
     "Settings3dAltTab": "Sélecteur de fenêtres en 3D",
     "SettingDescEnable3dAltTab": "Alt+Tab affiche les fenêtres dans un carrousel 3D. Relâchez Alt pour changer de fenêtre.",
+    "SettingsAltTabStyle": "Style du sélecteur de fenêtres",
+    "SettingDescAltTabStyle": "Choisissez la disposition et l'animation du sélecteur de fenêtres Alt+Tab.",
     "SettingsTitle": "Paramètres d'OpenTaskbar",
     "ClockFormat24Hour": "24 heures (14:32)",
     "ClockShowSeconds": "Afficher les secondes",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Ajustez la disposition du dock et son comportement sur vos écrans.",
     "SettingsPageWidgetsDescription": "Choisissez les widgets affichés sur le dock et configurez-les.",
-    "SettingsPageThemesDescription": "Personnalisez les couleurs, les matériaux et les effets du dock.",
+    "SettingsPageThemesDescription": "Personnalisez les couleurs, les matériaux, les thèmes et les animations du dock.",
+    "SettingsPageCustomizationTitle": "Personnalisation et animations",
     "SettingsPagePreferencesDescription": "Gérez le démarrage automatique et les sauvegardes des paramètres.",
     "SettingsPageAboutDescription": "Voir la version et ouvrir les fichiers locaux de l'application.",
     "SettingsBackup": "Sauvegarde des paramètres",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Hors ligne",
     "TwitchSave": "Enregistrer",
     "TwitchClear": "Effacer",
-    "TwitchFollowers": "{0} abonnés"
+    "TwitchFollowers": "{0} abonnés",
+    "AltTabStyleCoverFlow": "Défilement en éventail",
+    "AltTabStyleReflectiveDeck": "Jeu réfléchissant",
+    "AltTabStyleOverviewGrid": "Grille d'aperçu",
+    "AltTabStyleIconStrip": "Bande d'icônes",
+    "AltTabStyleRadialWheel": "Roue radiale"
   },
   "widgets": {
     "IslandDoNotDisturb": "Ne pas déranger",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Angle",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Opacité du dock",
-    "Themes": "Thèmes",
     "ThemeWindowsAppearance": "Apparence Windows",
     "ThemeSectionIcons": "Icônes",
     "ThemeSectionTypography": "Typographie et géométrie",

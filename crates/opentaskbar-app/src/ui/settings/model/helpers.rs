@@ -117,11 +117,11 @@ pub const fn settings_page_for_section(
     use opentaskbar_core::external_command::SettingsSection;
     match section {
         SettingsSection::Dock => SettingsPage::Dock,
-        SettingsSection::Animations => SettingsPage::Animations,
+        // Animations live on the customization page; the slug stays as a deep link.
+        SettingsSection::Animations | SettingsSection::Themes => SettingsPage::Themes,
         SettingsSection::Widgets => SettingsPage::Widgets,
         SettingsSection::DynamicIsland => SettingsPage::DynamicIsland,
         SettingsSection::Displays => SettingsPage::Displays,
-        SettingsSection::Themes => SettingsPage::Themes,
         SettingsSection::AiAccounts => SettingsPage::AiAccounts,
         // Shortcuts is a section inside Preferences now; the `shortcuts` slug
         // stays as a deep-link alias so existing links keep landing somewhere useful.
@@ -812,6 +812,7 @@ pub(crate) enum ThemeNavFilter {
     Glass,
     Surfaces,
     TypographyOled,
+    Animations,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

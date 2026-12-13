@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "Ukryj pasek zadań systemu Windows, gdy działa OpenTaskbar. Zmiany zostaną zastosowane po ponownym uruchomieniu OpenTaskbar.",
-    "SettingsPageAnimationsDescription": "Wybierz i dostosuj efekty ikon doku.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Po naciśnięciu klawiszy głośności używaj wskaźnika głośności Dynamic Island.",
     "SettingDescTrayPinsInFlyoutOnly": "Przypięte aplikacje w tle są wyświetlane na górze menu aplikacji w tle zamiast na pasku zadań.",
     "Settings": "Ustawienia",
     "Settings3dAltTab": "Przełączanie okien w 3D",
     "SettingDescEnable3dAltTab": "Alt+Tab wyświetla okna w karuzeli 3D. Zwolnij Alt, aby przełączyć okno.",
+    "SettingsAltTabStyle": "Styl przełącznika okien",
+    "SettingDescAltTabStyle": "Wybierz układ i animację przełącznika okien Alt+Tab.",
     "SettingsTitle": "Ustawienia OpenTaskbar",
     "ClockFormat24Hour": "24-godzinny (14:32)",
     "ClockShowSeconds": "Pokaż sekundy",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Dostosuj układ docka i jego zachowanie na ekranach.",
     "SettingsPageWidgetsDescription": "Wybierz, które widżety pojawiają się w docku, i skonfiguruj je.",
-    "SettingsPageThemesDescription": "Dostosuj kolory, materiały i efekty docka.",
+    "SettingsPageThemesDescription": "Dostosuj kolory, materiały, motywy i animacje docka.",
+    "SettingsPageCustomizationTitle": "Personalizacja i animacje",
     "SettingsPagePreferencesDescription": "Zarządzaj autostartem i kopiami zapasowymi ustawień.",
     "SettingsPageAboutDescription": "Wyświetl wersję i otwórz lokalne pliki aplikacji.",
     "SettingsBackup": "Kopia zapasowa ustawień",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Offline",
     "TwitchSave": "Zapisz",
     "TwitchClear": "Wyczyść",
-    "TwitchFollowers": "{0} obserwujących"
+    "TwitchFollowers": "{0} obserwujących",
+    "AltTabStyleCoverFlow": "Przepływ kart",
+    "AltTabStyleReflectiveDeck": "Talia z odbiciem",
+    "AltTabStyleOverviewGrid": "Siatka podglądu",
+    "AltTabStyleIconStrip": "Pasek ikon",
+    "AltTabStyleRadialWheel": "Koło radialne"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nie przeszkadzaÄ",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Kąt",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Przezroczystość powierzchni",
-    "Themes": "Motywy",
     "ThemeWindowsAppearance": "Wygląd systemu Windows",
     "ThemeSectionIcons": "Ikony",
     "ThemeSectionTypography": "Typografia i geometria",

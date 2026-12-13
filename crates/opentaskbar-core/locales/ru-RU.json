@@ -1,12 +1,13 @@
 {
   "settings": {
     "SettingDescReplaceWindowsTaskbar": "Скрывать панель задач Windows во время работы OpenTaskbar. Изменения вступят в силу после перезапуска OpenTaskbar.",
-    "SettingsPageAnimationsDescription": "Выберите и настройте эффекты значков дока.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показывать индикатор громкости Dynamic Island при нажатии клавиш громкости.",
     "SettingDescTrayPinsInFlyoutOnly": "Закреплённые фоновые приложения показываются вверху меню фоновых приложений, а не на панели задач.",
     "Settings": "Параметры",
     "Settings3dAltTab": "Объёмное переключение окон",
     "SettingDescEnable3dAltTab": "Alt+Tab показывает окна в трёхмерной карусели. Отпустите Alt, чтобы перейти к выбранному окну.",
+    "SettingsAltTabStyle": "Стиль переключателя окон",
+    "SettingDescAltTabStyle": "Выберите раскладку и анимацию переключателя окон Alt+Tab.",
     "SettingsTitle": "Параметры OpenTaskbar",
     "ClockFormat24Hour": "24 часа (14:32)",
     "ClockShowSeconds": "Показывать секунды",
@@ -46,7 +47,8 @@
     "ClockDayAndShortDateFormat": "{0} {1}",
     "SettingsPageDockDescription": "Настройте расположение дока и его поведение на мониторах.",
     "SettingsPageWidgetsDescription": "Выберите, какие виджеты отображаются в доке, и настройте их.",
-    "SettingsPageThemesDescription": "Настройте цвета, материалы и эффекты дока.",
+    "SettingsPageThemesDescription": "Настройте цвета, материалы, темы и анимации дока.",
+    "SettingsPageCustomizationTitle": "Персонализация и анимации",
     "SettingsPagePreferencesDescription": "Управляйте автозапуском и резервными копиями настроек.",
     "SettingsPageAboutDescription": "Просмотр версии и открытие локальных файлов приложения.",
     "SettingsBackup": "Резервная копия настроек",
@@ -690,7 +692,12 @@
     "TwitchOfflineSection": "Офлайн",
     "TwitchSave": "Сохранить",
     "TwitchClear": "Очистить",
-    "TwitchFollowers": "{0} подписчиков"
+    "TwitchFollowers": "{0} подписчиков",
+    "AltTabStyleCoverFlow": "Поток карточек",
+    "AltTabStyleReflectiveDeck": "Зеркальная колода",
+    "AltTabStyleOverviewGrid": "Обзорная сетка",
+    "AltTabStyleIconStrip": "Лента значков",
+    "AltTabStyleRadialWheel": "Радиальное колесо"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ Ð±ÐµÑÐ¿Ð¾ÐºÐ¾Ð¸ÑÑ",
@@ -1770,7 +1777,6 @@
     "ColorAngle": "Угол",
     "ColorHEX": "HEX",
     "SurfaceOpacity": "Прозрачность панели",
-    "Themes": "Темы",
     "ThemeWindowsAppearance": "Оформление Windows",
     "ThemeSectionIcons": "Значки",
     "ThemeSectionTypography": "Шрифты и геометрия",
