@@ -1450,6 +1450,13 @@ impl DockState {
 
         let corner_h = pill_h + settings.dock_bottom_gap_pixels.max(0) as f32;
         let mut widget_runtime = Box::new(WidgetRuntime::with_settings(&settings));
+        widget_runtime.install_host_callbacks(
+            std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+            std::sync::Arc::new(|target, action| {
+                crate::dock::post_genie_window_action(target, action)
+            }),
+            std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+        );
         // A dock without widgets leaves telemetry polling to the main dock.
         if !super::visual::dock_renders_no_widgets(
             light_strip,

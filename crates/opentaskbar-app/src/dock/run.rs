@@ -3,6 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless)]
 use crate::dock::*;
+pub use opentaskbar_widgets_ui::GenieWindowAction;
 
 type HotkeySignature = (
     usize,
@@ -92,13 +93,6 @@ pub(crate) const WM_APP_EXTERNAL_MINIMIZE: u32 = WM_APP + 0x32;
 
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum GenieWindowAction {
-    Activate { hwnd: usize, pid: u32 },
-    ActivateOrToggle { hwnd: usize, pid: u32 },
-    Close { hwnd: usize, pid: u32 },
-}
 
 const MAX_PENDING_GENIE_ACTIONS: usize = 16;
 

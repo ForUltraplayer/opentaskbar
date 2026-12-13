@@ -1,0 +1,305 @@
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
+use std::sync::{Arc, Mutex};
+
+use super::telemetry::{
+    CryptoAssetSnapshot, CryptoAssetStatus, CryptoCache, CryptoMarketSnapshot, CryptoStatus,
+};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CryptoAssetDisplay {
+    pub symbol: String,
+    pub pair: String,
+    pub price: Option<String>,
+    pub change: Option<String>,
+    pub day_change: Option<String>,
+    pub status_key: &'static str,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CryptoDisplay {
+    pub symbol: String,
+    pub pair: String,
+    pub price: Option<String>,
+    pub high_price: Option<String>,
+    pub low_price: Option<String>,
+    pub change: Option<String>,
+    pub change_positive: bool,
+    pub stale: bool,
+    pub status_key: &'static str,
+    pub period_label: String,
+    pub as_of: Option<String>,
+    pub retrieved_at: Option<String>,
+    pub history: Vec<Option<f32>>,
+    pub watchlist: Vec<CryptoAssetDisplay>,
+}
+
+pub fn crypto_display(cache: &CryptoCache, settings: &DockSettings) -> CryptoDisplay {
+    build_crypto_display(cache, settings, None, false)
+}
+
+pub fn crypto_flyout_display(cache: &CryptoCache, settings: &DockSettings) -> CryptoDisplay {
+    build_crypto_display(cache, settings, None, true)
+}
+
+pub fn crypto_display_from_shared(
+    cache: &Arc<Mutex<CryptoCache>>,
+    settings: &DockSettings,
+) -> CryptoDisplay {
+    let guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    crypto_display(&guard, settings)
+}
+
+pub fn crypto_display_for_widget_from_shared(
+    cache: &Arc<Mutex<CryptoCache>>,
+    id: &str,
+    settings: &DockSettings,
+    include_history: bool,
+) -> CryptoDisplay {
+    let guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let target = settings.crypto_symbol_for_widget(id);
+    build_crypto_display(&guard, settings, target.as_deref(), include_history)
+}
+
+pub fn crypto_flyout_display_from_shared(
+    cache: &Arc<Mutex<CryptoCache>>,
+    settings: &DockSettings,
+) -> CryptoDisplay {
+    let guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    crypto_flyout_display(&guard, settings)
+}
+
+fn build_crypto_display(
+    cache: &CryptoCache,
+    settings: &DockSettings,
+    target_symbol: Option<&str>,
+    include_history: bool,
+) -> CryptoDisplay {
+    let selected_watchlist = settings.crypto_watchlist();
+    let quote = settings.crypto_quote();
+    let period_hours = settings.crypto_period_hours();
+    let snapshot = cache.snapshot.as_ref().filter(|snapshot| {
+        snapshot.watchlist == selected_watchlist
+            && snapshot.quote == quote
+            && snapshot.period_hours == period_hours
+    });
+    let symbol = target_symbol
+        .map(str::to_owned)
+        .or_else(|| selected_watchlist.first().cloned())
+        .unwrap_or_else(|| "BTC".to_owned());
+    let pair = format!("{symbol}/{quote}");
+    let primary =
+        snapshot.and_then(|snapshot| snapshot.assets.iter().find(|asset| asset.symbol == symbol));
+    let status_key = display_status_key(cache.status, primary);
+    let mut display = CryptoDisplay {
+        symbol,
+        pair,
+        status_key,
+        stale: cache.status == CryptoStatus::Stale,
+        period_label: period_label(period_hours),
+        ..CryptoDisplay::default()
+    };
+    if let Some(snapshot) = snapshot {
+        apply_snapshot(
+            &mut display,
+            snapshot,
+            primary,
+            quote.as_str(),
+            include_history,
+        );
+    }
+    display
+}
+
+fn apply_snapshot(
+    display: &mut CryptoDisplay,
+    snapshot: &CryptoMarketSnapshot,
+    primary: Option<&CryptoAssetSnapshot>,
+    quote: &str,
+    include_history: bool,
+) {
+    if let Some(primary) = primary {
+        apply_asset(display, primary, quote);
+        display.as_of = primary.last_closed_at_unix.map(format_utc_time);
+        if include_history {
+            display.history = primary
+                .history
+                .iter()
+                .map(|price| {
+                    let value = *price as f32;
+                    (value.is_finite() && value > 0.0).then_some(value)
+                })
+                .collect();
+        }
+    }
+    display.retrieved_at = Some(loc::t_fmt(
+        "CryptoFetchedAt",
+        &[&format_utc_time(snapshot.retrieved_at_unix_ms / 1000)],
+    ));
+    display.watchlist = snapshot
+        .assets
+        .iter()
+        .map(|asset| asset_display(asset, quote))
+        .collect();
+}
+
+fn apply_asset(display: &mut CryptoDisplay, asset: &CryptoAssetSnapshot, quote: &str) {
+    display.price = asset
+        .close_price
+        .map(|price| format_quote_price(price, quote));
+    display.high_price = asset
+        .high_price
+        .map(|price| format_quote_price(price, quote));
+    display.low_price = asset
+        .low_price
+        .map(|price| format_quote_price(price, quote));
+    display.change = asset.change_percent.map(format_percent);
+    display.change_positive = asset.change_percent.is_some_and(|change| change >= 0.0);
+}
+
+fn asset_display(asset: &CryptoAssetSnapshot, quote: &str) -> CryptoAssetDisplay {
+    let status_key = match asset.status {
+        CryptoAssetStatus::Available => "CryptoAvailable",
+        CryptoAssetStatus::Unavailable => "CryptoAssetUnavailable",
+    };
+    CryptoAssetDisplay {
+        symbol: asset.symbol.clone(),
+        pair: asset.pair.clone(),
+        price: asset
+            .close_price
+            .map(|price| format_quote_price(price, quote)),
+        change: asset.change_percent.map(format_percent),
+        day_change: asset.day_change_percent.map(format_percent),
+        status_key,
+    }
+}
+
+fn display_status_key(status: CryptoStatus, primary: Option<&CryptoAssetSnapshot>) -> &'static str {
+    match status {
+        CryptoStatus::Idle | CryptoStatus::Loading => "CryptoLoading",
+        CryptoStatus::Available | CryptoStatus::Stale => {
+            primary.map_or("CryptoAssetUnavailable", |asset| match asset.status {
+                CryptoAssetStatus::Available => match status {
+                    CryptoStatus::Stale => "CryptoStale",
+                    _ => "CryptoAvailable",
+                },
+                CryptoAssetStatus::Unavailable => "CryptoAssetUnavailable",
+            })
+        }
+        CryptoStatus::Unavailable => "CryptoUnavailable",
+        CryptoStatus::Failed => "CryptoFailed",
+    }
+}
+
+fn period_label(period_hours: u32) -> String {
+    match period_hours {
+        1 => loc::t("CryptoPeriodHour"),
+        168 => loc::t("CryptoPeriodWeek"),
+        _ => loc::t("CryptoPeriodDay"),
+    }
+}
+
+fn format_quote_price(value: f64, quote: &str) -> String {
+    if !value.is_finite() || value <= 0.0 {
+        return "—".to_owned();
+    }
+    let decimals = if value >= 1.0 && value.fract().abs() < 0.005 {
+        0
+    } else if value >= 1.0 {
+        2
+    } else {
+        8
+    };
+    let raw = format!("{value:.decimals$}");
+    let (integer, fraction) = raw.split_once('.').unwrap_or((&raw, ""));
+    let grouped = group_integer(integer);
+    let number = if fraction.is_empty() {
+        grouped
+    } else {
+        format!("{grouped}{}{fraction}", decimal_separator())
+    };
+    let symbol = match quote {
+        "USD" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "USDT" => "₮",
+        _ => "",
+    };
+    format!("{symbol}{number}")
+}
+
+fn format_percent(value: f64) -> String {
+    if !value.is_finite() {
+        return "—".to_owned();
+    }
+    let sign = if value >= 0.0 { "+" } else { "−" };
+    loc::t_fmt(
+        "Percent",
+        &[&format!("{sign}{}", format_decimal(value.abs(), 2))],
+    )
+}
+
+fn format_decimal(value: f64, decimals: usize) -> String {
+    let raw = format!("{value:.decimals$}");
+    let (integer, fraction) = raw.split_once('.').unwrap_or((&raw, ""));
+    if fraction.is_empty() {
+        integer.to_owned()
+    } else {
+        format!("{integer}{}{fraction}", decimal_separator())
+    }
+}
+
+fn group_integer(integer: &str) -> String {
+    let separator = group_separator();
+    let mut grouped = String::with_capacity(integer.len() + integer.len() / 3);
+    for (index, digit) in integer.chars().enumerate() {
+        if index > 0 && (integer.len() - index).is_multiple_of(3) {
+            grouped.push(separator);
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+fn decimal_separator() -> char {
+    if locale_uses_decimal_comma() {
+        ','
+    } else {
+        '.'
+    }
+}
+
+fn group_separator() -> char {
+    let language = loc::language().to_ascii_lowercase();
+    if ["fr", "pl", "ru", "uk"]
+        .iter()
+        .any(|prefix| language.starts_with(prefix))
+    {
+        '\u{202f}'
+    } else if locale_uses_decimal_comma() {
+        '.'
+    } else {
+        ','
+    }
+}
+
+fn locale_uses_decimal_comma() -> bool {
+    let language = loc::language().to_ascii_lowercase();
+    ["de", "es", "fr", "it", "nl", "pl", "pt", "ru", "tr", "uk"]
+        .iter()
+        .any(|prefix| language.starts_with(prefix))
+}
+
+fn format_utc_time(unix_seconds: u64) -> String {
+    let minutes = (unix_seconds % 86_400) / 60;
+    format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
+}

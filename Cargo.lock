@@ -3022,6 +3022,7 @@ dependencies = [
  "opentaskbar-shell",
  "opentaskbar-ui",
  "opentaskbar-widgets",
+ "opentaskbar-widgets-ui",
  "raw-window-handle",
  "serde_json",
  "sha2 0.11.3",
@@ -3113,6 +3114,27 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "opentaskbar-widgets-ui"
+version = "0.3.5-stable"
+dependencies = [
+ "base64 0.23.1",
+ "image",
+ "opentaskbar-core",
+ "opentaskbar-design",
+ "opentaskbar-platform",
+ "opentaskbar-shell",
+ "opentaskbar-ui",
+ "opentaskbar-widgets",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-numerics 0.3.1",
  "windows-sys 0.61.2",
 ]
 

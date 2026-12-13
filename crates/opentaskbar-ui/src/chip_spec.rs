@@ -251,6 +251,11 @@ pub fn email_count_label(count: Option<u32>) -> String {
 /// One AI quota row: `(label, ratio, accent, value_text)`.
 pub type AiQuotaRow = (String, Option<f32>, Rgb, String);
 
+/// Reserve 28 DIPs for the 22 DIP halo and retain eight DIPs of text padding.
+pub fn chip_motif_fits(width: f32, content_end: f32, chrome: ChipChrome) -> bool {
+    chrome != ChipChrome::Bare && width >= 120.0 && content_end + 36.0 <= width
+}
+
 /// Exact reference 1-to-1 dock widget specs ported from `Widgets/*.xaml` and `Widgets/*.cs`.
 #[derive(Clone, Debug)]
 pub enum WidgetChipSpec {
@@ -1395,4 +1400,67 @@ impl ProductivityChip {
             _ => None,
         }
     }
+}
+
+/// Quick Settings chip has six hover/click zones: Wi-Fi toggle, Wi-Fi picker,
+/// Bluetooth toggle, Bluetooth picker, Night light, and the full-flyout chevron.
+pub const QUICK_SETTINGS_ZONES: u8 = 6;
+
+pub struct QuickSettingsLayout {
+    pub scale: f32,
+    pub zones: [(f32, f32); QUICK_SETTINGS_ZONES as usize],
+}
+
+pub fn quick_settings_layout(width: f32) -> QuickSettingsLayout {
+    let width = if width.is_finite() && width > 1.0 {
+        width
+    } else {
+        1.0
+    };
+    let gap = 10.0;
+    let pad = 8.0;
+    let icon = 32.0;
+    let chevron = 18.0;
+    let circle = 30.0;
+    let content = (icon + chevron) * 2.0 + gap * 3.0 + circle * 2.0;
+    let scale = (width / (content + pad * 2.0)).min(1.0);
+    let start = (width - content * scale) * 0.5;
+    let mut x = start;
+    let zones = [
+        (icon, 0.0),
+        (chevron, gap),
+        (icon, 0.0),
+        (chevron, gap),
+        (circle, gap),
+        (circle, 0.0),
+    ]
+    .map(|(size, trailing_gap)| {
+        let left = x;
+        let right = left + size * scale;
+        x = right + trailing_gap * scale;
+        (left, right)
+    });
+    QuickSettingsLayout { scale, zones }
+}
+
+pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
+    let x = if rel_x.is_finite() {
+        rel_x.max(0.0)
+    } else {
+        0.0
+    };
+    quick_settings_layout(width)
+        .zones
+        .iter()
+        .position(|&(_, right)| x < right)
+        .map_or(QUICK_SETTINGS_ZONES - 1, |i| i as u8)
+}
+
+/// Resolves chip selection fill and stroke from the active semantic palette so custom theme
+/// packs drive selected chip states consistently across renderers.
+/// Extra chip width for the optional `AiDual` percent column. It fits `%100` in the
+/// column's `scaled_size(10)` text, so it grows with the user's font size instead of
+/// trimming the value to `%1…`.
+pub fn ai_dual_percent_dips() -> f32 {
+    opentaskbar_design::fonts::scaled_size(28.0)
 }

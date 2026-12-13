@@ -1,0 +1,1737 @@
+//! Single source of truth for widget metadata.
+//!
+//! Built-in catalog cards, dock-only helpers and shell actions are declared once
+//! in [`BUILTINS`]. User-created widgets are added dynamically by `custom_widgets`.
+//! The catalog, settings UI, dock layout, hover/flyout gate and search index all
+//! read from these sources, so a widget can no longer be "known" in one place and
+//! missing in another.
+//!
+//! This is metadata only. Rendering (`chip_spec`) and interaction dispatch stay in
+//! `WidgetRuntime`; every ID lookup (including legacy PascalCase and custom widget IDs)
+//! goes through [`descriptor_for`] so they cannot disagree about what a widget is.
+#![allow(
+    clippy::fn_params_excessive_bools,
+    clippy::needless_continue,
+    clippy::struct_excessive_bools
+)]
+
+use std::sync::LazyLock;
+
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::DockSettings;
+
+use super::catalog_ops::{setting_bool, setting_value};
+
+/// `DockWidget.ShrinkPriority` — lower values shrink first when the dock overflows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ShrinkPriority {
+    First = 0,
+    Early = 1,
+    Normal = 2,
+    Late = 3,
+    Never = 4,
+}
+
+/// Per-widget density matching `WidgetDensity` (`Compact` / `Normal` / `Comfortable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetDensity {
+    Compact,
+    Normal,
+    Comfortable,
+}
+
+impl WidgetDensity {
+    pub fn parse(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "compact" | "small" => Self::Compact,
+            "comfortable" | "large" => Self::Comfortable,
+            _ => Self::Normal,
+        }
+    }
+
+    /// Width multiplier relative to the `FullWidthEstimate` baseline.
+    pub fn width_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.82,
+            Self::Normal => 1.0,
+            Self::Comfortable => 1.18,
+        }
+    }
+}
+
+/// Capability a widget needs before it should be shown on the dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareNeed {
+    None,
+    Network,
+    Battery,
+    Audio,
+    Bluetooth,
+}
+
+/// All metadata for one built-in widget. `name` is the English fallback and
+/// search keyword; `name_key` resolves the localized name through `i18n`.
+#[derive(Clone, Copy, Debug)]
+pub struct WidgetDescriptor {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub name_key: &'static str,
+    pub category: &'static str,
+    pub width_dips: f32,
+    /// Has a Settings catalog card.
+    pub catalog: bool,
+    /// Has a dock chip (`widget_descriptor` resolves it).
+    pub dock_descriptor: bool,
+    /// Reserved for aggregate widgets without a dock chip or catalog card of their own.
+    pub virtual_widget: bool,
+    pub has_flyout: bool,
+    pub has_settings: bool,
+    pub live_preview: bool,
+    pub shrink_priority: ShrinkPriority,
+    pub hardware: HardwareNeed,
+}
+
+// Const table builder: a named-field literal would repeat all 13 fields for every widget.
+#[allow(clippy::too_many_arguments)]
+const fn catalog_wd(
+    id: &'static str,
+    name: &'static str,
+    name_key: &'static str,
+    category: &'static str,
+    width_dips: f32,
+    has_flyout: bool,
+    has_settings: bool,
+    hardware: HardwareNeed,
+    shrink_priority: ShrinkPriority,
+) -> WidgetDescriptor {
+    WidgetDescriptor {
+        id,
+        name,
+        name_key,
+        category,
+        width_dips,
+        catalog: true,
+        dock_descriptor: true,
+        virtual_widget: false,
+        live_preview: true,
+        has_flyout,
+        has_settings,
+        hardware,
+        shrink_priority,
+    }
+}
+
+const fn dock_wd(
+    id: &'static str,
+    name: &'static str,
+    name_key: &'static str,
+    category: &'static str,
+    width_dips: f32,
+) -> WidgetDescriptor {
+    WidgetDescriptor {
+        id,
+        name,
+        name_key,
+        category,
+        width_dips,
+        catalog: false,
+        dock_descriptor: true,
+        virtual_widget: false,
+        live_preview: false,
+        has_flyout: true,
+        has_settings: false,
+        hardware: HardwareNeed::None,
+        shrink_priority: ShrinkPriority::Never,
+    }
+}
+
+const fn shell_wd(
+    id: &'static str,
+    name: &'static str,
+    name_key: &'static str,
+    category: &'static str,
+    width_dips: f32,
+) -> WidgetDescriptor {
+    WidgetDescriptor {
+        id,
+        name,
+        name_key,
+        category,
+        width_dips,
+        catalog: false,
+        dock_descriptor: false,
+        virtual_widget: false,
+        live_preview: false,
+        has_flyout: false,
+        has_settings: false,
+        hardware: HardwareNeed::None,
+        shrink_priority: ShrinkPriority::First,
+    }
+}
+
+/// `(alias, canonical_id)` pairs accepted by `DockWidgetService.ResolveId`.
+pub const WIDGET_ALIASES: &[(&str, &str)] = &[
+    ("date", "clock"),
+    ("world_clock", "worldclock"),
+    ("quicknotes", "quicknotes"),
+    ("show_desktop", "showdesktop"),
+    ("sysstats", "stats"),
+    ("systemstats", "stats"),
+    ("net", "netspeed"),
+    ("network", "netspeed"),
+    ("btbattery", "bluetoothbattery"),
+    ("keyboardlayout", "keyboard"),
+    ("claude", "aiusage_claude"),
+    ("codex", "aiusage_codex"),
+    ("opencode", "aiusage_opencode"),
+    ("copilot", "aiusage_copilot"),
+    ("deepseek", "aiusage_deepseek"),
+    ("ollama", "aiusage_ollama"),
+    ("kimi", "aiusage_kimi"),
+    ("openrouter", "aiusage_openrouter"),
+    ("cursor", "aiusage_cursor"),
+    ("plausible", "dev_plausible"),
+    ("datafast", "dev_datafast"),
+    ("dub", "dev_dub"),
+    ("screenbrightness", "brightness"),
+    ("monitorbrightness", "brightness"),
+    ("youtube", "social_youtube"),
+    ("instagram", "social_instagram"),
+    ("twitter", "social_x"),
+    ("x", "social_x"),
+    ("market", "markets"),
+    ("fx", "markets"),
+];
+
+/// Every built-in descriptor in one table.
+pub const BUILTINS: &[WidgetDescriptor] = &[
+    // Time & Weather
+    catalog_wd(
+        "clock",
+        "Clock & Date",
+        "WidgetClock",
+        "Time & Weather",
+        148.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "worldclock",
+        "World Clock",
+        "WidgetWorldClock",
+        "Time & Weather",
+        96.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "prayer",
+        "Prayer Times",
+        "WidgetPrayer",
+        "Time & Weather",
+        152.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "weather",
+        "Weather",
+        "WidgetWeather",
+        "Time & Weather",
+        196.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dayprogress",
+        "Day Progress",
+        "WidgetDayProgress",
+        "Time & Weather",
+        146.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::First,
+    ),
+    catalog_wd(
+        "stopwatch",
+        "Stopwatch",
+        "WidgetStopwatch",
+        "Time & Weather",
+        116.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "countdown",
+        "Countdown",
+        "WidgetCountdown",
+        "Time & Weather",
+        120.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    // System & Hardware
+    catalog_wd(
+        "stats",
+        "System Stats",
+        "WidgetSystemStats",
+        "System & Hardware",
+        114.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "netspeed",
+        "Net Speed",
+        "WidgetNetSpeed",
+        "System & Hardware",
+        156.0,
+        true,
+        true,
+        HardwareNeed::Network,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "battery",
+        "Battery",
+        "WidgetBattery",
+        "System & Hardware",
+        96.0,
+        true,
+        false,
+        HardwareNeed::Battery,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "bluetoothbattery",
+        "Bluetooth Battery",
+        "WidgetBluetoothBattery",
+        "System & Hardware",
+        78.0,
+        true,
+        true,
+        HardwareNeed::Bluetooth,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "storage",
+        "Storage",
+        "WidgetStorage",
+        "System & Hardware",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    // AI Quotas
+    catalog_wd(
+        "aiusage_claude",
+        "Claude",
+        "WidgetAiUsageClaude",
+        "AI Quotas",
+        168.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_codex",
+        "Codex",
+        "WidgetAiUsageCodex",
+        "AI Quotas",
+        168.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_opencode",
+        "OpenCode",
+        "WidgetAiUsageOpenCode",
+        "AI Quotas",
+        216.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_copilot",
+        "Copilot",
+        "WidgetAiUsageCopilot",
+        "AI Quotas",
+        152.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_deepseek",
+        "DeepSeek",
+        "WidgetAiUsageDeepSeek",
+        "AI Quotas",
+        128.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_ollama",
+        "Ollama",
+        "WidgetAiUsageOllama",
+        "AI Quotas",
+        128.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_kimi",
+        "Kimi",
+        "WidgetAiUsageKimi",
+        "AI Quotas",
+        128.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_openrouter",
+        "OpenRouter",
+        "WidgetAiUsageOpenRouter",
+        "AI Quotas",
+        128.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "aiusage_cursor",
+        "Cursor",
+        "WidgetAiUsageCursor",
+        "AI Quotas",
+        152.0,
+        false,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "dev_resend",
+        "Resend",
+        "WidgetDevResend",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_linear",
+        "Linear",
+        "WidgetDevLinear",
+        "Developer",
+        168.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_supabase",
+        "Supabase",
+        "WidgetDevSupabase",
+        "Developer",
+        144.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_github_notifications",
+        "GitHub PR & Issues",
+        "WidgetDevGitHub",
+        "Developer",
+        104.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_github_activity",
+        "GitHub Contributions",
+        "WidgetDevGitHubActivity",
+        "Developer",
+        192.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_github_overview",
+        "GitHub Stars",
+        "WidgetDevGitHubOverview",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    catalog_wd(
+        "dev_leetcode",
+        "LeetCode",
+        "WidgetDevLeetCode",
+        "Developer",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    // Media & Controls
+    catalog_wd(
+        "media",
+        "Media",
+        "WidgetMedia",
+        "Media & Controls",
+        244.0,
+        true,
+        true,
+        HardwareNeed::Audio,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "audio",
+        "Audio",
+        "WidgetAudio",
+        "Media & Controls",
+        84.0,
+        true,
+        true,
+        HardwareNeed::Audio,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "brightness",
+        "Brightness",
+        "WidgetBrightness",
+        "Media & Controls",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "quicksettings",
+        "Quick Settings",
+        "WidgetQuickSettings",
+        "Media & Controls",
+        216.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "keyboard",
+        "Keyboard Layout",
+        "WidgetKeyboardLayout",
+        "Media & Controls",
+        60.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    // Productivity
+    catalog_wd(
+        "focus",
+        "Focus",
+        "WidgetFocus",
+        "Productivity",
+        104.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "awake",
+        "Keep Awake",
+        "WidgetAwake",
+        "Productivity",
+        136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "twitch",
+        "Twitch",
+        "WidgetTwitch",
+        "Productivity",
+        112.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "stickynotes",
+        "Sticky Notes",
+        "WidgetStickyNotes",
+        "Productivity",
+        140.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    super::widget_screenshot::SCREENSHOT_WIDGET_DESC,
+    catalog_wd(
+        "quicknotes",
+        "Quick Notes",
+        "WidgetQuickNotes",
+        "Productivity",
+        184.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "todo",
+        "Todo",
+        "WidgetTodo",
+        "Productivity",
+        184.0,
+        true,
+        false,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "filedrop",
+        "File Drop",
+        "WidgetFileDrop",
+        "Productivity",
+        118.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "clipboardhistory",
+        "Clipboard History",
+        "WidgetClipboard",
+        "Productivity",
+        172.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    // Finance
+    catalog_wd(
+        "currency",
+        "Currency",
+        "WidgetCurrency",
+        "Finance",
+        208.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "crypto",
+        "Crypto",
+        "WidgetCrypto",
+        "Finance",
+        216.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "stockmarket",
+        "Stock Market",
+        "WidgetStockMarket",
+        "Finance",
+        216.0,
+        true,
+        true,
+        HardwareNeed::Network,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "gitstatus",
+        "Git Status",
+        "WidgetGitStatus",
+        "Developer",
+        156.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "githubactivity",
+        "GitHub Repository",
+        "WidgetGitHubActivity",
+        "Developer",
+        104.0,
+        true,
+        true,
+        HardwareNeed::Network,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "email",
+        "Email",
+        "WidgetEmail",
+        "Productivity",
+        196.0,
+        true,
+        true,
+        HardwareNeed::Network,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "dev_plausible",
+        "Plausible",
+        "WidgetDevPlausible",
+        "Developer",
+        148.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "dev_datafast",
+        "DataFast",
+        "WidgetDevDataFast",
+        "Developer",
+        148.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "dev_dub",
+        "Dub",
+        "WidgetDevDub",
+        "Developer",
+        148.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "social_youtube",
+        "YouTube",
+        "WidgetSocialYouTube",
+        "Productivity",
+        112.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "social_twitch",
+        "Twitch Followers",
+        "WidgetSocialTwitch",
+        "Productivity",
+        148.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "social_kick",
+        "Kick Followers",
+        "WidgetSocialKick",
+        "Productivity",
+        148.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "social_instagram",
+        "Instagram Followers",
+        "WidgetSocialInstagram",
+        "Productivity",
+        196.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "social_x",
+        "X Followers",
+        "WidgetSocialX",
+        "Productivity",
+        196.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "kick",
+        "Kick",
+        "WidgetKick",
+        "Productivity",
+        112.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "calendar",
+        "Calendar",
+        "WidgetCalendar",
+        "Productivity",
+        156.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Early,
+    ),
+    // Dock-only helpers (no Settings card, but a real dock chip).
+    dock_wd(
+        "stacks",
+        "Folder Stacks",
+        "FolderStacks",
+        "System & Hardware",
+        116.0,
+    ),
+    dock_wd(
+        "groups",
+        "App Groups",
+        "AppGroups",
+        "System & Hardware",
+        116.0,
+    ),
+    // Shell action exposed through the catalog resolver, with no chip of its own.
+    shell_wd(
+        "showdesktop",
+        "Show Desktop",
+        "WidgetShowDesktop",
+        "Media & Controls",
+        58.0,
+    ),
+];
+
+/// Categories in catalog order, derived from [`BUILTINS`].
+pub static WIDGET_CATEGORIES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut out: Vec<&'static str> = Vec::new();
+    for w in BUILTINS.iter().filter(|w| w.catalog) {
+        if !out.contains(&w.category) {
+            out.push(w.category);
+        }
+    }
+    out
+});
+
+/// Built-in catalog cards followed by the dynamically registered custom widgets.
+pub fn catalog_widgets() -> impl Iterator<Item = &'static WidgetDescriptor> {
+    BUILTINS
+        .iter()
+        .filter(|w| w.catalog)
+        .chain(super::custom_widgets::descriptors())
+}
+
+/// Resolves a widget that owns a dock chip. Case-insensitive, matching the old
+/// `widget_descriptor` behavior for `stacks` / `groups`.
+pub fn widget_descriptor(id: &str) -> Option<&'static WidgetDescriptor> {
+    BUILTINS
+        .iter()
+        .find(|w| w.dock_descriptor && w.id.eq_ignore_ascii_case(id))
+        .or_else(|| {
+            super::custom_widgets::descriptors()
+                .into_iter()
+                .find(|w| w.id.eq_ignore_ascii_case(id))
+        })
+}
+
+/// Zero-allocation comparison ignoring `_`/`-` and ASCII/Unicode case, matching `compact_id`.
+fn eq_compact_id(a: &str, b: &str) -> bool {
+    let mut ai = a
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase);
+    let mut bi = b
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .flat_map(char::to_lowercase);
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(ac), Some(bc)) if ac == bc => continue,
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Resolves a user-facing / legacy widget ID to its canonical catalog ID without heap allocation.
+pub fn canonical_widget_id(id: &str) -> &str {
+    // Virtual per-account email pages (`email:0`, `email:1`, ...) share the `email` descriptor.
+    if super::email::email_page_account_index(id).is_some() {
+        return "email";
+    }
+    // Additional finance widget instances (`currency:EUR-TRY`, `markets:ETH`, `crypto:SOL`, `stockmarket:NVDA`).
+    if opentaskbar_core::settings::parse_currency_instance_id(id).is_some() {
+        return "currency";
+    }
+    if opentaskbar_core::settings::parse_markets_instance_id(id).is_some() {
+        return "markets";
+    }
+    if opentaskbar_core::settings::parse_crypto_instance_id(id).is_some() {
+        return "crypto";
+    }
+    if opentaskbar_core::settings::parse_stock_market_instance_id(id).is_some() {
+        return "stockmarket";
+    }
+    if opentaskbar_core::settings::parse_git_status_instance_id(id).is_some() {
+        return "gitstatus";
+    }
+    if opentaskbar_core::settings::parse_github_activity_instance_id(id).is_some() {
+        return "githubactivity";
+    }
+    // Fast path: exact case-insensitive match against built-in IDs (covers 99% of hot-path calls).
+    if let Some(w) = BUILTINS.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
+        return w.id;
+    }
+    if let Some((_, canonical)) = WIDGET_ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(id))
+    {
+        return canonical;
+    }
+    // Reference writes `AiUsageClaude` / `KeyboardLayout` while the catalog uses
+    // `aiusage_claude` / `keyboard`; ignore word separators so both spellings
+    // resolve to the same card. Only catalog IDs participate, exactly as before.
+    if let Some(w) = BUILTINS.iter().find(|w| eq_compact_id(w.id, id)) {
+        return w.id;
+    }
+    // Dynamic Island instances such as `worldclock@tokyo` belong to their widget.
+    if let (base, Some(_)) = super::island_productivity::split_instance(id) {
+        let canonical = canonical_widget_id(base);
+        if let Some(w) = BUILTINS.iter().find(|w| w.id == canonical) {
+            return w.id;
+        }
+    }
+    id
+}
+
+/// The single ID lookup used by names, flyout gates, options and hardware gating.
+/// Accepts canonical IDs, legacy PascalCase spellings and custom widget IDs.
+pub fn descriptor_for(id: &str) -> Option<&'static WidgetDescriptor> {
+    let canonical = canonical_widget_id(id);
+    let matches = |w: &&'static WidgetDescriptor| {
+        w.id.eq_ignore_ascii_case(id) || w.id.eq_ignore_ascii_case(canonical)
+    };
+    BUILTINS.iter().find(|w| matches(w)).or_else(|| {
+        super::custom_widgets::descriptors()
+            .into_iter()
+            .find(|w| matches(w))
+    })
+}
+
+/// Authoritative `DockWidgetOption.HasSettings` answer, aligned with the Settings
+/// widget-card drawer: true exactly when the drawer renders widget-specific rows.
+/// The Settings UI gear button (`widget_has_card_drawer`) delegates here.
+pub fn descriptor_has_settings(id: &str) -> bool {
+    descriptor_for(id).is_some_and(|w| w.has_settings)
+}
+
+/// The built-in widgets with inline settings rows inside their catalog card. Distinct from
+/// `has_settings`, which drives the Configure button and covers more widgets.
+pub fn widget_has_inline_settings(id: &str) -> bool {
+    super::telemetry::DeveloperWidget::from_id(canonical_widget_id(id)).is_some()
+        || matches!(
+            canonical_widget_id(id),
+            "clock"
+                | "worldclock"
+                | "prayer"
+                | "weather"
+                | "stats"
+                | "bluetoothbattery"
+                | "focus"
+                | "awake"
+                | "currency"
+                | "crypto"
+                | "social_youtube"
+                | "social_twitch"
+                | "social_kick"
+                | "social_instagram"
+                | "social_x"
+                | "markets"
+                | "calendar"
+        )
+}
+
+/// Category → i18n key, shared with `ui::settings::category_label`.
+pub fn category_i18n_key(category: &str) -> &str {
+    match category {
+        "Time & Weather" => "WidgetCategoryTime",
+        "System & Hardware" => "WidgetCategorySystem",
+        "AI Quotas" => "WidgetCategoryAi",
+        "Developer" => "WidgetCategoryDeveloper",
+        "Media & Controls" => "WidgetCategoryMedia",
+        "Productivity" => "WidgetCategoryProductivity",
+        "Finance" => "WidgetCategoryFinance",
+        other => other,
+    }
+}
+
+/// Localized widget name for the settings catalog and widget menus.
+pub fn widget_name(id: &str) -> String {
+    if super::custom_widgets::is_custom(id) {
+        return super::custom_widgets::display_name(id);
+    }
+    descriptor_for(id).map_or_else(|| id.to_owned(), |w| loc::t(w.name_key))
+}
+
+/// Single source of truth for widgets that open a popup flyout via direct
+/// click or Dynamic Island full-flyout dispatch.
+pub fn widget_has_flyout(id: &str) -> bool {
+    // The Media chip is intentionally flyout-free: clicks on its body are handled
+    // directly (transport controls / play-pause), never open a popup. The descriptor
+    // keeps `has_flyout` for catalog/UI metadata, so exclude it explicitly here.
+    if id.eq_ignore_ascii_case("media") {
+        return false;
+    }
+    // Custom widgets always expose a flyout (see `custom_widgets::descriptor_for`), even
+    // before the first folder scan has produced a descriptor.
+    super::custom_widgets::is_custom(id) || descriptor_for(id).is_some_and(|w| w.has_flyout)
+}
+
+/// Widgets whose dock click opens no popup at all (neither the island card nor a dock
+/// flyout). Their click outcome still expands the Dynamic Island inline card.
+pub fn widget_opens_no_dock_popup(id: &str) -> bool {
+    canonical_widget_id(id) == "worldclock"
+}
+
+/// Descriptor of an additional multi-instance widget chip (`currency:EUR-TRY`,
+/// `worldclock@tokyo`, …), interned so the dock can keep using
+/// `&'static WidgetDescriptor` like for built-in widgets.
+fn instance_descriptor(base_id: &str, id: &str) -> Option<&'static WidgetDescriptor> {
+    static INTERNED: LazyLock<std::sync::Mutex<Vec<&'static WidgetDescriptor>>> =
+        LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+    let mut interned = INTERNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = interned.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
+        return Some(found);
+    }
+    let base = BUILTINS.iter().find(|w| w.id == base_id)?;
+    let descriptor: &'static WidgetDescriptor = Box::leak(Box::new(WidgetDescriptor {
+        id: Box::leak(id.to_owned().into_boxed_str()),
+        catalog: false,
+        ..*base
+    }));
+    interned.push(descriptor);
+    drop(interned);
+    Some(descriptor)
+}
+
+/// Expands multi-instance dock widgets into one chip per configured instance: the
+/// primary instance keeps the catalog descriptor and each additional instance
+/// follows it (`<widget>:<INSTANCE>` for finance, `worldclock@<city>` for the
+/// World Clock watchlist).
+pub fn expand_widget_instances(
+    widgets: Vec<&'static WidgetDescriptor>,
+    settings: &DockSettings,
+) -> Vec<&'static WidgetDescriptor> {
+    let mut out = Vec::with_capacity(widgets.len());
+    for widget in widgets {
+        out.push(widget);
+        match widget.id {
+            "currency" => {
+                out.extend(
+                    settings
+                        .currency_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("currency", id)),
+                );
+            }
+            "crypto" => {
+                out.extend(
+                    settings
+                        .crypto_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("crypto", id)),
+                );
+            }
+            "stockmarket" => {
+                out.extend(
+                    settings
+                        .stock_market_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("stockmarket", id)),
+                );
+            }
+            "gitstatus" => {
+                out.extend(
+                    settings
+                        .git_status_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("gitstatus", id)),
+                );
+            }
+            "githubactivity" => {
+                out.extend(
+                    settings
+                        .github_activity_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("githubactivity", id)),
+                );
+            }
+            "weather" => {
+                out.extend(
+                    settings
+                        .weather_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("weather", id)),
+                );
+            }
+            "prayer" => {
+                out.extend(
+                    settings
+                        .prayer_instance_ids()
+                        .iter()
+                        .skip(1)
+                        .filter_map(|id| instance_descriptor("prayer", id)),
+                );
+            }
+            "worldclock" if !settings.worldclock_cities.is_empty() => {
+                out.extend(
+                    super::telemetry::tracked_world_cities(settings)
+                        .iter()
+                        .skip(1)
+                        .filter_map(|city| {
+                            instance_descriptor(
+                                "worldclock",
+                                &super::island_productivity::worldclock_page_id(city.id),
+                            )
+                        }),
+                );
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Expands the plain `email` descriptor into one interned chip per connected
+/// account (`email:0`, `email:1`, …) at its order position, mirroring
+/// `expand_email_island_pages`: with 0 or 1 account the plain descriptor is
+/// kept unchanged.
+pub fn expand_email_dock_instances(
+    widgets: Vec<&'static WidgetDescriptor>,
+    email_account_count: usize,
+) -> Vec<&'static WidgetDescriptor> {
+    if email_account_count <= 1 {
+        return widgets;
+    }
+    let mut out = Vec::with_capacity(widgets.len() + email_account_count - 1);
+    for widget in widgets {
+        if widget.id == "email" {
+            out.extend(
+                (0..email_account_count)
+                    .filter_map(|idx| instance_descriptor("email", &format!("email:{idx}"))),
+            );
+        } else {
+            out.push(widget);
+        }
+    }
+    out
+}
+
+/// True when hovering the dock chip may automatically open a popup flyout.
+///
+/// AI quota widgets open their detail flyout on direct click (respecting
+/// Claude's app-launch preference) and from Dynamic Island, but must not
+/// auto-pop on hover because hover expands compact AI chips inline.
+pub fn widget_has_hover_flyout(id: &str) -> bool {
+    if !widget_has_flyout(id) {
+        return false;
+    }
+    let canonical = canonical_widget_id(id);
+    super::telemetry::ai_provider_meta(canonical).is_none()
+}
+
+/// Widgets currently rendered on the dock. Reads the effective enabled state
+/// from `DockSettings::is_widget_enabled`; Focus Mode hides widgets here just
+/// as `WidgetCoordinator.Apply` does.
+///
+/// Folder stacks and app groups are rendered directly in the dock strip
+/// (folder icons and stacked app-group slots) rather than as `"stacks"` /
+/// `"groups"` widget chips, so neither is pushed here (their metadata
+/// descriptors remain in [`BUILTINS`] for legacy lookups).
+pub fn active_widgets(settings: &DockSettings) -> Vec<&'static WidgetDescriptor> {
+    catalog_widgets()
+        .filter(|w| settings.is_widget_enabled(w.id))
+        .collect()
+}
+
+/// Dynamic Clock chip width accounting for seconds, 12-hour AM/PM suffix, date style,
+/// and beside-vs-below layout.
+pub fn clock_width_dips(settings: &DockSettings) -> f32 {
+    use opentaskbar_core::settings::{ClockDateLayout, ClockDateStyle};
+    let time_w: f32 = match (settings.clock_24_hour, settings.clock_show_seconds) {
+        (true, false) => 50.0,
+        (true, true) => 70.0,
+        (false, false) => 68.0,
+        (false, true) => 88.0,
+    };
+    if settings.date_style == ClockDateStyle::Hidden {
+        return (34.0 + time_w + 10.0).max(88.0);
+    }
+    let date_w: f32 = match settings.date_style {
+        ClockDateStyle::Hidden => 0.0,
+        ClockDateStyle::ShortDateOnly => 60.0,
+        ClockDateStyle::DayAndShortDate | ClockDateStyle::Unknown => 78.0,
+        ClockDateStyle::NumericDate => 78.0,
+        ClockDateStyle::MonthDayWeekday => 78.0,
+    };
+    match settings.clock_date_layout {
+        ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
+        ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
+            (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
+        }
+    }
+}
+
+/// Dynamic Weather chip width (`196` full with Hi/Lo range, `120` compact).
+pub fn weather_width_dips(compact: bool) -> f32 {
+    if compact { 120.0 } else { 196.0 }
+}
+
+/// The dedicated weather switch hides the place, condition and daily range.
+#[must_use]
+pub fn weather_icon_only(settings: &DockSettings) -> bool {
+    setting_bool(settings, "WeatherCompactMode", false)
+}
+
+/// Resolve the icon-only switch independently of the shared widget density.
+pub fn weather_width_dips_for(settings: &DockSettings) -> f32 {
+    if weather_icon_only(settings) {
+        90.0
+    } else {
+        weather_width_dips(
+            opentaskbar_core::settings::resolve_widget_density(settings, "weather")
+                == opentaskbar_core::settings::WidgetDensityMode::Compact,
+        )
+    }
+}
+
+/// Weather chips only have room for the Hi/Lo range at the full 196 DIP layout.
+#[must_use]
+pub fn weather_show_range(width_dips: f32) -> bool {
+    width_dips >= WEATHER_FULL_LAYOUT_MIN_DIPS
+}
+
+const WEATHER_FULL_LAYOUT_MIN_DIPS: f32 = 184.0;
+
+/// Keep the compact layout while giving the localized weather labels room to grow.
+pub fn weather_width_for_content(
+    spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+    base_width: f32,
+    measure: impl Fn(&str, f32, bool) -> f32,
+) -> f32 {
+    use opentaskbar_design::fonts::{scaled_role_size, scaled_size};
+    use opentaskbar_design::tokens::TypeRole;
+    use opentaskbar_ui::chip_spec::WidgetChipSpec;
+
+    let WidgetChipSpec::Weather {
+        available,
+        icon_only,
+        temp,
+        place,
+        condition,
+        today_range,
+        ..
+    } = spec
+    else {
+        return base_width;
+    };
+    if !available {
+        return base_width
+            .max(36.0 + measure(condition, scaled_role_size(TypeRole::ChipSecondary), false));
+    }
+
+    let full = !icon_only && weather_show_range(base_width);
+    let temp_width = measure(temp, scaled_size(if full { 18.0 } else { 15.0 }), true).max(32.0);
+    // Left inset, icon well (at most 26 DIP), and icon-to-temperature gap.
+    let temp_right = 8.0 + 26.0 + 6.0 + temp_width;
+    if *icon_only {
+        return base_width.max(temp_right + 8.0);
+    }
+    let label_width = measure(place, scaled_size(11.0), true)
+        .max(measure(condition, scaled_size(10.0), false))
+        .max(18.0);
+    let right_inset = if full {
+        today_range.as_deref().map_or(8.0, |range| {
+            weather_range_column_width(range, |text, bold| measure(text, scaled_size(10.0), bold))
+        })
+    } else {
+        8.0
+    };
+    let content_width = temp_right + 5.0 + label_width + right_inset + 2.0;
+    if full {
+        base_width.max(content_width)
+    } else {
+        // Width-based overflow compaction also uses this threshold to hide the range.
+        base_width.max(content_width.min(WEATHER_FULL_LAYOUT_MIN_DIPS - 1.0))
+    }
+}
+
+/// The divider and insets leave 16 DIP outside the range text itself.
+pub fn weather_range_column_width(range: &str, measure: impl Fn(&str, bool) -> f32) -> f32 {
+    let text_width = match range.split_once('/') {
+        Some((hi, lo)) if !hi.trim().is_empty() && !lo.trim().is_empty() => {
+            measure(&format!("↑{}", hi.trim()), true)
+                .max(measure(&format!("↓{}", lo.trim()), false))
+        }
+        _ => measure(range, true),
+    };
+    (text_width + 18.0).max(58.0)
+}
+
+/// Whether the Net Speed chip is in its compact, graph-free mode. The per-widget
+/// switch and the shared density setting both feed this one decision.
+#[must_use]
+pub fn netspeed_compact(settings: &DockSettings) -> bool {
+    setting_bool(settings, "NetSpeedCompactMode", false)
+        || opentaskbar_core::settings::resolve_widget_density(settings, "netspeed")
+            == opentaskbar_core::settings::WidgetDensityMode::Compact
+}
+
+/// Dynamic Net Speed chip width (`156` with the sparkline lanes, `88` compact speeds only).
+pub fn netspeed_width_dips(compact: bool) -> f32 {
+    if compact { 88.0 } else { 156.0 }
+}
+
+/// Dynamic Brightness chip width (`136` with warm bar + percentage readout, `48` icon-only sun pill).
+#[must_use]
+pub fn brightness_width_dips(show_percent: bool) -> f32 {
+    if show_percent { 136.0 } else { 48.0 }
+}
+
+/// Dynamic Prayer chip width (`152` full two-line layout, `90` compact single time line).
+pub fn prayer_width_dips(compact: bool) -> f32 {
+    prayer_width_dips_for(compact, false)
+}
+
+/// Prayer chip width; the localized hours+minutes countdown needs extra room.
+pub fn prayer_width_dips_for(compact: bool, hours: bool) -> f32 {
+    if compact {
+        90.0
+    } else if hours {
+        176.0
+    } else {
+        152.0
+    }
+}
+
+/// Dynamic Calendar chip width (`156` full two-line layout, `104` compact single line).
+pub fn calendar_width_dips(compact: bool) -> f32 {
+    if compact { 104.0 } else { 156.0 }
+}
+
+/// Dynamic Storage chip width from fixed drives only + compact mode (`primary_only`).
+pub fn storage_width_dips(fixed_drive_count: usize, compact: bool) -> f32 {
+    storage_width_dips_for(fixed_drive_count, compact, false)
+}
+
+/// Dynamic Storage chip width distinguishing `StorageCompactMode` (`primary_only`: show only
+/// primary drive `C:`) from `WidgetDensity::Compact` (`density_compact`: keep all drives up to 3
+/// in a narrower `C: 48%  D: 53%` layout without the verbose `240 / 465 GB` subtitle).
+pub fn storage_width_dips_for(
+    fixed_drive_count: usize,
+    primary_only: bool,
+    density_compact: bool,
+) -> f32 {
+    if fixed_drive_count == 0 {
+        return 76.0;
+    }
+    let shown = if primary_only {
+        1
+    } else {
+        fixed_drive_count.clamp(1, 3)
+    };
+    if primary_only {
+        if density_compact { 84.0 } else { 104.0 }
+    } else if density_compact {
+        (shown as f32 * 68.0 + 16.0).max(84.0)
+    } else {
+        (shown as f32 * 108.0 + 16.0).max(118.0)
+    }
+}
+
+/// Dynamic BluetoothBattery chip width excluding ignored devices (`74` DIP tiles
+/// so three-digit `%100` / `100%` labels and a charging bolt fit without ellipsis).
+pub fn bluetooth_width_dips(visible_device_count: usize) -> f32 {
+    let n = visible_device_count.min(3);
+    if n == 0 {
+        72.0
+    } else {
+        (n as f32 * 74.0 + 14.0).max(88.0)
+    }
+}
+
+/// Device tiles the BluetoothBattery chip shows at most.
+pub const BLUETOOTH_MAX_TILES: usize = 3;
+/// Horizontal inset of the first BluetoothBattery tile inside the chip.
+const BLUETOOTH_TILE_INSET: f32 = 6.0;
+
+/// Left edge and width of BluetoothBattery tile `index` in a `width`-DIP chip showing `count`
+/// devices. The chip painter and the hover hit test share it so a tooltip always names the
+/// tile under the pointer.
+pub fn bluetooth_tile_span(width: f32, count: usize, index: usize) -> (f32, f32) {
+    let tile_w = (width - BLUETOOTH_TILE_INSET * 2.0) / count.clamp(1, BLUETOOTH_MAX_TILES) as f32;
+    (BLUETOOTH_TILE_INSET + index as f32 * tile_w, tile_w)
+}
+
+/// BluetoothBattery tile under `rel_x` (chip-relative DIPs), clamped to the shown tiles.
+pub fn bluetooth_tile_at(rel_x: f32, width: f32, count: usize) -> Option<u8> {
+    let shown = count.min(BLUETOOTH_MAX_TILES);
+    if shown == 0 {
+        return None;
+    }
+    let (start, tile_w) = bluetooth_tile_span(width, shown, 0);
+    let index = ((rel_x - start) / tile_w.max(1.0)).floor().max(0.0) as usize;
+    u8::try_from(index.min(shown - 1)).ok()
+}
+
+/// Dynamic SystemStats chip width matching visible stat columns (`1..=4`).
+pub fn stats_width_dips(col_count: u8) -> f32 {
+    match col_count {
+        1 => 64.0,
+        2 => 114.0,
+        3 => 168.0,
+        _ => 226.0,
+    }
+}
+
+/// Narrowest System Stats column that still fits a short heading (`GPU °C`) and a
+/// three-digit percentage without trimming at the default typography.
+pub const STATS_MIN_COLUMN_DIPS: f32 = 40.0;
+/// Conservative Segoe UI line height used to reserve non-clipping Stats text rows.
+const STATS_LINE_HEIGHT: f32 = 1.35;
+
+/// Horizontal System Stats metrics shared by the dock painter and the Settings preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatsColumnLayout {
+    pub pad_x: f32,
+    pub gap: f32,
+    pub column_width: f32,
+    pub text_width: f32,
+}
+
+/// Fits `count` stat columns into `chip_width`. Full-width chips keep the reference
+/// 10 DIP inset/gap. Compact chips reserve balanced gutters around their bars,
+/// while text can use the space up to the divider when needed.
+#[must_use]
+pub fn stats_column_layout(chip_width: f32, column_count: usize) -> StatsColumnLayout {
+    let count = column_count.clamp(1, 4) as f32;
+    let width = if chip_width.is_finite() {
+        chip_width.max(1.0)
+    } else {
+        1.0
+    };
+    let gutter = ((width - STATS_MIN_COLUMN_DIPS * count) / (count + 1.0))
+        .clamp(6.0, 10.0)
+        .min(width / (2.0 * (count + 1.0)));
+    let column_width = (width - gutter * (count + 1.0)) / count;
+    let text_width =
+        column_width.max(STATS_MIN_COLUMN_DIPS.min(column_width + (gutter - 1.0).max(0.0) * 0.5));
+    StatsColumnLayout {
+        pad_x: gutter,
+        gap: gutter,
+        column_width,
+        text_width,
+    }
+}
+
+/// Vertical System Stats metrics shared by the dock painter and the Settings preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatsRowLayout {
+    /// Already multiplied by the caller's text scale.
+    pub label_size: f32,
+    /// Already multiplied by the caller's text scale, shrunk when the row is short.
+    pub value_size: f32,
+    pub label_top: f32,
+    pub label_bottom: f32,
+    pub value_top: f32,
+    pub value_bottom: f32,
+    pub bar_y: f32,
+    pub bar_h: f32,
+    pub divider_h: f32,
+}
+
+/// Fits and centers the three rows as a group, leaving extra room below the
+/// bars because text has its own internal leading and the card corners curve in.
+#[must_use]
+pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
+    let height = if height_dips.is_finite() {
+        height_dips.max(1.0)
+    } else {
+        1.0
+    };
+    let scale = if text_scale.is_finite() && text_scale > 0.0 {
+        text_scale
+    } else {
+        1.0
+    };
+    let compact = height < 36.0;
+    let tiny = height < 30.0;
+    let label_base = if tiny {
+        8.0
+    } else if height < 33.0 {
+        8.5
+    } else if height < 40.0 {
+        9.0
+    } else {
+        10.0
+    };
+    let value_base = if tiny {
+        9.5
+    } else if height < 33.0 {
+        10.5
+    } else if height < 38.0 {
+        11.0
+    } else {
+        12.0
+    };
+    let bar_h: f32 = if tiny {
+        1.5
+    } else if compact {
+        2.0
+    } else {
+        2.5
+    };
+    let bar_h = bar_h.min(height * 0.1);
+    let bottom_pad: f32 = if tiny {
+        2.0
+    } else if compact {
+        3.5
+    } else {
+        5.0
+    };
+    let bottom_pad = bottom_pad.min(height * 0.15);
+    let top_pad = (height * 0.05).min(2.0);
+    let label_gap = 0.5_f32.min(height * 0.03);
+    let bar_gap = 1.0_f32.min(height * 0.05);
+    let available_text_height = height - top_pad - bottom_pad - bar_h - label_gap - bar_gap;
+    let fitted_scale =
+        scale.min(available_text_height / ((label_base + value_base) * STATS_LINE_HEIGHT));
+    let label_size = label_base * fitted_scale;
+    let value_size = value_base * fitted_scale;
+    let label_height = label_size * STATS_LINE_HEIGHT;
+    let value_height = value_size * STATS_LINE_HEIGHT;
+    let extra_space = (available_text_height - label_height - value_height).max(0.0);
+    let label_top = top_pad + extra_space * 0.5;
+    let label_bottom = label_top + label_height;
+    let value_top = label_bottom + label_gap;
+    let value_bottom = value_top + value_height;
+    let bar_y = value_bottom + bar_gap;
+    StatsRowLayout {
+        label_size,
+        value_size,
+        label_top,
+        label_bottom,
+        value_top,
+        value_bottom,
+        bar_y,
+        bar_h,
+        divider_h: (height - 12.0).clamp(14.0, 20.0).min(height),
+    }
+}
+
+/// `DockWidgetOption` metadata consumed by the settings catalog and dock layout.
+#[derive(Clone, Copy, Debug)]
+pub struct WidgetOption {
+    pub descriptor: &'static WidgetDescriptor,
+    pub has_settings: bool,
+    /// `LivePreview` — settings catalog shows a live chip render.
+    pub live_preview: bool,
+    pub shrink_priority: ShrinkPriority,
+    pub hardware_dependent: bool,
+}
+
+impl WidgetOption {
+    pub fn for_id(id: &str) -> Option<Self> {
+        let descriptor = descriptor_for(id).filter(|w| w.catalog || w.id == "showdesktop")?;
+        Some(Self {
+            descriptor,
+            has_settings: descriptor.has_settings,
+            live_preview: descriptor.live_preview,
+            shrink_priority: descriptor.shrink_priority,
+            hardware_dependent: descriptor.hardware != HardwareNeed::None,
+        })
+    }
+
+    /// Category label for the current locale (same keys as `ui::settings::category_label`).
+    #[cfg(test)]
+    fn localized_category(&self) -> String {
+        loc::t(category_i18n_key(self.descriptor.category))
+    }
+
+    #[cfg(test)]
+    pub fn matches_search(&self, query: &str) -> bool {
+        let q = query.trim().to_ascii_lowercase();
+        let localized_name = super::widget_name(self.descriptor.id);
+        let localized_category = self.localized_category();
+        let keywords: &[&str] = match self.descriptor.id {
+            "prayer" => &["namaz", "adhan", "ezan", "fajr", "imsak"],
+            "awake" => &[
+                "caffeine",
+                "coffee",
+                "sleep",
+                "uyku",
+                "insomnia",
+                "amphetamine",
+            ],
+            "brightness" => &[
+                "monitorian",
+                "ddc",
+                "ddc/ci",
+                "wmi",
+                "backlight",
+                "dimmer",
+                "sun",
+                "unison",
+                "screen",
+                "display",
+            ],
+            "worldclock" => &["timezone", "utc", "cities", "globe", "saat", "dunya"],
+            "markets" => &[
+                "crypto", "btc", "bitcoin", "eth", "ethereum", "fx", "forex", "usd", "eur", "try",
+                "gold", "xau", "dolar", "euro", "altin", "altın", "doviz", "döviz", "kripto",
+                "piyasa", "borsa",
+            ],
+            "calendar" => &[
+                "ics", "ical", "meeting", "zoom", "meet", "teams", "schedule", "takvim",
+            ],
+            _ => &[],
+        };
+        let extra_match = !q.is_empty() && keywords.iter().any(|kw| kw.contains(&q));
+        q.is_empty()
+            || extra_match
+            || self.descriptor.name.to_ascii_lowercase().contains(&q)
+            || localized_name.to_ascii_lowercase().contains(&q)
+            || self.descriptor.id.to_ascii_lowercase().contains(&q)
+            || self.descriptor.category.to_ascii_lowercase().contains(&q)
+            || localized_category.to_ascii_lowercase().contains(&q)
+    }
+}
+
+/// Resolved layout for a widget: effective density, shrink priority, width and visibility.
+#[derive(Clone, Copy, Debug)]
+pub struct WidgetLayout {
+    pub density: WidgetDensity,
+    pub shrink_priority: ShrinkPriority,
+    pub width_dips: f32,
+    pub visible: bool,
+}
+
+/// Resolves `WidgetDensityOverrides` plus hardware gating.
+pub fn widget_layout(id: &str, settings: &DockSettings, hardware_available: bool) -> WidgetLayout {
+    let option = WidgetOption::for_id(id);
+    let density = setting_value(settings, "WidgetDensityOverrides")
+        .and_then(|v| {
+            v.as_object().cloned().and_then(|m| {
+                m.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(id))
+                    .and_then(|(_, v)| v.as_str())
+                    .map(WidgetDensity::parse)
+            })
+        })
+        .unwrap_or(WidgetDensity::Normal);
+    let (priority, width) = option.map_or((ShrinkPriority::Normal, 96.0), |o| {
+        (
+            o.shrink_priority,
+            o.descriptor.width_dips * density.width_scale(),
+        )
+    });
+    WidgetLayout {
+        density,
+        shrink_priority: priority,
+        width_dips: width,
+        visible: !option.is_some_and(|o| o.hardware_dependent) || hardware_available,
+    }
+}
+
+/// `DockWidgetService.IsHardwareAvailable`: capability-based visibility gating.
+pub fn hardware_available(id: &str, network: bool, battery: bool, audio: bool, bt: bool) -> bool {
+    let need = descriptor_for(id).map_or(HardwareNeed::None, |w| w.hardware);
+    match need {
+        HardwareNeed::Network => network,
+        HardwareNeed::Battery => battery,
+        HardwareNeed::Bluetooth => bt,
+        HardwareNeed::Audio => audio,
+        HardwareNeed::None => true,
+    }
+}
+
+/// Only reject a device when a local capability probe establishes absence.
+pub fn hardware_install_allowed(id: &str) -> bool {
+    match descriptor_for(id).map(|widget| widget.hardware) {
+        Some(HardwareNeed::Battery) => super::sample_battery().has_battery,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests;

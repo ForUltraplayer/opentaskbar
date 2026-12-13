@@ -156,6 +156,11 @@ pub(crate) fn preview_runtime(settings: &DockSettings) -> widgets::WidgetRuntime
     runtime.gpu_pct = 37;
     runtime.gpu_temp_c = Some(68);
     runtime.gpu_samples = 2;
+    runtime.install_host_callbacks(
+        std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+        std::sync::Arc::new(crate::dock::post_genie_window_action),
+        std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+    );
     runtime
 }
 

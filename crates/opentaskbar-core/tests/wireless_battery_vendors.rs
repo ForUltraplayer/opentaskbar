@@ -523,7 +523,7 @@ fn production_accuracy_fixes_are_wired() {
     const BATTERY: &str = "crates/opentaskbar-platform/src/wireless_battery/model.rs";
     const VENDORS_EXT: &str = "crates/opentaskbar-platform/src/wireless_vendors_ext.rs";
     const TELEMETRY: &str = "crates/opentaskbar-widgets/src/telemetry/bluetooth.rs";
-    const WIDGETS: &str = "crates/opentaskbar-app/src/widgets/runtime.rs";
+    const WIDGETS: &str = "crates/opentaskbar-widgets-ui/src/runtime.rs";
 
     common::assert_source_has(
         "crates/opentaskbar-platform/src/wireless_battery/vendors/bluetooth.rs",
@@ -606,7 +606,7 @@ fn production_accuracy_fixes_are_wired() {
             "pub fn refresh_bluetooth_devices_forced(",
             "struct WirelessRefreshGuard",
             "pub fn wireless_battery_summary_pairs(",
-            "pub(crate) fn lazy_subsystems_allocated(",
+            "pub fn lazy_subsystems_allocated(",
         ],
     );
     common::assert_source_lacks(WIDGETS, &["bt_secondary_levels"]);

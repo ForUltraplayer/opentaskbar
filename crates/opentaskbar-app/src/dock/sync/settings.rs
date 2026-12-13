@@ -30,6 +30,13 @@ impl DockState {
     /// address; a fresh runtime starts polling again if widgets come back.
     fn release_widget_runtime_state(&mut self) {
         *self.widget_runtime = WidgetRuntime::with_settings(&self.settings);
+        self.widget_runtime.install_host_callbacks(
+            std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+            std::sync::Arc::new(|target, action| {
+                crate::dock::post_genie_window_action(target, action)
+            }),
+            std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+        );
         self.ai_reset_watches = Vec::new();
         self.ai_reset_alerts = Vec::new();
     }

@@ -592,6 +592,16 @@ fn check_language_mix(
                         "widgets.StockMarketExchangeDescription",
                         "Bolsa exibida para este código."
                     )
+                    | (
+                        "es-ES",
+                        "dock.StartPlacementDescription",
+                        "Ubicación del botón de inicio en la barra."
+                    )
+                    | (
+                        "pt-BR",
+                        "settings.SettingDescUriProtocolRegistration",
+                        "Registra o esquema opentaskbar:// para o usuário atual para que inicializadores e o Executar do Windows acionem diretamente ações do OpenTaskBar."
+                    )
             ) {
                 continue;
             }
@@ -661,8 +671,11 @@ pub fn run() -> Result<String, Vec<String>> {
     let mut files = Vec::new();
     for crate_name in [
         "opentaskbar-core",
+        "opentaskbar-design",
         "opentaskbar-platform",
+        "opentaskbar-ui",
         "opentaskbar-widgets",
+        "opentaskbar-widgets-ui",
         "opentaskbar-app",
     ] {
         rust_files(
@@ -725,9 +738,12 @@ pub fn run() -> Result<String, Vec<String>> {
     let mut shell_sources = Vec::new();
     for crate_name in [
         "opentaskbar-app",
+        "opentaskbar-design",
         "opentaskbar-platform",
         "opentaskbar-shell",
+        "opentaskbar-ui",
         "opentaskbar-widgets",
+        "opentaskbar-widgets-ui",
     ] {
         rust_files(
             &root.join("crates").join(crate_name).join("src"),
