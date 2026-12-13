@@ -5,13 +5,10 @@
 //! `display_for(name: &str)`, `set_default_audio_device(id: &str)`.
 //! This module is the single source of truth for shell overlay classes; the
 //! dock/layout list is merged here and CoreWindow is validated by host exe/PID.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};

@@ -8,7 +8,6 @@
 //! - `refresh()` rotates an expiring access token; `sign_out()` deletes the blob.
 //!
 //! No token is ever written to settings/log/argv.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(
     clippy::borrow_as_ptr,
     clippy::ptr_cast_constness,
@@ -16,7 +15,6 @@
 )]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::cast_lossless,
     clippy::duration_suboptimal_units,

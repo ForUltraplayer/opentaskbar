@@ -3,13 +3,10 @@
 //! Registers the `OpenTaskbar` AppUserModelId under HKCU so unpackaged builds can show
 //! Action Center notifications, then renders a `ToastGeneric` XML template. The action
 //! button uses `activationType="protocol"`, so no WinRT event sink is required.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls

@@ -221,11 +221,15 @@ mod close_tests {
         // a dirty close must ask first (and never write), a clean close must
         // not prompt, and the footer Cancel revert stays confirmation-free.
         let source = include_str!("settings.rs");
-        let (_, handler) = source.split_once("window.on_window_should_close(").unwrap();
+        // Search only the production part: the full source contains this
+        // test's own needle literals, which would seal the assertions.
+        let production = source.split("#[cfg(test)]\nmod tests;").next().unwrap();
+        let (_, handler) = production
+            .split_once("window.on_window_should_close(")
+            .unwrap();
         let (handler, _) = handler.split_once("});").unwrap();
         assert!(handler.contains("view.request_window_close(handle, hwnd, cx)"));
         assert!(handler.contains(".unwrap_or(true)"));
-        let production = source.split("#[cfg(test)]").next().unwrap();
         assert!(!production.contains("flush_pending_save"));
         // The in-window caption close button takes the same guarded path.
         let render = include_str!("settings/render.rs");

@@ -14,13 +14,10 @@
 //! A genuine cloak also clears the shell's anchored flag instead of relying on
 //! the worker liveness monitor alone. Foreground changes never create the grace
 //! stamp, so Alt+Tab / dock activation cannot fake a "Start just closed" signal.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::fn_params_excessive_bools,
     clippy::map_unwrap_or,
@@ -154,7 +151,7 @@ static FOREGROUND_HOOK: AtomicIsize = AtomicIsize::new(0);
 static INSTALL: Mutex<()> = Mutex::new(());
 type OpenedCallback = fn(usize, usize) -> bool;
 static ON_OPENED: Mutex<Option<OpenedCallback>> = Mutex::new(None);
-/// State-change subscriber for the dock wake path (WS-D): `(menu just opened,
+/// State-change subscriber for the dock wake path: `(menu just opened,
 /// Start HWND)` on a fresh open, `(menu closed, 0)` on a genuine dismissal.
 type StateChangedCallback = fn(bool, usize);
 static ON_STATE_CHANGED: Mutex<Option<StateChangedCallback>> = Mutex::new(None);
@@ -681,7 +678,7 @@ pub fn on_opened(cb: fn(usize, usize) -> bool) {
 
 /// Registers the callback fired when the cached Start-menu open state changes:
 /// `(true, Start HWND)` on a fresh open, `(false, 0)` on a genuine close. Used
-/// by the dock to wake hidden docks immediately on Start open/close (WS-D),
+/// by the dock to wake hidden docks immediately on Start open/close ,
 /// including when an elevated fullscreen app's UIPI block keeps the low-level
 /// keyboard hook from ever delivering the Win tap.
 pub fn on_state_changed(cb: fn(bool, usize)) {
@@ -964,7 +961,7 @@ pub fn on_foreground_changed(is_start_menu: bool) {
     }
 }
 
-/// Hook point for WS-C's dock activation handler (right-click / focus). Like a
+/// Hook point for The dock activation handler (right-click / focus). Like a
 /// foreground change, this is not a dismissal: it refreshes the cached flag
 /// without producing a false "Start just closed" grace signal. It uses only
 /// the cached HWND — no live `EnumWindows` scan on the UI thread.

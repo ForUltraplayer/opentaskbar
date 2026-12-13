@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::duration_suboptimal_units)]
 use crate::wireless_battery::*;
 
@@ -16,7 +15,7 @@ pub enum BatterySource {
     HyperXHid,
     CompxAtkVxe,
     Keyboard24gHid,
-    // WS-G additions (passive / loopback providers).
+    // additions (passive / loopback providers).
     Bluetooth,
     SteelSeriesGg,
     LogitechGHub,
@@ -525,7 +524,7 @@ unsafe extern "system" {
 // ---------------------------------------------------------------------------
 
 // ============================================================================
-// WS-G: pure vendor report parsers + aggregator / diagnostics.
+// pure vendor report parsers + aggregator / diagnostics.
 // ============================================================================
 
 impl BatterySource {

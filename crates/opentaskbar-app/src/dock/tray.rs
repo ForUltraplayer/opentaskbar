@@ -2,13 +2,10 @@
 //!
 //! Compact icon-bearing rows, scrollable overflow, toggle-close on the tray button,
 //! and right-click context menu to Open, Close Window, or End Process.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 
 use opentaskbar_core::i18n as loc;

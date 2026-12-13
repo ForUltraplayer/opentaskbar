@@ -5,16 +5,13 @@
 //! tokens. A hidden, zero-sized `WS_EX_TOOLWINDOW` HWND watches the personalization broadcasts.
 //! **`SystemUsesLightTheme` is authoritative** (OpenTaskbar replaces the taskbar); `AppsUseLightTheme`
 //! is only a fallback. `platform::win32::read_system_is_dark()` still reads `AppsUseLightTheme` only —
-//! callers that need reference parity must use `system_is_dark()` from this module (WS-B owns that file).
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
+//! callers that need reference parity must use `system_is_dark()` from this module.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::expect_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::map_unwrap_or,
     clippy::needless_continue,

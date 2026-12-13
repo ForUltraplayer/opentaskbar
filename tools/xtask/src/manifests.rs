@@ -1,5 +1,5 @@
 //! winget/Scoop manifest gate: every package-manager hash must come from the
-//! release checksums (formerly `scripts/check-package-manager-manifests.ps1`).
+//! release checksums.
 
 use std::collections::BTreeMap;
 use std::fs;

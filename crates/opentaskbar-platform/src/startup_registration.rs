@@ -4,11 +4,9 @@
 //! `StartupApproved\Run` disable flag, and repair stale shortcuts in the
 //! Startup folder. Packaged (MSIX) builds must use the manifest `StartupTask`
 //! instead; we never write a Run key for them and remove stale ones on startup.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::single_match_else)]
 
 use std::ffi::c_void;

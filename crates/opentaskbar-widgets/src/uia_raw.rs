@@ -6,7 +6,6 @@
 //! the generated `windows` 0.61 bindings), which lets the production reader call the same COM
 //! objects without changing any `Cargo.toml`. When the feature is enabled later, `media_ext` can
 //! switch to the typed bindings; this module stays private and warning-clean.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(
     clippy::borrow_as_ptr,
     clippy::ptr_cast_constness,

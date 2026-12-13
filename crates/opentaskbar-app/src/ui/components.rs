@@ -6,7 +6,6 @@
 //! - Native Windows 11 `Segoe Fluent Icons` glyphs
 //! - Grouped inset `section_card`, concise `setting_row`, `ios_switch`, `segmented_track`,
 //!   `stepper`, `button`, `badge`, `sidebar_nav_item`, and `scrollbar_overlay`.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones, clippy::unreadable_literal)]
 #![allow(unused_imports)]
 

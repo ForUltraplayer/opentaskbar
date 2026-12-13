@@ -4,10 +4,9 @@
 //!
 //! C4 consumers call `is_packaged()` and `store_update_uri()` directly.
 //!
-//! WS-4: packaged builds read and write the manifest `StartupTask` through the
+//!: packaged builds read and write the manifest `StartupTask` through the
 //! real WinRT `Windows.ApplicationModel.StartupTask` API (`GetAsync`,
 //! `RequestEnableAsync`, `Disable`) instead of always reporting an error.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]

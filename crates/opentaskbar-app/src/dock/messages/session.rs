@@ -1,4 +1,3 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
@@ -16,7 +15,7 @@ impl DockState {
         self.pressed_shell_start_was_open = crate::platform::start_menu_state::is_open();
         self.keyboard_focus = None;
         self.keyboard_hovered_app = None;
-        // Refresh WS-B's cached Start window without walking windows here:
+        // Refresh The cached Start window without walking windows here:
         // a dock activation note is the same signal the normal click path uses.
         if crate::platform::start_menu_state::is_open() {
             crate::platform::start_menu_state::on_dock_activated();

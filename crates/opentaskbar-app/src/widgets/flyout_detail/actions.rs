@@ -1,6 +1,5 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls
@@ -1752,7 +1751,7 @@ impl WidgetRuntime {
                         self.invalidate_top_processes();
                         LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
                     }
-                    // WM_TIMER-driven LiveEvent::Update (WS-7) refreshes live values.
+                    // WM_TIMER-driven LiveEvent::Update refreshes live values.
                     _ => {
                         let spec = self.live_spec("stats", settings, is_dark);
                         refresh_chip(&self.chip_spec("stats", settings, is_dark));
@@ -2170,7 +2169,7 @@ impl WidgetRuntime {
                         pins::launch("ms-settings:sound".to_owned());
                         LiveOutcome::Close
                     }
-                    // Per-app mixers from WS-G diagnostics (ids 100..199).
+                    // Per-app mixers from diagnostics (ids 100..199).
                     LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
                         toggle_app_mute(((id - 100) / 2) as usize);
                         LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
@@ -2547,7 +2546,7 @@ impl WidgetRuntime {
             }
             // `BluetoothBatteryWidget.PopulateHoverFlyoutPanel` + device management.
             "bluetoothbattery" => {
-                // WS-1: only a real live-event click/commit may request a settings save.
+                // only a real live-event click/commit may request a settings save.
                 // Hover-generated flyouts must leave this `false`.
                 let mut settings_changed = false;
                 // Selection, rename and hide bind to the stable physical device id: a list
@@ -2891,7 +2890,7 @@ impl WidgetRuntime {
                 if let Ok(mut slot) = self.wb_live_update.lock() {
                     *slot = None;
                 }
-                // WS-1: no unconditional `true` — a hover-opened flyout must not
+                // no unconditional `true` — a hover-opened flyout must not
                 // trigger settings save + live reload on the hook-owning UI thread.
                 return Self::flyout_settings_changed("bluetoothbattery", settings_changed);
             }

@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::semicolon_if_nothing_returned)]
 use crate::dock::dcomp::*;
 
@@ -805,7 +803,7 @@ impl WidgetChipSpec {
     /// chip renderer so the panel never shows data the chip itself could not have.
     pub fn details_lines(&self) -> Vec<(String, String)> {
         // All user-visible island detail labels/values go through `loc::t`.
-        // New keys are listed in the WS-C handoff; WS-F adds them to all locale catalogs.
+        // New keys are listed in the localization handoff and added to all locale catalogs.
         let line = |key: &str, value: String| (loc::t(key), value);
         match self {
             Self::Clock {

@@ -2,7 +2,6 @@
 //!
 //! These keep a drawing surface from being left locked in its drawing state, and
 //! keep a device-context transform from leaking after an early `?` return.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]

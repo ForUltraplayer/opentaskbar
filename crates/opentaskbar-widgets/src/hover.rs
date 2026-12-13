@@ -2,7 +2,7 @@
 //!
 //! Owns hover-to-expand intent (350 ms), inline widget expansion, slider pointer capture,
 //! cursor verification against the widget rectangle, and post-click suppression (300 ms).
-//! WS-D calls the public API from the dock's `WM_MOUSEMOVE` / `WM_MOUSELEAVE` handlers.
+//! The coordinator calls the public API from the dock's `WM_MOUSEMOVE` / `WM_MOUSELEAVE` handlers.
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,8 @@ pub const HOVER_INTENT_MS: u64 = 350;
 /// `WidgetPanelHost` suppression window after a flyout is dismissed.
 pub const SUPPRESS_MS: u64 = 300;
 
-/// What changed after a coordinator tick. WS-D uses this to call `update_visuals()`.
+/// What changed after a coordinator tick. The dock uses this to decide whether
+/// to call `update_visuals()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoverChange {
     None,
@@ -90,7 +91,7 @@ impl WidgetHoverCoordinator {
     /// `WidgetHoverCoordinator.Enter`: arm the 350 ms intent timer.
     /// Returns `true` when the widget was already expanded (no visual change needed).
     ///
-    /// WS-1: this is also called on every `WM_MOUSEMOVE` while the pointer stays on
+    /// this is also called on every `WM_MOUSEMOVE` while the pointer stays on
     /// the same chip. Only the *first* entry (or an inconsistent pending state)
     /// may (re)arm `pending_since`; repeated moves must not restart the intent
     /// timer, otherwise hover intent can never fire under a high polling rate.
@@ -179,7 +180,7 @@ impl WidgetHoverCoordinator {
         self.expanded_rect = Some(rect);
     }
 
-    /// Verifies against the stored rect (convenience for WS-D).
+    /// Verifies against the stored rect (convenience for).
     pub fn verify_cursor_stored(&mut self, cursor: POINT) -> bool {
         match self.expanded_rect {
             Some(rect) => self.verify_cursor(rect, cursor),

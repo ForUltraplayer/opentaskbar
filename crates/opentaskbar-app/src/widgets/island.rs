@@ -1,6 +1,5 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls
@@ -469,7 +468,7 @@ pub fn advance_focus(session: &mut FocusSession, elapsed_secs: u64) -> FocusEven
 }
 
 impl WidgetRuntime {
-    /// Exposes the hover coordinator's public API (WS-D already reaches it via the pub field).
+    /// Exposes the hover coordinator's public API (already reaches it via the pub field).
     pub fn hover(&self) -> &WidgetHoverCoordinator {
         &self.hover
     }

@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::format_collect)]
 use super::*;
 

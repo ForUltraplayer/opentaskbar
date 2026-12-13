@@ -3,7 +3,6 @@
 //! - Multi-monitor enumeration with signed physical coordinates & per-monitor DPI (Issue #95)
 //! - System dark/light theme detection via Windows Personalize registry key (Issue #88)
 //! - Native context menus (Dock, Per-App, Task View), file drop extraction, and key modifiers
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(
     clippy::undocumented_unsafe_blocks,
     clippy::borrow_as_ptr,

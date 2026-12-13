@@ -1,11 +1,10 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::cast_lossless
 )]
 use crate::dock::layout::*;
 
-// ---- Dock message-loop hot-path policies (WS-2) --------------------------------
+// ---- Dock message-loop hot-path policies --------------------------------
 
 /// Minimum age of the last Smart-overlap scan. The 200 ms revealed-guard tick and
 /// mouse events may never shorten it, even when a real shell/foreground change
@@ -14,7 +13,7 @@ pub const OVERLAP_SCAN_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Repeating `ensure_animation()` calls inside one VSync frame are dropped.
 pub const ANIMATION_REQUEST_MIN_INTERVAL: Duration = Duration::from_millis(8);
 /// Minimum age of a cached anchored answer; the Start-window process validation
-/// (owned by WS-3) must not run on the 200 ms guard tick.
+/// (owned by) must not run on the 200 ms guard tick.
 pub const ANCHOR_CACHE_TTL: Duration = Duration::from_secs(2);
 
 /// Pure throttle decision for the cross-process overlap scan.
@@ -221,7 +220,7 @@ pub fn take_deferred_reload(pending: &mut bool) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// WS-8 live dock policies. Pure so draw / hit-test / host wiring share one
+// live dock policies. Pure so draw / hit-test / host wiring share one
 // decision table and every gate is unit-testable without a desktop session.
 // ---------------------------------------------------------------------------
 

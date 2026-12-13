@@ -1,5 +1,5 @@
 //! Portable EXE gate: PE/COFF architecture, self-contained payload and the
-//! short-lived icon-worker smoke test (formerly `scripts/check-portable.ps1`).
+//! short-lived icon-worker smoke test.
 
 use std::fs;
 use std::path::Path;

@@ -9,11 +9,9 @@
 //! [`PrivacyProbe::poll`] makes zero registry calls while disabled and rescans at most every
 //! 5 s on one lazily spawned single-flight worker thread, so the UI thread never blocks on
 //! registry I/O; every opened `HKEY` is closed by an RAII guard. No notifications.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::redundant_closure_for_method_calls

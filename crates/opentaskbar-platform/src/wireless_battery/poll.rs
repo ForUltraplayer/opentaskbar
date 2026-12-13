@@ -1,10 +1,7 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::wireless_battery::*;
 
@@ -782,7 +779,7 @@ pub fn run_probe(
         | BatterySource::CompxAtkVxe
         | BatterySource::GamepadHid
         | BatterySource::Keyboard24gHid => probe_vendor_hid(devices, cancel, source, policy),
-        // WS-4: real passive transports (SetupDi PnP + loopback JSON) feed live readings.
+        // real passive transports (SetupDi PnP + loopback JSON) feed live readings.
         BatterySource::Bluetooth => bluetooth_pnp_readings(cancel),
         BatterySource::LogitechGHub => probe_ghub_loopback(cancel),
         BatterySource::SteelSeriesGg => probe_steelseries_loopback(cancel),
@@ -962,7 +959,7 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     for cancel in &cancellations {
         cancel.store(true, Ordering::Relaxed);
     }
-    // WS-4: give cancelled probes a bounded grace period (woken by each probe's exit, no
+    // give cancelled probes a bounded grace period (woken by each probe's exit, no
     // polling), then join every finished thread.
     let all_exited = completion.wait_all(Instant::now() + Duration::from_millis(150));
     // Completed devices that arrived during the grace period are still published.

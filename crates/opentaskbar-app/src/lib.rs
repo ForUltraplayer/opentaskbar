@@ -14,11 +14,8 @@
 //! All data locations go through the `opentaskbar_core::paths` contract; the
 //! settings/cfg workstream's shared `%LOCALAPPDATA%\OpenTaskbar` layout is now
 //! compiled into this crate.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::duplicated_attributes)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::bool_to_int_with_if)]
 // Best-effort flyout reposition and theme-pack installation: a failed attempt
 // must never abort startup.
@@ -548,7 +545,7 @@ pub fn run() {
             let _ = opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(anchor);
             opentaskbar_shell::flyout_reposition::reposition_start(anchor, hwnd)
         });
-        // Wake hidden docks the instant Start opens/closes (WS-D): registered
+        // Wake hidden docks the instant Start opens/closes: registered
         // before installing the WinEvent hooks so no initial transition is lost,
         // and covers elevated fullscreen apps whose UIPI block stops the LL hook.
         platform::start_menu_state::on_state_changed(dock::notify_start_menu_state_changed);

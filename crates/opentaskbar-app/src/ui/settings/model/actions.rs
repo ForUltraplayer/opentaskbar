@@ -415,7 +415,7 @@ impl SettingsView {
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // merged WS-E settings row helper signature
+    #[allow(clippy::too_many_arguments)] // merged settings row helper signature
     pub(crate) fn surface_row(
         &self,
         t: &UiTheme,
@@ -463,8 +463,8 @@ impl SettingsView {
 
     /// One independent opacity row per surface (dock / menu / widget / settings).
     ///
-    /// NOTE(WS-D): WS-B adds `SurfaceStyle::set_opacity(kind, f64)`. Until that API lands in
-    /// this worktree, the live preview goes through the existing per-surface
+    /// NOTE: the planned `SurfaceStyle::set_opacity(kind, f64)` API has not
+    /// landed in this worktree yet; the live preview goes through the existing per-surface
     /// `ThemeManager::set_surface(kind, background, opacity)`; persistence uses the matching
     /// `DockSettings` typed opacity field read by `design::theme::style_from_settings`.
     #[allow(clippy::too_many_arguments)]

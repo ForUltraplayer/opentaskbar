@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ignored_unit_patterns, clippy::ref_option)]
 use crate::ui::components::{WIDGET_ICON_GLYPH, WIDGET_ICON_SLOT};
 use crate::ui::settings::*;

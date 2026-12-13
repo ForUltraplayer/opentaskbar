@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::struct_excessive_bools)]
 use crate::dock::*;
 use opentaskbar_core::settings::{DockShellStyle, GlassRimStyle};
@@ -877,7 +875,7 @@ pub struct DockState {
     /// Reusable per-dock Genie overlay (swap chain + DComp visual) to avoid
     /// allocating/destroying a full-screen surface on every click.
     pub(super) genie_overlay: Option<super::genie::PooledOverlay>,
-    /// Cached WS-1 effective geometry/density for this monitor.
+    /// Cached effective geometry/density for this monitor.
     pub(crate) effective: EffectiveMetrics,
     pub(crate) pins: Vec<PinnedApp>,
     pub(crate) slots: Vec<DockSlot>,

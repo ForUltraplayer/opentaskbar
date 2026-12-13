@@ -13,13 +13,10 @@
 //!   3. `SHGetFileInfoW(SHGFI_ICON | SHGFI_LARGEICON)`
 //! - Every extracted, cached, or decoded buffer passes a strict visibility gate (`max_alpha > 0`)
 //!   and aspect-ratio-preserving square normalization before being returned or cached.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::cast_lossless,

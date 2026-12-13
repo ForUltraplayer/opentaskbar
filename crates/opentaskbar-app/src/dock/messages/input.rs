@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::bool_to_int_with_if,
     clippy::redundant_closure_for_method_calls
@@ -637,7 +635,7 @@ impl DockState {
     }
 
     /// Pointer-down snapshot for a shell button. The Start decision also folds
-    /// in WS-3's `was_open_at_press(now)`, which attributes a cloak that landed
+    /// in The `was_open_at_press(now)`, which attributes a cloak that landed
     /// immediately before the click to the same gesture.
     pub(crate) fn press_shell_button(&mut self, shell: ShellButton) {
         use crate::platform::start_menu_state;
@@ -894,7 +892,7 @@ impl DockState {
             return;
         }
         self.start_toggle_last = Some(now);
-        // WS-3's was_open_at_press folds a cloak that landed immediately before
+        // The was_open_at_press folds a cloak that landed immediately before
         // the click into the down snapshot; a live re-query here would turn a
         // dismiss into a reopen after the cloak.
         let was_open =

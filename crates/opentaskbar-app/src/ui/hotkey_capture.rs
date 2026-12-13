@@ -6,9 +6,7 @@
 //! chord, swallows `WM_SYSKEYDOWN` (`Alt+...`) so Windows never beeps or opens the system menu,
 //! swallows matching key-up events so releasing `Space`/`Enter` cannot re-trigger a GPUI button
 //! click, and notifies the running dock process to suspend global hotkeys while recording.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 
 use std::cell::RefCell;

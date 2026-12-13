@@ -5,11 +5,9 @@
 //! The monitor keeps a baseline AUMID set, re-arms after every notification,
 //! and never blocks callers: subscribers are invoked on the dedicated watch
 //! thread. A missing or inaccessible Taskband key simply disables the watch.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls, clippy::single_match_else)]
 // The STOP_EVENT guard is deliberately held across worker publication so
 // stop_watch cannot observe a half-published event/handle pair.

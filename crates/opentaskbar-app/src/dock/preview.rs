@@ -4,13 +4,10 @@
 //! dock icon with crisp window titles, hover states, click-to-activate, middle-click close,
 //! and an `X` close button per card. Uses 0% 3D GPU overhead because DWM composites thumbnails
 //! directly into the desktop pass.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::cast_lossless,
     clippy::manual_midpoint,

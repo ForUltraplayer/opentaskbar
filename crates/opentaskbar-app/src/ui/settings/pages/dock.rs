@@ -99,7 +99,7 @@ impl SettingsView {
             },
         );
 
-        // Runtime layout modes (WS-1 fields). These feed `dock::apply_runtime_settings`
+        // Runtime layout modes (fields). These feed `dock::apply_runtime_settings`
         // through the saved `DockSettings`, so no dock restart is needed.
         let content_align = self.enum_dropdown(
             "dock-content-align",

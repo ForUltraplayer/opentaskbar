@@ -3,11 +3,9 @@
 //! Release metadata and the binary itself are fetched with WinHTTP. Installation is
 //! gated on a GitHub `sha256:` asset digest, file size, and the PE `MZ` magic before a
 //! self-deleting native updater replaces the running executable.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::large_stack_arrays)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::duration_suboptimal_units, clippy::map_unwrap_or)]
 
 #[cfg(not(feature = "store"))]
@@ -369,11 +367,11 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests;
 
-// ---- reference update-checker parity (WS-F) ----
+// ---- reference update-checker parity ----
 
 pub const USER_AGENT: &str = "OpenTaskbar";
 
-/// GitHub releases page (WS-F helper; `RELEASES_PAGE` is the canonical constant).
+/// GitHub releases page (helper; `RELEASES_PAGE` is the canonical constant).
 pub fn releases_page() -> String {
     format!("https://github.com/{REPOSITORY}/releases/latest")
 }
@@ -518,7 +516,7 @@ impl std::fmt::Display for Version {
 /// `Release` view: the same release with a parsed [`Version`] and an `i64` size.
 ///
 /// The canonical [`Release`] keeps the String version consumed by the settings UI; use
-/// `Release::from(detailed)` (or [`DetailedRelease`]) for the typed WS-F shape.
+/// `Release::from(detailed)` (or [`DetailedRelease`]) for the typed shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetailedRelease {
     pub version: Version,
@@ -549,7 +547,7 @@ impl Release {
         Version::parse(&self.version)
     }
 
-    /// WS-F comparison against a parsed current version.
+    /// comparison against a parsed current version.
     pub fn is_newer_than(&self, current: Version) -> bool {
         self.version_struct()
             .is_some_and(|version| version.is_update_for(current))

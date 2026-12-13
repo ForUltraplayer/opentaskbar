@@ -5,7 +5,6 @@
 //!
 //! The full provider payload is obtained through `widgets::telemetry::ai_fetch_full`, cached in
 //! `WidgetRuntime::ai_full` and passed to [`build_ai_flyout`] on every render.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::bool_to_int_with_if, clippy::cast_lossless)]
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -183,8 +182,9 @@ pub fn severity_for_usage(peak: f32, limit_reached: bool) -> AiSeverity {
     }
 }
 
-/// Calls the C4 full-fetch API for a provider. Fire-and-forget: WS-G owns the payload shape and
-/// updates the shared `AiUsageCache`; the flyout re-reads the cache through `build_ai_flyout`.
+/// Calls the C4 full-fetch API for a provider. Fire-and-forget: the telemetry layer
+/// owns the payload shape and updates the shared `AiUsageCache`; the flyout re-reads
+/// the cache through `build_ai_flyout`.
 pub fn refresh_full(provider_id: &'static str) {
     super::telemetry::ai_fetch_full(provider_id);
 }

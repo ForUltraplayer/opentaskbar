@@ -1,8 +1,5 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::fn_params_excessive_bools)]
 use crate::dock::*;
 
@@ -424,14 +421,14 @@ impl DockState {
     }
 
     /// 200 ms revealed-guard tick: only cached shell data may be read here.
-    /// No overlap rescan, no Start-process validation (WS-2 hot path).
+    /// No overlap rescan, no Start-process validation (hot path).
     pub(crate) fn evaluate_auto_hide_guard(&mut self) {
         self.evaluate_auto_hide_inner(false);
     }
 
     /// Reads `is_anchored()` at most once every `ANCHOR_CACHE_TTL`, and never from
-    /// the 200 ms guard tick. WS-3 owns the >=2 s PID -> exe cache inside the
-    /// shell API; this snapshot keeps its process query off the guard tick too.
+    /// the 200 ms guard tick: the >=2 s PID -> exe cache lives in the shell API,
+    /// and this snapshot keeps its process query off the guard tick too.
     pub(crate) fn anchored_for_decision(
         &mut self,
         now: Instant,
@@ -1036,7 +1033,7 @@ impl DockState {
                 {
                     continue;
                 }
-                // Single source of truth (WS-B): class list plus exe/PID check
+                // Single source of truth: class list plus exe/PID check
                 // for CoreWindow hosts, so a random UWP overlay is not ignored.
                 // The snapshot already holds the exe path, avoiding a second query.
                 if crate::platform::win32_ex::is_shell_overlay_for(win.hwnd, &win.exe_path) {

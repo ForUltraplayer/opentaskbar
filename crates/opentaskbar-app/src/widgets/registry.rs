@@ -9,7 +9,6 @@
 //! This is metadata only. Rendering (`chip_spec`) and interaction dispatch stay in
 //! `WidgetRuntime`; every ID lookup (including legacy PascalCase and custom widget IDs)
 //! goes through [`descriptor_for`] so they cannot disagree about what a widget is.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::fn_params_excessive_bools,
     clippy::needless_continue,

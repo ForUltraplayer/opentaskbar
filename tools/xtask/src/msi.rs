@@ -1,6 +1,5 @@
 //! MSI installer gate: WiX ICE validation, dialog/payload contract and an
-//! optional silent install into a custom folder (formerly
-//! `scripts/check-rust-msi.ps1`).
+//! optional silent install into a custom folder.
 
 use std::fs;
 use std::path::{Path, PathBuf};

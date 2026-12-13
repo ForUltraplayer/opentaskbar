@@ -127,9 +127,7 @@ use crate::ui::flyout::{
 use crate::ui::menu::BorderStyle;
 use telemetry::{BluetoothBatteryDevice, BluetoothDeviceKind};
 
-#[allow(unused_imports)]
 pub use awake::CaffeineMood;
-#[allow(unused_imports)]
 pub use catalog_ops::{
     AUDIO_WHEEL_VOLUME_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
     MEDIA_PLAYER_FLYOUT_SETTING, TWITCH_CHANNELS_SETTING, VOLUME_WHEEL_STEP_MAX,
@@ -139,21 +137,16 @@ pub use catalog_ops::{
     setting_i64, setting_str, setting_string_list, setting_value, setting_value_from,
     twitch_channels, volume_wheel_step,
 };
-#[allow(unused_imports)]
 pub use focus_break::{
     FocusEvent, FocusPhase, FocusSession, SharedFocusSession, format_mm_secs, play_break_chime,
 };
-#[allow(unused_imports)]
 pub use hover::{HOVER_INTENT_MS, HoverChange, HoverPhase, SUPPRESS_MS, WidgetHoverCoordinator};
-#[allow(unused_imports)]
 pub use media_ext::{
     AudioAppSession, MediaDetails, MediaDrag, MediaTimeline, TimelineSample, confirm_seek,
     format_time as format_media_time, get_details as get_media_details, playing_glyph, seek_ratio,
     volume_from_wheel, volume_from_wheel_step,
 };
-#[allow(unused_imports)]
 pub use opentaskbar_widgets::{MediaTimelineRowLayout, media_timeline_row_layout};
-#[allow(unused_imports)]
 pub use registry::{
     BLUETOOTH_MAX_TILES, STATS_MIN_COLUMN_DIPS, StatsColumnLayout, StatsRowLayout, WIDGET_ALIASES,
     WIDGET_CATEGORIES, WidgetDensity, WidgetDescriptor, WidgetLayout, WidgetOption, active_widgets,
@@ -170,14 +163,12 @@ pub use speedtest::{
     NET_SPEED_TEST_SERVER_SETTING, SpeedTestChoice, SpeedTestController, SpeedTestServer,
     SpeedTestState,
 };
-#[allow(unused_imports)]
 pub use telemetry::{
     WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,
     day_progress_metrics, empty_recycle_bin, get_audio_state, is_recycle_bin_non_empty,
     sample_battery, sample_drives, set_audio_volume, set_audio_volume_preserving_mute,
     toggle_audio_mute, weekday_short_name,
 };
-#[allow(unused_imports)]
 pub use widget_snapshot::{POLL_TTL, WidgetPollSnapshot};
 
 pub(crate) mod calendar;

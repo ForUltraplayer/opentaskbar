@@ -5,7 +5,6 @@
 //! master dock radius. `DockSheenRadius` rounds only the two top corners.
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::expect_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::struct_field_names)]
 
 use super::tokens::{CornerRadius, TokenMap, TokenValue};

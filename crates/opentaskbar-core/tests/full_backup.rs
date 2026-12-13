@@ -275,7 +275,7 @@ fn archive_without_manifest_is_invalid() {
 }
 
 /// The old test only re-asserted the literal `version = 99` it had just
-/// written, which could never catch a missing gate in production. WS-1 added
+/// written, which could never catch a missing gate in production. This test drives
 /// the real core gate `backup_manifest_version_supported` that the backup
 /// pipeline must use to reject anything but `Version == 1`. Drive that
 /// production function with a real archive's `manifest.json` bytes instead of

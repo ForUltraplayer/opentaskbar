@@ -8,11 +8,9 @@
 //!   caches under `%LOCALAPPDATA%\OpenTaskbar`. Flag images are bundled as embedded assets.
 //! - Weather helpers: language normalisation, `dayCount` clamping (reference keeps 1..7),
 //!   `describe()` icon keys for the forecast rows.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::assigning_clones,
     clippy::map_unwrap_or,

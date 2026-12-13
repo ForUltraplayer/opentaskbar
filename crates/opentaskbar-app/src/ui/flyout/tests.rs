@@ -1,6 +1,4 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::unchecked_time_subtraction, clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::unreadable_literal)]
 use super::{
     DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, Duration, FLYOUT_CLASS_NAME,
@@ -194,7 +192,7 @@ fn background_app_targets_do_not_overlap_at_supported_scales() {
     }
 }
 
-/// C2 field names/types are part of the WS-E↔WS-C contract; keep them constructible.
+/// C2 field names/types are part of the ↔ contract; keep them constructible.
 #[test]
 fn c2_blocks_have_the_agreed_field_signatures() {
     let blocks = vec![
@@ -359,7 +357,7 @@ fn flyout_options_defaults_match_the_shared_dock_flyout() {
     assert!(!options.retain_for_external_context_menu);
     assert_eq!(options.edge, FlyoutEdge::Bottom);
     assert_eq!(options.shadow_rings, 4);
-    // Presets for the WS-6 tray / folder-stack call sites.
+    // Presets for the tray / folder-stack call sites.
     assert!(super::FlyoutOptions::tray().retain_for_external_context_menu);
     assert!(!super::FlyoutOptions::tray().stays_open);
     assert!(!super::FlyoutOptions::stack().stays_open);

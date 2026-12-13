@@ -78,8 +78,8 @@ pub(crate) static ANCHORED: AtomicBool = AtomicBool::new(false);
 pub(crate) static ANCHOR_VALID: AtomicBool = AtomicBool::new(false);
 pub(crate) static ANCHORED_HWND: AtomicUsize = AtomicUsize::new(0);
 /// True between scheduling a reposition attempt and its conclusion (success or
-/// exhaustion). WS-C uses this to suppress the auto-hide fallback while an
-/// attempt is still running.
+/// exhaustion). The reposition scheduler uses this to suppress the auto-hide
+/// fallback while an attempt is still running.
 pub(crate) static ANCHOR_ATTEMPT: AtomicBool = AtomicBool::new(false);
 /// -1 = enabled by default, 0/1 = explicit override from the app settings flag.
 /// Deliberately independent of `flyout_writer`'s (journal) flag.

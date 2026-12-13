@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::dock::layout::*;
 use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
@@ -698,7 +697,7 @@ pub fn is_shell_overlay_class(class_name: &str) -> bool {
 /// `is_shell_overlay_class` with host validation for `Windows.UI.Core.CoreWindow`.
 /// Any UWP app can own a CoreWindow, so the class alone must not mark it as a
 /// shell overlay: only the Start / ShellExperienceHost processes qualify.
-/// WS-B's `win32_ex::is_shell_overlay` is the single Win32 call site; this pure
+/// The `win32_ex::is_shell_overlay` is the single Win32 call site; this pure
 /// helper documents the policy and keeps it unit testable.
 pub fn is_shell_overlay_class_for_host(class: &str, trusted_start_host: bool) -> bool {
     if class.trim().eq_ignore_ascii_case(CORE_WINDOW_CLASS) {

@@ -5,7 +5,6 @@
 //! All functions in this module are pure builders, parsers, and lookup tables with
 //! zero background threads and zero OS I/O; live HID sessions run inside
 //! [`super::wireless_battery`]'s bounded `ALL_SOURCES` probe workers.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless, clippy::unnested_or_patterns)]
 
 use super::wireless_battery::{

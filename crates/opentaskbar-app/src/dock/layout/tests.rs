@@ -1,6 +1,4 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::unchecked_time_subtraction)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::manual_string_new, clippy::uninlined_format_args)]
 use super::*;
 use serde_json::json;

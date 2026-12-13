@@ -1,4 +1,3 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
@@ -454,7 +453,7 @@ pub unsafe extern "system" fn island_wnd_proc(
     }
 }
 
-// ---- WS-D expanded-details policy / state machine ------------------------------
+// ---- expanded-details policy / state machine ------------------------------
 // `DynamicIslandPolicy`, `TimedWidgetTile.DetailsRequested`, `GetDetails()`.
 // Kept alongside the native Win32 island host above so both renderers share one API.
 // Island visibility uses `opentaskbar_core::settings::DynamicIslandVisibilityMode`

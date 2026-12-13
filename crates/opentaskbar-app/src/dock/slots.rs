@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::dock::*;
 
@@ -239,7 +238,7 @@ pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
                 .unwrap_or(usize::MAX)
         });
     }
-    // WS-8 live placement: resolve the saved item order through the same
+    // live placement: resolve the saved item order through the same
     // pinned-group policy the settings UI previews. `End` / `InWidgets` move the
     // Start token into the trailing group instead of leaving the setting inert.
     let mut tokens: Vec<String> = settings.dock_item_order.clone();
@@ -2026,7 +2025,7 @@ pub(crate) fn compute_window_dips_with_animations(
     let profile = effective.size_profile(settings);
     let base = profile.cell;
     let mut resting_w = resting_pill_width(settings, slot_count, mon_w_dips);
-    // WS-1 `effective_width` overrides Auto/Pixels/Percent width modes.
+    // `effective_width` overrides Auto/Pixels/Percent width modes.
     if let Some(width) = effective.width_dips {
         resting_w = width.min((mon_w_dips - 16.0).max(200.0));
     } else if !full_width_active(settings)
@@ -2108,7 +2107,7 @@ pub fn compute_window_rect(
     compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
 }
 
-/// Same as `compute_window_rect` with the runtime-resolved WS-1 width/height/gaps.
+/// Same as `compute_window_rect` with the runtime-resolved width/height/gaps.
 pub fn compute_window_rect_with(
     settings: &DockSettings,
     slot_count: usize,
@@ -2201,7 +2200,7 @@ pub fn compute_window_rect_with(
 }
 
 /// Persisted `settings.extra` toggle (`1` = on, `0` = off). The default keeps
-/// the WS-10 picker available.
+/// the window picker available.
 pub fn extra_flag(settings: &DockSettings, key: &str, default: bool) -> bool {
     settings
         .extra

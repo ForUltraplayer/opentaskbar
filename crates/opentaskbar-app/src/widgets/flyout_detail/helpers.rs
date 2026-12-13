@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::duration_suboptimal_units)]
 use crate::widgets::*;
 
@@ -36,7 +35,7 @@ impl Drop for AiFullFlightGuard {
 
 impl WidgetRuntime {
     /// Rebuilds a flyout spec from the *current* widget state. Called by the live flyout WM_TIMER
-    /// update path (WS-7 `LiveEvent::Update`) so Clock / Stats / Focus / Countdown / Stopwatch /
+    /// update path (`LiveEvent::Update`) so Clock / Stats / Focus / Countdown / Stopwatch /
     /// NetSpeed show live data instead of a frozen snapshot.
     pub fn live_spec(&mut self, id: &str, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
         if id.eq_ignore_ascii_case("calendar") {

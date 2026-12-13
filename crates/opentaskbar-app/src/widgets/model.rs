@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::struct_excessive_bools)]
 use crate::widgets::*;
 
@@ -416,7 +415,7 @@ pub struct WidgetRuntime {
     pub(crate) sticky_notes: super::sticky_notes::NoteService,
     /// Per-application traffic from the optional elevated network monitor.
     pub(crate) net_monitor: NetMonitorClient,
-    /// Shared hover intent coordinator (WS-D calls the pub API from its mouse handlers).
+    /// Shared hover intent coordinator (calls the pub API from its mouse handlers).
     pub hover: WidgetHoverCoordinator,
     pub(crate) night_light_on: bool,
     /// Real Wi-Fi / Bluetooth radio states (C4 `platform::radio`).

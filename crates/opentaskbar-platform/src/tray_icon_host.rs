@@ -10,7 +10,6 @@
 //! and icons whose target process has exited are deleted on the host thread's liveness
 //! timer. Every Win32 call stays on the host thread; callers only update shared desired
 //! state and post a message, so the dock UI thread never blocks.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]

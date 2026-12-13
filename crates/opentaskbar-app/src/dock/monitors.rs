@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
@@ -221,7 +220,7 @@ pub fn monitor_topology_changed(prev: &DockSettings, next: &DockSettings) -> boo
 pub type AnchorEntry = (usize, FlyoutKind, (i32, i32, i32, i32));
 
 /// Physical rects of every dock's shell buttons, keyed by (dock HWND, kind).
-/// `on_opened` (WS-B) runs on the WinEvent thread, so the registry is shared
+/// `on_opened` runs on the WinEvent thread, so the registry is shared
 /// rather than thread-local; the primary dock is registered first.
 pub static SHELL_BUTTON_ANCHORS: Mutex<Vec<AnchorEntry>> = Mutex::new(Vec::new());
 /// Gate shared with the global low-level keyboard hook, which has no `DockState`.

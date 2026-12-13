@@ -7,7 +7,7 @@
 //! - Per-app / Task View / Dock context menus, Shift+Click / Ctrl+Shift+Click / Middle-click / Wheel
 //! - File drag-and-drop (`WM_DROPFILES`), Dark/Light/System theme, Clock & CPU/RAM widgets, Show Desktop
 //!
-//! Edge parity (WS-D): `layout::window_rect_for_edge` places Left/Right docks along the
+//! Edge parity: `layout::window_rect_for_edge` places Left/Right docks along the
 //! monitor's Y axis, and scroll, magnification, auto-hide, resize, show-desktop strip and
 //! edge trigger all follow `DockEdge`. The DirectComposition visual tree is still laid out
 //! along X, so a full 90-degree visual rotation of the pill contents remains a follow-up.
@@ -166,7 +166,7 @@ const VERTICAL_EDGE_GAP: f32 = 5.0;
 const TOOLTIP_HEADROOM: f32 = 36.0;
 const MAG_HEADROOM: f32 = 26.0;
 // The magnification peak is read from `settings.fisheye_intensity.peak()`;
-// WS-D's expansion budget trims it to the free pill space at runtime.
+// The expansion budget trims it to the free pill space at runtime.
 /// Stock new-icon and closing-icon lengths. The live values come from
 /// `DockSettings::icon_animations` and ride on each slot.
 #[cfg(test)]
@@ -269,7 +269,7 @@ pub(crate) fn tray_flyout_owner_activation_message(message: u32, wparam: usize) 
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE
         )
 }
-/// Start-menu state change posted from the WinEvent hook (WS-D): wakes hidden
+/// Start-menu state change posted from the WinEvent hook: wakes hidden
 /// docks instantly on Start open/close and re-asserts the topmost Z-order.
 const WM_APP_START_MENU_STATE: u32 = WM_APP + 10;
 const WM_HOTKEY: u32 = 0x0312;

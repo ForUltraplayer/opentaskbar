@@ -6,7 +6,6 @@
 //! All archive and identifier handling is validated before anything is written to disk.
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::cast_lossless,
     clippy::map_unwrap_or,
@@ -57,7 +56,7 @@ pub struct ThemeManifest {
 
 /// A discovered theme folder. `id` is the folder name.
 ///
-/// The optional `widgets`/`problems` fields carry WS-F's richer reference parity view of a
+/// The optional `widgets`/`problems` fields carry The richer reference parity view of a
 /// pack; the WIP discovery/export/import APIs keep using `id`, `directory` and `manifest`.
 #[derive(Clone, Debug, Default)]
 pub struct ThemePack {
@@ -572,9 +571,9 @@ pub fn delete_theme(root: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests;
 
-// ---- reference theme-pack parity (WS-F) ----
+// ---- reference theme-pack parity ----
 
-/// Converts WS-F's optional-string manifest view into the WIP String-based view.
+/// Converts The optional-string manifest view into the WIP String-based view.
 fn to_theme_manifest(value: &ThemePackManifest) -> ThemeManifest {
     ThemeManifest {
         name: value.name.clone().unwrap_or_default(),
@@ -583,17 +582,17 @@ fn to_theme_manifest(value: &ThemePackManifest) -> ThemeManifest {
     }
 }
 
-/// WS-F alias for [`is_built_in`].
+/// alias for [`is_built_in`].
 pub fn is_built_in_theme(id: &str) -> bool {
     is_built_in(id)
 }
 
-/// WS-F alias for [`sanitize_id`].
+/// alias for [`sanitize_id`].
 pub fn sanitize(name: &str) -> Option<String> {
     sanitize_id(name)
 }
 
-/// WS-F `unique_id` entry point (the WIP helper accepts `Option<&str>`).
+/// `unique_id` entry point (the WIP helper accepts `Option<&str>`).
 pub fn unique_id_named(root: &Path, name: &str) -> String {
     unique_id(root, Some(name))
 }
@@ -643,7 +642,7 @@ impl ThemePack {
         let manifest_path = directory.join(MANIFEST_FILE_NAME);
         let text = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-        // WS-F's strict parser is tried first. WIP manifests allow block comments and
+        // The strict parser is tried first. WIP manifests allow block comments and
         // case-insensitive keys, so fall back to the lenient reader when needed.
         let manifest = ThemePackManifest::from_str(&text)
             .ok()

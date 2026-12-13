@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
 use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
@@ -525,7 +523,7 @@ unsafe extern "system" fn dock_wnd_proc(
             state.tray_double_press = false;
             state.handle_lbutton_down(mx, my);
             // The dock can take focus while WS_EX_NOACTIVATE suppresses the
-            // foreground hook; tell WS-B so Start's cached state is refreshed
+            // foreground hook; notify the start-menu state module so Start's cached state is refreshed
             // (after the down snapshot was taken). Gate on cached state so the
             // live validation inside the API never runs on an ordinary click.
             if crate::platform::start_menu_state::is_open() {

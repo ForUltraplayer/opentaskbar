@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::assigning_clones,
     clippy::cast_lossless,
@@ -8,11 +7,11 @@
 use crate::telemetry::*;
 
 // ============================================================================================
-// WS-G additions: full AI detail, GPU meter, forecast helpers and media seek.
+// additions: full AI detail, GPU meter, forecast helpers and media seek.
 // ============================================================================================
 
 // ============================================================================================
-// Full AI detail (`AiUsageService.Parse` parity — used by WS-C's AI flyout).
+// Full AI detail (`AiUsageService.Parse` parity — used by The AI flyout).
 // ============================================================================================
 
 /// Pay-as-you-go spend block (`AiUsageSpend`).
@@ -31,7 +30,7 @@ pub struct AiUsageShare {
     pub used: f32,
 }
 
-/// Complete parsed usage for a single provider (`AiUsageReport` flattened for WS-C).
+/// Complete parsed usage for a single provider (`AiUsageReport` flattened for).
 #[derive(Clone, Debug, Default)]
 pub struct AiFullDetail {
     pub provider_id: String,

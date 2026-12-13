@@ -208,7 +208,7 @@ fn calendar_cell_mapping_handles_sunday_first_months_and_month_edges() {
 
 #[test]
 fn hover_does_not_request_settings_reload() {
-    // WS-1 regression: opening a flyout on hover (no live user event) must
+    // regression: opening a flyout on hover (no live user event) must
     // never report "settings changed" to the dock, even for the
     // bluetoothbattery widget that used to return `true` unconditionally.
     assert!(!WidgetRuntime::flyout_settings_changed(

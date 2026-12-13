@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::dynamic_island::{
     AnalyticsAtmosphereKind, AudioMood, BluetoothMood, BrightnessMood, CountdownMood, DayArcPhase,
@@ -2105,7 +2104,7 @@ impl WidgetRuntime {
             blocks: vec![FlyoutBlock::Note(loc::t("AnalyticsStatusUnavailable"))],
         }
     }
-    /// WS-1: `open_widget_flyout`'s return value means "persist settings and reload
+    /// `open_widget_flyout`'s return value means "persist settings and reload
     /// them live". Only a real `LiveEvent::Click` / `TextCommit` that actually
     /// changed a setting may return `true`; opening a flyout on hover must never
     /// do so (on the dock UI thread that chain blocks the WH_MOUSE_LL hook owner).

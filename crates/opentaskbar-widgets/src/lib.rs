@@ -6,7 +6,6 @@
 //! parallel with the settings UI dependency tree and lets telemetry/provider unit
 //! tests iterate without recompiling `opentaskbar-app`.
 #![cfg(windows)]
-// Legacy lint debt carried verbatim from `opentaskbar-app/src/main.rs`; new code
 // must satisfy the workspace lints.
 #![allow(clippy::duplicated_attributes)]
 #![allow(clippy::undocumented_unsafe_blocks)]

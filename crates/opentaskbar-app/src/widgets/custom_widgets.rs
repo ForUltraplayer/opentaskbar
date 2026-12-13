@@ -20,13 +20,11 @@
 //! The host never learns HTTP, JSONPath or credentials: the widget owns its data
 //! source. A sidecar runs in a kill-on-close Job Object, is approved once by the
 //! user (manifest hash pinned), and can never block the UI thread.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::expect_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless, clippy::explicit_iter_loop)]
 
 use std::cmp::Reverse;

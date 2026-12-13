@@ -4,13 +4,10 @@
 //! popover, per-app audio sessions, dynamic-island expanded `GetDetails()` payload, the real UIA
 //! LibreWolf timeline reader and the `MediaTimeline` anchor state machine that rejects stale SMTC
 //! echoes after a seek.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::unreadable_literal)]
 
 use std::collections::HashMap;

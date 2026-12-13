@@ -7,7 +7,6 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::unwrap_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 
 use std::borrow::Borrow;
@@ -747,7 +746,7 @@ impl ThemeManager {
         lock().style(kind)
     }
 
-    /// Effective opacity of a single surface (WS-B cross-WS API).
+    /// Effective opacity of a single surface (cross-module API).
     pub fn opacity(kind: SurfaceKind) -> f64 {
         lock().style(kind).opacity
     }

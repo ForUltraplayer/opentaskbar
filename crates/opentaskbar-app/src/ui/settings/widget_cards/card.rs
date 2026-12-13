@@ -1,6 +1,5 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls, clippy::unreadable_literal)]
 use std::path::PathBuf;
 
@@ -716,7 +715,12 @@ mod custom_widget_action_tests {
     /// (the helper's `if accepted` branch) must not enable anything.
     #[test]
     fn ai_widget_activation_asks_for_consent_before_enabling() {
-        let card = include_str!("card.rs");
+        // Production part only: the full source contains this test's own
+        // needle literals, which would seal the ordering assertions.
+        let card = include_str!("card.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
         let enable_gate = card
             .find("with_ai_local_consent(wid, cx")
             .expect("card switch must route activation through the consent gate");

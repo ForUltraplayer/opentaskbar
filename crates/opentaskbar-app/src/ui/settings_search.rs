@@ -7,7 +7,6 @@
 //! the jump precise.
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::unwrap_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls)]
 
 use opentaskbar_core::i18n as loc;

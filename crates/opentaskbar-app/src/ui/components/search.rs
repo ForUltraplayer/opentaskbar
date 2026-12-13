@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::assigning_clones, clippy::map_unwrap_or)]
 use crate::ui::components::*;
 
@@ -119,7 +118,7 @@ pub fn scroll_top_for_active(active: usize, scroll_top: usize, viewport: usize) 
     }
 }
 
-/// Empty-state text comes from the shared `SearchNoResults` locale key (WS-2
+/// Empty-state text comes from the shared `SearchNoResults` locale key (
 /// ships all 14 translations). The legacy per-caller message is retained in the
 /// signature for API compatibility but is deliberately not used.
 pub fn no_results_message() -> SharedString {

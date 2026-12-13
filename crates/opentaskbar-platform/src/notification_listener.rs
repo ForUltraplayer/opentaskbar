@@ -21,7 +21,6 @@
 //! `island_notifications_respect_focus` and `island_notifications_muted_apps`.
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::assigning_clones,
     clippy::duration_suboptimal_units,

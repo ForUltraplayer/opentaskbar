@@ -285,7 +285,7 @@ macro_rules! shell_result {
 // ---- Failure reporting ----------------------------------------------------------
 
 /// Resolves a localization key the way `AppLog.ResolveMessage` does. The
-/// locale catalog is owned by WS-H; core deliberately falls back to the key
+/// locale catalog is owned by ; core deliberately falls back to the key
 /// itself (and substitutes `{0}`-style arguments) so logging never depends on
 /// a UI crate or throws on a missing key.
 pub fn resolve_message(message_key: &str, arguments: &[&str]) -> String {

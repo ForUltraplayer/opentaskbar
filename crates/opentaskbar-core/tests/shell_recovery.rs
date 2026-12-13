@@ -2,7 +2,7 @@
 //!
 //! These tests pin the wire format and retry policy. Bridge tests assert the
 //! same contract against the production shell modules that already exist,
-//! including the WS-2 watchdog argument form. The reference-style `generation`/`seq`
+//! including the watchdog argument form. The reference-style `generation`/`seq`
 //! journal line is now written/read by `flyout_journal.rs` (in a separate file
 //! so the native watchdog's four-field position journal stays intact); the
 //! shell crate's own unit tests exercise the real file API.
@@ -248,13 +248,13 @@ fn production_watchdog_and_journal_contract() {
         "crates/opentaskbar-shell/src/flyout_journal.rs",
         &["fs::rename(&tmp, path)", "MAX_ENTRIES"],
     );
-    // The WS-2 inline watchdog tests use the same retry policy as the vectors
+    // The inline watchdog tests use the same retry policy as the vectors
     // above; keep the arithmetic anchored even if the production code changes.
     assert_eq!(retry_backoff(3), 80);
     assert_eq!(retry_backoff(20), 5000);
 }
 
-/// WS-2's `parse_watchdog_arg` is private to `opentaskbar-shell`, so this
+/// 's `parse_watchdog_arg` is private to `opentaskbar-shell`, so this
 /// bridge checks the argument form the public `arm()` entry point passes to
 /// the native watchdog against the shipped source, while the vector parser
 /// above keeps the accepted shape anchored.
@@ -265,7 +265,7 @@ fn production_watchdog_accepts_the_reference_arguments() {
         "--journal=C:\\Temp\\journal.txt",
         "--restore-timeout-ms=3000",
     ])
-    .expect("WS-2 parser must accept these arguments");
+    .expect("parser must accept these arguments");
     assert_eq!(args.heartbeat_seconds, 5);
     assert_eq!(args.restore_timeout_ms, 3000);
     common::assert_source_has(

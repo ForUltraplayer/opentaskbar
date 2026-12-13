@@ -5,7 +5,6 @@
 //! producing roughly 300 disk / locale queries per second on an idle dock. This module keeps a
 //! single immutable snapshot that `tick` refreshes behind the existing `last_poll` (1 s) gate;
 //! every chip renderer reads only that cached copy.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
 use std::time::{Duration, Instant};

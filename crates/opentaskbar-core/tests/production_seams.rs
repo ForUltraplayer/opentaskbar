@@ -63,10 +63,10 @@ fn single_instance_mutex_is_windows_only() {
 }
 
 // ---------------------------------------------------------------------------
-// Radio::set seam (WS-4).
+// Radio::set seam.
 // ---------------------------------------------------------------------------
 
-/// WS-4 landed `set_blocking` for background callers: `set` (the UI-thread API)
+/// The radio module landed `set_blocking` for background callers: `set` (the UI-thread API)
 /// now only spawns a detached worker and flips the cached state, while the real
 /// WinRT write polls `IAsyncInfo::Status` instead of calling `GetResults` on the
 /// void Set action. Check the shipped bodies, not a local copy of the old seam.
@@ -119,7 +119,7 @@ fn production_radio_set_spawns_a_detached_worker_and_polls_completion() {
 }
 
 // ---------------------------------------------------------------------------
-// Night Light registry payloads (WS-6).
+// Night Light registry payloads .
 // ---------------------------------------------------------------------------
 
 /// Decode the CloudStore `Data` blob the same way the production helper does.

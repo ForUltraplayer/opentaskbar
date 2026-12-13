@@ -1,6 +1,5 @@
 //! reference parity for `Services/App/WidgetPack.cs`: typed design-token overrides from
 //! `widgets/pack.json`. `Tokens` apply to both themes; `Dark` / `Light` layer on top.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::unnested_or_patterns)]
 
 use std::collections::BTreeMap;

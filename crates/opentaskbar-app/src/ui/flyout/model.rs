@@ -1,4 +1,3 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 use crate::ui::flyout::*;
 
@@ -245,7 +244,7 @@ impl Default for FlyoutOptions {
 
 impl FlyoutOptions {
     /// Tray / background-app flyout: each `AppRow` may open the target app's own
-    /// native context menu, so arm the #32768 retention hook (WS-6 `dock/tray.rs`).
+    /// native context menu, so arm the #32768 retention hook (`dock/tray.rs`).
     #[must_use]
     pub fn tray() -> Self {
         Self {
@@ -545,7 +544,7 @@ impl TrayClickState {
 
 /// Interactive event dispatched to live flyouts (`show_flyout_live`).
 ///
-/// Not `Copy`: `TextCommit` owns the committed text (C2 contract with WS-C widgets).
+/// Not `Copy`: `TextCommit` owns the committed text (C2 contract with widgets).
 #[derive(Clone, Debug)]
 pub enum LiveEvent {
     Click(u32),
@@ -557,7 +556,7 @@ pub enum LiveEvent {
         wparam: usize,
         lparam: isize,
     },
-    /// Periodic WM_TIMER tick for widgets with time-varying state (WS-7). The
+    /// Periodic WM_TIMER tick for widgets with time-varying state . The
     /// callback answers with `LiveOutcome::Update(spec)` from `live_spec()`.
     Update,
     /// Once-a-second background tick, sent only to callbacks that opted in with

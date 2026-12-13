@@ -3,7 +3,6 @@
 //! Metadata lives in [`super::registry`]; this module keeps persisted-settings
 //! access (the `extra` bridge) and the installed-widget view. JSON round-tripping
 //! means a key works whether it is a typed `DockSettings` field or an `extra` key.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::needless_continue)]
 
 use opentaskbar_core::settings::DockSettings;
@@ -330,8 +329,9 @@ pub fn setting_f64(settings: &DockSettings, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
-/// Writes a settings key through JSON so it lands in a typed field when WS-A has added one, or
-/// in `extra` otherwise. Falls back to a direct `extra` insert if the round-trip fails.
+/// Writes a settings key through JSON so it lands in a typed field when one has
+/// been added, or in `extra` otherwise. Falls back to a direct `extra` insert if
+/// the round-trip fails.
 pub fn set_setting(settings: &mut DockSettings, key: &str, value: serde_json::Value) {
     if let Ok(mut v) = serde_json::to_value(&*settings) {
         let actual = v

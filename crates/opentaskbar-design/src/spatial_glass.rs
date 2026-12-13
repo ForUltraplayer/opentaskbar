@@ -10,7 +10,6 @@
 //! - Dual-depth soft GPU `DropShadow` (wide lift + close contact)
 //! - Strictly hidden whenever the surface background mode is not `SurfaceBackground::Glass`,
 //!   including `SurfaceBackground::TrueBlack` (an opaque black OLED-care fill).
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(
     clippy::borrow_as_ptr,
     clippy::inline_always,
@@ -19,7 +18,6 @@
 )]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::struct_excessive_bools)]
 
 use opentaskbar_core::settings::{

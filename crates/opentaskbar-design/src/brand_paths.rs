@@ -1,6 +1,5 @@
 //! Exact `Design/Icons/Brand.xaml` AI provider vector logos rendered natively via Direct2D
 //! `ID2D1PathGeometry` (zero external SVG crate dependencies, crisp at any DPI).
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 
 use windows::Win32::Graphics::Direct2D::Common::{

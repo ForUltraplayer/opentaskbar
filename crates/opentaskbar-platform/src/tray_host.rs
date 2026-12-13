@@ -18,13 +18,10 @@
 //! `start_host()` Explorer'ın `Shell_TrayWnd` penceresine dokunmaz; yalnızca
 //! dock'a sabitlenmiş uygulamalar için ikinci bir `Shell_NotifyIcon` ikonu
 //! açan `tray_icon_host` üzerinden gerçek host'u yönetir.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::filter_map_next,
     clippy::map_unwrap_or,

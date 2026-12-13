@@ -10,11 +10,9 @@
 //!
 //! `platform::win32_ex::set_default_audio_device(id)` now delegates to
 //! [`set_default_device`]; this module owns the WASAPI implementation.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::bool_to_int_with_if,
     clippy::cast_lossless,

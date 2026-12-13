@@ -7,7 +7,6 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::expect_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless, clippy::single_match_else)]
 
 use std::net::{TcpStream, ToSocketAddrs};

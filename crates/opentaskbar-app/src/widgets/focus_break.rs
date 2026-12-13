@@ -5,7 +5,6 @@
 //! dock chip, flyout and island render the same state without duplicated timers.
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::needless_continue, clippy::redundant_closure_for_method_calls)]
 
 use std::sync::{Arc, Mutex};

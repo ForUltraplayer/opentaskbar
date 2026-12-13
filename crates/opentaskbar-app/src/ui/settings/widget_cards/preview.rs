@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::unreadable_literal)]
 use crate::dock::dcomp::{ChipChrome, ChipPaintData, DcompEngine, WidgetInteraction};
 use crate::ui::settings::*;

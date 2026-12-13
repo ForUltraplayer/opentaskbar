@@ -93,7 +93,7 @@ These rules apply to all automated contributors and all changes in this reposito
 ## Internationalization (i18n/l10n)
 
 - All application-owned user-facing text, including English labels, tooltips, errors, accessibility names and empty states, must use the existing localization system. External provider content, technical identifiers and diagnostic logs are not translation keys.
-- Reuse existing keys when their semantics match. Add new keys to every supported locale (currently 14); preserve placeholder names, types and meaning.
+- Reuse existing keys when their semantics match. Add new keys to every supported locale (currently 15 catalogs: en-US source plus 14 translations); preserve placeholder names, types and meaning.
 - Keep stable identifiers, enum variants, configuration values and protocol tokens independent of translated display text. Never identify shell actions or windows by hardcoded lists of translated titles; prefer reliable OS identifiers and APIs.
 - Translate complete messages with named placeholders using existing formatting facilities. Avoid sentence fragments assembled by concatenation; account for pluralization and grammatical ordering.
 - Use locale-aware date, time, number, percentage and unit formatting where supported. Keep machine-readable formats stable and locale-independent.

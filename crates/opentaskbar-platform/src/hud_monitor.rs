@@ -18,9 +18,7 @@
 //! The flags come from the typed `DockSettings::hud_*_enabled` accessors through
 //! [`HudFlags::from_settings`]; callers that already have flags use
 //! [`HudMonitor::poll_with_flags`].
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::checked_conversions,
     clippy::duration_suboptimal_units,

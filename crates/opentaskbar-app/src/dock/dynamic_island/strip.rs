@@ -1,9 +1,8 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::uninlined_format_args)]
 use crate::dock::dynamic_island::*;
 
 /// What an island button / chip click must do. Pure so the flyout dispatch can be
-/// unit tested without a HWND (WS-C: no island click may end in a dead end).
+/// unit tested without a HWND (: no island click may end in a dead end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandClickAction {
     PrevPage,

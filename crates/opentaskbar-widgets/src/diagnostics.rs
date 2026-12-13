@@ -8,11 +8,9 @@
 //! All COM objects are reference-counted `windows` interfaces and are released by their `Drop`
 //! implementation. Strings returned by COM are freed with `CoTaskMemFree`, and COM initialization
 //! is balanced by `ComGuard`.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or)]
 
 use std::collections::{HashMap, HashSet};
@@ -423,7 +421,7 @@ pub fn set_app_mute(id: &str, muted: bool) -> bool {
 mod tests;
 
 // ---------------------------------------------------------------------------
-// WS-G: session lifetime / optimistic volume rollback (core_audio based).
+// session lifetime / optimistic volume rollback (core_audio based).
 // ---------------------------------------------------------------------------
 
 /// A single optimistic volume change with rollback support.

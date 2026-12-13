@@ -195,8 +195,8 @@ pub(crate) fn invalidate_anchor() -> u64 {
     clear_anchor_state();
     token
 }
-/// Clears the anchored flag and cancels any pending close. WS-C calls this from
-/// the CLOAKED hook for a genuine dismissal.
+/// Clears the anchored flag and cancels any pending close. The cloaked hook
+/// calls this for a genuine dismissal.
 pub fn mark_closed() {
     let _ = invalidate_anchor();
     clear_close_session();

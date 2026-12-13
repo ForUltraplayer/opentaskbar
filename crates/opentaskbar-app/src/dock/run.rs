@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 use crate::dock::*;
 
@@ -2217,9 +2215,13 @@ mod run_fix_tests {
 
     #[test]
     fn startup_never_installs_a_permanent_escape_hook() {
-        let source = include_str!("run.rs");
-        let forbidden = ["sync_escape_hook(", "true);"].concat();
-        assert!(!source.contains(&forbidden));
+        // Production part only: the full source contains this test's own
+        // needle literals, which would seal the assertions.
+        let source = include_str!("run.rs")
+            .split("#[cfg(test)]\nmod run_fix_tests")
+            .next()
+            .unwrap();
+        assert!(!source.contains("sync_escape_hook(true);"));
         assert!(source.contains("sync_keyboard_hook(keyboard_hook_required_for(&settings));"));
     }
 }

@@ -1,5 +1,4 @@
-//! Locale key-parity gate over the 15 embedded Rust catalogs
-//! (formerly `scripts/check-locale-parity.ps1`).
+//! Locale key-parity gate over the 15 embedded Rust catalogs.
 
 use std::collections::BTreeMap;
 use std::fs;

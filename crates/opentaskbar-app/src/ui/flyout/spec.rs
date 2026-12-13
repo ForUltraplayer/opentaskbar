@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
 use crate::ui::flyout::*;
 
@@ -185,7 +183,7 @@ pub fn show_primary_with_options(
 }
 
 /// Interactive flyout with both a secondary-click callback and explicit
-/// lifecycle options. This is the tray entry point for WS-6: `FlyoutOptions::tray()`
+/// lifecycle options. This is the tray entry point for: `FlyoutOptions::tray`
 /// keeps the popup alive while the app's own native context menu is on screen.
 #[allow(clippy::too_many_arguments)]
 pub fn show_flyout_interactive_with_options(
