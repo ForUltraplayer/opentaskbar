@@ -11,7 +11,19 @@
 pub mod components;
 pub mod flyout;
 pub mod settings;
-pub mod settings_search;
 
 pub use opentaskbar_ui::host::register_popup_class;
-pub use opentaskbar_ui::{hotkey_capture, menu, prompt, text_input};
+pub use opentaskbar_ui::{hotkey_capture, menu, prompt, settings_search, text_input};
+
+/// Widget rows for the settings search catalog, built from the app widget
+/// registry (the `opentaskbar-ui` catalog builder itself stays registry-free).
+pub(crate) fn search_widget_refs() -> Vec<settings_search::SearchWidgetRef> {
+    crate::widgets::catalog_widgets()
+        .map(|widget| settings_search::SearchWidgetRef {
+            id: widget.id,
+            name: crate::widgets::widget_name(widget.id),
+            category: widget.category,
+            category_label: crate::ui::settings::category_label(widget.category),
+        })
+        .collect()
+}

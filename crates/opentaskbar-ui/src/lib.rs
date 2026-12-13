@@ -33,6 +33,7 @@ pub mod hotkey_capture;
 pub mod launcher_compat;
 pub mod menu;
 pub mod prompt;
+pub mod settings_search;
 pub mod text_input;
 pub mod touch;
 pub mod win32;

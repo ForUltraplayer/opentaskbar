@@ -132,6 +132,8 @@ pub mod testing {
             Self(crate::ui::settings_search::catalog(
                 &opentaskbar_core::settings::DockSettings::default(),
                 true,
+                &crate::ui::search_widget_refs(),
+                crate::platform::uri_protocol::is_supported(),
             ))
         }
 

@@ -537,7 +537,12 @@ fn settings_window_uses_the_fixed_dialog_size_and_disables_resize() {
     assert!(!options.is_resizable);
     assert!(options.titlebar.is_some());
     // The retired folder-stack row must not be reachable from the search catalogue.
-    let catalog = settings_search::catalog(&DockSettings::default(), true);
+    let catalog = settings_search::catalog(
+        &DockSettings::default(),
+        true,
+        &crate::ui::search_widget_refs(),
+        crate::platform::uri_protocol::is_supported(),
+    );
     assert!(
         catalog
             .iter()
@@ -627,7 +632,12 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
             first_arg.strip_prefix('"')?.split('"').next()
         })
         .collect();
-    let catalog = settings_search::catalog(&DockSettings::default(), true);
+    let catalog = settings_search::catalog(
+        &DockSettings::default(),
+        true,
+        &crate::ui::search_widget_refs(),
+        crate::platform::uri_protocol::is_supported(),
+    );
     for row_id in ["ShowSearchButton", "ShowTaskViewButton"] {
         assert!(
             rendered_ids.contains(&row_id),
@@ -699,13 +709,18 @@ fn retired_ai_provider_ui_is_gone() {
     // Split needle so this regression test does not reintroduce the token it forbids.
     let needle = concat!("antig", "ravity");
     assert!(
-        settings_search::catalog(&DockSettings::default(), true)
-            .iter()
-            .all(|entry| {
-                !entry.row_id.to_ascii_lowercase().contains(needle)
-                    && !entry.title.to_ascii_lowercase().contains(needle)
-                    && !entry.keywords.to_ascii_lowercase().contains(needle)
-            })
+        settings_search::catalog(
+            &DockSettings::default(),
+            true,
+            &crate::ui::search_widget_refs(),
+            crate::platform::uri_protocol::is_supported(),
+        )
+        .iter()
+        .all(|entry| {
+            !entry.row_id.to_ascii_lowercase().contains(needle)
+                && !entry.title.to_ascii_lowercase().contains(needle)
+                && !entry.keywords.to_ascii_lowercase().contains(needle)
+        })
     );
     assert!(ai_cli_sign_in_command(&format!("aiusage_{needle}")).is_none());
 }
@@ -1858,7 +1873,12 @@ fn social_youtube_widget_exposes_glyph_search_entries_and_descriptions() {
             "missing description key for {key}"
         );
     }
-    let entries = settings_search::catalog(&DockSettings::default(), true);
+    let entries = settings_search::catalog(
+        &DockSettings::default(),
+        true,
+        &crate::ui::search_widget_refs(),
+        crate::platform::uri_protocol::is_supported(),
+    );
     let yt_hits = settings_search::search(&entries, "youtube");
     assert!(
         yt_hits
@@ -1952,4 +1972,203 @@ fn ime_composition_updates_replace_the_marked_range_in_place() {
     );
     // A rejected edit (stepper validation) leaves no marked range behind.
     assert_eq!(SettingsView::ime_marked_after(3, &(0..0), 2, 3), None);
+}
+
+// Search-catalog <-> rendered-row parity (relocated from ui crate's
+// settings_search tests; the scan reads app settings sources).
+/// Collects every row id the settings UI can render: literal
+/// `setting_row(Some(..))` / `highlight_target` first arguments across the
+/// settings tree (plus the AI drawer's conditional `then_some` first-provider
+/// row ids), the surface helpers' delegated ids, the Animations
+/// event-card table and slider tuples, plus the dynamic developer/finance
+/// field keys and per-widget card anchors.
+fn rendered_row_ids() -> std::collections::HashSet<String> {
+    fn collect(dir: &std::path::Path, src: &mut String) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, src);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && path.file_name().is_some_and(|name| name != "tests.rs")
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                src.push_str(&text);
+                src.push('\n');
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/settings");
+    let mut src = String::new();
+    collect(&root, &mut src);
+    assert!(
+        !src.is_empty(),
+        "settings sources must be found for the scan"
+    );
+
+    let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let first_quoted = |rest: &str| -> Option<String> {
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix('"')?;
+        let id = rest.split('"').next()?;
+        Some(id.to_owned())
+    };
+    for (offset, _) in src.match_indices("highlight_target(") {
+        if let Some(id) = first_quoted(&src[offset + "highlight_target(".len()..]) {
+            ids.insert(id);
+        }
+    }
+    // Searchable rows pass `Some("RowId")` (or a conditional `then_some("RowId")`
+    // for the AI drawer's first-provider-only rows) as the first argument; the
+    // `Some(` may sit on the next line after `setting_row(` once formatted.
+    for (offset, _) in src.match_indices("setting_row(") {
+        let after = src[offset + "setting_row(".len()..].trim_start();
+        let Some(after) = after.strip_prefix("Some(") else {
+            continue;
+        };
+        if let Some(id) = first_quoted(after) {
+            ids.insert(id);
+        }
+    }
+    for (offset, _) in src.match_indices(".then_some(") {
+        if let Some(id) = first_quoted(&src[offset + ".then_some(".len()..]) {
+            ids.insert(id);
+        }
+    }
+    for (marker, arg_index) in [("surface_row(", 3usize), ("surface_opacity_row(", 2usize)] {
+        for (offset, _) in src.match_indices(marker) {
+            let after = &src[offset + marker.len()..];
+            if let Some(arg) = after.split(',').nth(arg_index)
+                && let Some(id) = first_quoted(arg)
+            {
+                ids.insert(id);
+            }
+        }
+    }
+    for marker in [
+        "effect_row: \"",
+        "strength_row: \"",
+        "duration_row: \"",
+        "repeat_row: \"",
+    ] {
+        for (offset, _) in src.match_indices(marker) {
+            let after = &src[offset + marker.len()..];
+            if let Some(id) = after.split('"').next()
+                && !id.is_empty()
+            {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    // Social follower handle rows bind their per-widget ids through a
+    // `match wid` row_id variable instead of a literal Some(...) argument.
+    for (offset, _) in src.match_indices("=> \"SocialHandleLabel") {
+        let after = &src[offset + 4..];
+        if let Some(id) = after.split('"').next()
+            && !id.is_empty()
+        {
+            ids.insert(id.to_owned());
+        }
+    }
+    // Border rows bind through the `border_target` match on the loop index.
+    for (offset, _) in src.match_indices("\"SurfaceBorder") {
+        let after = &src[offset + 1..];
+        if let Some(id) = after.split('"').next()
+            && !id.is_empty()
+        {
+            ids.insert(id.to_owned());
+        }
+    }
+    for (offset, _) in src.match_indices("self.animation_slider(") {
+        let after = &src[offset + "self.animation_slider(".len()..];
+        if let Some(id) = after
+            .trim_start()
+            .strip_prefix('(')
+            .map(str::trim_start)
+            .and_then(|s| s.strip_prefix('"'))
+            .and_then(|s| s.split('"').next())
+            && !id.is_empty()
+        {
+            ids.insert(id.to_owned());
+        }
+    }
+    for widget in crate::widgets::telemetry::DeveloperWidget::ALL {
+        if let Some(key) = widget.secret_key() {
+            ids.insert(key.to_owned());
+        }
+    }
+    for id in crate::ui::settings::DEVELOPER_ACCOUNT_FIELDS {
+        ids.insert(id.to_owned());
+    }
+    for widget in crate::widgets::catalog_widgets() {
+        ids.insert(format!("widget-{}", widget.id));
+    }
+    ids
+}
+
+#[test]
+fn catalog_matches_rendered_rows() {
+    // Rendered anchors that are intentionally not catalogued: duplicate
+    // wrappers around a row the catalog already jumps to, and the
+    // DisplayCare heading strip (a label, not a setting).
+    const RENDER_ONLY: &[&str] = &[
+        "DockOpacity",
+        "SurfaceOpacityLabel:Menu",
+        "SurfaceTrueBlack",
+    ];
+    // Packaging-gated update/URI rows are catalogued under the same gate the
+    // renderer uses, so exactly one side of each pair is allowlisted here.
+    let packaged = opentaskbar_platform::app_identity::is_packaged();
+    let mut render_only: Vec<&str> = RENDER_ONLY.to_vec();
+    if packaged {
+        render_only.extend(["CheckUpdatesSetting", "AutoUpdateSetting"]);
+    } else {
+        render_only.push("StoreUpdates");
+    }
+    if !(crate::platform::uri_protocol::is_supported() || packaged) {
+        render_only.push("UriProtocolRegistration");
+    }
+    let entries = settings_search::catalog(
+        &DockSettings::default(),
+        true,
+        &crate::ui::search_widget_refs(),
+        crate::platform::uri_protocol::is_supported(),
+    );
+    let mut catalog_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for entry in &entries {
+        assert!(
+            catalog_ids.insert(entry.row_id.as_str()),
+            "duplicate search catalog row_id '{}'",
+            entry.row_id
+        );
+    }
+    let rendered = rendered_row_ids();
+    for entry in &entries {
+        assert!(
+            rendered.contains(&entry.row_id),
+            "catalog row_id '{}' is never rendered",
+            entry.row_id
+        );
+    }
+    for id in &rendered {
+        assert!(
+            catalog_ids.contains(id.as_str()) || render_only.contains(&id.as_str()),
+            "rendered row_id '{id}' has no search catalog entry"
+        );
+    }
+    // The retired Themes-side animation duplicates must not resurface.
+    for retired in ["Animations", "Magnification", "AnimationFpsCap"] {
+        assert!(
+            !catalog_ids.contains(retired),
+            "retired duplicate catalog row_id '{retired}' is back"
+        );
+    }
+    let fps: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.row_id == "AnimationFps")
+        .collect();
+    assert_eq!(fps.len(), 1, "exactly one FPS catalog entry may exist");
+    assert!(matches!(fps[0].page, SettingsPage::Animations));
 }

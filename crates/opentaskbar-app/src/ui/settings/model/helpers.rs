@@ -182,76 +182,7 @@ pub fn close_spawned_settings_windows() {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingsPage {
-    Dock,
-    Animations,
-    Widgets,
-    DynamicIsland,
-    Displays,
-    Themes,
-    AiAccounts,
-    Preferences,
-    About,
-}
-
-impl SettingsPage {
-    pub(crate) const TOP: [Self; 6] = [
-        Self::Dock,
-        Self::Animations,
-        Self::Widgets,
-        Self::DynamicIsland,
-        Self::Displays,
-        Self::Themes,
-    ];
-    pub(crate) const BOTTOM: [Self; 3] = [Self::AiAccounts, Self::Preferences, Self::About];
-
-    pub(crate) fn title(self) -> String {
-        match self {
-            Self::Dock => loc::t("Dock"),
-            Self::Animations => loc::t("Animations"),
-            Self::Widgets => loc::t("Widgets"),
-            Self::DynamicIsland => loc::t("DynamicIslandTitle"),
-            Self::Displays => loc::t("SectionDisplays"),
-            Self::Themes => loc::t("Themes"),
-            Self::AiAccounts => loc::t("AiAccountsHeading"),
-            Self::Preferences => loc::t("Preferences"),
-            Self::About => loc::t("About"),
-        }
-    }
-
-    pub(crate) fn icon(self) -> crate::design::icons::AppIcon {
-        match self {
-            Self::Dock => crate::design::icons::AppIcon::NavDock,
-            Self::Animations => crate::design::icons::AppIcon::Activity,
-            Self::Widgets => crate::design::icons::AppIcon::NavWidgets,
-            Self::DynamicIsland => crate::design::icons::AppIcon::NavDynamicIsland,
-            Self::Displays => crate::design::icons::AppIcon::Monitor,
-            Self::Themes => crate::design::icons::AppIcon::NavThemes,
-            Self::AiAccounts => crate::design::icons::AppIcon::Shield,
-            Self::Preferences => crate::design::icons::AppIcon::Settings,
-            Self::About => crate::design::icons::AppIcon::NavAbout,
-        }
-    }
-
-    pub(crate) fn glyph(self) -> &'static str {
-        crate::design::icons::glyph_for_icon(self.icon())
-    }
-
-    pub(crate) fn description(self) -> String {
-        match self {
-            Self::Dock => loc::t("SettingsPageDockDescription"),
-            Self::Animations => loc::t("SettingsPageAnimationsDescription"),
-            Self::Widgets => loc::t("SettingsPageWidgetsDescription"),
-            Self::DynamicIsland => loc::t("DynamicIslandEnableDescription"),
-            Self::Displays => loc::t("SettingsPageDisplaysDescription"),
-            Self::Themes => loc::t("SettingsPageThemesDescription"),
-            Self::AiAccounts => loc::t("SettingDescAiUsageAccount"),
-            Self::Preferences => loc::t("SettingsPagePreferencesDescription"),
-            Self::About => loc::t("SettingsPageAboutDescription"),
-        }
-    }
-}
+pub use opentaskbar_ui::settings_search::SettingsPage;
 
 /// Position of a page in the sidebar order. Used only to pick the direction of the
 /// fade/slide transition so moving up and down the navigation feels reversible.
@@ -301,15 +232,9 @@ pub const DOCK_WIDTH_GLYPH: &str = "\u{E745}";
 pub const DOCK_HEIGHT_GLYPH: &str = "\u{E746}";
 pub const DOCK_GAP_GLYPH: &str = "\u{E76F}";
 
-/// Width value stepper only makes sense for explicit pixel/percent sizes.
-pub fn dock_width_has_value(mode: DockWidthMode) -> bool {
-    matches!(mode, DockWidthMode::Pixels | DockWidthMode::Percent)
-}
-
-/// Height value stepper only makes sense for explicit pixel/percent sizes.
-pub fn dock_height_has_value(mode: DockHeightMode) -> bool {
-    matches!(mode, DockHeightMode::Pixels | DockHeightMode::Percent)
-}
+/// Canonical definitions live with the search catalog in `opentaskbar-ui`
+/// (shared with the settings search builder); re-exported for existing paths.
+pub use opentaskbar_ui::settings_search::{dock_height_has_value, dock_width_has_value};
 
 /// Unit suffix shown on dock size/gap stepper readouts.
 pub fn unit_suffix(percent: bool) -> &'static str {

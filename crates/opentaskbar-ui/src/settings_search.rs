@@ -11,30 +11,99 @@
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{
-    AppearEffect, DockEdge, DockHeightMode, DockSettings, IconEffect, StartButtonPlacement,
-    VanishEffect,
+    AppearEffect, DockEdge, DockHeightMode, DockSettings, DockWidthMode, IconEffect,
+    StartButtonPlacement, VanishEffect,
 };
-
-use super::settings::SettingsPage;
-use crate::widgets;
 
 mod keywords;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPage {
+    Dock,
+    Animations,
+    Widgets,
+    DynamicIsland,
+    Displays,
+    Themes,
+    AiAccounts,
+    Preferences,
+    About,
+}
+
+impl SettingsPage {
+    pub const TOP: [Self; 6] = [
+        Self::Dock,
+        Self::Animations,
+        Self::Widgets,
+        Self::DynamicIsland,
+        Self::Displays,
+        Self::Themes,
+    ];
+    pub const BOTTOM: [Self; 3] = [Self::AiAccounts, Self::Preferences, Self::About];
+
+    pub fn title(self) -> String {
+        match self {
+            Self::Dock => loc::t("Dock"),
+            Self::Animations => loc::t("Animations"),
+            Self::Widgets => loc::t("Widgets"),
+            Self::DynamicIsland => loc::t("DynamicIslandTitle"),
+            Self::Displays => loc::t("SectionDisplays"),
+            Self::Themes => loc::t("Themes"),
+            Self::AiAccounts => loc::t("AiAccountsHeading"),
+            Self::Preferences => loc::t("Preferences"),
+            Self::About => loc::t("About"),
+        }
+    }
+
+    pub fn icon(self) -> opentaskbar_design::icons::AppIcon {
+        match self {
+            Self::Dock => opentaskbar_design::icons::AppIcon::NavDock,
+            Self::Animations => opentaskbar_design::icons::AppIcon::Activity,
+            Self::Widgets => opentaskbar_design::icons::AppIcon::NavWidgets,
+            Self::DynamicIsland => opentaskbar_design::icons::AppIcon::NavDynamicIsland,
+            Self::Displays => opentaskbar_design::icons::AppIcon::Monitor,
+            Self::Themes => opentaskbar_design::icons::AppIcon::NavThemes,
+            Self::AiAccounts => opentaskbar_design::icons::AppIcon::Shield,
+            Self::Preferences => opentaskbar_design::icons::AppIcon::Settings,
+            Self::About => opentaskbar_design::icons::AppIcon::NavAbout,
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        opentaskbar_design::icons::glyph_for_icon(self.icon())
+    }
+
+    pub fn description(self) -> String {
+        match self {
+            Self::Dock => loc::t("SettingsPageDockDescription"),
+            Self::Animations => loc::t("SettingsPageAnimationsDescription"),
+            Self::Widgets => loc::t("SettingsPageWidgetsDescription"),
+            Self::DynamicIsland => loc::t("DynamicIslandEnableDescription"),
+            Self::Displays => loc::t("SettingsPageDisplaysDescription"),
+            Self::Themes => loc::t("SettingsPageThemesDescription"),
+            Self::AiAccounts => loc::t("SettingDescAiUsageAccount"),
+            Self::Preferences => loc::t("SettingsPagePreferencesDescription"),
+            Self::About => loc::t("SettingsPageAboutDescription"),
+        }
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct SettingsSearchEntry {
-    pub(crate) page: SettingsPage,
-    pub(crate) title: String,
-    pub(crate) section: String,
-    pub(crate) keywords: &'static str,
-    pub(crate) widget_filter: Option<&'static str>,
+pub struct SettingsSearchEntry {
+    pub page: SettingsPage,
+    pub title: String,
+    pub section: String,
+    pub keywords: &'static str,
+    pub widget_filter: Option<&'static str>,
     /// Widget card to auto-expand when jumping to a per-widget inline setting.
-    pub(crate) expand_widget: Option<&'static str>,
+    pub expand_widget: Option<&'static str>,
     /// Stable id of the rendered row/card. Defaults to the locale key of `title` and can be
     /// overridden when the same label appears in more than one section.
-    pub(crate) row_id: String,
+    pub row_id: String,
 }
 
 impl SettingsSearchEntry {
+    #[cfg(test)]
     fn new(page: SettingsPage, title_key: &str, section_key: &str, keywords: &'static str) -> Self {
         Self::with_row_id(page, title_key, section_key, keywords, title_key)
     }
@@ -76,14 +145,36 @@ impl SettingsSearchEntry {
     }
 }
 
+/// One row of the widget catalog the search index is built over. Supplied
+/// by the caller (the app's widget registry) so this crate stays free of
+/// app-widget internals; `name`/`category_label` are already localized.
+pub struct SearchWidgetRef {
+    pub id: &'static str,
+    pub name: String,
+    pub category: &'static str,
+    pub category_label: String,
+}
+
+/// Width value stepper only makes sense for explicit pixel/percent sizes.
+pub fn dock_width_has_value(mode: DockWidthMode) -> bool {
+    matches!(mode, DockWidthMode::Pixels | DockWidthMode::Percent)
+}
+
+/// Height value stepper only makes sense for explicit pixel/percent sizes.
+pub fn dock_height_has_value(mode: DockHeightMode) -> bool {
+    matches!(mode, DockHeightMode::Pixels | DockHeightMode::Percent)
+}
+
 /// All settings that are reachable from the settings pages plus the widget catalog.
 /// Keys mirror the rows rendered in `ui::settings` and are translated with the
 /// active locale. The catalog is built from the current settings so rows that
 /// render only under a condition are listed only while that condition holds;
 /// a result therefore never jumps to a row that is not on screen.
-pub(crate) fn catalog(
+pub fn catalog(
     settings: &DockSettings,
     has_selected_display: bool,
+    widgets: &[SearchWidgetRef],
+    uri_protocol_supported: bool,
 ) -> Vec<SettingsSearchEntry> {
     let mut entries = Vec::with_capacity(224);
 
@@ -277,7 +368,7 @@ pub(crate) fn catalog(
             ("DockHeightMode", "", "height mode pixels percent fill auto"),
         ],
     );
-    if super::settings::dock_width_has_value(settings.dock_width_mode) {
+    if dock_width_has_value(settings.dock_width_mode) {
         add(
             SettingsPage::Dock,
             "SectionDockPosition",
@@ -288,7 +379,7 @@ pub(crate) fn catalog(
             )],
         );
     }
-    if super::settings::dock_height_has_value(settings.dock_height_mode) {
+    if dock_height_has_value(settings.dock_height_mode) {
         add(
             SettingsPage::Dock,
             "SectionDockPosition",
@@ -1331,9 +1422,7 @@ pub(crate) fn catalog(
         ],
     );
     // Same gate as the rendered row (`pages/preferences.rs`).
-    if crate::platform::uri_protocol::is_supported()
-        || opentaskbar_platform::app_identity::is_packaged()
-    {
+    if uri_protocol_supported || opentaskbar_platform::app_identity::is_packaged() {
         add(
             SettingsPage::Preferences,
             "SectionSystem",
@@ -1413,7 +1502,7 @@ pub(crate) fn catalog(
         ));
     }
 
-    for widget in widgets::catalog_widgets() {
+    for widget in widgets {
         let keywords = if widget.id == "brightness" {
             "brightness monitorian ddc ci screen backlight display dimmer sun unison link"
         } else {
@@ -1421,8 +1510,8 @@ pub(crate) fn catalog(
         };
         entries.push(SettingsSearchEntry {
             page: SettingsPage::Widgets,
-            title: widgets::widget_name(widget.id),
-            section: super::settings::category_label(widget.category),
+            title: widget.name.clone(),
+            section: widget.category_label.clone(),
             keywords,
             widget_filter: Some(widget.category),
             expand_widget: None,
@@ -1435,14 +1524,11 @@ pub(crate) fn catalog(
 
 /// Match every whitespace-separated term against the entry's title, section, page and
 /// extra keywords. Matching is locale-tolerant so Turkish `ı`/`İ` also match plain `i`.
-pub(crate) fn search<'a>(
-    entries: &'a [SettingsSearchEntry],
-    query: &str,
-) -> Vec<&'a SettingsSearchEntry> {
+pub fn search<'a>(entries: &'a [SettingsSearchEntry], query: &str) -> Vec<&'a SettingsSearchEntry> {
     search_entries(entries, query, false)
 }
 
-pub(crate) fn search_widgets<'a>(
+pub fn search_widgets<'a>(
     entries: &'a [SettingsSearchEntry],
     query: &str,
 ) -> Vec<&'a SettingsSearchEntry> {

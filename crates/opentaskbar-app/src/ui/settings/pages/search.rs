@@ -14,7 +14,12 @@ impl SettingsView {
                 &self.settings,
             )
             .is_some();
-        settings_search::catalog(&self.settings, has_selected_display)
+        settings_search::catalog(
+            &self.settings,
+            has_selected_display,
+            &crate::ui::search_widget_refs(),
+            crate::platform::uri_protocol::is_supported(),
+        )
     }
 
     pub(crate) fn open_search_result(
