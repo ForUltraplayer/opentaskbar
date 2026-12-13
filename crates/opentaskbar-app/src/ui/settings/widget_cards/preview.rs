@@ -120,6 +120,14 @@ fn github_activity_preview_needs_fixture(display: &crate::widgets::GitHubActivit
         && display.latest_workflow.is_none()
 }
 
+// Without optimization, Rust reserves stack space for GPUI builders from every
+// match arm at once. Keep each nontrivial chip in its own frame so the gallery
+// and the editor can both render on the Windows UI thread's 1 MiB stack.
+#[inline(never)]
+fn render_preview_variant(draw: impl FnOnce() -> AnyElement) -> AnyElement {
+    draw()
+}
+
 impl SettingsView {
     pub(crate) fn render_widget_preview(&self, id: &str, t: &UiTheme, is_dark: bool) -> AnyElement {
         let pal = crate::design::active_palette(is_dark);
@@ -814,7 +822,7 @@ impl SettingsView {
                 time,
                 is_night,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let glyph = if is_night { "\u{E708}" } else { "\u{E706}" };
                 let glyph_col = if is_night {
                     crate::design::gpui_rgba(
@@ -842,13 +850,13 @@ impl SettingsView {
                             .child(txt_w(13.0, gpui::FontWeight::BOLD, fg, time)),
                     ),
                 )
-            }
+            }),
             WidgetChipSpec::Awake {
                 mood,
                 label,
                 remaining,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let glyph_col = crate::design::gpui_rgba(
                     crate::widgets::awake::mood_accent(mood, dark_sky),
                     0xff,
@@ -871,14 +879,14 @@ impl SettingsView {
                                 .whitespace_nowrap(),
                         ),
                 )
-            }
+            }),
             WidgetChipSpec::Clock {
                 layout,
                 time,
                 date,
                 weekday,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let show_weekday =
                     !weekday.is_empty() && !clock_weekday_is_redundant(&date, &weekday);
                 let stacked = layout == settings::ClockDateLayout::Below || chip_width < 126.0;
@@ -920,7 +928,7 @@ impl SettingsView {
                         row.child(time_label).child(vdiv()).child(date_column)
                     })
                 }
-            }
+            }),
             WidgetChipSpec::Weather {
                 available,
                 icon_only,
@@ -931,7 +939,7 @@ impl SettingsView {
                 condition,
                 today_range,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 if !available {
                     chip(
                         txt(11.0, sub, condition)
@@ -1009,7 +1017,7 @@ impl SettingsView {
                     }
                     chip(row)
                 }
-            }
+            }),
             WidgetChipSpec::Currency {
                 pair,
                 rate,
@@ -1017,7 +1025,7 @@ impl SettingsView {
                 change_positive,
                 status,
                 stale,
-            } => {
+            } => render_preview_variant(|| {
                 let mut content = vcol(0.0).flex_1().min_w_0();
                 if let Some(rate) = rate {
                     if chip_width < 104.0 {
@@ -1048,7 +1056,7 @@ impl SettingsView {
                         .child(txt(10.0, sub, status));
                 }
                 chip(content)
-            }
+            }),
             WidgetChipSpec::Crypto {
                 symbol,
                 pair,
@@ -1058,7 +1066,7 @@ impl SettingsView {
                 period,
                 status,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let title = price
                     .as_ref()
                     .map_or_else(|| pair.clone(), |price| format!("{symbol} {price}"));
@@ -1103,7 +1111,7 @@ impl SettingsView {
                         )),
                 );
                 chip(content)
-            }
+            }),
             WidgetChipSpec::StockMarket {
                 symbol,
                 price,
@@ -1113,7 +1121,7 @@ impl SettingsView {
                 stale,
                 status,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let title = price
                     .as_ref()
                     .map_or_else(|| symbol.clone(), |price| format!("{symbol} {price}"));
@@ -1159,7 +1167,7 @@ impl SettingsView {
                         .child(txt(9.0, secondary_color, secondary)),
                 );
                 chip(content)
-            }
+            }),
             WidgetChipSpec::Prayer {
                 available,
                 period: _,
@@ -1168,7 +1176,7 @@ impl SettingsView {
                 countdown,
                 city,
                 status,
-            } => {
+            } => render_preview_variant(|| {
                 if !available {
                     chip(txt(11.0, sub, status.clone().unwrap_or_default()))
                 } else if chip_width < 120.0 {
@@ -1198,7 +1206,7 @@ impl SettingsView {
                         ),
                     )
                 }
-            }
+            }),
             WidgetChipSpec::Markets {
                 available,
                 trend,
@@ -1206,7 +1214,7 @@ impl SettingsView {
                 price,
                 delta,
                 status,
-            } => {
+            } => render_preview_variant(|| {
                 use widgets::telemetry::MarketTrend;
                 if !available {
                     chip(txt(11.0, sub, status.unwrap_or(symbol)))
@@ -1269,13 +1277,13 @@ impl SettingsView {
                             ),
                     )
                 }
-            }
+            }),
             WidgetChipSpec::Privacy {
                 mood,
                 primary_label,
                 secondary_label,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let mood_pal =
                     crate::dock::dynamic_island::SurfaceAtmosphere::Privacy(mood).palette(dark_sky);
                 let accent_rgba = crate::design::gpui_rgba(
@@ -1316,12 +1324,12 @@ impl SettingsView {
                     );
                 }
                 chip(row)
-            }
+            }),
             WidgetChipSpec::DayProgress {
                 ratio,
                 percent: _,
                 unit,
-            } => {
+            } => render_preview_variant(|| {
                 let pct = format!("{:.0}", (ratio * 100.0).clamp(0.0, 100.0));
                 let pct_text = loc::t_fmt("OpacityPercent", &[&pct]);
                 chip(
@@ -1339,12 +1347,12 @@ impl SettingsView {
                                 .child(txt(9.0, sub, unit)),
                         ),
                 )
-            }
+            }),
             WidgetChipSpec::Timed {
                 is_focus,
                 running,
                 text,
-            } => {
+            } => render_preview_variant(|| {
                 let active_col = crate::design::gpui_rgba(pal.selected_fg, 0xff);
                 chip(
                     hrow(7.0)
@@ -1387,8 +1395,8 @@ impl SettingsView {
                                 )),
                         ),
                 )
-            }
-            WidgetChipSpec::SystemStats { columns } => {
+            }),
+            WidgetChipSpec::SystemStats { columns } => render_preview_variant(|| {
                 if columns.is_empty() {
                     chip(txt(11.0, sub, "—".to_owned()))
                 } else {
@@ -1471,14 +1479,14 @@ impl SettingsView {
                     }
                     chip_with_pad(row, (layout.pad_x * fit_scale - border_inset).max(0.0))
                 }
-            }
+            }),
             WidgetChipSpec::NetSpeed {
                 down,
                 up,
                 down_history,
                 up_history,
                 compact,
-            } => {
+            } => render_preview_variant(|| {
                 let down_col: (u8, u8, u8) = (0x22, 0xc5, 0x5e);
                 let up_col: (u8, u8, u8) = (0xec, 0x48, 0x99);
                 let speed_line = |glyph: &'static str, tint: (u8, u8, u8), raw: &str| {
@@ -1543,13 +1551,13 @@ impl SettingsView {
                             .child(speed_rows),
                     )
                 }
-            }
+            }),
             WidgetChipSpec::BatteryLiquid {
                 present,
                 percent,
                 charging,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 if !present {
                     chip(
                         hrow(6.0)
@@ -1638,7 +1646,7 @@ impl SettingsView {
                         )
                         .into_any_element()
                 }
-            }
+            }),
             WidgetChipSpec::Bluetooth { devices } => chip(
                 hrow(8.0)
                     .when(devices.is_empty(), |row| {
@@ -1669,7 +1677,7 @@ impl SettingsView {
                             }),
                     ),
             ),
-            WidgetChipSpec::Storage { drives } => {
+            WidgetChipSpec::Storage { drives } => render_preview_variant(|| {
                 let shown = drives.len().min(3);
                 if shown == 0 {
                     chip(
@@ -1745,7 +1753,7 @@ impl SettingsView {
                         ),
                     ))
                 }
-            }
+            }),
             WidgetChipSpec::Media {
                 title,
                 artist,
@@ -1753,7 +1761,7 @@ impl SettingsView {
                 duration_text,
                 progress,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 // Use live cover palette when playing, or extract from the deterministic sample
                 // artwork buffer through the exact same `extract_ambient_palette` algorithm.
                 let live_palette = (!sample)
@@ -1960,8 +1968,8 @@ impl SettingsView {
                 }
 
                 card.child(foreground).into_any_element()
-            }
-            WidgetChipSpec::Audio { volume, muted } => {
+            }),
+            WidgetChipSpec::Audio { volume, muted } => render_preview_variant(|| {
                 let silent = muted || volume == 0;
                 let glyph = if silent {
                     "\u{E74F}"
@@ -1978,13 +1986,13 @@ impl SettingsView {
                     col,
                     loc::t_fmt("OpacityPercent", &[&display_pct.to_string()]),
                 )))
-            }
+            }),
             WidgetChipSpec::Brightness {
                 percent,
                 monitor_count,
                 linked,
                 show_percent,
-            } => {
+            } => render_preview_variant(|| {
                 let supported = percent.is_some();
                 let icon_col = if !supported {
                     sub
@@ -2015,8 +2023,8 @@ impl SettingsView {
                             .child(icon_glyph("\u{E706}", 14.0, icon_col)),
                     )
                 }
-            }
-            WidgetChipSpec::QuickSettings { pills } => {
+            }),
+            WidgetChipSpec::QuickSettings { pills } => render_preview_variant(|| {
                 let (wifi_glyph, wifi_on) = pills[0].clone();
                 let (bt_glyph, bt_on) = pills[1].clone();
                 let (night_glyph, night_on) = pills[2].clone();
@@ -2094,7 +2102,7 @@ impl SettingsView {
                         .child(circle(night_glyph, night_on, true))
                         .child(circle("\u{E70E}".to_owned(), false, false)),
                 )
-            }
+            }),
             WidgetChipSpec::Keyboard { code, display_name } => chip(
                 div()
                     .w_full()
@@ -2232,7 +2240,7 @@ impl SettingsView {
                 rows,
                 percent,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let dot_col =
                     brand_color.unwrap_or_else(|| widgets::ai_provider_color(provider_id));
                 let show_pct = percent != crate::widgets::telemetry::AiPercentMode::Off;
@@ -2276,8 +2284,8 @@ impl SettingsView {
                             }),
                         )),
                 )
-            }
-            WidgetChipSpec::AiOpenCode { columns } => {
+            }),
+            WidgetChipSpec::AiOpenCode { columns } => render_preview_variant(|| {
                 let col_w = crate::dock::dcomp::ai_opencode_column_width(chip_width).max(36.0);
                 chip(
                     hrow(7.0)
@@ -2305,7 +2313,7 @@ impl SettingsView {
                             },
                         ))),
                 )
-            }
+            }),
             WidgetChipSpec::AiCopilot {
                 value_text,
                 meta_text,
@@ -2340,7 +2348,7 @@ impl SettingsView {
                 credit_ratio,
                 brand_color,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let accent = brand_color;
                 chip(
                     hrow(7.0)
@@ -2363,7 +2371,7 @@ impl SettingsView {
                                 }),
                         ),
                 )
-            }
+            }),
             WidgetChipSpec::Analytics {
                 provider_id,
                 brand_color,
@@ -2372,7 +2380,7 @@ impl SettingsView {
                 trend_text,
                 trend_positive,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let trend_col = match trend_positive {
                     Some(true) => crate::design::gpui_rgba(pal.success, 0xff),
                     Some(false) => crate::design::gpui_rgba(pal.danger, 0xff),
@@ -2410,14 +2418,14 @@ impl SettingsView {
                                 ),
                         ),
                 )
-            }
+            }),
             WidgetChipSpec::Social {
                 widget_id,
                 brand_color,
                 label,
                 value_text,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let compact_social = chip_width < 96.0 || label.is_empty();
                 chip(
                     hrow(7.0)
@@ -2442,7 +2450,7 @@ impl SettingsView {
                                 .into_any_element()
                         }),
                 )
-            }
+            }),
             WidgetChipSpec::SocialFollowers {
                 widget_id,
                 brand_color,
@@ -2452,7 +2460,7 @@ impl SettingsView {
                 secondary_count,
                 secondary_label,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let display_handle = if handle.is_empty() {
                     loc::t("SocialStatusConfigure")
                 } else {
@@ -2504,7 +2512,7 @@ impl SettingsView {
                             )
                         }),
                 )
-            }
+            }),
             WidgetChipSpec::Kick {
                 live_count,
                 configured,
@@ -2512,7 +2520,7 @@ impl SettingsView {
                 primary_viewers,
                 primary_followers,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let count = widgets::kick_chip_label(
                     configured,
                     live_count,
@@ -2541,13 +2549,13 @@ impl SettingsView {
                         .child(logo)
                         .child(txt_w(15.0, gpui::FontWeight::BOLD, fg, count)),
                 )
-            }
+            }),
             WidgetChipSpec::Twitch {
                 live_count,
                 configured,
                 label,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let icon_col = if configured && live_count > 0 {
                     crate::design::gpui_rgba((0xc0, 0x84, 0xfc), 0xff)
                 } else {
@@ -2558,14 +2566,14 @@ impl SettingsView {
                         .child(icon_glyph("\u{E93E}", 15.0, icon_col))
                         .child(txt_w(15.0, gpui::FontWeight::BOLD, fg, label)),
                 )
-            }
+            }),
             WidgetChipSpec::Simple {
                 icon,
                 icon_color,
                 top,
                 bottom,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let tint = crate::design::gpui_rgba(icon_color, 0xff);
                 let icon_node: AnyElement = match icon {
                     WidgetIcon::Glyph(code) => icon_glyph_owned(
@@ -2607,8 +2615,8 @@ impl SettingsView {
                                 .child(txt(9.0, sub, bottom)),
                         ),
                 )
-            }
-            WidgetChipSpec::Icon { icon, icon_color } => {
+            }),
+            WidgetChipSpec::Icon { icon, icon_color } => render_preview_variant(|| {
                 let tint = crate::design::gpui_rgba(icon_color, 0xff);
                 let icon_node: AnyElement = match icon {
                     WidgetIcon::Glyph(code) => icon_glyph_owned(
@@ -2646,12 +2654,12 @@ impl SettingsView {
                         .justify_center()
                         .child(icon_node),
                 )
-            }
+            }),
             WidgetChipSpec::Screenshot {
                 region_label,
                 window_label,
                 fullscreen_label,
-            } => {
+            } => render_preview_variant(|| {
                 let pill_bg = rgba(if is_dark { 0xFFFFFF12 } else { 0x0000000D });
                 let pill = |label: &str| {
                     div()
@@ -2678,7 +2686,7 @@ impl SettingsView {
                         .child(pill(&window_label))
                         .child(pill(&fullscreen_label)),
                 )
-            }
+            }),
             WidgetChipSpec::Custom {
                 label,
                 value,
@@ -2686,7 +2694,7 @@ impl SettingsView {
                 ratio,
                 icon,
                 details,
-            } => {
+            } => render_preview_variant(|| {
                 let tint = crate::design::gpui_rgba(color, 0xff);
                 let icon_node: AnyElement = match icon {
                     WidgetIcon::Glyph(code) => icon_glyph_owned(
@@ -2732,14 +2740,14 @@ impl SettingsView {
                         .child(icon_well(icon_node, color))
                         .child(column),
                 )
-            }
+            }),
             WidgetChipSpec::Calendar {
                 mood,
                 primary,
                 secondary,
                 has_meeting_link,
                 ..
-            } => {
+            } => render_preview_variant(|| {
                 let accent = sky.map_or(fg, |s| crate::design::gpui_rgba(s.accent, 0xff));
                 let glyph = if has_meeting_link
                     && mood == crate::widgets::telemetry::CalendarMood::InMeeting
@@ -2753,12 +2761,12 @@ impl SettingsView {
                     col = col.child(txt(9.0, sub, secondary));
                 }
                 chip(hrow(7.0).child(icon_glyph(glyph, 13.0, accent)).child(col))
-            }
+            }),
             WidgetChipSpec::GitHubPrIssues {
                 prs,
                 issues,
                 available,
-            } => {
+            } => render_preview_variant(|| {
                 let pr_col = if available {
                     if is_dark {
                         (0x3f, 0xb9, 0x50)
@@ -2823,13 +2831,13 @@ impl SettingsView {
                             issues,
                         ))),
                 )
-            }
+            }),
             WidgetChipSpec::GitHubStars {
                 stars,
                 delta,
                 sparkline,
                 available,
-            } => {
+            } => render_preview_variant(|| {
                 let star_col = if is_dark {
                     (0xfb, 0xbf, 0x24)
                 } else {
@@ -2889,8 +2897,8 @@ impl SettingsView {
                             .bg(c_rgba(star_col, 0xd8))
                     }));
                 chip(hrow(6.0).child(star_icon).child(col_text).child(spark))
-            }
-            WidgetChipSpec::Heatmap { palette, cells, .. } => {
+            }),
+            WidgetChipSpec::Heatmap { palette, cells, .. } => render_preview_variant(|| {
                 let grid = div()
                     .flex()
                     .flex_row()
@@ -2913,16 +2921,16 @@ impl SettingsView {
                             }))
                     }));
                 chip(div().flex().items_center().justify_center().child(grid))
-            }
+            }),
             WidgetChipSpec::IslandDevPill {
                 primary, secondary, ..
-            } => {
+            } => render_preview_variant(|| {
                 let mut row = hrow(6.0).child(txt_w(12.0, gpui::FontWeight::SEMIBOLD, fg, primary));
                 if let Some(sec) = secondary.filter(|s| !s.is_empty()) {
                     row = row.child(txt_w(11.0, gpui::FontWeight::NORMAL, sub, sec));
                 }
                 chip(row)
-            }
+            }),
         }
     }
 }
