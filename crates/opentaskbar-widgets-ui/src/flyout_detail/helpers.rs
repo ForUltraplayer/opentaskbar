@@ -39,10 +39,14 @@ impl WidgetRuntime {
     /// NetSpeed show live data instead of a frozen snapshot.
     pub fn live_spec(&mut self, id: &str, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
         if id.eq_ignore_ascii_case("calendar") {
-            return crate::calendar::flyout(settings, is_dark);
+            return crate::calendar::flyout_with_links(settings, is_dark).0;
         }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
-            return crate::developer::flyout(widget, settings);
+            return crate::developer::flyout_with_state(
+                widget,
+                settings,
+                developer::DeveloperFlyoutState::default(),
+            );
         }
         if let Some(spec) = custom_widgets::flyout(id) {
             return spec;
@@ -51,9 +55,8 @@ impl WidgetRuntime {
             return self.build_analytics_spec(analytics.id, settings, is_dark);
         }
         match canonical_widget_id(id) {
-            "worldclock" => self.build_worldclock_spec(id, settings, is_dark),
             "prayer" => self.prayer_flyout_for(id, settings),
-            "twitch" => self.twitch_flyout(settings),
+            "twitch" => self.twitch_flyout_with_logins(settings).0,
             "social_youtube" => self.social_youtube_flyout(settings),
             "social_twitch" => {
                 self.social_follower_flyout(telemetry::SocialFollowerPlatform::Twitch, settings)
@@ -66,11 +69,6 @@ impl WidgetRuntime {
             }
             "social_x" => {
                 self.social_follower_flyout(telemetry::SocialFollowerPlatform::X, settings)
-            }
-            "markets" => {
-                let snap = self.markets_snapshot();
-                let sym = self.market_symbol_for_widget(id, settings);
-                Self::markets_spec(&snap, &sym, is_dark)
             }
             "crypto" => {
                 let display =
@@ -85,7 +83,7 @@ impl WidgetRuntime {
                 let display = self.currency_widget_display(id, settings);
                 Self::currency_spec(&display, is_dark)
             }
-            "kick" => self.kick_flyout(settings, is_dark),
+            "kick" => self.kick_flyout_with_logins(settings, is_dark).0,
             "clock" => {
                 self.tick_timers(settings);
                 let info = telemetry::local_clock_info();
@@ -299,26 +297,6 @@ impl WidgetRuntime {
         }
     }
 
-    /// Builds flyout detail from the cache, falling back to a severity-only snapshot while the
-    /// first full fetch is still in flight.
-    #[cfg(test)]
-    pub fn ai_flyout_detail(
-        &self,
-        id: &str,
-        snap: &telemetry::AiUsageSnapshot,
-    ) -> ai_flyout::AiFullDetail {
-        if let Some(full) = self.ai_full_detail(id) {
-            return ai_flyout::from_telemetry(&full);
-        }
-        let peak = snap.windows.iter().map(|w| w.used).fold(0.0f32, f32::max);
-        // Route through the same adapter as a fetched payload so severity and formatting
-        // have a single source of truth.
-        ai_flyout::from_telemetry(&telemetry::AiFullDetail {
-            provider_id: id.to_owned(),
-            used: peak,
-            ..Default::default()
-        })
-    }
 }
 
 #[cfg(test)]

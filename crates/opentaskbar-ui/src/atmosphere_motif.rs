@@ -28,9 +28,8 @@ use opentaskbar_widgets::media_ambient::AmbientPalette;
 use std::f32::consts::{PI, TAU};
 
 use crate::atmosphere::{
-    AnalyticsAtmosphereKind, AudioMood, BatteryMood, BluetoothMood, BrightnessMood, CaffeineMood,
-    CountdownMood, DayArcPhase, DevAtmosphereKind, FocusMood, NetworkMood, StorageMood,
-    SurfaceAtmosphere, ThermalLoad, TimerMood,
+    AnalyticsAtmosphereKind, AudioMood, BrightnessMood, CaffeineMood, CountdownMood, DayArcPhase,
+    DevAtmosphereKind, FocusMood, StorageMood, SurfaceAtmosphere, TimerMood,
 };
 
 fn color_rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
@@ -1940,23 +1939,6 @@ pub fn draw_builtin_motif(
                     line((-4.2, 5.0), (4.2, -4.0));
                 }
             }
-            SurfaceAtmosphere::Network(mood) => {
-                for direction in [-1.0_f32, 1.0] {
-                    let p = |x, y| (direction * x, direction * y);
-                    curve(p(-8.0, -3.0), p(-3.0, 1.0), p(2.0, -7.0), p(8.0, -3.0))?;
-                    line(p(8.0, -3.0), p(6.5, -6.0));
-                    line(p(8.0, -3.0), p(4.9, -2.0));
-                    if mood != NetworkMood::Offline {
-                        dot(p(-3.0, -3.2), 0.85);
-                    }
-                    if matches!(mood, NetworkMood::Active | NetworkMood::HighThroughput) {
-                        dot(p(2.0, -4.2), 0.85);
-                    }
-                    if mood == NetworkMood::HighThroughput {
-                        ring(p(-3.0, -3.2), 1.8, 1.8);
-                    }
-                }
-            }
             SurfaceAtmosphere::Storage(mood) => {
                 for start in [0.12, TAU / 3.0 + 0.12, TAU * 2.0 / 3.0 + 0.12] {
                     arc(8.0, start, start + 1.78)?;
@@ -2068,66 +2050,6 @@ pub fn draw_builtin_motif(
                     let thumb = (x + if enabled { 3.4 } else { -3.4 }, y);
                     ring(thumb, 2.3, 2.3);
                     dot(thumb, 1.55);
-                }
-            }
-            SurfaceAtmosphere::Battery(mood) => {
-                let body = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: cx - 7.5,
-                        top: cy - 4.2,
-                        right: cx + 5.8,
-                        bottom: cy + 4.2,
-                    },
-                    radiusX: 1.8,
-                    radiusY: 1.8,
-                };
-                target.DrawRoundedRectangle(&raw const body, &ink, 0.85, None);
-                let cap = pill((7.2, 0.0), 1.6, 3.6);
-                target.FillRoundedRectangle(&raw const cap, &ink);
-                let bars = match mood {
-                    BatteryMood::Critical => 1,
-                    BatteryMood::Low => 2,
-                    BatteryMood::PowerSaver => 3,
-                    BatteryMood::Healthy | BatteryMood::Charging => 4,
-                };
-                for idx in 0..bars {
-                    let bx = -5.2 + (idx as f32) * 2.8;
-                    let bar = pill((bx, 0.0), 1.8, 5.2);
-                    target.FillRoundedRectangle(&raw const bar, &faint);
-                }
-                if mood == BatteryMood::Charging {
-                    line((0.5, -5.6), (-1.4, 0.2));
-                    line((-1.4, 0.2), (1.2, 0.2));
-                    line((1.2, 0.2), (-0.7, 5.6));
-                }
-            }
-            SurfaceAtmosphere::Bluetooth(mood) => {
-                // Classic geometric Bluetooth rune + RF arcs.
-                line((0.0, -6.5), (0.0, 6.5));
-                line((0.0, -6.5), (3.8, -3.0));
-                line((3.8, -3.0), (-3.2, 3.0));
-                line((-3.2, -3.0), (3.8, 3.0));
-                line((3.8, 3.0), (0.0, 6.5));
-                if mood != BluetoothMood::Idle {
-                    arc(7.4, -0.65, 0.65)?;
-                    arc(7.4, PI - 0.65, PI + 0.65)?;
-                }
-                if mood == BluetoothMood::LowDevice {
-                    dot((6.8, -5.2), 1.3);
-                }
-            }
-            SurfaceAtmosphere::Thermal(load) => {
-                arc(7.8, PI * 0.82, PI * 2.18)?;
-                ring((0.0, 1.5), 4.6, 4.6);
-                let angle = match load {
-                    ThermalLoad::Cool => PI * 1.15,
-                    ThermalLoad::Active => -PI * 0.45,
-                    ThermalLoad::Hot => -PI * 0.15,
-                };
-                line((0.0, 1.5), polar(6.2, angle));
-                dot((0.0, 1.5), 1.25);
-                if load == ThermalLoad::Hot {
-                    ring((0.0, 1.5), 8.6, 8.6);
                 }
             }
             SurfaceAtmosphere::Brightness(mood) => {

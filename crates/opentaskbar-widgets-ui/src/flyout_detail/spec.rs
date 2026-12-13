@@ -339,11 +339,7 @@ impl WidgetRuntime {
         }
     }
 
-    pub fn prayer_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
-        self.prayer_flyout_for("prayer", settings)
-    }
-
-    pub fn prayer_flyout_for(&self, id: &str, settings: &DockSettings) -> FlyoutSpec {
+    pub(crate) fn prayer_flyout_for(&self, id: &str, settings: &DockSettings) -> FlyoutSpec {
         let mut blocks = Vec::new();
         let mut buttons = Vec::new();
         if let Some(cache) = self.prayer_cache_for(id, settings)
@@ -607,124 +603,6 @@ impl WidgetRuntime {
         }
     }
 
-    /// Trading-desk Markets flyout: reactive `SurfaceAtmosphere::Market(trend)`, HeroHeader,
-    /// Single-instrument Markets flyout: Hero header, intraday sparkline, 24h OHLCV stats, and Refresh.
-    #[must_use]
-    pub fn markets_spec(snap: &telemetry::MarketsCache, active: &str, is_dark: bool) -> FlyoutSpec {
-        use telemetry::{MarketTrend, MarketsStatus};
-
-        let trend_color = |trend: MarketTrend| -> Rgb {
-            match trend {
-                MarketTrend::Bullish => {
-                    if is_dark {
-                        (0x34, 0xd3, 0x99)
-                    } else {
-                        (0x05, 0x96, 0x69)
-                    }
-                }
-                MarketTrend::Bearish => {
-                    if is_dark {
-                        (0xfb, 0x71, 0x85)
-                    } else {
-                        (0xe1, 0x1d, 0x48)
-                    }
-                }
-                MarketTrend::Flat => {
-                    if is_dark {
-                        (0xea, 0xb3, 0x08)
-                    } else {
-                        (0xb4, 0x53, 0x09)
-                    }
-                }
-            }
-        };
-        let trend_glyph = |trend: MarketTrend| -> u16 {
-            match trend {
-                MarketTrend::Bullish => 0xE74A,
-                MarketTrend::Bearish => 0xE74B,
-                MarketTrend::Flat => 0xE9D2,
-            }
-        };
-
-        let ticker = telemetry::market_display_ticker(active);
-        let active_quote = snap.quote(active);
-        let active_trend = active_quote.map_or(MarketTrend::Flat, telemetry::MarketQuote::trend);
-        let active_color = trend_color(active_trend);
-
-        let hero_subtitle = match active_quote {
-            Some(q) => format!("{} · 24h", q.signed_delta()),
-            None => match snap.status {
-                MarketsStatus::RateLimited => loc::t("MarketsRateLimited"),
-                MarketsStatus::Error => loc::t("MarketsUnavailable"),
-                _ => loc::t("MarketsLoading"),
-            },
-        };
-        let hero_price = active_quote.map(telemetry::MarketQuote::full_price);
-
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
-            glyph: trend_glyph(active_trend),
-            glyph_color: active_color,
-            title: telemetry::market_display_name(active),
-            subtitle: Some(hero_subtitle),
-            right_value: hero_price,
-        }];
-
-        if let Some(quote) = active_quote {
-            let chart_points = quote.normalized_sparkline();
-            if chart_points.len() >= 2 {
-                blocks.push(FlyoutBlock::Chart {
-                    label: ticker,
-                    series: vec![(quote.symbol.clone(), chart_points)],
-                    accent: active_color,
-                });
-            }
-            let mut tiles = Vec::new();
-            if let Some(high) = quote.high_24h {
-                tiles.push((
-                    loc::t("FinanceHigh"),
-                    telemetry::format_market_price_full(&quote.symbol, high),
-                ));
-            }
-            if let Some(low) = quote.low_24h {
-                tiles.push((
-                    loc::t("FinanceLow"),
-                    telemetry::format_market_price_full(&quote.symbol, low),
-                ));
-            }
-            if let Some(open) = quote.open_24h {
-                tiles.push((
-                    loc::t("FinanceOpen"),
-                    telemetry::format_market_price_full(&quote.symbol, open),
-                ));
-            }
-            if let Some(vol) = quote.quote_volume_24h {
-                tiles.push((
-                    loc::t("FinanceVolume"),
-                    telemetry::format_market_volume_compact(vol),
-                ));
-            }
-            if !tiles.is_empty() {
-                blocks.push(FlyoutBlock::MetricTiles(tiles));
-            }
-        }
-
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-        ]));
-
-        FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Market(active_trend)),
-            title: String::new(),
-            subtitle: None,
-            width_dips: 360.0,
-            blocks,
-        }
-    }
-
-    pub fn twitch_flyout(&self, settings: &DockSettings) -> FlyoutSpec {
-        self.twitch_flyout_with_logins(settings).0
-    }
-
     /// Builds the Twitch flyout alongside the exact snapshot of clickable channel logins
     /// (live rows followed by offline rows) mapped to unified action row IDs `100..`,
     /// avoiding TOCTOU mismatches if a poll completes while the flyout is open.
@@ -834,10 +712,6 @@ impl WidgetRuntime {
             },
             row_logins,
         )
-    }
-
-    pub fn kick_flyout(&self, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
-        self.kick_flyout_with_logins(settings, is_dark).0
     }
 
     /// Builds the Kick flyout alongside the exact snapshot of channel slugs mapped to
@@ -1644,162 +1518,6 @@ impl WidgetRuntime {
         }
     }
 
-    /// Compact Bluetooth Battery flyout: per-device battery bar + icon-kind cycle button
-    /// (Auto / Mouse / Headset) persisted in `WirelessBatteryKindOverrides`, plus device
-    /// management controls and Windows Bluetooth Settings footer.
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_bluetooth_battery_spec(
-        &self,
-        cfg: &DockSettings,
-        devices: &[BluetoothBatteryDevice],
-        selected: Option<&str>,
-        rename_value: String,
-        feedback: Option<&str>,
-        is_dark: bool,
-    ) -> FlyoutSpec {
-        let pal = opentaskbar_design::palette(is_dark);
-        let low = setting_i64(cfg, "WirelessBatteryLowThreshold", 20) as u32;
-        let interval = wireless_poll_secs(cfg);
-        let listen_only = setting_bool(cfg, "WirelessBatteryListenOnly", false);
-        let loading = self.bt_battery.lock().is_ok_and(|g| g.loading);
-        let kind_overrides = telemetry::parse_bluetooth_kind_overrides(
-            setting_value(cfg, "WirelessBatteryKindOverrides").as_ref(),
-        );
-        let alias_for = |d: &BluetoothBatteryDevice| -> String {
-            setting_value(cfg, "WirelessDeviceAliases")
-                .and_then(|v| {
-                    let map = v.as_object()?.clone();
-                    map.iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case(&d.id))
-                        .or_else(|| map.iter().find(|(key, _)| key.as_str() == d.name))
-                        .and_then(|(_, alias)| alias.as_str().map(str::to_owned))
-                })
-                .unwrap_or_else(|| d.name.clone())
-        };
-
-        let mut blocks: Vec<FlyoutBlock> = Vec::new();
-        for (i, d) in devices.iter().enumerate() {
-            let shown = alias_for(d);
-            let stale = !d.is_live()
-                || d.sampled_at
-                    .is_none_or(|t| t.elapsed().as_secs() > interval * 2);
-            let charging = d.charging && !stale;
-            let pct_str = format_percent(d.percent);
-            let manual_kind = telemetry::lookup_bluetooth_kind_override(d, &kind_overrides);
-            let effective_kind = manual_kind.unwrap_or(d.kind);
-            let kind_badge = telemetry::bluetooth_kind_override_label(manual_kind);
-
-            let mut detail = if stale {
-                loc::t_fmt("WirelessBatteryStale", &[&pct_str])
-            } else if charging {
-                format!("{} · {}", d.source_label, loc::t("WirelessBatteryCharging"))
-            } else {
-                d.source_label.clone()
-            };
-            if let Some(spare) = d.secondary_level {
-                let spare_text = loc::t_fmt("WirelessBatterySpareDock", &[&spare.to_string()]);
-                detail = format!("{detail} · {spare_text}");
-            }
-
-            let is_selected = selected.map_or(i == 0, |id| id == d.id);
-            let glyph_color = if is_selected {
-                pal.accent
-            } else {
-                pal.text_secondary
-            };
-
-            blocks.push(FlyoutBlock::ProgressBar {
-                label: format!("{shown}{}", if charging { " ⚡" } else { "" }),
-                value_text: if stale {
-                    loc::t_fmt("WirelessBatteryStale", &[&pct_str])
-                } else {
-                    format!("{pct_str}{}", if charging { " ⚡" } else { "" })
-                },
-                ratio: (d.percent.min(100) as f32) / 100.0,
-                tone: BarTone::Level,
-            });
-            blocks.push(FlyoutBlock::GlyphActionRow {
-                id: 200 + i as u32,
-                glyph: effective_kind.fluent_glyph_u16(),
-                glyph_color,
-                title: shown,
-                subtitle: Some(detail),
-                badge: Some(kind_badge),
-            });
-        }
-        if blocks.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t("WirelessBatteryNoDevices")));
-        }
-        if let Some(note) = feedback {
-            blocks.push(FlyoutBlock::Note(note.to_owned()));
-        } else if loading {
-            blocks.push(FlyoutBlock::Note(loc::t("WirelessBatteryRefresh")));
-        }
-        blocks.push(FlyoutBlock::Separator);
-        // C2 TextInput — device rename (1-64 chars).
-        blocks.push(FlyoutBlock::TextInput {
-            id: 50,
-            label: loc::t("WirelessBatteryRename"),
-            value: rename_value,
-            numeric: false,
-            password: false,
-            min: 0.0,
-            max: 0.0,
-        });
-        blocks.push(FlyoutBlock::ToggleGrid(vec![(
-            7,
-            loc::t("WirelessBatteryListenOnlyLabel"),
-            loc::t(if listen_only {
-                "WirelessBatteryListenOnlyOn"
-            } else {
-                "WirelessBatteryListenOnlyOff"
-            }),
-            listen_only,
-        )]));
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("WirelessBatteryRefresh"), false).with_glyph(0xE72C),
-            FlyoutButton::new(2, loc::t("WirelessBatteryHideDevice"), false),
-            FlyoutButton::new(3, loc::t("WirelessBatteryRestoreIgnored"), false),
-        ]));
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(
-                4,
-                format!("{} ({interval}s)", loc::t("WirelessBatteryIntervalButton")),
-                false,
-            ),
-            FlyoutButton::new(
-                5,
-                format!(
-                    "{} ({})",
-                    loc::t("WirelessBatteryThresholdButton"),
-                    format_percent(low)
-                ),
-                false,
-            ),
-        ]));
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(6, loc::t("WirelessBatteryCopyDiagnostics"), false),
-            FlyoutButton::new(8, loc::t("QuickBluetoothSettings"), true).with_glyph(0xE702),
-        ]));
-        let bt_percents: Vec<u32> = devices
-            .iter()
-            .filter(|d| d.is_live())
-            .map(|d| d.percent)
-            .collect();
-        FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Bluetooth(BluetoothMood::from_percents(
-                &bt_percents,
-            ))),
-            title: loc::t("BluetoothBattery"),
-            subtitle: Some(loc::t_fmt(
-                "WirelessBatterySubtitle",
-                &[&interval.to_string(), &low.to_string()],
-            )),
-            width_dips: 312.0,
-            blocks,
-        }
-    }
-
     /// Developer analytics detail flyout (Plausible, DataFast, Dub): period totals,
     /// % trend vs previous period, daily chart & breakdown, and live refresh/dashboard actions.
     pub fn build_analytics_spec(
@@ -1966,84 +1684,6 @@ impl WidgetRuntime {
         }
     }
 
-    pub fn worldclock_flyout_spec(
-        times: &[telemetry::WorldCityTime],
-        active_id: &str,
-        clock_24_hour: bool,
-        is_dark: bool,
-    ) -> FlyoutSpec {
-        let day_col = if is_dark {
-            (0xfb, 0xbf, 0x24)
-        } else {
-            (0xb4, 0x53, 0x09)
-        };
-        let night_col = if is_dark {
-            (0x81, 0x8c, 0xf8)
-        } else {
-            (0x43, 0x38, 0xca)
-        };
-        let active = times
-            .iter()
-            .find(|t| t.city.id.eq_ignore_ascii_case(active_id))
-            .or_else(|| times.first());
-        let atmosphere = active.map(|a| SurfaceAtmosphere::WorldClock {
-            active_is_night: a.is_night,
-            hour_bucket: a.hour,
-        });
-        let mut blocks = Vec::new();
-        if let Some(pinned) = active {
-            let subtitle = format!(
-                "{} · {} · {}",
-                pinned.short_date(),
-                pinned.relative_day.localized(),
-                pinned.utc_offset_label()
-            );
-            blocks.push(FlyoutBlock::HeroHeader {
-                glyph: if pinned.is_night { 0xE708 } else { 0xE706 },
-                glyph_color: if pinned.is_night { night_col } else { day_col },
-                title: pinned.city.name.to_owned(),
-                subtitle: Some(subtitle),
-                right_value: Some(pinned.formatted_time(clock_24_hour)),
-            });
-            blocks.push(FlyoutBlock::Separator);
-        }
-        for (idx, item) in times.iter().enumerate() {
-            let is_active = active.is_some_and(|a| a.city.id == item.city.id);
-            let title = if is_active {
-                format!("{} · {}", item.city.name, item.city.code)
-            } else {
-                item.city.name.to_owned()
-            };
-            let subtitle = format!(
-                "{} · {}",
-                item.utc_offset_label(),
-                item.relative_day.localized()
-            );
-            blocks.push(FlyoutBlock::GlyphActionRow {
-                id: 100 + idx as u32,
-                glyph: if item.is_night { 0xE708 } else { 0xE706 },
-                glyph_color: if item.is_night { night_col } else { day_col },
-                title,
-                subtitle: Some(subtitle),
-                badge: Some(item.formatted_time(clock_24_hour)),
-            });
-        }
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("Settings"), false).with_glyph(0xE713),
-        ]));
-        FlyoutSpec {
-            atmosphere,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 318.0,
-            blocks,
-        }
-    }
-
-    /// Multi-monitor Brightness flyout (`320` DIP): Link-all + Refresh header, per-monitor
-    /// `BrightnessSlider` cards (up to 16), and Display Settings footer. Returns both the
-    /// rendered spec and the corresponding monitor ID order for race-free slider dispatch.
     pub fn build_brightness_spec(
         &self,
         settings: &DockSettings,
@@ -2123,22 +1763,6 @@ impl WidgetRuntime {
         )
     }
 
-    pub fn build_worldclock_spec(
-        &self,
-        id: &str,
-        settings: &DockSettings,
-        is_dark: bool,
-    ) -> FlyoutSpec {
-        let times = telemetry::live_tracked_city_times(settings);
-        // A per-city chip opens the flyout on its own city; the plain chip
-        // follows the promoted (active) city, as before.
-        let active = crate::island_productivity::split_instance(id)
-            .1
-            .and_then(telemetry::find_world_city)
-            .unwrap_or_else(|| self.worldclock_active_city(settings));
-        Self::worldclock_flyout_spec(&times, active.id, settings.clock_24_hour, is_dark)
-    }
-
     /// Placeholder flyout for an analytics widget id that does not resolve to a provider.
     fn analytics_unavailable_spec(id: &str) -> FlyoutSpec {
         FlyoutSpec {
@@ -2158,7 +1782,6 @@ impl WidgetRuntime {
             && matches!(
                 id,
                 "quicksettings"
-                    | "bluetoothbattery"
                     | "media"
                     | "awake"
                     | "clipboardhistory"

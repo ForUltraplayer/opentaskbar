@@ -22,8 +22,9 @@ fn hover_flyout_gate_accepts_legacy_casing_and_custom_ids() {
     assert!(!widget_has_hover_flyout_ci("AiUsageClaude"));
     assert!(widget_has_flyout_ci("screenshot"));
     assert!(widget_has_hover_flyout_ci("screenshot"));
-    assert!(widget_has_flyout_ci("battery"));
-    assert!(widget_has_hover_flyout_ci("battery"));
+    // Battery is flyout-free (island card only).
+    assert!(!widget_has_flyout_ci("battery"));
+    assert!(!widget_has_hover_flyout_ci("battery"));
     assert!(!widget_has_flyout_ci("no_such_widget"));
     assert!(!widget_has_hover_flyout_ci("no_such_widget"));
 }

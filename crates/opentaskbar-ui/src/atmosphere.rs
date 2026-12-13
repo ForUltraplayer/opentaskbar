@@ -140,7 +140,6 @@ pub enum SurfaceAtmosphere {
     /// Keep Awake espresso atmosphere: a static, single-draw cached surface.
     Caffeine(CaffeineMood),
     Audio(AudioMood),
-    Network(NetworkMood),
     Storage(StorageMood),
     Focus(FocusMood),
     Stopwatch(TimerMood),
@@ -150,9 +149,6 @@ pub enum SurfaceAtmosphere {
         night_light: bool,
         focus: bool,
     },
-    Battery(BatteryMood),
-    Bluetooth(BluetoothMood),
-    Thermal(ThermalLoad),
     Brightness(BrightnessMood),
     Developer(DevAtmosphereKind),
     /// Static analytics brand header: a single-draw wash plus a bespoke vector motif,
@@ -853,31 +849,6 @@ impl AudioMood {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum NetworkMood {
-    Offline,
-    Idle,
-    Active,
-    HighThroughput,
-}
-
-impl NetworkMood {
-    #[must_use]
-    pub fn from_sample(download: Option<u64>, upload: Option<u64>, testing: bool) -> Self {
-        // The network sampler reports bytes per second. Use decimal MB/s.
-        let combined = download.unwrap_or(0).saturating_add(upload.unwrap_or(0));
-        if testing || combined >= 25_000_000 {
-            Self::HighThroughput
-        } else if combined >= 1_000_000 {
-            Self::Active
-        } else if download.is_some() || upload.is_some() {
-            Self::Idle
-        } else {
-            Self::Offline
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum StorageMood {
     Healthy,
     Filling,
@@ -966,75 +937,6 @@ impl DayArcPhase {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum BatteryMood {
-    Charging,
-    Healthy,
-    Low,
-    Critical,
-    PowerSaver,
-}
-
-impl BatteryMood {
-    #[must_use]
-    pub const fn from_telemetry(percent: u32, charging: bool, power_saver: bool) -> Self {
-        if charging {
-            Self::Charging
-        } else if power_saver {
-            Self::PowerSaver
-        } else if percent < 20 {
-            Self::Critical
-        } else if percent < 50 {
-            Self::Low
-        } else {
-            Self::Healthy
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum BluetoothMood {
-    Connected,
-    LowDevice,
-    Idle,
-}
-
-impl BluetoothMood {
-    #[must_use]
-    pub fn from_percents(percents: &[u32]) -> Self {
-        if percents.is_empty() {
-            Self::Idle
-        } else if percents.iter().any(|&pct| pct < 20) {
-            Self::LowDevice
-        } else {
-            Self::Connected
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum ThermalLoad {
-    Cool,
-    Active,
-    Hot,
-}
-
-impl ThermalLoad {
-    #[must_use]
-    pub const fn from_metrics(cpu_pct: u32, gpu_pct: u32, gpu_temp_c: Option<u32>) -> Self {
-        let peak_load = if cpu_pct >= gpu_pct { cpu_pct } else { gpu_pct };
-        let temp_hot = matches!(gpu_temp_c, Some(t) if t >= 80);
-        let temp_active = matches!(gpu_temp_c, Some(t) if t >= 65);
-        if peak_load > 80 || temp_hot {
-            Self::Hot
-        } else if peak_load >= 50 || temp_active {
-            Self::Active
-        } else {
-            Self::Cool
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum BrightnessMood {
     Dim,
     Balanced,
@@ -1067,18 +969,14 @@ impl SurfaceAtmosphere {
     /// chroma than the wash because the renderer keeps it in a dedicated pocket.
     pub fn builtin_colors(self) -> Option<[u32; 3]> {
         use SurfaceAtmosphere::{
-            Audio, Battery, Bluetooth, Brightness, Clock, ControlCenter, Countdown, DayProgress,
-            Focus, Network, Prayer, Stopwatch, Storage, Thermal, Weather, WorldClock,
+            Audio, Brightness, Clock, ControlCenter, Countdown, DayProgress, Focus, Prayer,
+            Stopwatch, Storage, Weather, WorldClock,
         };
         Some(match self {
             Audio(AudioMood::Muted) => [0x0016_1b26, 0x0033_4155, 0x0064_748b],
             Audio(AudioMood::Quiet) => [0x000b_2832, 0x000e_7490, 0x0022_d3ee],
             Audio(AudioMood::Balanced) => [0x0018_143b, 0x004f_46e5, 0x0081_8cf8],
             Audio(AudioMood::Loud) => [0x003b_0d2c, 0x00db_2777, 0x00fb_7185],
-            Network(NetworkMood::Offline) => [0x001a_1c24, 0x003b_4252, 0x0071_798c],
-            Network(NetworkMood::Idle) => [0x000c_1b33, 0x001d_4ed8, 0x0060_a5fa],
-            Network(NetworkMood::Active) => [0x0006_2c3d, 0x0002_84c7, 0x0038_bdf8],
-            Network(NetworkMood::HighThroughput) => [0x0005_2e2b, 0x000d_9488, 0x002d_d4bf],
             Storage(StorageMood::Healthy) => [0x000a_2922, 0x0005_9669, 0x0034_d399],
             Storage(StorageMood::Filling) => [0x0033_2009, 0x00d9_7706, 0x00fb_bf24],
             Storage(StorageMood::Critical) => [0x003f_0c17, 0x00dc_2626, 0x00f8_7171],
@@ -1104,17 +1002,6 @@ impl SurfaceAtmosphere {
                 night_light: true, ..
             } => [0x002b_1b0e, 0x00b4_5309, 0x00fb_bf24],
             ControlCenter { .. } => [0x000f_172a, 0x001e_3a8a, 0x0038_bdf8],
-            Battery(BatteryMood::Charging) => [0x0008_4c41, 0x000d_9488, 0x002d_d4bf],
-            Battery(BatteryMood::Healthy) => [0x000b_3b2c, 0x0015_803d, 0x004a_de80],
-            Battery(BatteryMood::Low) => [0x0042_2507, 0x00b4_5309, 0x00fb_bf24],
-            Battery(BatteryMood::Critical) => [0x0045_0f16, 0x00be_123c, 0x00fb_7185],
-            Battery(BatteryMood::PowerSaver) => [0x000f_3b3e, 0x000f_766e, 0x005e_ead4],
-            Bluetooth(BluetoothMood::Connected) => [0x000c_2a5c, 0x001d_4ed8, 0x0060_a5fa],
-            Bluetooth(BluetoothMood::LowDevice) => [0x001e_1b4b, 0x009f_1239, 0x00fb_7185],
-            Bluetooth(BluetoothMood::Idle) => [0x001e_293b, 0x0033_4155, 0x0064_748b],
-            Thermal(ThermalLoad::Cool) => [0x000b_2e3d, 0x000e_7490, 0x0038_bdf8],
-            Thermal(ThermalLoad::Active) => [0x003b_1d5e, 0x007c_3aed, 0x00f5_9e0b],
-            Thermal(ThermalLoad::Hot) => [0x0048_1016, 0x00c2_410c, 0x00fb_923c],
             Brightness(BrightnessMood::Dim) => [0x0011_132b, 0x0031_2e81, 0x0081_8cf8],
             Brightness(BrightnessMood::Balanced) => [0x002b_1e0a, 0x00b4_5309, 0x00fb_bf24],
             Brightness(BrightnessMood::Bright) => [0x000c_2d52, 0x0002_84c7, 0x00fd_e047],
@@ -1186,18 +1073,13 @@ mod tests {
     #[test]
     fn all_builtin_headers_preserve_three_stops_and_aa_ink() {
         use SurfaceAtmosphere::{
-            Audio, Battery, Bluetooth, Brightness, ControlCenter, Countdown, DayProgress, Focus,
-            Network, Stopwatch, Storage, Thermal,
+            Audio, Brightness, ControlCenter, Countdown, DayProgress, Focus, Stopwatch, Storage,
         };
         let moods = [
             Audio(AudioMood::Muted),
             Audio(AudioMood::Quiet),
             Audio(AudioMood::Balanced),
             Audio(AudioMood::Loud),
-            Network(NetworkMood::Offline),
-            Network(NetworkMood::Idle),
-            Network(NetworkMood::Active),
-            Network(NetworkMood::HighThroughput),
             Storage(StorageMood::Healthy),
             Storage(StorageMood::Filling),
             Storage(StorageMood::Critical),
@@ -1233,17 +1115,6 @@ mod tests {
                 night_light: true,
                 focus: true,
             },
-            Battery(BatteryMood::Charging),
-            Battery(BatteryMood::Healthy),
-            Battery(BatteryMood::Low),
-            Battery(BatteryMood::Critical),
-            Battery(BatteryMood::PowerSaver),
-            Bluetooth(BluetoothMood::Connected),
-            Bluetooth(BluetoothMood::LowDevice),
-            Bluetooth(BluetoothMood::Idle),
-            Thermal(ThermalLoad::Cool),
-            Thermal(ThermalLoad::Active),
-            Thermal(ThermalLoad::Hot),
             Brightness(BrightnessMood::Dim),
             Brightness(BrightnessMood::Balanced),
             Brightness(BrightnessMood::Bright),
@@ -1283,23 +1154,6 @@ mod tests {
         assert_eq!(AudioMood::from_output(75, false), AudioMood::Balanced);
         assert_eq!(AudioMood::from_output(76, false), AudioMood::Loud);
 
-        assert_eq!(
-            NetworkMood::from_sample(None, None, false),
-            NetworkMood::Offline
-        );
-        assert_eq!(
-            NetworkMood::from_sample(Some(500_000), None, false),
-            NetworkMood::Idle
-        );
-        assert_eq!(
-            NetworkMood::from_sample(Some(2_000_000), None, false),
-            NetworkMood::Active
-        );
-        assert_eq!(
-            NetworkMood::from_sample(None, None, true),
-            NetworkMood::HighThroughput
-        );
-
         assert_eq!(StorageMood::from_usage(0.74), StorageMood::Healthy);
         assert_eq!(StorageMood::from_usage(0.75), StorageMood::Filling);
         assert_eq!(StorageMood::from_usage(0.90), StorageMood::Critical);
@@ -1322,50 +1176,6 @@ mod tests {
         assert_eq!(DayArcPhase::from_hour(14), DayArcPhase::Midday);
         assert_eq!(DayArcPhase::from_hour(19), DayArcPhase::Sunset);
         assert_eq!(DayArcPhase::from_hour(23), DayArcPhase::Night);
-
-        assert_eq!(
-            BatteryMood::from_telemetry(15, true, true),
-            BatteryMood::Charging
-        );
-        assert_eq!(
-            BatteryMood::from_telemetry(80, false, true),
-            BatteryMood::PowerSaver
-        );
-        assert_eq!(
-            BatteryMood::from_telemetry(19, false, false),
-            BatteryMood::Critical
-        );
-        assert_eq!(
-            BatteryMood::from_telemetry(49, false, false),
-            BatteryMood::Low
-        );
-        assert_eq!(
-            BatteryMood::from_telemetry(50, false, false),
-            BatteryMood::Healthy
-        );
-
-        assert_eq!(BluetoothMood::from_percents(&[]), BluetoothMood::Idle);
-        assert_eq!(
-            BluetoothMood::from_percents(&[85, 15]),
-            BluetoothMood::LowDevice
-        );
-        assert_eq!(
-            BluetoothMood::from_percents(&[85, 60]),
-            BluetoothMood::Connected
-        );
-
-        assert_eq!(
-            ThermalLoad::from_metrics(20, 30, Some(50)),
-            ThermalLoad::Cool
-        );
-        assert_eq!(
-            ThermalLoad::from_metrics(55, 20, Some(55)),
-            ThermalLoad::Active
-        );
-        assert_eq!(
-            ThermalLoad::from_metrics(15, 10, Some(82)),
-            ThermalLoad::Hot
-        );
 
         assert_eq!(
             BrightnessMood::from_levels([20].into_iter(), false),

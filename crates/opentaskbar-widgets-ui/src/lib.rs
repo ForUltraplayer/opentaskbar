@@ -34,7 +34,6 @@
 // other crates / test harnesses only, so silence `dead_code` at the re-export sites below.
 #![allow(unused_imports)]
 
-pub mod ai_flyout;
 pub mod awake;
 pub mod catalog_ops;
 pub mod custom_widgets;

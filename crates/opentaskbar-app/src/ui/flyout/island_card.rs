@@ -98,16 +98,14 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
         canonical,
         "quicksettings"
             | "audio"
-            | "bluetoothbattery"
             | "storage"
             | "stats"
             | "netspeed"
             | "keyboard"
-            | "markets"
             | "crypto"
             | "stockmarket"
             | "currency"
-    ) || canonical.starts_with("aiusage_")
+    )
 }
 
 /// `true` when a dock click on `widget_id` opens the 1:1 island card popup.
@@ -1985,13 +1983,10 @@ mod tests {
         for id in [
             "quicksettings",
             "audio",
-            "bluetoothbattery",
             "storage",
             "stats",
             "netspeed",
             "keyboard",
-            "aiusage_claude",
-            "aiusage_codex",
         ] {
             assert!(keeps_dock_flyout(id), "{id} must keep the dock flyout");
             assert!(!opens_island_card(id), "{id} must not open the island card");
@@ -2028,6 +2023,34 @@ mod tests {
     fn world_clock_opens_no_popup_at_all() {
         assert!(!opens_island_card("worldclock"));
         assert!(!registry::widget_has_flyout("worldclock"));
+    }
+
+    #[test]
+    fn markets_and_ai_open_no_popup_at_all() {
+        for id in [
+            "markets",
+            "aiusage_claude",
+            "aiusage_codex",
+            "AiUsageClaude",
+        ] {
+            assert!(!opens_island_card(id), "{id} must not open the island card");
+            assert!(
+                registry::widget_opens_no_dock_popup(id),
+                "{id} must open no dock popup"
+            );
+            assert!(
+                !registry::widget_has_flyout(id),
+                "{id} must not expose a flyout"
+            );
+        }
+    }
+
+    #[test]
+    fn bluetooth_battery_opens_no_popup_at_all() {
+        assert!(!opens_island_card("bluetoothbattery"));
+        assert!(!keeps_dock_flyout("bluetoothbattery"));
+        assert!(registry::widget_opens_no_dock_popup("bluetoothbattery"));
+        assert!(!registry::widget_has_flyout("bluetoothbattery"));
     }
 
     #[test]

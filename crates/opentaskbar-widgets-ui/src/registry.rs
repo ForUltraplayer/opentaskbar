@@ -312,7 +312,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBattery",
         "System & Hardware",
         96.0,
-        true,
+        false,
         false,
         HardwareNeed::Battery,
         ShrinkPriority::Normal,
@@ -323,7 +323,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBluetoothBattery",
         "System & Hardware",
         78.0,
-        true,
+        false,
         true,
         HardwareNeed::Bluetooth,
         ShrinkPriority::Normal,
@@ -1052,7 +1052,10 @@ pub fn widget_has_flyout(id: &str) -> bool {
 /// Widgets whose dock click opens no popup at all (neither the island card nor a dock
 /// flyout). Their click outcome still expands the Dynamic Island inline card.
 pub fn widget_opens_no_dock_popup(id: &str) -> bool {
-    canonical_widget_id(id) == "worldclock"
+    matches!(
+        canonical_widget_id(id),
+        "worldclock" | "bluetoothbattery" | "markets"
+    ) || canonical_widget_id(id).starts_with("aiusage_")
 }
 
 /// Descriptor of an additional multi-instance widget chip (`currency:EUR-TRY`,

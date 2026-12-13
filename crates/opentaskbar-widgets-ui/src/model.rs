@@ -395,14 +395,11 @@ pub struct WidgetRuntime {
     pub wb_generation: Arc<AtomicU64>,
     /// Single atomic refresh queue holding in-flight state plus any pending `(settings, force)`
     /// follow-up request so mid-poll setting changes never run against a stale clone.
-    pub wb_queue: Arc<Mutex<WirelessRefreshQueue>>,
-    /// Active wakeup handle while the `bluetoothbattery` flyout is open, so background
-    /// refresh completion updates the open flyout immediately via `LiveEvent::Update`.
-    pub wb_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
-    pub last_wb_poll: Option<Instant>,
-    pub notified_low_bt: HashSet<String>,
-    pub ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
-    pub social: Arc<Mutex<telemetry::SocialCache>>,
+    pub(crate) wb_queue: Arc<Mutex<WirelessRefreshQueue>>,
+    pub(crate) last_wb_poll: Option<Instant>,
+    pub(crate) notified_low_bt: HashSet<String>,
+    pub(crate) ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
+    pub(crate) social: Arc<Mutex<telemetry::SocialCache>>,
     /// Full `ai_fetch_full` payloads keyed by provider id. Never rendered as `default()`: the
     /// flyout reads the last successfully fetched spend / breakdown / reset / plan / limit data.
     pub ai_full: Arc<Mutex<HashMap<String, (Instant, telemetry::AiFullDetail)>>>,
@@ -711,7 +708,6 @@ impl WidgetRuntime {
             bt_summary_pairs: Mutex::new(None),
             wb_generation: Arc::new(AtomicU64::new(0)),
             wb_queue: Arc::new(Mutex::new(WirelessRefreshQueue::default())),
-            wb_live_update: Arc::new(Mutex::new(None)),
             last_wb_poll: None,
             notified_low_bt: HashSet::new(),
             ai_usage: Arc::new(Mutex::new(telemetry::AiUsageCache::default())),

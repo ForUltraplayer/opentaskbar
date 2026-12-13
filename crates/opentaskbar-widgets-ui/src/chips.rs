@@ -2327,8 +2327,12 @@ impl WidgetRuntime {
             }
             // The compact Island dispatch supplies only an x coordinate. Dock clicks use the full rectangle.
             "awake" => self.handle_awake_click(rel_x_dips, 20.0, width_dips, 40.0, settings),
+            // Bluetooth Battery is flyout-free: the chip click opens native Bluetooth settings.
+            "bluetoothbattery" => {
+                launch("ms-settings:bluetooth");
+                DirectClickOutcome::Handled
+            }
             "battery"
-            | "bluetoothbattery"
             | "stopwatch"
             | "countdown"
             | "focus"
@@ -2337,9 +2341,8 @@ impl WidgetRuntime {
             | "audio"
             | "brightness"
             | "weather"
-            // Like World Clock, Currency answers `OpenFlyout` only so the Dynamic Island
-            // expands its inline converter card; the dock opens no popup for it
-            // (`registry::widget_opens_no_dock_popup`).
+            // Finance chips answer `OpenFlyout`; the dock routes them through
+            // `keeps_dock_flyout` to their dedicated single-instrument flyouts.
             | "currency"
             | "crypto"
             | "stockmarket"
@@ -2351,9 +2354,7 @@ impl WidgetRuntime {
             | "keyboard"
             | "stacks"
             | "groups"
-            | "clipboard"
             | "clipboardhistory"
-            | "shelf"
             | "todo"
             | "quicknotes"
             | "filedrop"
@@ -2682,11 +2683,11 @@ mod chip_behavior_tests {
     }
 
     #[test]
-    fn media_is_flyout_free_while_bluetooth_and_dayprogress_open_flyouts() {
+    fn media_and_bluetooth_are_flyout_free_while_dayprogress_opens_flyout() {
         let mut runtime = WidgetRuntime::default();
         let mut settings = DockSettings::default();
         assert!(!widget_has_flyout("media"));
-        assert!(widget_has_flyout("bluetoothbattery"));
+        assert!(!widget_has_flyout("bluetoothbattery"));
         assert!(widget_has_flyout("dayprogress"));
 
         // Media body clicks are handled in place (no flyout); transport controls execute directly.
@@ -2711,9 +2712,9 @@ mod chip_behavior_tests {
                 &mut settings,
                 |uri| launched.borrow_mut().push(uri.to_owned()),
             ),
-            DirectClickOutcome::OpenFlyout
+            DirectClickOutcome::Handled
         );
-        assert!(launched.borrow().is_empty());
+        assert_eq!(*launched.borrow(), vec!["ms-settings:bluetooth"]);
         // The Claude chip opens its usage flyout unless "open Claude" is on.
         launched.borrow_mut().clear();
         let mut click_claude = |settings: &mut DockSettings| {

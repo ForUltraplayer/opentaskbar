@@ -645,11 +645,7 @@ fn atmosphere(widget: Widget, data: Option<&Data>) -> SurfaceAtmosphere {
     SurfaceAtmosphere::Developer(kind)
 }
 
-pub fn flyout(widget: Widget, settings: &DockSettings) -> FlyoutSpec {
-    flyout_with_state(widget, settings, DeveloperFlyoutState::default())
-}
-
-pub fn flyout_with_state(
+pub(crate) fn flyout_with_state(
     widget: Widget,
     settings: &DockSettings,
     state: DeveloperFlyoutState,
@@ -1844,7 +1840,7 @@ mod tests {
             (Widget::Supabase, DevAtmosphereKind::Supabase),
         ] {
             assert_eq!(
-                flyout(widget, &settings).atmosphere,
+                flyout_with_state(widget, &settings, DeveloperFlyoutState::default()).atmosphere,
                 Some(SurfaceAtmosphere::Developer(kind)),
                 "{widget:?}"
             );

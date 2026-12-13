@@ -27,18 +27,6 @@ pub fn format_mm_ss_cs(total_secs: u64, centis: u32) -> String {
     )
 }
 
-/// GPU availability hysteresis (`SystemStatsWidget`): 5 consecutive misses hide the meters
-/// and 2 consecutive samples bring them back. Returns `None` while the meters must stay hidden.
-/// `BluetoothBatteryWidget` low-alert threshold cycle (0 disables the alert).
-pub fn bt_next_threshold(current: i64) -> i64 {
-    const STEPS: [i64; 4] = [0, 10, 20, 30];
-    STEPS
-        .iter()
-        .find(|&&value| value > current)
-        .copied()
-        .unwrap_or(STEPS[0])
-}
-
 /// The single wireless poll cadence (the same 15..=300 s range the settings validator and
 /// the platform aggregator use).
 pub fn wireless_poll_secs(settings: &DockSettings) -> u64 {
@@ -77,12 +65,11 @@ pub struct WirelessRefreshQueue {
 }
 
 /// Releases the wireless worker's `in_flight` claim and the cache `loading` flag on panic
-/// unwind, and wakes any open `bluetoothbattery` live flyout when the worker exits.
+/// unwind.
 pub struct WirelessRefreshGuard {
-    pub queue: Arc<Mutex<WirelessRefreshQueue>>,
-    pub cache: Arc<Mutex<telemetry::BluetoothBatteryCache>>,
-    pub live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
-    pub completed: bool,
+    pub(crate) queue: Arc<Mutex<WirelessRefreshQueue>>,
+    pub(crate) cache: Arc<Mutex<telemetry::BluetoothBatteryCache>>,
+    pub(crate) completed: bool,
 }
 
 impl Drop for WirelessRefreshGuard {
@@ -99,7 +86,6 @@ impl Drop for WirelessRefreshGuard {
                 cache.loading = false;
             }
         }
-        notify_wireless_flyout(&self.live_update);
     }
 }
 
@@ -2513,7 +2499,6 @@ impl WidgetRuntime {
         let bt_cache = Arc::clone(&self.bt_battery);
         let queue = Arc::clone(&self.wb_queue);
         let generation = Arc::clone(&self.wb_generation);
-        let live_update = Arc::clone(&self.wb_live_update);
         let notify_data_ready = self.notify_data_ready_cb.clone();
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-wb".to_owned())
@@ -2522,7 +2507,6 @@ impl WidgetRuntime {
                 let mut guard = WirelessRefreshGuard {
                     queue: Arc::clone(&queue),
                     cache: Arc::clone(&bt_cache),
-                    live_update: Arc::clone(&live_update),
                     completed: false,
                 };
                 let mut cur_settings = initial_settings;
@@ -2556,7 +2540,6 @@ impl WidgetRuntime {
                         Some((next_settings, next_force)) => {
                             cur_settings = next_settings;
                             cur_force = next_force;
-                            notify_wireless_flyout(&live_update);
                         }
                         None => break,
                     }
@@ -2576,7 +2559,6 @@ impl WidgetRuntime {
                     cache.loading = false;
                 }
             }
-            notify_wireless_flyout(&self.wb_live_update);
         }
     }
 

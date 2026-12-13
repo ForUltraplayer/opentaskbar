@@ -54,7 +54,7 @@ fn aliases_and_canonical_ids_resolve() {
 fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("clock"));
     assert!(widget_has_flyout("stacks"));
-    assert!(widget_has_flyout("battery"));
+    assert!(!widget_has_flyout("battery"));
     assert!(!widget_has_flyout("showdesktop"));
     assert!(WidgetOption::for_id("showdesktop").is_some());
     assert!(WidgetOption::for_id("clock").unwrap().has_settings);

@@ -716,9 +716,6 @@ pub fn build_flyout_from_view(
     (spec, primary_url, row_urls)
 }
 
-pub fn flyout(settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
-    flyout_with_links(settings, is_dark).0
-}
 
 pub(super) fn island(settings: &DockSettings) -> IslandDetailSpec {
     let (events, error) = snapshot(settings);

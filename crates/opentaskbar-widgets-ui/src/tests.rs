@@ -225,7 +225,8 @@ fn hover_does_not_request_settings_reload() {
         false
     ));
     // Real click/commit paths keep the previous save + live-reload behaviour.
-    assert!(WidgetRuntime::flyout_settings_changed(
+    // bluetoothbattery is flyout-free now, so it never requests a reload.
+    assert!(!WidgetRuntime::flyout_settings_changed(
         "bluetoothbattery",
         true
     ));
@@ -645,15 +646,12 @@ fn wireless_refresh_guard_clears_queue_and_loading_on_unwind() {
         loading: true,
         ..Default::default()
     }));
-    let live_update = Arc::new(Mutex::new(None));
     let q2 = Arc::clone(&queue);
     let c2 = Arc::clone(&cache);
-    let l2 = Arc::clone(&live_update);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = WirelessRefreshGuard {
             queue: q2,
             cache: c2,
-            live_update: l2,
             completed: false,
         };
         panic!("simulated worker panic");
@@ -674,14 +672,6 @@ fn wireless_poll_cadence_uses_the_validated_range() {
     assert_eq!(wireless_poll_secs(&settings), 15);
     settings.wireless_battery_poll_seconds = 45;
     assert_eq!(wireless_poll_secs(&settings), 45);
-}
-
-#[test]
-fn bluetooth_threshold_cycles_zero_ten_twenty_thirty() {
-    assert_eq!(bt_next_threshold(20), 30);
-    assert_eq!(bt_next_threshold(30), 0);
-    assert_eq!(bt_next_threshold(0), 10);
-    assert_eq!(bt_next_threshold(-1), 0);
 }
 
 #[test]
@@ -747,7 +737,7 @@ fn quick_settings_registers_seventeen_distinct_shortcuts() {
 }
 
 #[test]
-fn catalog_and_ai_flyout_use_the_registered_providers() {
+fn catalog_uses_the_registered_ai_providers() {
     assert!(
         !catalog()
             .iter()
@@ -820,9 +810,13 @@ fn cached_ai_full_detail_is_rendered_instead_of_default() {
         .lock()
         .unwrap()
         .insert("aiusage_claude".to_owned(), (Instant::now(), full));
-    let snap = telemetry::AiUsageSnapshot::default();
-    let detail = runtime.ai_flyout_detail("aiusage_claude", &snap);
-    assert_eq!(detail.plan.as_deref(), Some("Pro"));
+    assert_eq!(
+        runtime
+            .ai_full_detail("aiusage_claude")
+            .and_then(|d| d.plan)
+            .as_deref(),
+        Some("Pro")
+    );
     assert!(runtime.ai_full_detail("aiusage_claude").is_some());
     assert!(runtime.ai_full_detail("aiusage_codex").is_none());
 }
@@ -922,19 +916,45 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             "{id} should open its flyout on direct click"
         );
     }
-    for id in ["battery", "storage", "bluetoothbattery"] {
-        assert!(widget_has_flyout(id));
-        assert_eq!(
-            runtime.handle_direct_click_with_launcher(
-                id,
-                20.0,
-                140.0,
-                &mut settings,
-                |uri| panic!("unexpected launch {uri}")
-            ),
-            DirectClickOutcome::OpenFlyout
-        );
-    }
+    // Battery is flyout-free (island card only): no full flyout, but the
+    // chip click still routes to its island card via `OpenFlyout`.
+    assert!(!widget_has_flyout("battery"));
+    assert_eq!(
+        runtime.handle_direct_click_with_launcher(
+            "battery",
+            20.0,
+            140.0,
+            &mut settings,
+            |uri| panic!("unexpected launch {uri}")
+        ),
+        DirectClickOutcome::OpenFlyout
+    );
+    assert!(widget_has_flyout("storage"));
+    assert_eq!(
+        runtime.handle_direct_click_with_launcher(
+            "storage",
+            20.0,
+            140.0,
+            &mut settings,
+            |uri| panic!("unexpected launch {uri}")
+        ),
+        DirectClickOutcome::OpenFlyout
+    );
+    // Bluetooth Battery is flyout-free: its click opens native Bluetooth settings.
+    assert!(!widget_has_flyout("bluetoothbattery"));
+    let launched_bt = std::cell::RefCell::new(Vec::new());
+    assert_eq!(
+        runtime.handle_direct_click_with_launcher(
+            "bluetoothbattery",
+            20.0,
+            140.0,
+            &mut settings,
+            |uri| launched_bt.borrow_mut().push(uri.to_owned()),
+        ),
+        DirectClickOutcome::Handled,
+        "bluetoothbattery body click must not open a flyout"
+    );
+    assert_eq!(*launched_bt.borrow(), vec!["ms-settings:bluetooth"]);
     // Media is flyout-free: a body click is handled in place.
     assert!(!widget_has_flyout("media"));
     assert_eq!(
@@ -1727,7 +1747,7 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
         Some(SurfaceAtmosphere::Clock(_))
     ));
     assert_eq!(
-        runtime.prayer_flyout(&settings).atmosphere,
+        runtime.prayer_flyout_for("prayer", &settings).atmosphere,
         runtime
             .prayer_period(&settings)
             .map(SurfaceAtmosphere::Prayer)
@@ -2490,7 +2510,10 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
     let expected = Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::Prayer(
         telemetry::PrayerPeriod::Isha,
     ));
-    assert_eq!(runtime.prayer_flyout(&settings).atmosphere, expected);
+    assert_eq!(
+        runtime.prayer_flyout_for("prayer", &settings).atmosphere,
+        expected
+    );
     assert_eq!(
         runtime.chip_spec("prayer", &settings, true).atmosphere(),
         expected
@@ -3031,53 +3054,6 @@ fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
     assert_eq!(cycling.worldclock_active_city(&defaults).id, "tokyo");
     assert!(cycling.handle_middle_click("worldclock", &defaults));
     assert_eq!(cycling.worldclock_active_city(&defaults).id, "istanbul");
-
-    // Deterministic flyout spec shifts SurfaceAtmosphere::WorldClock when promoting a night city.
-    let utc = telemetry::unix_days_from_civil(2026, 6, 15) * 86_400 + 12 * 3600;
-    let times = vec![
-        telemetry::city_time_at_utc(
-            telemetry::find_world_city("london").unwrap(),
-            utc,
-            0,
-            0, // 12:00 day
-        ),
-        telemetry::city_time_at_utc(
-            telemetry::find_world_city("tokyo").unwrap(),
-            utc,
-            0,
-            540, // 21:00 night
-        ),
-    ];
-    let day_flyout = WidgetRuntime::worldclock_flyout_spec(&times, "london", true, true);
-    assert_eq!(
-        day_flyout.atmosphere,
-        Some(SurfaceAtmosphere::WorldClock {
-            active_is_night: false,
-            hour_bucket: 12,
-        })
-    );
-    assert!(day_flyout.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::HeroHeader { title, right_value: Some(rv), .. }
-            if title == "London" && rv == "12:00"
-    )));
-    assert_eq!(
-        day_flyout
-            .blocks
-            .iter()
-            .filter(|b| matches!(b, FlyoutBlock::GlyphActionRow { .. }))
-            .count(),
-        2
-    );
-
-    let night_flyout = WidgetRuntime::worldclock_flyout_spec(&times, "tokyo", true, true);
-    assert_eq!(
-        night_flyout.atmosphere,
-        Some(SurfaceAtmosphere::WorldClock {
-            active_is_night: true,
-            hour_bucket: 21,
-        })
-    );
 }
 
 #[test]
@@ -3735,7 +3711,7 @@ fn kick_chip_and_single_channel_hero_show_viewers_or_followers() {
             ..Default::default()
         }];
     }
-    let spec = runtime.kick_flyout(&settings, true);
+    let spec = runtime.kick_flyout_with_logins(&settings, true).0;
     let hero_right = spec.blocks.iter().find_map(|b| match b {
         FlyoutBlock::HeroHeader { right_value, .. } => right_value.clone(),
         _ => None,
