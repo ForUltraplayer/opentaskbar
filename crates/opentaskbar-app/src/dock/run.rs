@@ -2083,6 +2083,9 @@ pub fn run(mut settings: DockSettings) {
         if rebuilding {
             opentaskbar_shell::taskbar::clear_appbar_registration();
         }
+        // Tear down WinRT SMTC event subscriptions and reset the cached session
+        // manager before destroying dock windows on both rebuild and shutdown.
+        crate::widgets::telemetry::unsubscribe_smtc_events();
 
         for (hwnd, ptr) in created {
             unsafe {

@@ -509,6 +509,27 @@ impl AiFullFlightState {
     }
 }
 
+/// Process-wide shared SMTC media snapshot so multi-monitor `WidgetRuntime` instances
+/// (`ShowOnAllMonitors: true`, `SecondaryWidgets: true`) share a single snapshot,
+/// `in_flight` guard, and poll throttle instead of racing independent SMTC refreshes.
+static SHARED_MEDIA_SESSION: LazyLock<Arc<Mutex<telemetry::MediaSessionSnapshot>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(telemetry::MediaSessionSnapshot::default())));
+
+pub(crate) fn shared_media_session() -> Arc<Mutex<telemetry::MediaSessionSnapshot>> {
+    Arc::clone(&SHARED_MEDIA_SESSION)
+}
+
+fn initial_media_session() -> Arc<Mutex<telemetry::MediaSessionSnapshot>> {
+    #[cfg(not(test))]
+    {
+        shared_media_session()
+    }
+    #[cfg(test)]
+    {
+        Arc::new(Mutex::new(telemetry::MediaSessionSnapshot::default()))
+    }
+}
+
 impl Default for WidgetRuntime {
     fn default() -> Self {
         Self::with_settings(&DockSettings::default())
@@ -617,7 +638,7 @@ impl WidgetRuntime {
             ai_full_retry_at: Arc::new(Mutex::new(HashMap::new())),
             analytics: Arc::new(Mutex::new(telemetry::AnalyticsCache::default())),
             analytics_live_update: Arc::new(Mutex::new(None)),
-            media_session: Arc::new(Mutex::new(telemetry::MediaSessionSnapshot::default())),
+            media_session: initial_media_session(),
             media_palette: Mutex::new(media_ambient::AmbientPaletteCache::default()),
             media_timeline: MediaTimeline::default(),
             media_drag: None,
@@ -718,5 +739,20 @@ mod countdown_tests {
         runtime.sync_countdown_default(&settings);
         assert_eq!(runtime.countdown_total_secs, 15 * 60);
         assert_eq!(runtime.countdown_remaining_secs, 15 * 60);
+    }
+
+    #[test]
+    fn shared_media_session_reuses_one_arc_while_test_runtimes_stay_isolated() {
+        let shared_a = shared_media_session();
+        let shared_b = shared_media_session();
+        assert!(Arc::ptr_eq(&shared_a, &shared_b));
+
+        let rt_a = WidgetRuntime::default();
+        let rt_b = WidgetRuntime::default();
+        assert!(!Arc::ptr_eq(&rt_a.media_session, &rt_b.media_session));
+        assert!(!Arc::ptr_eq(&rt_a.media_session, &shared_a));
+
+        rt_a.media_session.lock().unwrap().title = "Isolated Track".to_owned();
+        assert_eq!(rt_b.media_session.lock().unwrap().title, "");
     }
 }

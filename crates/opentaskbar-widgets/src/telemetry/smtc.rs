@@ -1,7 +1,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
-use std::sync::LazyLock;
+use std::sync::{Condvar, LazyLock};
 
 use crate::telemetry::*;
 
@@ -253,6 +253,10 @@ pub struct MediaSessionSnapshot {
     pub active_sessions: Vec<SmtcSessionSummary>,
     pub fetched_at: Option<Instant>,
     pub in_flight: bool,
+    /// Set when a forced refresh (media key, source switch, or WinRT SMTC event) arrives
+    /// while a refresh is already `in_flight`; drained immediately by the persistent worker
+    /// upon finishing the current pass so no forced update is lost and no extra thread spawns.
+    pub(crate) pending_force: bool,
     /// Consecutive polls that found no SMTC session. Drives the exponential poll backoff
     /// (3 s -> 10 s -> 30 s); reset to 0 by any live session or a forced refresh.
     pub empty_poll_streak: u32,
@@ -789,27 +793,89 @@ impl MediaSessionSnapshot {
 }
 
 pub fn clear_media_session(cache: &Mutex<MediaSessionSnapshot>) {
-    unsubscribe_smtc_events();
-    let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if !snapshot.in_flight && snapshot.fetched_at.is_none() && snapshot.cover_pixels.is_none() {
-        return;
-    }
-    crate::artwork::clear_artwork_cache();
-    if let Ok(mut sticky) = ACTIVE_SESSION_STICKY.lock() {
-        *sticky = None;
-    }
-    TIMELINE_RETRY_GEN.fetch_add(1, Ordering::AcqRel);
-    let empty = MediaSessionSnapshot {
-        artwork_revision: snapshot
-            .artwork_revision
-            .saturating_add(u64::from(snapshot.cover_pixels.is_some())),
-        refresh_generation: snapshot.refresh_generation.wrapping_add(1),
-        in_flight: snapshot.in_flight,
-        ..MediaSessionSnapshot::default()
+    let was_empty = {
+        let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !snapshot.in_flight && snapshot.fetched_at.is_none() && snapshot.cover_pixels.is_none() {
+            true
+        } else {
+            crate::artwork::clear_artwork_cache();
+            if let Ok(mut sticky) = ACTIVE_SESSION_STICKY.lock() {
+                *sticky = None;
+            }
+            TIMELINE_RETRY_GEN.fetch_add(1, Ordering::AcqRel);
+            FAST_MEDIA_REFRESH_GEN.fetch_add(1, Ordering::AcqRel);
+            let empty = MediaSessionSnapshot {
+                artwork_revision: snapshot
+                    .artwork_revision
+                    .saturating_add(u64::from(snapshot.cover_pixels.is_some())),
+                refresh_generation: snapshot.refresh_generation.wrapping_add(1),
+                in_flight: snapshot.in_flight,
+                ..MediaSessionSnapshot::default()
+            };
+            let previous = std::mem::replace(&mut *snapshot, empty);
+            drop(snapshot);
+            drop(previous);
+            false
+        }
     };
-    let previous = std::mem::replace(&mut *snapshot, empty);
-    drop(snapshot);
-    drop(previous);
+    let _ = was_empty;
+    unsubscribe_smtc_events();
+}
+
+/// Result of attempting to claim the in-flight slot for an SMTC refresh.
+#[derive(Debug)]
+pub(crate) enum RefreshClaim {
+    /// Caller owns the in-flight slot and must run a refresh with this prior snapshot.
+    Started(Box<MediaSessionSnapshot>),
+    /// A refresh is already in flight; a forced refresh was coalesced into `pending_force`.
+    Coalesced,
+    /// Refresh was throttled or a non-forced refresh arrived while already in flight.
+    Skipped,
+}
+
+impl MediaSessionSnapshot {
+    /// Atomically evaluates throttle / in-flight state for a refresh request.
+    ///
+    /// Forced refreshes arriving while `in_flight` are coalesced into `pending_force`
+    /// instead of being dropped or spawning another thread.
+    pub(crate) fn claim_refresh_at(
+        &mut self,
+        force: bool,
+        now: Instant,
+        events_active: bool,
+    ) -> RefreshClaim {
+        let has_session = !self.title.is_empty();
+        let interval = effective_smtc_poll_interval_with_events(
+            has_session,
+            self.empty_poll_streak,
+            events_active,
+            is_librewolf_source(&self.source_app_id),
+        );
+        if self.in_flight {
+            if force {
+                self.pending_force = true;
+                self.empty_poll_streak = 0;
+                return RefreshClaim::Coalesced;
+            }
+            return RefreshClaim::Skipped;
+        }
+        if !force
+            && self
+                .fetched_at
+                .is_some_and(|t| now.saturating_duration_since(t) < interval)
+        {
+            return RefreshClaim::Skipped;
+        }
+        let previous = self.clone();
+        if force {
+            // A user-visible action (media key, controls, explicit refresh) must observe
+            // playback immediately; also reset the empty-session backoff.
+            self.empty_poll_streak = 0;
+        }
+        self.pending_force = false;
+        self.in_flight = true;
+        RefreshClaim::Started(Box::new(previous))
+    }
 }
 
 /// RAII reset of `in_flight`: runs on thread-spawn failure (closure dropped), early return and
@@ -820,6 +886,42 @@ impl Drop for MediaInFlightGuard {
     fn drop(&mut self) {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.in_flight = false;
+    }
+}
+
+/// Internal worker guard that atomically drains `pending_force` or clears `in_flight`
+/// under a single lock acquisition, while still guaranteeing cleanup on drop/unwind.
+struct WorkerInFlightGuard {
+    cache: Arc<Mutex<MediaSessionSnapshot>>,
+    armed: bool,
+}
+
+impl WorkerInFlightGuard {
+    fn new(cache: Arc<Mutex<MediaSessionSnapshot>>) -> Self {
+        Self { cache, armed: true }
+    }
+
+    fn finish_or_take_pending(&mut self) -> Option<MediaSessionSnapshot> {
+        let mut snapshot = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::take(&mut snapshot.pending_force) {
+            snapshot.empty_poll_streak = 0;
+            Some(snapshot.clone())
+        } else {
+            snapshot.in_flight = false;
+            drop(snapshot);
+            self.armed = false;
+            None
+        }
+    }
+}
+
+impl Drop for WorkerInFlightGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut snapshot = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            snapshot.in_flight = false;
+            snapshot.pending_force = false;
+        }
     }
 }
 
@@ -859,6 +961,93 @@ pub(crate) fn effective_smtc_poll_interval_with_events(
     }
 }
 
+/// Detached WinRT session event handles released strictly outside `SMTC_EVENT_BRIDGE`.
+struct DetachedSessionSubscriptions {
+    session: SmtcSession,
+    timeline_token: Option<i64>,
+    playback_token: Option<i64>,
+    media_props_token: Option<i64>,
+}
+
+impl DetachedSessionSubscriptions {
+    fn unsubscribe(self) {
+        if let Some(token) = self.timeline_token {
+            let _ = self.session.RemoveTimelinePropertiesChanged(token);
+        }
+        if let Some(token) = self.playback_token {
+            let _ = self.session.RemovePlaybackInfoChanged(token);
+        }
+        if let Some(token) = self.media_props_token {
+            let _ = self.session.RemoveMediaPropertiesChanged(token);
+        }
+    }
+}
+
+/// Detached WinRT manager event handles released strictly outside `SMTC_EVENT_BRIDGE`.
+struct DetachedManagerSubscriptions {
+    manager: windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+    current_token: Option<i64>,
+    sessions_token: Option<i64>,
+}
+
+impl DetachedManagerSubscriptions {
+    fn unsubscribe(self) {
+        if let Some(token) = self.current_token {
+            let _ = self.manager.RemoveCurrentSessionChanged(token);
+        }
+        if let Some(token) = self.sessions_token {
+            let _ = self.manager.RemoveSessionsChanged(token);
+        }
+    }
+}
+
+/// Counts live/selectable SMTC candidates sharing `aumid` (case-insensitively).
+pub(crate) fn count_live_sessions_for_aumid(candidates: &[SessionCandidate], aumid: &str) -> usize {
+    if aumid.is_empty() {
+        return 0;
+    }
+    candidates
+        .iter()
+        .filter(|c| {
+            (c.status.is_alive() || c.has_metadata() || c.is_windows_current)
+                && c.source_app_id.eq_ignore_ascii_case(aumid)
+        })
+        .count()
+}
+
+/// Pure policy deciding whether WinRT session event handlers must be torn down and
+/// re-registered.
+///
+/// Preserves existing subscriptions when `generation_matches` and `has_all_tokens` hold and
+/// either the COM proxy pointer matches directly OR a non-empty `source_app_id` matches
+/// case-insensitively AND is unique among the currently collected live sessions (breaking
+/// WinRT proxy-pointer resubscription churn while still tracking multi-tab browser switches).
+pub(crate) fn should_resubscribe_session(
+    generation_matches: bool,
+    has_all_tokens: bool,
+    com_proxy_matches: bool,
+    subscribed_source_app_id: Option<&str>,
+    active_source_app_id: Option<&str>,
+    matching_live_session_count: usize,
+) -> bool {
+    let Some(active_aumid) = active_source_app_id else {
+        return subscribed_source_app_id.is_some();
+    };
+    let Some(subscribed_aumid) = subscribed_source_app_id else {
+        return true;
+    };
+    if !generation_matches || !has_all_tokens {
+        return true;
+    }
+    if com_proxy_matches {
+        return false;
+    }
+    let same_non_empty_aumid = !subscribed_aumid.is_empty()
+        && !active_aumid.is_empty()
+        && subscribed_aumid.eq_ignore_ascii_case(active_aumid);
+    !(same_non_empty_aumid && matching_live_session_count == 1)
+}
+
 /// Manages WinRT SMTC event subscriptions and unsubscribes cleanly on session change or widget
 /// disable. Event handlers never perform blocking COM calls; they coalesce bursts and trigger
 /// the existing non-blocking `refresh_media_session` worker.
@@ -868,54 +1057,53 @@ struct SmtcEventBridge {
     manager_current_token: Option<i64>,
     manager_sessions_token: Option<i64>,
     session: Option<SmtcSession>,
+    session_source_app_id: Option<String>,
     timeline_token: Option<i64>,
     playback_token: Option<i64>,
     media_props_token: Option<i64>,
     last_trigger: Arc<Mutex<Option<Instant>>>,
     generation: u64,
+    bridge_epoch: u64,
 }
 
 impl SmtcEventBridge {
-    fn clear_session(&mut self) {
-        if let Some(session) = self.session.take() {
-            if let Some(token) = self.timeline_token.take() {
-                let _ = session.RemoveTimelinePropertiesChanged(token);
-            }
-            if let Some(token) = self.playback_token.take() {
-                let _ = session.RemovePlaybackInfoChanged(token);
-            }
-            if let Some(token) = self.media_props_token.take() {
-                let _ = session.RemoveMediaPropertiesChanged(token);
-            }
-        } else {
-            self.timeline_token = None;
-            self.playback_token = None;
-            self.media_props_token = None;
-        }
+    fn detach_session(&mut self) -> Option<DetachedSessionSubscriptions> {
+        self.session_source_app_id = None;
+        let timeline_token = self.timeline_token.take();
+        let playback_token = self.playback_token.take();
+        let media_props_token = self.media_props_token.take();
+        self.session
+            .take()
+            .map(|session| DetachedSessionSubscriptions {
+                session,
+                timeline_token,
+                playback_token,
+                media_props_token,
+            })
     }
 
-    fn clear_all(&mut self) {
-        self.clear_session();
-        if let Some(manager) = self.manager.take() {
-            if let Some(token) = self.manager_current_token.take() {
-                let _ = manager.RemoveCurrentSessionChanged(token);
-            }
-            if let Some(token) = self.manager_sessions_token.take() {
-                let _ = manager.RemoveSessionsChanged(token);
-            }
-        } else {
-            self.manager_current_token = None;
-            self.manager_sessions_token = None;
-        }
-        SMTC_EVENTS_ACTIVE.store(false, Ordering::Release);
+    fn detach_manager(&mut self) -> Option<DetachedManagerSubscriptions> {
+        let current_token = self.manager_current_token.take();
+        let sessions_token = self.manager_sessions_token.take();
+        self.manager
+            .take()
+            .map(|manager| DetachedManagerSubscriptions {
+                manager,
+                current_token,
+                sessions_token,
+            })
+    }
+
+    fn has_all_session_tokens(&self) -> bool {
+        self.timeline_token.is_some()
+            && self.playback_token.is_some()
+            && self.media_props_token.is_some()
     }
 
     fn is_subscribed(&self) -> bool {
-        self.manager_current_token.is_some()
-            && (self.session.is_none()
-                || (self.timeline_token.is_some()
-                    && self.playback_token.is_some()
-                    && self.media_props_token.is_some()))
+        self.manager.is_some()
+            && self.manager_current_token.is_some()
+            && (self.session.is_none() || self.has_all_session_tokens())
     }
 }
 
@@ -936,11 +1124,32 @@ pub(crate) fn should_dispatch_smtc_event(
     true
 }
 
-/// Removes all active WinRT SMTC event subscriptions and drops COM session references.
+/// Detaches and removes all WinRT SMTC event subscriptions outside `SMTC_EVENT_BRIDGE`
+/// without requesting a cached-manager reset (used during internal WinRT/RPC recovery).
+fn clear_smtc_event_subscriptions_only() {
+    let (detached_session, detached_manager) = {
+        let mut bridge = SMTC_EVENT_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        bridge.generation = bridge.generation.wrapping_add(1);
+        bridge.bridge_epoch = bridge.bridge_epoch.wrapping_add(1);
+        let session = bridge.detach_session();
+        let manager = bridge.detach_manager();
+        drop(bridge);
+        SMTC_EVENTS_ACTIVE.store(false, Ordering::Release);
+        (session, manager)
+    };
+    if let Some(session) = detached_session {
+        session.unsubscribe();
+    }
+    if let Some(manager) = detached_manager {
+        manager.unsubscribe();
+    }
+}
+
+/// Removes all active WinRT SMTC event subscriptions, drops COM references outside the
+/// bridge lock, and marks the persistent worker's cached session manager for reset.
 pub fn unsubscribe_smtc_events() {
-    let mut bridge = SMTC_EVENT_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
-    bridge.generation = bridge.generation.wrapping_add(1);
-    bridge.clear_all();
+    clear_smtc_event_subscriptions_only();
+    request_smtc_worker_manager_reset();
 }
 
 /// Returns whether WinRT SMTC event subscriptions are currently active.
@@ -968,6 +1177,8 @@ fn trigger_smtc_event_refresh(
 fn sync_smtc_event_subscriptions(
     manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
     session: Option<&SmtcSession>,
+    session_source_app_id: Option<&str>,
+    matching_live_session_count: usize,
     cache: &Arc<Mutex<MediaSessionSnapshot>>,
     refresh_generation: u64,
 ) {
@@ -978,22 +1189,87 @@ fn sync_smtc_event_subscriptions(
         PlaybackInfoChangedEventArgs, SessionsChangedEventArgs, TimelinePropertiesChangedEventArgs,
     };
 
-    let mut bridge = SMTC_EVENT_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
     // Reject late subscription attempts from an in-flight worker that started before
     // `clear_media_session` bumped `refresh_generation`, preventing leaked WinRT handlers.
-    let still_current = cache
+    let cache_still_current = cache
         .lock()
         .is_ok_and(|snap| snap.refresh_generation == refresh_generation);
-    if !still_current {
+    if !cache_still_current {
         return;
     }
-    let generation_changed = bridge.generation != refresh_generation;
-    let manager_changed = generation_changed || bridge.manager.as_ref() != Some(manager);
 
-    if manager_changed {
-        bridge.clear_all();
-        bridge.generation = refresh_generation;
+    let (
+        manager_changed,
+        session_changed,
+        expected_epoch,
+        last_trigger,
+        detached_session,
+        detached_manager,
+    ) = {
+        let mut bridge = SMTC_EVENT_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let generation_matches = bridge.generation == refresh_generation;
+        let manager_changed = !generation_matches
+            || bridge.manager.as_ref() != Some(manager)
+            || bridge.manager_current_token.is_none();
+        let active_aumid = session.map(|_| session_source_app_id.unwrap_or(""));
+        let subscribed_aumid = bridge
+            .session
+            .as_ref()
+            .map(|_| bridge.session_source_app_id.as_deref().unwrap_or(""));
+        let session_changed = manager_changed
+            || should_resubscribe_session(
+                generation_matches,
+                bridge.has_all_session_tokens(),
+                bridge.session.as_ref() == session,
+                subscribed_aumid,
+                active_aumid,
+                matching_live_session_count,
+            );
+        if !manager_changed && !session_changed {
+            SMTC_EVENTS_ACTIVE.store(bridge.is_subscribed(), Ordering::Release);
+            return;
+        }
+        bridge.bridge_epoch = bridge.bridge_epoch.wrapping_add(1);
+        let expected_epoch = bridge.bridge_epoch;
+        let detached_session = bridge.detach_session();
+        let detached_manager = if manager_changed {
+            bridge.generation = refresh_generation;
+            bridge.detach_manager()
+        } else {
+            None
+        };
         let last_trigger = Arc::clone(&bridge.last_trigger);
+        let is_subscribed = bridge.is_subscribed();
+        drop(bridge);
+        SMTC_EVENTS_ACTIVE.store(is_subscribed, Ordering::Release);
+        (
+            manager_changed,
+            session_changed,
+            expected_epoch,
+            last_trigger,
+            detached_session,
+            detached_manager,
+        )
+    };
+
+    // Release old WinRT event tokens strictly outside `SMTC_EVENT_BRIDGE`.
+    if let Some(old_session) = detached_session {
+        old_session.unsubscribe();
+    }
+    if let Some(old_manager) = detached_manager {
+        old_manager.unsubscribe();
+    }
+
+    // Re-check snapshot generation before registering fresh WinRT callbacks.
+    if !cache
+        .lock()
+        .is_ok_and(|snap| snap.refresh_generation == refresh_generation)
+    {
+        return;
+    }
+
+    // Register new WinRT handlers strictly outside `SMTC_EVENT_BRIDGE`.
+    let new_manager = if manager_changed {
         let cache_current = Arc::clone(cache);
         let lt_current = Arc::clone(&last_trigger);
         let current_handler = TypedEventHandler::<
@@ -1003,7 +1279,7 @@ fn sync_smtc_event_subscriptions(
             trigger_smtc_event_refresh(&cache_current, &lt_current, refresh_generation);
             Ok(())
         });
-        bridge.manager_current_token = manager.CurrentSessionChanged(&current_handler).ok();
+        let current_token = manager.CurrentSessionChanged(&current_handler).ok();
 
         let cache_sessions = Arc::clone(cache);
         let lt_sessions = Arc::clone(&last_trigger);
@@ -1014,16 +1290,19 @@ fn sync_smtc_event_subscriptions(
             trigger_smtc_event_refresh(&cache_sessions, &lt_sessions, refresh_generation);
             Ok(())
         });
-        bridge.manager_sessions_token = manager.SessionsChanged(&sessions_handler).ok();
-        bridge.manager = Some(manager.clone());
-    }
+        let sessions_token = manager.SessionsChanged(&sessions_handler).ok();
 
-    let session_changed = generation_changed || bridge.session.as_ref() != session;
-    if session_changed {
-        bridge.clear_session();
-        if let Some(active) = session {
-            let last_trigger = Arc::clone(&bridge.last_trigger);
+        Some(DetachedManagerSubscriptions {
+            manager: manager.clone(),
+            current_token,
+            sessions_token,
+        })
+    } else {
+        None
+    };
 
+    let new_session = if session_changed {
+        session.map(|active| {
             let cache_tl = Arc::clone(cache);
             let lt_tl = Arc::clone(&last_trigger);
             let tl_handler = TypedEventHandler::<
@@ -1033,7 +1312,7 @@ fn sync_smtc_event_subscriptions(
                 trigger_smtc_event_refresh(&cache_tl, &lt_tl, refresh_generation);
                 Ok(())
             });
-            bridge.timeline_token = active.TimelinePropertiesChanged(&tl_handler).ok();
+            let timeline_token = active.TimelinePropertiesChanged(&tl_handler).ok();
 
             let cache_pb = Arc::clone(cache);
             let lt_pb = Arc::clone(&last_trigger);
@@ -1044,7 +1323,7 @@ fn sync_smtc_event_subscriptions(
                 trigger_smtc_event_refresh(&cache_pb, &lt_pb, refresh_generation);
                 Ok(())
             });
-            bridge.playback_token = active.PlaybackInfoChanged(&pb_handler).ok();
+            let playback_token = active.PlaybackInfoChanged(&pb_handler).ok();
 
             let cache_mp = Arc::clone(cache);
             let lt_mp = Arc::clone(&last_trigger);
@@ -1055,44 +1334,59 @@ fn sync_smtc_event_subscriptions(
                 trigger_smtc_event_refresh(&cache_mp, &lt_mp, refresh_generation);
                 Ok(())
             });
-            bridge.media_props_token = active.MediaPropertiesChanged(&mp_handler).ok();
+            let media_props_token = active.MediaPropertiesChanged(&mp_handler).ok();
 
-            bridge.session = Some(active.clone());
-        }
+            DetachedSessionSubscriptions {
+                session: active.clone(),
+                timeline_token,
+                playback_token,
+                media_props_token,
+            }
+        })
+    } else {
+        None
+    };
+
+    let cache_still_current = cache
+        .lock()
+        .is_ok_and(|snap| snap.refresh_generation == refresh_generation);
+
+    // Commit new handles only if neither the snapshot generation nor the bridge epoch
+    // advanced while COM registrations were running; otherwise unsubscribe outside the lock.
+    let (stale_session, stale_manager) = {
+        let mut bridge = SMTC_EVENT_BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+        let still_current = cache_still_current
+            && bridge.bridge_epoch == expected_epoch
+            && bridge.generation == refresh_generation;
+        let stale = if still_current {
+            if let Some(mgr) = new_manager {
+                bridge.manager = Some(mgr.manager);
+                bridge.manager_current_token = mgr.current_token;
+                bridge.manager_sessions_token = mgr.sessions_token;
+            }
+            if let Some(sess) = new_session {
+                bridge.session = Some(sess.session);
+                bridge.session_source_app_id = Some(session_source_app_id.unwrap_or("").to_owned());
+                bridge.timeline_token = sess.timeline_token;
+                bridge.playback_token = sess.playback_token;
+                bridge.media_props_token = sess.media_props_token;
+            }
+            (None, None)
+        } else {
+            (new_session, new_manager)
+        };
+        let is_subscribed = bridge.is_subscribed();
+        drop(bridge);
+        SMTC_EVENTS_ACTIVE.store(is_subscribed, Ordering::Release);
+        stale
+    };
+
+    if let Some(stale) = stale_session {
+        stale.unsubscribe();
     }
-
-    SMTC_EVENTS_ACTIVE.store(bridge.is_subscribed(), Ordering::Release);
-}
-
-fn schedule_timeline_retry(
-    cache: &Arc<Mutex<MediaSessionSnapshot>>,
-    delay: Duration,
-    expected_refresh_gen: u64,
-) {
-    let retry_gen = TIMELINE_RETRY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-    let worker_cache = Arc::clone(cache);
-    let _ = std::thread::Builder::new()
-        .name("media-smtc-tl-retry".to_owned())
-        .spawn(move || {
-            std::thread::sleep(delay);
-            if TIMELINE_RETRY_GEN.load(Ordering::Acquire) != retry_gen {
-                return;
-            }
-            let should_refresh = {
-                let mut snap = worker_cache.lock().unwrap_or_else(|e| e.into_inner());
-                snap.timeline_retry_scheduled = false;
-                snap.refresh_generation == expected_refresh_gen
-                    && !snap.title.is_empty()
-                    && (snap.timeline_needs_recovery
-                        || matches!(
-                            snap.timeline_status,
-                            TimelineStatus::Pending | TimelineStatus::TransientError
-                        ))
-            };
-            if should_refresh {
-                refresh_media_session(&worker_cache, true);
-            }
-        });
+    if let Some(stale) = stale_manager {
+        stale.unsubscribe();
+    }
 }
 
 static ACTIVE_SESSION_STICKY: LazyLock<Mutex<Option<ActiveSessionSticky>>> =
@@ -1120,75 +1414,67 @@ struct CollectedSmtcSession {
         Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties>,
 }
 
-/// Collects all SMTC sessions once per poll with playback status and optional media properties.
-/// Transport control selection passes `want_props = false` to avoid blocking WinRT IPC per
-/// session before Play/Pause/Next/Prev/Seek, while snapshot refreshes pass `true`.
-fn collect_smtc_sessions(
+fn collect_current_session_fallback(
+    current: SmtcSession,
+    want_props: bool,
+) -> CollectedSmtcSession {
+    let source_app_id = current
+        .SourceAppUserModelId()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let status = current
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|info| info.PlaybackStatus().ok())
+        .map_or(SmtcPlaybackStatus::Unknown, map_winrt_playback_status);
+    let props = if want_props {
+        current
+            .TryGetMediaPropertiesAsync()
+            .ok()
+            .and_then(|op| op.join().ok())
+    } else {
+        None
+    };
+    let (title, artist) = props
+        .as_ref()
+        .map(|p| {
+            (
+                p.Title().map(|s| s.to_string()).unwrap_or_default(),
+                p.Artist().map(|s| s.to_string()).unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    CollectedSmtcSession {
+        session: current,
+        candidate: SessionCandidate {
+            source_app_id,
+            title,
+            artist,
+            status,
+            is_windows_current: true,
+        },
+        props,
+    }
+}
+
+/// Collects all SMTC sessions once per poll, propagating WinRT/RPC errors from `GetSessions` /
+/// `Size` so the persistent worker can drop a stale cached manager and recover once.
+fn collect_smtc_sessions_checked(
     manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
     want_props: bool,
-) -> Vec<CollectedSmtcSession> {
+) -> windows::core::Result<Vec<CollectedSmtcSession>> {
+    let sessions = manager.GetSessions()?;
+    let count = sessions.Size()?;
     let current = manager.GetCurrentSession().ok();
     let current_aumid = current
         .as_ref()
         .and_then(|s| s.SourceAppUserModelId().ok())
         .map(|s| s.to_string());
     let mut collected = Vec::new();
-    if let Ok(sessions) = manager.GetSessions()
-        && let Ok(count) = sessions.Size()
-    {
-        for i in 0..count {
-            let Ok(session) = sessions.GetAt(i) else {
-                continue;
-            };
-            let source_app_id = session
-                .SourceAppUserModelId()
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let status = session
-                .GetPlaybackInfo()
-                .ok()
-                .and_then(|info| info.PlaybackStatus().ok())
-                .map_or(SmtcPlaybackStatus::Unknown, map_winrt_playback_status);
-            let is_windows_current = current.as_ref().is_some_and(|cur| {
-                cur == &session
-                    || (!source_app_id.is_empty()
-                        && current_aumid
-                            .as_deref()
-                            .is_some_and(|id| id.eq_ignore_ascii_case(&source_app_id)))
-            });
-            let props = if want_props && (status.is_alive() || is_windows_current) {
-                session
-                    .TryGetMediaPropertiesAsync()
-                    .ok()
-                    .and_then(|op| op.join().ok())
-            } else {
-                None
-            };
-            let (title, artist) = props
-                .as_ref()
-                .map(|p| {
-                    (
-                        p.Title().map(|s| s.to_string()).unwrap_or_default(),
-                        p.Artist().map(|s| s.to_string()).unwrap_or_default(),
-                    )
-                })
-                .unwrap_or_default();
-            collected.push(CollectedSmtcSession {
-                session,
-                candidate: SessionCandidate {
-                    source_app_id,
-                    title,
-                    artist,
-                    status,
-                    is_windows_current,
-                },
-                props,
-            });
-        }
-    }
-    if collected.is_empty()
-        && let Some(session) = current
-    {
+    for i in 0..count {
+        let Ok(session) = sessions.GetAt(i) else {
+            continue;
+        };
         let source_app_id = session
             .SourceAppUserModelId()
             .map(|s| s.to_string())
@@ -1198,7 +1484,14 @@ fn collect_smtc_sessions(
             .ok()
             .and_then(|info| info.PlaybackStatus().ok())
             .map_or(SmtcPlaybackStatus::Unknown, map_winrt_playback_status);
-        let props = if want_props {
+        let is_windows_current = current.as_ref().is_some_and(|cur| {
+            cur == &session
+                || (!source_app_id.is_empty()
+                    && current_aumid
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&source_app_id)))
+        });
+        let props = if want_props && (status.is_alive() || is_windows_current) {
             session
                 .TryGetMediaPropertiesAsync()
                 .ok()
@@ -1222,12 +1515,33 @@ fn collect_smtc_sessions(
                 title,
                 artist,
                 status,
-                is_windows_current: true,
+                is_windows_current,
             },
             props,
         });
     }
-    collected
+    if collected.is_empty()
+        && let Some(session) = current
+    {
+        collected.push(collect_current_session_fallback(session, want_props));
+    }
+    Ok(collected)
+}
+
+/// Collects all SMTC sessions once per poll with playback status and optional media properties.
+/// Transport control selection passes `want_props = false` to avoid blocking WinRT IPC per
+/// session before Play/Pause/Next/Prev/Seek, while snapshot refreshes pass `true`.
+fn collect_smtc_sessions(
+    manager: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+    want_props: bool,
+) -> Vec<CollectedSmtcSession> {
+    collect_smtc_sessions_checked(manager, want_props).unwrap_or_else(|_| {
+        manager
+            .GetCurrentSession()
+            .ok()
+            .map(|session| vec![collect_current_session_fallback(session, want_props)])
+            .unwrap_or_default()
+    })
 }
 
 /// Builds deduplicated, playing-first session summaries for the multi-session switcher.
@@ -1399,173 +1713,610 @@ pub fn select_smtc_session(
     collected.into_iter().nth(idx).map(|c| c.session)
 }
 
+struct PendingRefreshJob {
+    guard: WorkerInFlightGuard,
+    previous: MediaSessionSnapshot,
+}
+
+struct ScheduledTimelineRetry {
+    due_at: Instant,
+    cache: Arc<Mutex<MediaSessionSnapshot>>,
+    retry_gen: u64,
+    expected_refresh_gen: u64,
+}
+
+struct ScheduledFastRefresh {
+    next_due_at: Instant,
+    second_due_at: Option<Instant>,
+    cache: Arc<Mutex<MediaSessionSnapshot>>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct SmtcWorkerState {
+    jobs: VecDeque<PendingRefreshJob>,
+    timeline_retry: Option<ScheduledTimelineRetry>,
+    fast_refresh: Option<ScheduledFastRefresh>,
+    manager_reset_epoch: u64,
+    has_cached_manager: bool,
+    busy: bool,
+    #[cfg(test)]
+    shutdown: bool,
+}
+
+impl SmtcWorkerState {
+    fn next_deadline(&self) -> Option<Instant> {
+        match (
+            self.timeline_retry.as_ref().map(|r| r.due_at),
+            self.fast_refresh.as_ref().map(|f| f.next_due_at),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+}
+
+struct SmtcWorkerShared {
+    state: Mutex<SmtcWorkerState>,
+    cvar: Condvar,
+    timeline_retry_gen: &'static AtomicU64,
+    fast_refresh_gen: &'static AtomicU64,
+}
+
+impl SmtcWorkerShared {
+    fn new(
+        timeline_retry_gen: &'static AtomicU64,
+        fast_refresh_gen: &'static AtomicU64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(SmtcWorkerState::default()),
+            cvar: Condvar::new(),
+            timeline_retry_gen,
+            fast_refresh_gen,
+        })
+    }
+
+    fn enqueue_job(&self, guard: WorkerInFlightGuard, previous: MediaSessionSnapshot) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .jobs
+            .push_back(PendingRefreshJob { guard, previous });
+        self.cvar.notify_one();
+    }
+
+    fn enqueue_refresh(&self, cache: &Arc<Mutex<MediaSessionSnapshot>>, force: bool) {
+        let claim = {
+            let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            snapshot.claim_refresh_at(force, Instant::now(), smtc_events_active())
+        };
+        if let RefreshClaim::Started(previous) = claim {
+            self.enqueue_job(WorkerInFlightGuard::new(Arc::clone(cache)), *previous);
+        }
+    }
+
+    fn schedule_timeline_retry(
+        &self,
+        cache: &Arc<Mutex<MediaSessionSnapshot>>,
+        delay: Duration,
+        expected_refresh_gen: u64,
+    ) {
+        let retry_gen = self.timeline_retry_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let due_at = Instant::now() + delay;
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.timeline_retry = Some(ScheduledTimelineRetry {
+                due_at,
+                cache: Arc::clone(cache),
+                retry_gen,
+                expected_refresh_gen,
+            });
+        }
+        self.cvar.notify_one();
+    }
+
+    fn schedule_fast_refresh_delays(
+        &self,
+        cache: &Arc<Mutex<MediaSessionSnapshot>>,
+        first_delay: Duration,
+        second_delay: Option<Duration>,
+    ) {
+        {
+            let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            snapshot.fetched_at = None;
+            snapshot.empty_poll_streak = 0;
+        }
+        let generation = self.fast_refresh_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let now = Instant::now();
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.fast_refresh = Some(ScheduledFastRefresh {
+                next_due_at: now + first_delay,
+                second_due_at: second_delay.map(|d| now + d),
+                cache: Arc::clone(cache),
+                generation,
+            });
+        }
+        self.cvar.notify_one();
+    }
+
+    fn request_manager_reset(&self) {
+        let should_notify = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.has_cached_manager || state.busy || !state.jobs.is_empty() {
+                state.manager_reset_epoch = state.manager_reset_epoch.wrapping_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if should_notify {
+            self.cvar.notify_one();
+        }
+    }
+}
+
+trait SmtcWorkerExecutor: Send + 'static {
+    fn execute(
+        &mut self,
+        worker: &Arc<SmtcWorkerShared>,
+        cache: &Arc<Mutex<MediaSessionSnapshot>>,
+        previous: &MediaSessionSnapshot,
+    );
+    fn reset_manager(&mut self);
+    fn has_cached_manager(&self) -> bool;
+}
+
+enum WorkerAction {
+    ResetManager,
+    RunJob(Box<PendingRefreshJob>),
+    FireTimelineRetry(ScheduledTimelineRetry),
+    FireFastRefresh(Arc<Mutex<MediaSessionSnapshot>>),
+    #[cfg(test)]
+    Shutdown,
+}
+
+fn next_worker_action(shared: &SmtcWorkerShared, observed_reset_epoch: &mut u64) -> WorkerAction {
+    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        #[cfg(test)]
+        if state.shutdown {
+            return WorkerAction::Shutdown;
+        }
+        if *observed_reset_epoch != state.manager_reset_epoch {
+            *observed_reset_epoch = state.manager_reset_epoch;
+            state.has_cached_manager = false;
+            return WorkerAction::ResetManager;
+        }
+        if let Some(job) = state.jobs.pop_front() {
+            state.busy = true;
+            return WorkerAction::RunJob(Box::new(job));
+        }
+        let now = Instant::now();
+        if state
+            .timeline_retry
+            .as_ref()
+            .is_some_and(|retry| retry.due_at <= now)
+            && let Some(retry) = state.timeline_retry.take()
+        {
+            return WorkerAction::FireTimelineRetry(retry);
+        }
+        if state
+            .fast_refresh
+            .as_ref()
+            .is_some_and(|fast| fast.next_due_at <= now)
+            && let Some(mut fast) = state.fast_refresh.take()
+        {
+            if shared.fast_refresh_gen.load(Ordering::Acquire) == fast.generation {
+                if let Some(second_due_at) = fast.second_due_at.take() {
+                    state.fast_refresh = Some(ScheduledFastRefresh {
+                        next_due_at: second_due_at,
+                        second_due_at: None,
+                        cache: Arc::clone(&fast.cache),
+                        generation: fast.generation,
+                    });
+                }
+                return WorkerAction::FireFastRefresh(fast.cache);
+            }
+            continue;
+        }
+        if let Some(deadline) = state.next_deadline() {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                let (next_state, _) = shared
+                    .cvar
+                    .wait_timeout(state, wait)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = next_state;
+            }
+        } else {
+            state = shared.cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+fn run_smtc_worker_loop<E: SmtcWorkerExecutor>(shared: Arc<SmtcWorkerShared>, mut executor: E) {
+    let mut observed_reset_epoch = 0u64;
+    loop {
+        match next_worker_action(&shared, &mut observed_reset_epoch) {
+            #[cfg(test)]
+            WorkerAction::Shutdown => {
+                executor.reset_manager();
+                break;
+            }
+            WorkerAction::ResetManager => {
+                executor.reset_manager();
+            }
+            WorkerAction::FireTimelineRetry(retry) => {
+                if shared.timeline_retry_gen.load(Ordering::Acquire) != retry.retry_gen {
+                    continue;
+                }
+                let should_refresh = {
+                    let mut snap = retry.cache.lock().unwrap_or_else(|e| e.into_inner());
+                    snap.timeline_retry_scheduled = false;
+                    snap.refresh_generation == retry.expected_refresh_gen
+                        && !snap.title.is_empty()
+                        && (snap.timeline_needs_recovery
+                            || matches!(
+                                snap.timeline_status,
+                                TimelineStatus::Pending | TimelineStatus::TransientError
+                            ))
+                };
+                if should_refresh {
+                    shared.enqueue_refresh(&retry.cache, true);
+                }
+            }
+            WorkerAction::FireFastRefresh(cache) => {
+                shared.enqueue_refresh(&cache, true);
+            }
+            WorkerAction::RunJob(job) => {
+                let PendingRefreshJob {
+                    mut guard,
+                    mut previous,
+                } = *job;
+                loop {
+                    let need_reset = {
+                        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        if observed_reset_epoch != state.manager_reset_epoch {
+                            observed_reset_epoch = state.manager_reset_epoch;
+                            state.has_cached_manager = false;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if need_reset {
+                        executor.reset_manager();
+                    }
+
+                    executor.execute(&shared, &guard.cache, &previous);
+
+                    if let Some(next_previous) = guard.finish_or_take_pending() {
+                        previous = next_previous;
+                    } else {
+                        break;
+                    }
+                }
+                drop(guard);
+
+                let need_post_reset = {
+                    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.busy = false;
+                    if observed_reset_epoch != state.manager_reset_epoch {
+                        observed_reset_epoch = state.manager_reset_epoch;
+                        state.has_cached_manager = false;
+                        true
+                    } else {
+                        state.has_cached_manager = executor.has_cached_manager();
+                        false
+                    }
+                };
+                if need_post_reset {
+                    executor.reset_manager();
+                }
+            }
+        }
+    }
+}
+
+struct SmtcWorkerHandle {
+    shared: Arc<SmtcWorkerShared>,
+    #[cfg(test)]
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SmtcWorkerHandle {
+    fn spawn_with<E: SmtcWorkerExecutor>(
+        thread_name: &str,
+        timeline_retry_gen: &'static AtomicU64,
+        fast_refresh_gen: &'static AtomicU64,
+        executor: E,
+    ) -> Option<Self> {
+        let shared = SmtcWorkerShared::new(timeline_retry_gen, fast_refresh_gen);
+        let worker_shared = Arc::clone(&shared);
+        let join = std::thread::Builder::new()
+            .name(thread_name.to_owned())
+            .spawn(move || run_smtc_worker_loop(worker_shared, executor))
+            .ok()?;
+        #[cfg(not(test))]
+        let _ = join;
+        Some(Self {
+            shared,
+            #[cfg(test)]
+            join: Some(join),
+        })
+    }
+
+    #[cfg(test)]
+    fn shutdown(mut self) {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutdown = true;
+        self.shared.cvar.notify_one();
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct WinRtSmtcExecutor {
+    cached_manager:
+        Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
+}
+
+impl WinRtSmtcExecutor {
+    fn new() -> Self {
+        Self {
+            cached_manager: None,
+        }
+    }
+
+    fn acquire_and_collect_sessions(
+        &mut self,
+    ) -> Option<(
+        windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+        Vec<CollectedSmtcSession>,
+    )> {
+        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+
+        let used_cached = self.cached_manager.is_some();
+        let manager = if let Some(existing) = self.cached_manager.clone() {
+            existing
+        } else {
+            let fresh = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                .and_then(|op| op.join())
+                .ok()?;
+            self.cached_manager = Some(fresh.clone());
+            fresh
+        };
+
+        match collect_smtc_sessions_checked(&manager, true) {
+            Ok(collected) => Some((manager, collected)),
+            Err(_) if used_cached => {
+                // Cached WinRT/RPC session manager became unhealthy (e.g. NPSMSvc restart):
+                // clear cached manager and subscriptions and recover once via RequestAsync.
+                self.cached_manager = None;
+                clear_smtc_event_subscriptions_only();
+                let fresh = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                    .and_then(|op| op.join())
+                    .ok()?;
+                let collected = collect_smtc_sessions_checked(&fresh, true).ok()?;
+                self.cached_manager = Some(fresh.clone());
+                Some((fresh, collected))
+            }
+            Err(_) => {
+                self.cached_manager = None;
+                clear_smtc_event_subscriptions_only();
+                None
+            }
+        }
+    }
+}
+
+impl SmtcWorkerExecutor for WinRtSmtcExecutor {
+    fn execute(
+        &mut self,
+        worker: &Arc<SmtcWorkerShared>,
+        cache: &Arc<Mutex<MediaSessionSnapshot>>,
+        previous: &MediaSessionSnapshot,
+    ) {
+        let still_current = cache
+            .lock()
+            .is_ok_and(|snap| snap.refresh_generation == previous.refresh_generation);
+        if !still_current {
+            return;
+        }
+
+        let selected_before = crate::media_ext::selected_media_source_id();
+        let next = if let Some((manager, mut collected)) = self.acquire_and_collect_sessions() {
+            let candidates: Vec<SessionCandidate> =
+                collected.iter().map(|c| c.candidate.clone()).collect();
+            let active_sessions = build_session_summaries(&candidates);
+            let sticky = current_sticky_session();
+            let now = Instant::now();
+            let selected_idx = select_best_session_index(
+                &candidates,
+                selected_before.as_deref(),
+                sticky.as_ref(),
+                now,
+            );
+            let chosen = selected_idx.map(|idx| collected.swap_remove(idx));
+            if let Some(ref item) = chosen {
+                record_sticky_session(&item.candidate, now);
+            }
+            let session = chosen.as_ref().map(|item| item.session.clone());
+            let session_source_app_id = chosen
+                .as_ref()
+                .map(|item| item.candidate.source_app_id.as_str());
+            let matching_live_session_count = session_source_app_id
+                .map_or(0, |aumid| count_live_sessions_for_aumid(&candidates, aumid));
+            sync_smtc_event_subscriptions(
+                &manager,
+                session.as_ref(),
+                session_source_app_id,
+                matching_live_session_count,
+                cache,
+                previous.refresh_generation,
+            );
+            let mut next = if let Some(item) = chosen {
+                if let Some(queried) =
+                    query_smtc_session_with_props(&item.session, item.props, previous)
+                {
+                    queried
+                } else {
+                    // A live SMTC session transiently failed TryGetMediaPropertiesAsync
+                    // or briefly returned empty strings during an update. Preserve the
+                    // previous snapshot within TTL rather than wiping the timeline to 0.
+                    let same_source = !item.candidate.source_app_id.is_empty()
+                        && item
+                            .candidate
+                            .source_app_id
+                            .eq_ignore_ascii_case(&previous.source_app_id);
+                    if same_source && !previous.title.is_empty() {
+                        let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if snapshot.refresh_generation == previous.refresh_generation {
+                            snapshot.session_query_failed_at(Instant::now());
+                        }
+                        drop(snapshot);
+                        return;
+                    }
+                    MediaSessionSnapshot::default()
+                }
+            } else {
+                MediaSessionSnapshot::default()
+            };
+            next.active_sessions = active_sessions;
+            // LibreWolf can publish a frozen SMTC timeline. Strictly gate the UIA
+            // scan on LibreWolf so `EnumProcesses` + UIA never runs for Spotify,
+            // Chrome, Edge, Firefox, or any other player.
+            if !next.title.is_empty()
+                && is_librewolf_source(&next.source_app_id)
+                && let Some((pos, dur)) =
+                    crate::media_ext::librewolf_timeline(&next.source_app_id, &next.title)
+            {
+                next.position_secs_f64 = pos.max(0.0);
+                next.duration_secs_f64 = dur.max(0.0);
+                next.position_secs = pos.floor().max(0.0) as u64;
+                next.duration_secs = dur.round().max(0.0) as u64;
+                next.start_secs_f64 = 0.0;
+                next.timeline_status = if dur > 0.0 {
+                    TimelineStatus::Ready
+                } else {
+                    TimelineStatus::Unknown
+                };
+                next.timeline_updated_100ns = None;
+                next.timeline_updated_at = None;
+            }
+            if crate::media_ext::selected_media_source_id() != selected_before {
+                return;
+            }
+            next
+        } else {
+            let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if snapshot.refresh_generation == previous.refresh_generation {
+                snapshot.session_query_failed_at(Instant::now());
+            }
+            drop(snapshot);
+            return;
+        };
+
+        let retry_delay = {
+            let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if snapshot.refresh_generation == previous.refresh_generation {
+                // The worker holds an extra reference to the previous session until unlock.
+                snapshot.publish(next);
+                snapshot.claim_timeline_retry_delay()
+            } else {
+                None
+            }
+        };
+        if let Some(delay) = retry_delay {
+            worker.schedule_timeline_retry(cache, delay, previous.refresh_generation);
+        }
+    }
+
+    fn reset_manager(&mut self) {
+        self.cached_manager = None;
+    }
+
+    fn has_cached_manager(&self) -> bool {
+        self.cached_manager.is_some()
+    }
+}
+
+static SMTC_WORKER_STARTED: AtomicBool = AtomicBool::new(false);
+static SMTC_WORKER: Mutex<Option<SmtcWorkerHandle>> = Mutex::new(None);
+
+fn smtc_worker_or_start() -> Option<Arc<SmtcWorkerShared>> {
+    let mut slot = SMTC_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref handle) = *slot {
+        return Some(Arc::clone(&handle.shared));
+    }
+    let handle = SmtcWorkerHandle::spawn_with(
+        "media-smtc",
+        &TIMELINE_RETRY_GEN,
+        &FAST_MEDIA_REFRESH_GEN,
+        WinRtSmtcExecutor::new(),
+    )?;
+    let shared = Arc::clone(&handle.shared);
+    *slot = Some(handle);
+    drop(slot);
+    SMTC_WORKER_STARTED.store(true, Ordering::Release);
+    Some(shared)
+}
+
+fn request_smtc_worker_manager_reset() {
+    if !SMTC_WORKER_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let shared = {
+        let slot = SMTC_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().map(|handle| Arc::clone(&handle.shared))
+    };
+    if let Some(shared) = shared {
+        shared.request_manager_reset();
+    }
+}
+
 /// Clears the poll throttle and schedules fast coalesced follow-up SMTC refreshes (~200 ms and
 /// ~600 ms) after a transport command (Play/Pause/Next/Prev) so new track metadata and cover
 /// art appear immediately instead of waiting for the next background tick.
 pub fn schedule_fast_media_refresh(cache: &Arc<Mutex<MediaSessionSnapshot>>) {
-    {
+    if let Some(worker) = smtc_worker_or_start() {
+        worker.schedule_fast_refresh_delays(
+            cache,
+            Duration::from_millis(200),
+            Some(Duration::from_millis(600)),
+        );
+    } else {
         let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
         snapshot.fetched_at = None;
         snapshot.empty_poll_streak = 0;
     }
-    let generation = FAST_MEDIA_REFRESH_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-    let worker_cache = Arc::clone(cache);
-    let _ = std::thread::Builder::new()
-        .name("media-smtc-fast".to_owned())
-        .spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            if FAST_MEDIA_REFRESH_GEN.load(Ordering::Acquire) != generation {
-                return;
-            }
-            refresh_media_session(&worker_cache, true);
-            std::thread::sleep(Duration::from_millis(400));
-            if FAST_MEDIA_REFRESH_GEN.load(Ordering::Acquire) != generation {
-                return;
-            }
-            refresh_media_session(&worker_cache, true);
-        });
 }
 
-/// Queries the active Windows SMTC media session on a background thread (non-blocking).
+/// Queries the active Windows SMTC media session on the persistent background worker (non-blocking).
 ///
 /// The worker computes the *entire* snapshot (SMTC, thumbnail decode and the LibreWolf UIA
 /// fallback) without holding the cache mutex; the lock is taken only briefly to claim the
 /// in-flight slot and to publish the result, so UI snapshot reads never wait on UIA walks.
 pub fn refresh_media_session(cache: &Arc<Mutex<MediaSessionSnapshot>>, force: bool) {
-    let (guard, previous) = {
+    let claim = {
         let mut snapshot = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let has_session = !snapshot.title.is_empty();
-        let interval = effective_smtc_poll_interval_with_events(
-            has_session,
-            snapshot.empty_poll_streak,
-            smtc_events_active(),
-            is_librewolf_source(&snapshot.source_app_id),
-        );
-        if snapshot.in_flight
-            || (!force && snapshot.fetched_at.is_some_and(|t| t.elapsed() < interval))
-        {
-            return;
-        }
-        let previous = snapshot.clone();
-        if force {
-            // A user-visible action (media key, controls, explicit refresh) must observe
-            // playback immediately; also reset the empty-session backoff.
-            snapshot.empty_poll_streak = 0;
-        }
-        snapshot.in_flight = true;
-        drop(snapshot);
-        (MediaInFlightGuard(cache.clone()), previous)
+        snapshot.claim_refresh_at(force, Instant::now(), smtc_events_active())
     };
-
-    // If spawn fails, dropping the closure also resets the slot.
-    let _ = std::thread::Builder::new()
-        .name("media-smtc".to_owned())
-        .spawn(move || {
-            let guard = guard;
-            use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
-            let selected_before = crate::media_ext::selected_media_source_id();
-            let next = if let Ok(manager) =
-                GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .and_then(|op| op.join())
-            {
-                let mut collected = collect_smtc_sessions(&manager, true);
-                let candidates: Vec<SessionCandidate> =
-                    collected.iter().map(|c| c.candidate.clone()).collect();
-                let active_sessions = build_session_summaries(&candidates);
-                let sticky = current_sticky_session();
-                let now = Instant::now();
-                let selected_idx = select_best_session_index(
-                    &candidates,
-                    selected_before.as_deref(),
-                    sticky.as_ref(),
-                    now,
-                );
-                let chosen = selected_idx.map(|idx| collected.swap_remove(idx));
-                if let Some(ref item) = chosen {
-                    record_sticky_session(&item.candidate, now);
-                }
-                let session = chosen.as_ref().map(|item| item.session.clone());
-                sync_smtc_event_subscriptions(
-                    &manager,
-                    session.as_ref(),
-                    &guard.0,
-                    previous.refresh_generation,
-                );
-                let mut next = if let Some(item) = chosen {
-                    if let Some(queried) =
-                        query_smtc_session_with_props(&item.session, item.props, &previous)
-                    {
-                        queried
-                    } else {
-                        // A live SMTC session transiently failed TryGetMediaPropertiesAsync
-                        // or briefly returned empty strings during an update. Preserve the
-                        // previous snapshot within TTL rather than wiping the timeline to 0.
-                        let same_source = !item.candidate.source_app_id.is_empty()
-                            && item
-                                .candidate
-                                .source_app_id
-                                .eq_ignore_ascii_case(&previous.source_app_id);
-                        if same_source && !previous.title.is_empty() {
-                            let mut snapshot = guard.0.lock().unwrap_or_else(|e| e.into_inner());
-                            if snapshot.refresh_generation == previous.refresh_generation {
-                                snapshot.session_query_failed_at(Instant::now());
-                            }
-                            drop(snapshot);
-                            return;
-                        }
-                        MediaSessionSnapshot::default()
-                    }
-                } else {
-                    MediaSessionSnapshot::default()
-                };
-                next.active_sessions = active_sessions;
-                // LibreWolf can publish a frozen SMTC timeline. Strictly gate the UIA
-                // scan on LibreWolf so `EnumProcesses` + UIA never runs for Spotify,
-                // Chrome, Edge, Firefox, or any other player.
-                if !next.title.is_empty()
-                    && is_librewolf_source(&next.source_app_id)
-                    && let Some((pos, dur)) =
-                        crate::media_ext::librewolf_timeline(&next.source_app_id, &next.title)
-                {
-                    next.position_secs_f64 = pos.max(0.0);
-                    next.duration_secs_f64 = dur.max(0.0);
-                    next.position_secs = pos.floor().max(0.0) as u64;
-                    next.duration_secs = dur.round().max(0.0) as u64;
-                    next.start_secs_f64 = 0.0;
-                    next.timeline_status = if dur > 0.0 {
-                        TimelineStatus::Ready
-                    } else {
-                        TimelineStatus::Unknown
-                    };
-                    next.timeline_updated_100ns = None;
-                    next.timeline_updated_at = None;
-                }
-                if crate::media_ext::selected_media_source_id() != selected_before {
-                    return;
-                }
-                next
-            } else {
-                let mut snapshot = guard.0.lock().unwrap_or_else(|e| e.into_inner());
-                if snapshot.refresh_generation == previous.refresh_generation {
-                    snapshot.session_query_failed_at(Instant::now());
-                }
-                drop(snapshot);
-                return;
-            };
-            let retry_delay = {
-                let mut snapshot = guard.0.lock().unwrap_or_else(|e| e.into_inner());
-                if snapshot.refresh_generation == previous.refresh_generation {
-                    // The worker holds an extra reference to the previous session until unlock.
-                    snapshot.publish(next);
-                    snapshot.claim_timeline_retry_delay()
-                } else {
-                    None
-                }
-            };
-            if let Some(delay) = retry_delay {
-                schedule_timeline_retry(&guard.0, delay, previous.refresh_generation);
-            }
-        });
+    let RefreshClaim::Started(previous) = claim else {
+        return;
+    };
+    let guard = WorkerInFlightGuard::new(Arc::clone(cache));
+    if let Some(worker) = smtc_worker_or_start() {
+        worker.enqueue_job(guard, *previous);
+    }
+    // If worker startup failed, dropping `guard` resets `in_flight` cleanly.
 }
 
 /// Reads at most 5 MiB of compressed thumbnail data.
@@ -2674,5 +3425,378 @@ mod smtc_policy_tests {
             smtc_updated_instant(Some(two_days_ago), now_ft, now_mono),
             None
         );
+    }
+
+    #[test]
+    fn in_flight_coalesces_forced_refreshes_and_drains_atomically() {
+        let now = Instant::now();
+        let cache = Arc::new(Mutex::new(MediaSessionSnapshot {
+            title: "Track".into(),
+            empty_poll_streak: 2,
+            fetched_at: Some(now),
+            ..Default::default()
+        }));
+
+        // Non-forced poll within interval is skipped.
+        {
+            let mut snap = cache.lock().unwrap();
+            let claim = snap.claim_refresh_at(false, now + Duration::from_millis(100), false);
+            let (in_flight, pending_force) = (snap.in_flight, snap.pending_force);
+            drop(snap);
+            assert!(matches!(claim, RefreshClaim::Skipped));
+            assert!(!in_flight);
+            assert!(!pending_force);
+        }
+
+        // First forced refresh claims the in-flight slot and resets backoff.
+        {
+            let mut snap = cache.lock().unwrap();
+            let claim = snap.claim_refresh_at(true, now + Duration::from_millis(100), false);
+            let (in_flight, pending_force, streak) =
+                (snap.in_flight, snap.pending_force, snap.empty_poll_streak);
+            drop(snap);
+            assert!(matches!(claim, RefreshClaim::Started(_)));
+            assert!(in_flight);
+            assert!(!pending_force);
+            assert_eq!(streak, 0);
+        }
+        let mut guard = WorkerInFlightGuard::new(Arc::clone(&cache));
+
+        // Non-forced refresh while in_flight is skipped without setting pending_force.
+        {
+            let mut snap = cache.lock().unwrap();
+            let claim = snap.claim_refresh_at(false, now + Duration::from_secs(5), false);
+            let pending_force = snap.pending_force;
+            drop(snap);
+            assert!(matches!(claim, RefreshClaim::Skipped));
+            assert!(!pending_force);
+        }
+
+        // Multiple forced refreshes while in_flight coalesce into pending_force = true.
+        {
+            let mut snap = cache.lock().unwrap();
+            snap.empty_poll_streak = 3;
+            let claim_1 = snap.claim_refresh_at(true, now + Duration::from_millis(120), false);
+            let claim_2 = snap.claim_refresh_at(true, now + Duration::from_millis(140), false);
+            let (in_flight, pending_force, streak) =
+                (snap.in_flight, snap.pending_force, snap.empty_poll_streak);
+            drop(snap);
+            assert!(matches!(claim_1, RefreshClaim::Coalesced));
+            assert!(matches!(claim_2, RefreshClaim::Coalesced));
+            assert!(in_flight);
+            assert!(pending_force);
+            assert_eq!(streak, 0);
+        }
+
+        // First finish drains pending_force while keeping in_flight held continuously.
+        let follow_up = guard.finish_or_take_pending();
+        assert!(follow_up.is_some());
+        {
+            let snap = cache.lock().unwrap();
+            let (in_flight, pending_force) = (snap.in_flight, snap.pending_force);
+            drop(snap);
+            assert!(in_flight);
+            assert!(!pending_force);
+        }
+
+        // Second finish clears in_flight atomically and disarms the guard.
+        assert!(guard.finish_or_take_pending().is_none());
+        assert!(!cache.lock().unwrap().in_flight);
+        drop(guard);
+        assert!(!cache.lock().unwrap().in_flight);
+    }
+
+    #[test]
+    fn should_resubscribe_session_matrix_covers_proxy_aumid_tokens_generation_and_none() {
+        // 1. Direct COM proxy equality keeps existing subscription even with duplicate AUMIDs.
+        assert!(!should_resubscribe_session(
+            true,
+            true,
+            true,
+            Some("chrome.exe"),
+            Some("chrome.exe"),
+            2
+        ));
+        assert!(!should_resubscribe_session(
+            true,
+            true,
+            true,
+            Some(""),
+            Some(""),
+            0
+        ));
+
+        // 2. Unique non-empty AUMID case-insensitive match keeps subscription across proxy churn.
+        assert!(!should_resubscribe_session(
+            true,
+            true,
+            false,
+            Some("Spotify.exe"),
+            Some("spotify.EXE"),
+            1
+        ));
+
+        // 3. Multi-tab / duplicate AUMID proxy change MUST resubscribe.
+        assert!(should_resubscribe_session(
+            true,
+            true,
+            false,
+            Some("chrome.exe"),
+            Some("chrome.exe"),
+            2
+        ));
+        // Different AUMID MUST resubscribe.
+        assert!(should_resubscribe_session(
+            true,
+            true,
+            false,
+            Some("Spotify.exe"),
+            Some("Deezer.exe"),
+            1
+        ));
+
+        // 4. Empty AUMID without COM proxy match MUST resubscribe.
+        assert!(should_resubscribe_session(
+            true,
+            true,
+            false,
+            Some(""),
+            Some(""),
+            1
+        ));
+
+        // 5. Generation change MUST resubscribe even if COM proxy matches.
+        assert!(should_resubscribe_session(
+            false,
+            true,
+            true,
+            Some("Spotify.exe"),
+            Some("Spotify.exe"),
+            1
+        ));
+
+        // 6. Missing event token MUST resubscribe even if COM proxy matches.
+        assert!(should_resubscribe_session(
+            true,
+            false,
+            true,
+            Some("Spotify.exe"),
+            Some("Spotify.exe"),
+            1
+        ));
+
+        // 7. Transitions involving None.
+        assert!(should_resubscribe_session(
+            true,
+            true,
+            false,
+            Some("Spotify.exe"),
+            None,
+            0
+        ));
+        assert!(!should_resubscribe_session(
+            true, false, false, None, None, 0
+        ));
+        assert!(should_resubscribe_session(
+            true,
+            false,
+            false,
+            None,
+            Some("Spotify.exe"),
+            1
+        ));
+
+        // Live session uniqueness counter distinguishes single player vs multi-tab browser.
+        let cands = vec![
+            candidate(
+                "chrome.exe",
+                "Tab 1",
+                "YT",
+                SmtcPlaybackStatus::Playing,
+                true,
+            ),
+            candidate(
+                "chrome.exe",
+                "Tab 2",
+                "YT",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+            candidate(
+                "Spotify.exe",
+                "Song",
+                "Band",
+                SmtcPlaybackStatus::Paused,
+                false,
+            ),
+            candidate("Spotify.exe", "", "", SmtcPlaybackStatus::Closed, false),
+        ];
+        assert_eq!(count_live_sessions_for_aumid(&cands, "chrome.exe"), 2);
+        assert_eq!(count_live_sessions_for_aumid(&cands, "spotify.EXE"), 1);
+        assert_eq!(count_live_sessions_for_aumid(&cands, ""), 0);
+    }
+
+    #[test]
+    fn persistent_worker_reuses_single_thread_coalesces_in_flight_and_runs_delayed_wakeups() {
+        static TEST_RETRY_GEN: AtomicU64 = AtomicU64::new(0);
+        static TEST_FAST_GEN: AtomicU64 = AtomicU64::new(0);
+
+        struct MockState {
+            thread_ids: Vec<std::thread::ThreadId>,
+            reset_count: usize,
+            release_first: bool,
+            first_entered: bool,
+        }
+
+        struct MockExecutor {
+            shared: Arc<(Mutex<MockState>, Condvar)>,
+            cached: bool,
+        }
+
+        impl SmtcWorkerExecutor for MockExecutor {
+            fn execute(
+                &mut self,
+                _worker: &Arc<SmtcWorkerShared>,
+                cache: &Arc<Mutex<MediaSessionSnapshot>>,
+                _previous: &MediaSessionSnapshot,
+            ) {
+                self.cached = true;
+                let (lock, cvar) = &*self.shared;
+                let is_first = {
+                    let mut st = lock.lock().unwrap();
+                    st.thread_ids.push(std::thread::current().id());
+                    let first = !st.first_entered;
+                    st.first_entered = true;
+                    drop(st);
+                    cvar.notify_all();
+                    first
+                };
+                if is_first {
+                    let _released = cvar
+                        .wait_while(lock.lock().unwrap(), |st| !st.release_first)
+                        .unwrap();
+                }
+                cache.lock().unwrap().fetched_at = Some(Instant::now());
+            }
+
+            fn reset_manager(&mut self) {
+                self.cached = false;
+                let (lock, cvar) = &*self.shared;
+                lock.lock().unwrap().reset_count += 1;
+                cvar.notify_all();
+            }
+
+            fn has_cached_manager(&self) -> bool {
+                self.cached
+            }
+        }
+
+        fn wait_until(
+            shared: &(Mutex<MockState>, Condvar),
+            mut pred: impl FnMut(&MockState) -> bool,
+            msg: &str,
+        ) {
+            let (lock, cvar) = shared;
+            let (guard, timed_out) = cvar
+                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(2), |st| !pred(st))
+                .unwrap();
+            drop(guard);
+            assert!(!timed_out.timed_out(), "{msg}");
+        }
+
+        let mock_state = Arc::new((
+            Mutex::new(MockState {
+                thread_ids: Vec::new(),
+                reset_count: 0,
+                release_first: false,
+                first_entered: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker = SmtcWorkerHandle::spawn_with(
+            "test-media-smtc",
+            &TEST_RETRY_GEN,
+            &TEST_FAST_GEN,
+            MockExecutor {
+                shared: Arc::clone(&mock_state),
+                cached: false,
+            },
+        )
+        .expect("spawn test persistent worker");
+
+        let cache = Arc::new(Mutex::new(MediaSessionSnapshot {
+            title: "Song".into(),
+            timeline_status: TimelineStatus::Pending,
+            timeline_retry_scheduled: true,
+            ..Default::default()
+        }));
+
+        // Start pass 1 and wait until the worker is actively executing it.
+        worker.shared.enqueue_refresh(&cache, true);
+        wait_until(
+            &mock_state,
+            |st| st.first_entered,
+            "worker did not start first refresh",
+        );
+
+        // Burst of forced refreshes while in_flight coalesces into exactly one follow-up pass.
+        worker.shared.enqueue_refresh(&cache, true);
+        worker.shared.enqueue_refresh(&cache, true);
+        worker.shared.enqueue_refresh(&cache, true);
+        assert!(cache.lock().unwrap().pending_force);
+
+        // Unblock pass 1 and wait for pass 1 + single coalesced follow-up pass (count == 2).
+        mock_state.0.lock().unwrap().release_first = true;
+        mock_state.1.notify_all();
+        wait_until(
+            &mock_state,
+            |st| st.thread_ids.len() >= 2,
+            "coalesced follow-up refresh did not run",
+        );
+        assert_eq!(mock_state.0.lock().unwrap().thread_ids.len(), 2);
+
+        // Schedule a fast refresh, immediately supersede it, and verify both delayed wakeups
+        // fire on the same persistent worker thread.
+        worker.shared.schedule_fast_refresh_delays(
+            &cache,
+            Duration::from_millis(120),
+            Some(Duration::from_millis(240)),
+        );
+        worker.shared.schedule_fast_refresh_delays(
+            &cache,
+            Duration::from_millis(15),
+            Some(Duration::from_millis(35)),
+        );
+        wait_until(
+            &mock_state,
+            |st| st.thread_ids.len() >= 4,
+            "delayed fast refreshes did not fire",
+        );
+
+        // Schedule a timeline retry via Condvar::wait_timeout and verify it fires on the same thread.
+        worker
+            .shared
+            .schedule_timeline_retry(&cache, Duration::from_millis(15), 0);
+        wait_until(
+            &mock_state,
+            |st| st.thread_ids.len() >= 5,
+            "delayed timeline retry did not fire",
+        );
+        assert!(!cache.lock().unwrap().timeline_retry_scheduled);
+
+        // Manager reset wakes the worker and invokes reset_manager() without spawning threads.
+        worker.shared.request_manager_reset();
+        wait_until(
+            &mock_state,
+            |st| st.reset_count >= 1,
+            "manager reset did not run on worker",
+        );
+
+        // Every immediate, coalesced, fast-refresh, and timeline-retry pass ran on ONE thread.
+        let ids = mock_state.0.lock().unwrap().thread_ids.clone();
+        assert_eq!(ids.len(), 5);
+        assert!(ids.iter().all(|&id| id == ids[0]));
+
+        worker.shutdown();
     }
 }
