@@ -927,15 +927,13 @@ fn spawn_markets_catalog_worker(lock: &'static Mutex<MarketsCatalogState>) {
         .spawn(move || {
             let headers = [("Accept", "application/json")];
             let binance_entries =
-                winhttp_json("GET", BINANCE_HOST, BINANCE_MINI_ALL_PATH, &headers, None)
-                    .filter(|(status, _, _)| *status == 200)
-                    .and_then(|(_, body, _)| {
-                        parse_binance_catalog(&body, MAX_MARKETS_CATALOG_CRYPTO)
-                    })
+                winhttp_get_catalog(BINANCE_HOST, BINANCE_MINI_ALL_PATH, &headers)
+                    .filter(|(status, _)| *status == 200)
+                    .and_then(|(_, body)| parse_binance_catalog(&body, MAX_MARKETS_CATALOG_CRYPTO))
                     .unwrap_or_default();
-            let fx_entries = winhttp_json("GET", ER_API_HOST, ER_API_USD_PATH, &headers, None)
-                .filter(|(status, _, _)| *status == 200)
-                .and_then(|(_, body, _)| parse_er_api_fx(&body))
+            let fx_entries = winhttp_get_catalog(ER_API_HOST, ER_API_USD_PATH, &headers)
+                .filter(|(status, _)| *status == 200)
+                .and_then(|(_, body)| parse_er_api_fx(&body))
                 .map(|fx| build_fx_catalog_entries(&fx))
                 .unwrap_or_default();
 

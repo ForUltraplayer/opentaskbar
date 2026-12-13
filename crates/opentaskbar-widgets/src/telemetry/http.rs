@@ -70,6 +70,44 @@ pub fn winhttp_request(cfg: &HttpCfg<'_>) -> Option<HttpReply> {
     })
 }
 
+/// Bounded response size for live symbol catalog feeds (4 MiB).
+pub const CATALOG_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// GET for live symbol catalogs and slower public feeds (15 s timeouts, 4 MiB cap).
+pub fn winhttp_get_catalog(
+    host: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+) -> Option<(u32, String)> {
+    let mut http_cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
+    http_cfg.port = HTTPS_PORT;
+    http_cfg.follow_redirects = true;
+    http_cfg.timeouts = [
+        HTTP_TIMEOUTS_AI.0 as u32,
+        HTTP_TIMEOUTS_AI.1 as u32,
+        HTTP_TIMEOUTS_AI.2 as u32,
+        HTTP_TIMEOUTS_AI.3 as u32,
+    ];
+    http_cfg.headers = extra_headers
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    http_cfg.max_response_bytes = Some(CATALOG_MAX_BODY_BYTES);
+    let mut raw = Vec::new();
+    let (status, _) = opentaskbar_platform::http::request_with_meta(
+        &http_cfg,
+        host,
+        path,
+        "GET",
+        false,
+        |chunk| {
+            raw.extend_from_slice(chunk);
+            true
+        },
+    )?;
+    Some((status, String::from_utf8_lossy(&raw).into_owned()))
+}
+
 /// Fast GET (weather / CLI snapshots). No `Retry-After` query, 4/4/5/6 s timeouts.
 pub fn winhttp_get(
     host: &str,

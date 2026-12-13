@@ -72,9 +72,7 @@ impl WidgetRuntime {
                     .then_some(values)
             })
             .collect::<Vec<_>>();
-        if candles.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
-        } else {
+        if !candles.is_empty() {
             blocks.push(FlyoutBlock::CandlestickChart {
                 label: display.symbol.clone(),
                 candles,
@@ -136,8 +134,6 @@ impl WidgetRuntime {
                 points: display.history.clone(),
                 accent: trend_color,
             });
-        } else {
-            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
         }
         let mut tiles = Vec::new();
         if let Some(high) = &display.high_price {
@@ -197,8 +193,6 @@ impl WidgetRuntime {
                 points: display.history.clone(),
                 accent: trend_color,
             });
-        } else {
-            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
         }
         let mut tiles = Vec::new();
         if let Some(high) = &display.high_30d {
@@ -708,12 +702,6 @@ impl WidgetRuntime {
             if !tiles.is_empty() {
                 blocks.push(FlyoutBlock::MetricTiles(tiles));
             }
-        } else if snap.status == MarketsStatus::RateLimited {
-            blocks.push(FlyoutBlock::Note(loc::t("MarketsRateLimited")));
-        } else if snap.status == MarketsStatus::Error {
-            blocks.push(FlyoutBlock::Note(loc::t("MarketsUnavailable")));
-        } else {
-            blocks.push(FlyoutBlock::Note(loc::t("MarketsLoading")));
         }
 
         blocks.push(FlyoutBlock::ButtonBar(vec![

@@ -242,16 +242,15 @@ fn mark_currency_failure(cache: &mut CurrencyCache, now: Instant) {
     };
 }
 
-/// How long one ECB response serves every configured pair. Each currency widget keeps its
-/// own [`CurrencyCache`] (status, backoff, snapshot), but the ECB request already returns all
-/// reference currencies, so pairs refreshed together share a single download.
+#[cfg(test)]
 const ECB_RATES_SHARE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The most recent parsed ECB response, shared by all currency pairs.
+#[cfg(test)]
 pub(super) struct EcbRatesMemo {
     slot: std::sync::Mutex<Option<(Instant, std::sync::Arc<EcbRates>)>>,
 }
 
+#[cfg(test)]
 impl EcbRatesMemo {
     pub(super) const fn new() -> Self {
         Self {
@@ -286,23 +285,21 @@ impl EcbRatesMemo {
     }
 }
 
-static ECB_RATES_MEMO: EcbRatesMemo = EcbRatesMemo::new();
-
 fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchOutcome, String> {
-    shared_currency_snapshot(&ECB_RATES_MEMO, Instant::now(), base, quote, || {
-        let path = ecb_reference_path();
-        let (status, body) = winhttp_get(ECB_HOST, &path, &[("Accept", "text/csv")])
-            .ok_or_else(|| "ECB request failed".to_owned())?;
-        if status != 200 {
-            return Err(format!("ECB returned HTTP {status}"));
-        }
-        let rates = parse_ecb_rates_csv(&body)?;
-        record_currency_catalog_from_rates(&rates);
-        Ok(rates)
-    })
+    let path = ecb_pair_path(base, quote);
+    let (status, body) = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
+        .ok_or_else(|| "ECB request failed".to_owned())?;
+    if status != 200 {
+        return Err(format!("ECB returned HTTP {status}"));
+    }
+    let rates = parse_ecb_rates_csv(&body)?;
+    Ok(build_currency_snapshot(&rates, base, quote).map_or(
+        CurrencyFetchOutcome::Unavailable,
+        CurrencyFetchOutcome::Available,
+    ))
 }
 
-/// Builds the snapshot of one pair from the shared ECB response (see [`EcbRatesMemo`]).
+#[cfg(test)]
 pub(super) fn shared_currency_snapshot(
     memo: &EcbRatesMemo,
     now: Instant,
@@ -352,9 +349,17 @@ impl CurrencyPairCaches {
     }
 }
 
-fn ecb_reference_path() -> String {
+fn ecb_pair_path(base: &str, quote: &str) -> String {
+    let mut series = Vec::with_capacity(2);
+    for code in [base, quote] {
+        let code = code.trim().to_ascii_uppercase();
+        if code != "EUR" && valid_currency_code(&code) && !series.contains(&code) {
+            series.push(code);
+        }
+    }
+    let key = series.join("+");
     format!(
-        "/service/data/EXR/D..EUR.SP00.A?lastNObservations={OBSERVATIONS_PER_SERIES}&format=csvdata&detail=dataonly"
+        "/service/data/EXR/D.{key}.EUR.SP00.A?lastNObservations={OBSERVATIONS_PER_SERIES}&format=csvdata&detail=dataonly"
     )
 }
 
@@ -389,7 +394,15 @@ pub fn currency_catalog_snapshot() -> (SymbolCatalogStatus, Vec<String>) {
 }
 
 fn record_currency_catalog_from_rates(rates: &EcbRates) {
-    let mut codes: BTreeSet<String> = rates.keys().cloned().collect();
+    let Some(latest_date) = rates.values().flat_map(BTreeMap::keys).max() else {
+        return;
+    };
+    // Keep only currencies published on the latest ECB reference date (excludes retired series).
+    let mut codes: BTreeSet<String> = rates
+        .iter()
+        .filter(|(_, series)| series.keys().max().is_some_and(|d| d == latest_date))
+        .map(|(code, _)| code.clone())
+        .collect();
     if codes.is_empty() {
         return;
     }
@@ -438,9 +451,10 @@ fn spawn_currency_catalog_worker(lock: &'static Mutex<CurrencyCatalogState>) {
     let _ = std::thread::Builder::new()
         .name("otb-currency-catalog".to_owned())
         .spawn(move || {
-            let parsed = winhttp_get(ECB_HOST, ecb_catalog_path(), &[("Accept", "text/csv")])
-                .filter(|(status, _)| *status == 200)
-                .and_then(|(_, body)| parse_ecb_rates_csv(&body).ok());
+            let parsed =
+                winhttp_get_catalog(ECB_HOST, ecb_catalog_path(), &[("Accept", "text/csv")])
+                    .filter(|(status, _)| *status == 200)
+                    .and_then(|(_, body)| parse_ecb_rates_csv(&body).ok());
             if let Some(rates) = parsed
                 && !rates.is_empty()
             {

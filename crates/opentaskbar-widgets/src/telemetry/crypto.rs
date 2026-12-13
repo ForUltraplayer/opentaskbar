@@ -604,7 +604,7 @@ fn spawn_crypto_catalog_worker(lock: &'static Mutex<CryptoCatalogState>) {
     let _ = std::thread::Builder::new()
         .name("otb-crypto-catalog".to_owned())
         .spawn(move || {
-            let parsed = winhttp_get(
+            let parsed = winhttp_get_catalog(
                 KRAKEN_HOST,
                 "/0/public/AssetPairs",
                 &[("Accept", "application/json")],

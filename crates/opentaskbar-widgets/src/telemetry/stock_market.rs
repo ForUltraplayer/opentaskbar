@@ -662,15 +662,13 @@ fn spawn_stock_catalog_worker(lock: &'static Mutex<StockSymbolCatalogState>) {
     let _ = std::thread::Builder::new()
         .name("otb-stock-catalog".to_owned())
         .spawn(move || {
-            let entries = winhttp_json(
-                "GET",
+            let entries = winhttp_get_catalog(
                 SEC_TICKERS_HOST,
                 SEC_TICKERS_PATH,
                 &[("User-Agent", SEC_USER_AGENT)],
-                None,
             )
-            .filter(|(status, _, _)| *status == 200)
-            .and_then(|(_, body, _)| serde_json::from_str::<Value>(&body).ok())
+            .filter(|(status, _)| *status == 200)
+            .and_then(|(_, body)| serde_json::from_str::<Value>(&body).ok())
             .map(|value| parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES))
             .unwrap_or_default();
             let mut guard = lock
