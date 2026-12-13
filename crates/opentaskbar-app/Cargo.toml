@@ -37,15 +37,11 @@ store = [
 
 [dependencies]
 base64.workspace = true
-gpui.workspace = true
 image.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
 opentaskbar-design = { path = "../opentaskbar-design", features = ["gpui"] }
 opentaskbar-shell = { path = "../opentaskbar-shell" }
-raw-window-handle.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 opentaskbar-platform = { path = "../opentaskbar-platform" }
