@@ -191,6 +191,8 @@ fn github_activity_computes_periods_streak_and_heatmap_grids() {
         streak,
         dock_cells,
         flyout_cells,
+        island_cells,
+        island_start_day,
         ..
     } = activity(&data, today).unwrap()
     else {
@@ -199,6 +201,14 @@ fn github_activity_computes_periods_streak_and_heatmap_grids() {
     assert_eq!((count, week, month, year, streak), (0, 14, 123, 345, 2));
     assert_eq!(flyout_cells.len(), HEATMAP_FLYOUT_DAYS);
     assert_eq!(dock_cells.len(), HEATMAP_DOCK_DAYS);
+    // The island card's longer window ends on the same days, explicit levels included.
+    assert_eq!(island_cells.len(), HEATMAP_ISLAND_DAYS);
+    assert_eq!(
+        island_cells[HEATMAP_ISLAND_DAYS - HEATMAP_FLYOUT_DAYS..],
+        flyout_cells[..]
+    );
+    assert_eq!(island_cells[HEATMAP_ISLAND_DAYS - 3..], [1, 3, 0]);
+    assert_eq!(island_start_day, today - (HEATMAP_ISLAND_DAYS as i64 - 1));
     // Last 3 days: Dec 4 (level 1), Dec 5 (level 3), Dec 6 (level 0).
     assert_eq!(dock_cells[27], 1);
     assert_eq!(dock_cells[28], 3);

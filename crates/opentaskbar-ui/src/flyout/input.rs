@@ -951,6 +951,9 @@ impl FlyoutState<'_> {
                     ratio: Some(ratio),
                 });
             } else {
+                if let Some(last) = release_sample(&self.spec, id, ratio) {
+                    self.dispatch_live(last);
+                }
                 self.dispatch_live(LiveEvent::SliderEnd { id });
             }
             return;
@@ -1190,6 +1193,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as i16;
+            // A held slider owns the pointer: nothing scrolls or adjusts under it.
+            if state.dragging_slider.is_some() {
+                return 0;
+            }
             if (state.wheel_slider.is_some() || state.wheel_any_slider_step.is_some())
                 && state.on_live.is_some()
             {

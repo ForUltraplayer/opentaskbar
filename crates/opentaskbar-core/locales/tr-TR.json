@@ -1362,6 +1362,7 @@
     "DeveloperRank": "Sıralama",
     "DeveloperHeatmapLess": "Az",
     "DeveloperHeatmapMore": "Çok",
+    "DeveloperHeatmapRange": "Son {0} ay",
     "WidgetMarkets": "Piyasalar",
     "MarketsPrimarySymbol": "Birincil sembol",
     "MarketsRefreshNote": "Herkese açık Binance ve ExchangeRate-API uç noktalarından 5 dakikada bir otomatik hız sınırı beklemesiyle güncellenir. API anahtarı gerekmez.",

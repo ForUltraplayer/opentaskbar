@@ -1740,12 +1740,35 @@ impl BrightnessController {
         delta_pct: i16,
         unison: bool,
     ) -> Option<u8> {
+        self.step_if(preferred_device, delta_pct, unison, |_| true)
+    }
+
+    /// [`Self::step_brightness`] for one monitor id: does nothing when that monitor is gone
+    /// or unsupported instead of falling back to another display.
+    pub fn step_monitor_brightness(&self, id: &str, delta_pct: i16, unison: bool) -> Option<u8> {
+        self.step_if(Some(id), delta_pct, unison, |monitors| {
+            monitors
+                .iter()
+                .any(|m| m.id.eq_ignore_ascii_case(id) && m.is_supported())
+        })
+    }
+
+    fn step_if(
+        &self,
+        preferred_device: Option<&str>,
+        delta_pct: i16,
+        unison: bool,
+        allowed: impl FnOnce(&[MonitorBrightness]) -> bool,
+    ) -> Option<u8> {
         let (display_pct, queued_any) = {
             let mut state = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            if !allowed(&state.snapshot.monitors) {
+                return None;
+            }
             let (changed, display_pct) = apply_step(
                 &mut state.snapshot.monitors,
                 preferred_device,

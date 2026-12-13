@@ -1362,6 +1362,7 @@
     "DeveloperRank": "排名",
     "DeveloperHeatmapLess": "少",
     "DeveloperHeatmapMore": "多",
+    "DeveloperHeatmapRange": "过去{0}个月",
     "WidgetMarkets": "行情",
     "MarketsPrimarySymbol": "主显示标的",
     "MarketsRefreshNote": "每 5 分钟从公开的 Binance 与 ExchangeRate-API 接口更新，触发限流时自动退避。无需 API 密钥。",

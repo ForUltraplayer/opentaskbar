@@ -92,6 +92,8 @@ pub fn valid_developer_secret(key: &str) -> bool {
 
 pub const HEATMAP_DOCK_DAYS: usize = 30;
 pub const HEATMAP_FLYOUT_DAYS: usize = 112; // 7 rows x 16 cols
+/// Days behind the expanded island card: 28 weeks fill its full inner width.
+pub const HEATMAP_ISLAND_DAYS: usize = 196; // 7 rows x 28 cols
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeveloperData {
@@ -135,6 +137,10 @@ pub enum DeveloperData {
         dock_cells: [u8; HEATMAP_DOCK_DAYS],
         /// 112 recent days (oldest to newest, 7 rows x 16 cols), intensity level 0..=4.
         flyout_cells: Vec<u8>,
+        /// 196 recent days (oldest to newest, 7 rows x 28 cols) for the expanded island card.
+        island_cells: Vec<u8>,
+        /// Days since the Unix epoch of `island_cells[0]`.
+        island_start_day: i64,
     },
     GitHubOverview {
         login: String,
@@ -283,12 +289,12 @@ const ACTIVITY_QUERY: &str = r"query($from: DateTime!, $to: DateTime!) {
   }
 }";
 
-/// Contribution window fetched per refresh: the 112-day heatmap plus a
+/// Contribution window fetched per refresh: the 196-day heatmap plus a
 /// streak buffer. `totalContributions` still covers the requested range
 /// only, so the year total comes from `ACTIVITY_TOTAL_QUERY` instead of
 /// asking GitHub to build a full year of calendar data every refresh
 /// (that full-year collection is what took ~20 s per poll).
-const ACTIVITY_WINDOW_DAYS: i64 = HEATMAP_FLYOUT_DAYS as i64 + 62;
+const ACTIVITY_WINDOW_DAYS: i64 = HEATMAP_ISLAND_DAYS as i64 + 62;
 
 /// Owned (owner, repo) pair for the repo-scoped queries, from the
 /// normalized `owner/repo` setting. `None` when unconfigured/invalid.
@@ -790,12 +796,12 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         })
         .count() as u64;
 
-    let window_start = current_day - (HEATMAP_FLYOUT_DAYS as i64 - 1);
-    let mut raw_counts = Vec::with_capacity(HEATMAP_FLYOUT_DAYS);
-    let mut explicit_levels = Vec::with_capacity(HEATMAP_FLYOUT_DAYS);
+    let island_start_day = current_day - (HEATMAP_ISLAND_DAYS as i64 - 1);
+    let mut raw_counts = Vec::with_capacity(HEATMAP_ISLAND_DAYS);
+    let mut explicit_levels = Vec::with_capacity(HEATMAP_ISLAND_DAYS);
     let mut any_explicit = false;
-    for offset in 0..HEATMAP_FLYOUT_DAYS as i64 {
-        let day_num = window_start + offset;
+    for offset in 0..HEATMAP_ISLAND_DAYS as i64 {
+        let day_num = island_start_day + offset;
         let (count, level) = days.get(&day_num).copied().unwrap_or((0, None));
         raw_counts.push(count);
         if level.is_some() {
@@ -804,7 +810,7 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         explicit_levels.push(level);
     }
     let quantized = quantize_heatmap_levels(&raw_counts);
-    let flyout_cells: Vec<u8> = if any_explicit {
+    let island_cells: Vec<u8> = if any_explicit {
         explicit_levels
             .into_iter()
             .zip(quantized)
@@ -813,6 +819,7 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
     } else {
         quantized
     };
+    let flyout_cells = island_cells[HEATMAP_ISLAND_DAYS - HEATMAP_FLYOUT_DAYS..].to_vec();
     let dock_cells = slice_dock_cells(&flyout_cells);
 
     Ok(DeveloperData::GitHubActivity {
@@ -824,6 +831,8 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         streak,
         dock_cells,
         flyout_cells,
+        island_cells,
+        island_start_day,
     })
 }
 

@@ -1362,6 +1362,7 @@
     "DeveloperRank": "Рейтинг",
     "DeveloperHeatmapLess": "Менше",
     "DeveloperHeatmapMore": "Більше",
+    "DeveloperHeatmapRange": "Останні {0} міс.",
     "WidgetMarkets": "Ринки",
     "MarketsPrimarySymbol": "Основний тикер",
     "MarketsRefreshNote": "Оновлюється кожні 5 хвилин із публічних джерел Binance та ExchangeRate-API з автоматичною паузою при ліміті. Без API-ключа.",

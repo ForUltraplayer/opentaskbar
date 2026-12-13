@@ -179,6 +179,17 @@ pub fn filter_pnp_fallback_rows(
         .collect()
 }
 
+/// Whole wheel detents (`120` units each) in `remainder + delta`; the rest is carried over,
+/// and a direction reversal drops it.
+pub(crate) fn wheel_detents(remainder: &mut i32, delta: i32) -> i32 {
+    if remainder.signum() * delta.signum() < 0 {
+        *remainder = 0;
+    }
+    let total = remainder.saturating_add(delta);
+    *remainder = total % 120;
+    total / 120
+}
+
 /// Rows shown from one native pass: only devices verified as connected now, so a mouse
 /// switched to its cable or a headset turned off disappears instead of lingering as
 /// last-known. Also reports whether the pass found no device at all, which (unlike a pass
@@ -2081,14 +2092,7 @@ impl WidgetRuntime {
         if delta == 0 {
             return None;
         }
-        if self.brightness_wheel_remainder != 0
-            && self.brightness_wheel_remainder.signum() != delta.signum()
-        {
-            self.brightness_wheel_remainder = 0;
-        }
-        let total = self.brightness_wheel_remainder.saturating_add(delta);
-        let detents = total / 120;
-        self.brightness_wheel_remainder = total % 120;
+        let detents = wheel_detents(&mut self.brightness_wheel_remainder, delta);
         if detents == 0 {
             return None;
         }

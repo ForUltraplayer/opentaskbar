@@ -1362,6 +1362,7 @@
     "DeveloperRank": "Ranglijst",
     "DeveloperHeatmapLess": "Minder",
     "DeveloperHeatmapMore": "Meer",
+    "DeveloperHeatmapRange": "Afgelopen {0} maanden",
     "WidgetMarkets": "Markten",
     "MarketsPrimarySymbol": "Primair symbool",
     "MarketsRefreshNote": "Ververst elke 5 minuten via openbare Binance- en ExchangeRate-API-eindpunten met automatische wachttijd bij limieten. Geen API-sleutel nodig.",

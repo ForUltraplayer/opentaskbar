@@ -98,6 +98,7 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
         canonical,
         "quicksettings"
             | "audio"
+            | "brightness"
             | "bluetoothbattery"
             | "storage"
             | "stats"
@@ -1987,6 +1988,7 @@ mod tests {
             "stats",
             "netspeed",
             "keyboard",
+            "brightness",
             "aiusage_claude",
             "aiusage_codex",
         ] {
@@ -1994,6 +1996,10 @@ mod tests {
             assert!(!opens_island_card(id), "{id} must not open the island card");
         }
         assert!(keeps_dock_flyout("SystemStats"));
+        for alias in ["Brightness", "screenbrightness", "monitorbrightness"] {
+            assert!(keeps_dock_flyout(alias), "{alias}");
+            assert!(!opens_island_card(alias), "{alias}");
+        }
     }
 
     #[test]
@@ -2048,7 +2054,6 @@ mod tests {
             "weather",
             "prayer",
             "battery",
-            "brightness",
             "focus",
             "stopwatch",
             "countdown",

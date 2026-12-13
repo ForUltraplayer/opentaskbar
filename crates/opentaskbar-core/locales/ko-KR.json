@@ -1362,6 +1362,7 @@
     "DeveloperRank": "순위",
     "DeveloperHeatmapLess": "적음",
     "DeveloperHeatmapMore": "많음",
+    "DeveloperHeatmapRange": "최근 {0}개월",
     "WidgetMarkets": "마켓",
     "MarketsPrimarySymbol": "기본 종목",
     "MarketsRefreshNote": "공개 Binance 및 ExchangeRate-API 엔드포인트에서 5분마다 자동 갱신하며 요청 제한 시 자동 대기합니다. API 키 불필요.",

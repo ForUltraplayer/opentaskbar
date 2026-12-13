@@ -1362,6 +1362,7 @@
     "DeveloperRank": "順位",
     "DeveloperHeatmapLess": "少",
     "DeveloperHeatmapMore": "多",
+    "DeveloperHeatmapRange": "過去{0}ヶ月",
     "WidgetMarkets": "マーケット",
     "MarketsPrimarySymbol": "メイン銘柄",
     "MarketsRefreshNote": "公開の Binance および ExchangeRate-API から5分ごとに自動更新（レート制限時は自動待機）。APIキーは不要です。",

@@ -1362,6 +1362,7 @@
     "DeveloperRank": "Clasificación",
     "DeveloperHeatmapLess": "Menos",
     "DeveloperHeatmapMore": "Más",
+    "DeveloperHeatmapRange": "Últimos {0} meses",
     "WidgetMarkets": "Mercados",
     "MarketsPrimarySymbol": "Símbolo principal",
     "MarketsRefreshNote": "Se actualiza cada 5 minutos desde los endpoints públicos de Binance y ExchangeRate-API con espera automática ante límites. Sin clave de API.",
