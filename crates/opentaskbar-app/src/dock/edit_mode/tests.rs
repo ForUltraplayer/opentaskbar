@@ -1,36 +1,37 @@
 use super::*;
 
-#[test]
-fn settings_open_close_and_explicit_dismissal_are_edge_triggered() {
-    let mut state = Session::default();
-    state.settings_changed(Some(10));
-    assert!(state.mode == Mode::Settings);
-    state.settings_changed(None);
-    assert!(state.mode == Mode::Off);
-    state.settings_changed(Some(20));
-    state.dismiss();
-    state.settings_changed(Some(20));
-    assert!(state.mode == Mode::Off);
-    state.settings_changed(Some(21));
-    assert!(state.mode == Mode::Settings);
+const DPIS: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+const EDGES: [DockEdge; 3] = [DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
+
+fn settle(edit: &mut EditMode, ms: u32) {
+    for _ in 0..(ms * 120 / 1000) {
+        edit.step(1.0 / 120.0, true);
+    }
 }
 
 #[test]
-fn hold_latches_on_deadline_and_survives_release_and_settings_close() {
+fn edit_mode_has_no_passive_entry() {
+    // Only the hold latch or an explicit latch can enter: there is no
+    // external presence input, and the mode is a plain on/off pair.
+    let mut session = Session::default();
+    assert!(session.mode == Mode::Off);
+    assert!(!session.latch_if_due(Instant::now() + HOLD));
+    session.latch();
+    assert!(session.mode == Mode::Latched);
+    session.dismiss();
+    assert!(session.mode == Mode::Off && session.hold.is_none());
+}
+
+#[test]
+fn hold_latches_at_550ms_only() {
     let now = Instant::now();
-    for window in [None, Some(42)] {
-        let mut session = Session::default();
-        session.settings_changed(window);
-        session.hold = Some(now);
-        assert!(!session.latch_if_due(now + Duration::from_millis(449)));
-        assert!(session.latch_if_due(now + Duration::from_millis(450)));
-        assert!(session.hold.is_none());
-        session.settings_changed(None);
-        assert!(session.mode == Mode::Latched);
-        session.dismiss();
-        assert!(session.mode == Mode::Off);
-        assert!(!session.latch_if_due(now + Duration::from_secs(1)));
-    }
+    let mut session = Session {
+        hold: Some(now),
+        ..Session::default()
+    };
+    assert!(!session.latch_if_due(now + Duration::from_millis(549)));
+    assert!(session.latch_if_due(now + Duration::from_millis(550)));
+    assert!(session.hold.is_none() && session.mode == Mode::Latched);
 }
 
 #[test]
@@ -46,38 +47,222 @@ fn cancelled_hold_cannot_latch_from_a_stale_timer() {
 }
 
 #[test]
-fn done_and_escape_share_a_reversible_exit_that_parks_at_zero() {
-    let start = Instant::now();
+fn reserve_target_is_deferred_while_a_gesture_is_down() {
+    assert_eq!(reserve_target(true, true, 0.0), 0.0);
+    assert_eq!(reserve_target(true, false, 0.0), 1.0);
+    // An open slot stays open during later edit drags.
+    assert_eq!(reserve_target(true, true, 1.0), 1.0);
+    assert_eq!(reserve_target(false, true, 1.0), 0.0);
+    assert_eq!(reserve_target(false, false, 1.0), 0.0);
+}
+
+#[test]
+fn chrome_spring_reverses_with_velocity_continuity_and_parks() {
     let mut edit = EditMode::default();
     assert!(!edit.moving());
-    edit.session.settings_changed(Some(42));
-    edit.transition = Some((start, 0.0));
-    let mid = start + TRANSITION / 2;
-    assert!(!edit.advance(mid, true));
-    assert!((edit.progress - 0.5).abs() < 0.001);
+    edit.session.latch();
+    assert!(edit.moving());
+    while edit.chrome.value < 0.5 {
+        edit.step(1.0 / 120.0, true);
+    }
     edit.session.dismiss();
-    edit.transition = Some((mid, edit.progress));
-    assert!(edit.advance(mid + TRANSITION, true));
-    assert!(!edit.active() && !edit.moving());
-    assert_eq!(edit.reserve(false), 0.0);
-    edit.session.settings_changed(Some(43));
-    edit.transition = Some((mid, 0.0));
-    assert!(edit.advance(mid, false));
-    assert_eq!(edit.progress, 1.0);
+    let mut velocity = edit.chrome.velocity;
+    assert!(velocity > 0.0);
+    // The reversal keeps momentum: no reset to zero, no jump (|dv| <= w^2 dt).
+    edit.step(1.0 / 120.0, true);
+    assert!(edit.chrome.velocity > 0.0);
+    velocity = edit.chrome.velocity;
+    let mut steps = 0;
+    while !edit.chrome.settled_at(0.0) {
+        edit.step(1.0 / 120.0, true);
+        assert!((edit.chrome.velocity - velocity).abs() < 400.0 / 120.0 * 1.5);
+        velocity = edit.chrome.velocity;
+        steps += 1;
+        assert!(steps <= 72, "chrome spring must settle within 600 ms");
+    }
     assert!(!edit.moving());
 }
 
 #[test]
-fn badge_hit_includes_overhang_and_excludes_square_corners_at_fractional_dpi() {
-    for dpi in [1.0, 1.25, 1.5, 1.75, 2.0, 3.0] {
-        let rect = (51.5, 20.25, 130.0, 64.0);
-        let badge = Badge::new(rect, 1.0, dpi);
-        assert!(badge.contains(rect.0 - 5.0, rect.1 - 2.0));
-        assert!(badge.contains(badge.x + 8.5, badge.y));
-        assert!(!badge.contains(badge.x - 8.5, badge.y - 8.5));
-        assert!(!badge.contains(rect.0 + 22.0, rect.1 + 10.0));
-        assert!(!Badge::new(rect, 0.0, dpi).contains(rect.0, rect.1));
+fn idle_edit_mode_requests_no_frames() {
+    let mut edit = EditMode::default();
+    edit.session.latch();
+    edit.reserve_goal = 1.0;
+    settle(&mut edit, 600);
+    assert!(edit.chrome.settled_at(1.0) && edit.reserve.settled_at(1.0));
+    assert!(!edit.moving() && edit.removal.is_none());
+    assert_eq!(edit.reserve_dips(), DONE_FULL_SPAN);
+}
+
+#[test]
+fn animations_off_snaps_every_channel() {
+    let mut edit = EditMode::default();
+    edit.session.latch();
+    edit.reserve_goal = 1.0;
+    edit.step(1.0 / 60.0, false);
+    assert!(!edit.moving());
+    assert_eq!((edit.chrome.value, edit.reserve.value), (1.0, 1.0));
+}
+
+#[test]
+fn done_layout_grows_the_pill_not_the_viewport() {
+    let layout = DoneLayout::choose(900.0, 1904.0, false, false);
+    assert_eq!(layout, DoneLayout::FULL);
+    let mut edit = EditMode {
+        layout,
+        reserve_goal: 1.0,
+        ..EditMode::default()
+    };
+    edit.step(0.0, false);
+    let pill = 900.0 + edit.reserve_dips();
+    assert_eq!(pill, 1012.0);
+    assert_eq!(pill - edit.reserve_dips(), 900.0);
+}
+
+#[test]
+fn done_layout_compacts_when_capped() {
+    assert_eq!(
+        DoneLayout::choose(1880.0, 1904.0, false, false),
+        DoneLayout::COMPACT
+    );
+    assert_eq!(
+        DoneLayout::choose(400.0, 1904.0, false, true),
+        DoneLayout::COMPACT
+    );
+    assert_eq!(
+        DoneLayout::choose(400.0, 1904.0, true, false),
+        DoneLayout::COMPACT
+    );
+    assert_eq!(DONE_COMPACT_SPAN, 44.0);
+}
+
+#[test]
+fn window_reserve_applies_to_custom_width() {
+    let settings = DockSettings {
+        dock_custom_width_dips: Some(900.0),
+        ..DockSettings::default()
+    };
+    let animations = settings.icon_animations;
+    let window = |reserve: f32| {
+        let metrics = EffectiveMetrics {
+            edit_reserve_dips: reserve,
+            ..EffectiveMetrics::default()
+        };
+        compute_window_dips_with_animations(&settings, &animations, 6, 3840.0, &metrics).0
+    };
+    assert_eq!(window(DONE_FULL_SPAN) - window(0.0), DONE_FULL_SPAN);
+    // Still clamped to the monitor.
+    assert!(window(10_000.0) <= 3840.0);
+}
+
+#[test]
+fn badge_never_covers_content_or_leaves_its_clip() {
+    let rects = [(51.5, 20.25, 130.0, 64.0), (10.0, 300.0, 54.0, 344.5)];
+    for dpi in DPIS {
+        for edge in EDGES {
+            for rect in rects {
+                let axis = layout::axis_for_edge(edge);
+                let (main_start, main_end) = axis.main_span(rect);
+                let (cross_start, cross_end) = axis.cross_span(rect);
+                let badge = Badge::new(rect, edge, 8.0, 1.0, dpi);
+                assert!(!badge.hover_only);
+                let main = axis.main_coordinate(badge.x, badge.y);
+                let cross = if axis == DockAxis::Vertical {
+                    badge.x
+                } else {
+                    badge.y
+                };
+                let snap = 1.0 / dpi;
+                // At most 6 DIP into the item on both axes.
+                assert!(main + badge.radius - main_start <= 6.0 + snap);
+                assert!(main - badge.radius >= main_start - 9.0);
+                assert!(main < main_end);
+                let inward = layout::bounce_direction(edge);
+                if inward < 0.0 {
+                    assert!(cross + badge.radius - cross_start <= 6.0 + snap);
+                    // Inside the 8 DIP overhang clip on the inward side.
+                    assert!(cross - badge.radius >= cross_start - 8.0 - snap);
+                } else {
+                    assert!(cross_end - (cross - badge.radius) <= 6.0 + snap);
+                    assert!(cross + badge.radius <= cross_end + 8.0 + snap);
+                }
+            }
+        }
     }
+}
+
+#[test]
+fn badge_falls_back_inside_the_corner_without_headroom() {
+    let rect = (100.0, 20.0, 180.0, 64.0);
+    for overhang in [0.0, 3.9] {
+        let badge = Badge::new(rect, DockEdge::Bottom, overhang, 1.0, 1.0);
+        assert!(badge.hover_only);
+        assert!(DockState::hit_rect(Some(rect), badge.x, badge.y));
+    }
+    assert!(!Badge::new(rect, DockEdge::Bottom, 4.0, 1.0, 1.0).hover_only);
+}
+
+#[test]
+fn badge_hit_priority_and_target_size() {
+    for dpi in DPIS {
+        let badge = Badge::new((51.5, 20.25, 130.0, 64.0), DockEdge::Bottom, 8.0, 1.0, dpi);
+        assert!(badge.contains(badge.x + 10.9, badge.y));
+        assert!(!badge.contains(badge.x + 11.1, badge.y));
+        assert!(2.0 * BADGE_HIT_RADIUS * dpi >= 22.0);
+        assert!(2.0 * BADGE_RADIUS * dpi >= 14.0);
+        assert!(
+            !Badge::new((0.0, 0.0, 9.0, 9.0), DockEdge::Bottom, 8.0, 0.0, dpi).contains(0.0, 0.0)
+        );
+    }
+}
+
+#[test]
+fn badge_press_is_cancelled_by_travel_not_turned_into_a_drag() {
+    let press = Press {
+        control: Control::Remove("clock"),
+        x: 50.0,
+        y: 20.0,
+    };
+    assert!(!press.cancelled_by(55.9, 20.0));
+    assert!(press.cancelled_by(56.0, 20.0));
+    assert!(press.cancelled_by(50.0, 14.0));
+}
+
+#[test]
+fn dragged_widget_lift_is_mode_independent_and_inward() {
+    let sm = ScrollMetrics {
+        vp_left: 0.0,
+        vp_right: 1000.0,
+        max_scroll: 0.0,
+        offset: 0.0,
+        shell_start_x: 0.0,
+        apps_start_x: 0.0,
+        right_anchor_x: 0.0,
+        widgets_shift: 0.0,
+        can_scroll_left: false,
+        can_scroll_right: false,
+    };
+    let drag = WidgetDragState {
+        from_index: 0,
+        origin_x: 100.0,
+        current_x: 140.0,
+        grab_offset_x: 0.0,
+        active: true,
+    };
+    let rect = (60.0, 20.0, 140.0, 60.0);
+    let lifted = dragged_widget_rect(DockAxis::Horizontal, DockEdge::Bottom, rect, drag, &sm);
+    assert_eq!(
+        lifted,
+        (100.0, 20.0 - EDIT_LIFT_DIPS, 180.0, 60.0 - EDIT_LIFT_DIPS)
+    );
+    let left = dragged_widget_rect(
+        DockAxis::Vertical,
+        DockEdge::Left,
+        (20.0, 60.0, 60.0, 140.0),
+        drag,
+        &sm,
+    );
+    assert_eq!(left.0, 20.0 + EDIT_LIFT_DIPS);
 }
 
 #[test]
@@ -98,6 +283,24 @@ fn removal_closes_the_gap_on_the_same_clock_as_the_fade() {
     assert_eq!(removal.pose(), (0.65, 0.0));
     assert_eq!(removal.gap(90.0, 6.0), 96.0);
     assert!(removal.advance(start, false));
+}
+
+#[test]
+fn removal_gap_of_the_last_widget_includes_the_lead() {
+    let removal = Removal {
+        id: "clock",
+        start: Instant::now(),
+        progress: 1.0,
+    };
+    assert_eq!(removal_gap_for(removal, 90.0, 6.0, 8.0, 1), 104.0);
+    assert_eq!(removal_gap_for(removal, 90.0, 6.0, 8.0, 2), 96.0);
+}
+
+#[test]
+fn edit_entry_is_localized_in_the_dock_menu() {
+    let source = include_str!("../../platform/win32.rs");
+    assert!(source.contains(r#"MENU_EDIT_DOCK, MenuIcon::Layers, loc::t("DockEditEnter")"#));
+    assert!(source.contains("MENU_EDIT_DOCK => ContextAction::EditDock"));
 }
 
 #[test]
@@ -130,4 +333,13 @@ fn mixed_drag_and_removal_survive_a_settings_round_trip() -> std::io::Result<()>
         ["clock", "audio", "weather"]
     );
     Ok(())
+}
+
+#[test]
+fn settings_never_drive_edit_mode_and_edit_drags_keep_merge() {
+    let chrome = include_str!("../../ui/settings/window_chrome.rs");
+    assert!(!chrome.contains("SettingsWindowChanged"));
+    let visuals = include_str!("../sync/visuals.rs");
+    assert!(visuals.contains("            if let Some(cand) = drag_merge_zone_target("));
+    assert!(!visuals.contains("!self.edit.active()\n                && let Some(cand)"));
 }

@@ -1728,6 +1728,9 @@
     "TrayAppNameFallback": "Aplikacja",
     "TrayFallbackAppName": "Aplikacja",
     "DockWidthPixelsValue": "{0} ({1} px)",
+    "DockEditEnter": "Edytuj dok",
+    "DockEditDone": "Gotowe",
+    "DockEditRemoveWidget": "Usuń widżet",
     "TaskbarReplacementConsentTitle": "Zastąpić pasek zadań Windows?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar może ukryć pasek zadań Windows i używać zamiast niego docka.\n\nPasek zadań Windows wraca automatycznie po zamknięciu OpenTaskbar, a w każdej chwili możesz go przywrócić opcją „Przywróć pasek zadań Windows” w Ustawieniach.\n\nWybierz Tak, aby ukryć pasek zadań Windows, lub Nie, aby go zachować i używać docka obok niego. Start, Wyszukiwanie i Szybkie ustawienia również przesuną się obok doka po otwarciu."
   },

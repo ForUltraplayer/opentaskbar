@@ -669,6 +669,7 @@ impl DockState {
                 self.dcomp.add_child(&self.dcomp.root, node);
             }
         }
+        self.dcomp.add_child(&self.dcomp.root, &self.edit_under);
         self.pill_scroll_container.remove_all_children();
         self.dcomp
             .add_child(&self.dcomp.root, &self.pill_scroll_container);
@@ -882,6 +883,7 @@ impl DockState {
             .add_child(&self.dcomp.root, &self.scroll_prev_node);
         self.dcomp
             .add_child(&self.dcomp.root, &self.scroll_next_node);
+        self.dcomp.add_child(&self.dcomp.root, &self.edit_shadow);
         self.dcomp.add_child(&self.dcomp.root, &self.drag_ghost);
         self.dcomp.add_child(&self.dcomp.root, &self.tooltip_node);
         self.dcomp.add_child(&self.dcomp.root, &self.edit_root);

@@ -363,6 +363,10 @@ const C3_NEW_KEYS: &[&str] = &[
     "SettingDescEnable3dAltTab",
     "SettingsAltTabStyle",
     "SettingDescAltTabStyle",
+    // Dock edit mode.
+    "DockEditEnter",
+    "DockEditDone",
+    "DockEditRemoveWidget",
 ];
 
 #[test]
@@ -699,5 +703,21 @@ fn alt_tab_style_keys_are_translated_in_every_language() {
             assert_ne!(value, key, "{tag} missing {key}");
             assert_ne!(value, english, "{tag}/{key} must be translated");
         }
+    }
+}
+
+#[test]
+fn catalogs_are_utf8_without_bom() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    for tag in LANGS {
+        let bytes = std::fs::read(dir.join(format!("{tag}.json"))).unwrap();
+        assert!(
+            !bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "{tag}.json has a BOM"
+        );
+        assert!(
+            std::str::from_utf8(&bytes).is_ok(),
+            "{tag}.json is not UTF-8"
+        );
     }
 }

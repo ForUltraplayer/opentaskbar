@@ -1728,6 +1728,9 @@
     "TrayAppNameFallback": "應用程式",
     "TrayFallbackAppName": "應用程式",
     "DockWidthPixelsValue": "{0} ({1} 像素)",
+    "DockEditEnter": "編輯 Dock",
+    "DockEditDone": "完成",
+    "DockEditRemoveWidget": "移除小工具",
     "TaskbarReplacementConsentTitle": "要替換 Windows 工作列嗎？",
     "TaskbarReplacementConsentMessage": "OpenTaskbar 可以隱藏 Windows 工作列，並用 Dock 代替它。\n\n退出 OpenTaskbar 時，Windows 工作列會自動還原；你也可以隨時在設定中使用「還原 Windows 工作列」將其還原。\n\n選擇「是」隱藏 Windows 工作列，或選擇「否」保留它並同時使用 Dock。 開始功能表、搜尋和快速設定開啟時也會移到 Dock 旁邊。"
   },

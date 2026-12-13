@@ -1,5 +1,5 @@
-//! Transparent edit chrome. Rasterize once per size/theme, then animate only
-//! compositor transforms and opacity, independent of the dock's glass backend.
+//! Transparent edit chrome. Surfaces rasterize once per size/theme; frames
+//! animate only compositor transforms, clips and opacity.
 use super::*;
 use dcomp::{color_rgba, rrect};
 use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE};
@@ -7,25 +7,81 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::core::Result;
 use windows_numerics::Vector2;
 
-pub(super) fn done_span(vertical: bool) -> f32 {
-    if vertical { 50.0 } else { 112.0 }
+/// Full capsule: 8 gap + 1 hairline + 7 pad + 92 capsule + 4 pad.
+const DONE_CAPSULE_W: f32 = 92.0;
+const DONE_CIRCLE: f32 = 32.0;
+const HOVER_RADIUS: f32 = 10.0;
+const SHADOW_BLUR: f32 = 8.0;
+
+/// A rounded solid plate without per-size rasterization: a 1x1 surface scaled
+/// to the target, inside a parent whose rounded clip shapes it.
+struct Plate {
+    clip_node: VisualNode,
+    clip: IDCompositionRectangleClip,
+    fill: VisualNode,
+}
+
+impl Plate {
+    fn new(engine: &DcompEngine, parent: &VisualNode, rgba: (u8, u8, u8, f32)) -> Result<Self> {
+        let clip_node = engine.create_node()?;
+        let clip = engine.create_rect_clip()?;
+        clip_node.set_clip(&clip);
+        let fill = engine.create_node()?;
+        fill.try_set_content(Some(&engine.create_rounded_rect_surface(1, 1, 0.0, rgba)?))?;
+        clip_node.add_child(&fill);
+        parent.add_child(&clip_node);
+        Ok(Self {
+            clip_node,
+            clip,
+            fill,
+        })
+    }
+
+    fn place(&self, rect: Option<DipRect>, radius: f32, opacity: f32, dpi: f32) {
+        let Some((l, t, r, b)) = rect.filter(|_| opacity > 0.0) else {
+            self.fill.hide();
+            return;
+        };
+        let px = |v: f32| (v * dpi).round();
+        let (l, t, r, b) = (px(l), px(t), px(r), px(b));
+        DcompEngine::update_rounded_clip_rect(&self.clip, l, t, r, b, radius * dpi, radius * dpi);
+        self.clip_node.set_transform(1.0, 1.0, 0.0, 0.0);
+        self.fill
+            .set_rect_and_opacity((r - l).max(1.0), (b - t).max(1.0), l, t, opacity);
+    }
 }
 
 pub(super) struct Visuals {
     pub(super) items: Vec<Item>,
     pub(super) done_rect: DipRect,
     pub(super) viewport: (DockAxis, f32, f32),
-    done: VisualNode,
+    well: VisualNode,
+    well_size: (u32, u32),
+    hover: Plate,
+    placeholder: Plate,
+    badge_layer: VisualNode,
+    badge_clip: IDCompositionRectangleClip,
     badge: IDCompositionSurface,
-    strip: VisualNode,
+    done: VisualNode,
+    done_sep: VisualNode,
 }
 
 pub(super) struct Item {
-    frame: VisualNode,
     badge: VisualNode,
-    size: (u32, u32),
     pub(super) hit: Option<(ContentItem, DipRect)>,
     pub(super) badge_hit: Option<(&'static str, Badge)>,
+}
+
+/// Drag lift shadows. They exist in both modes, rasterized once per size.
+#[derive(Default)]
+pub(in crate::dock) struct Shadows {
+    ghost: Option<Shadow>,
+    widget: Option<Shadow>,
+}
+
+struct Shadow {
+    node: VisualNode,
+    key: (u32, u32, bool),
 }
 
 fn badge_surface(
@@ -49,7 +105,13 @@ fn badge_surface(
             dc.FillEllipse(&raw const circle, &fill);
             dc.DrawEllipse(&raw const circle, &ink, dpi, None);
             dc.FillRoundedRectangle(
-                &rrect(w * 0.26, r - dpi, w * 0.74, h * 0.5 + dpi, dpi),
+                &rrect(
+                    w * 0.28,
+                    r - 0.75 * dpi,
+                    w * 0.72,
+                    h * 0.5 + 0.75 * dpi,
+                    dpi,
+                ),
                 &ink,
             );
         }
@@ -57,52 +119,52 @@ fn badge_surface(
     })
 }
 
-fn frame_surface(
+/// The single "editing" cue: a faint accent well over the content viewport.
+fn well_surface(
     engine: &DcompEngine,
     size: (u32, u32),
+    radius: f32,
     dpi: f32,
     palette: &design::Palette,
+    glass: bool,
 ) -> Result<IDCompositionSurface> {
     engine.draw_surface(size.0, size.1, |dc, w, h| {
-        let (red, green, blue) = palette.text_primary;
-        let (a, b, c) = palette.elevated;
-        let inset = 0.75 * dpi;
-        let radius = (10.0 * dpi).min(w.min(h) * 0.35);
+        let (red, green, blue) = palette.accent;
+        let inset = 0.5 * dpi;
+        let radius = (radius * dpi - inset).clamp(0.0, w.min(h) * 0.5);
+        let shape = rrect(inset, inset, w - inset, h - inset, radius);
         // SAFETY: draw_surface owns the active context and the brushes are local.
         unsafe {
-            let stroke = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.55), None)?;
-            dc.DrawRoundedRectangle(
-                &rrect(inset, inset, w - inset, h - inset, radius),
-                &stroke,
-                dpi,
+            let fill = dc.CreateSolidColorBrush(
+                &color_rgba(red, green, blue, if glass { 0.035 } else { 0.05 }),
                 None,
-            );
-            let bg = dc.CreateSolidColorBrush(&color_rgba(a, b, c, 0.92), None)?;
-            let ink = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.95), None)?;
-            let cx = w - 8.0 * dpi;
-            let cy = h * 0.5;
-            dc.FillRoundedRectangle(
-                &rrect(
-                    cx - 6.0 * dpi,
-                    cy - 9.0 * dpi,
-                    cx + 6.0 * dpi,
-                    cy + 9.0 * dpi,
-                    5.0 * dpi,
-                ),
-                &bg,
-            );
-            for col in [-2.0, 2.0] {
-                for row in [-4.5, 0.0, 4.5] {
-                    let dot = D2D1_ELLIPSE {
-                        point: Vector2 {
-                            X: cx + col * dpi,
-                            Y: cy + row * dpi,
-                        },
-                        radiusX: 1.25 * dpi,
-                        radiusY: 1.25 * dpi,
-                    };
-                    dc.FillEllipse(&raw const dot, &ink);
-                }
+            )?;
+            let stroke = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.40), None)?;
+            dc.FillRoundedRectangle(&raw const shape, &fill);
+            dc.DrawRoundedRectangle(&raw const shape, &stroke, dpi, None);
+        }
+        Ok(())
+    })
+}
+
+/// Soft rounded shadow: stacked insets approximate a Gaussian falloff.
+fn shadow_surface(
+    engine: &DcompEngine,
+    size: (u32, u32),
+    radius: f32,
+    blur: f32,
+    alpha: f32,
+) -> Result<IDCompositionSurface> {
+    const STEPS: u8 = 8;
+    engine.draw_surface(size.0, size.1, |dc, w, h| {
+        // SAFETY: draw_surface owns the active context and the brush is local.
+        unsafe {
+            let brush =
+                dc.CreateSolidColorBrush(&color_rgba(0, 0, 0, alpha / f32::from(STEPS)), None)?;
+            for step in 0..STEPS {
+                let inset = blur * (f32::from(step) + 0.5) / f32::from(STEPS);
+                let r = (radius + blur - inset).clamp(0.0, ((w.min(h)) * 0.5 - inset).max(0.0));
+                dc.FillRoundedRectangle(&rrect(inset, inset, w - inset, h - inset, r), &brush);
             }
         }
         Ok(())
@@ -112,44 +174,69 @@ fn frame_surface(
 fn done_surface(
     engine: &DcompEngine,
     dpi: f32,
-    vertical: bool,
+    layout: DoneLayout,
+    height: f32,
     palette: &design::Palette,
 ) -> Result<IDCompositionSurface> {
-    let label = loc::t("StickyNoteDone");
-    let (w, h) = if vertical {
-        (42.0, 38.0)
+    let (w, h) = if layout.compact {
+        (DONE_CIRCLE, DONE_CIRCLE)
     } else {
-        (100.0, 30.0)
+        (DONE_CAPSULE_W, height)
     };
-    let text = if vertical {
-        format!("✓\n{label}")
+    let label = loc::t("DockEditDone");
+    let check_w = 14.0;
+    let text_left = if layout.compact {
+        w
     } else {
-        format!("✓  {label}")
+        10.0 + check_w + 4.0
     };
-    let format =
-        engine.fitted_text_format(&text, &[13.0, 12.0, 11.0, 10.0, 9.0, 8.0], 0, w - 6.0)?;
-    let utf16: Vec<_> = text.encode_utf16().collect();
+    let format = engine.fitted_text_format(
+        &label,
+        &[13.0, 12.0, 11.0, 10.0, 9.0],
+        0,
+        (w - text_left - 8.0).max(1.0),
+    )?;
+    let utf16: Vec<_> = label.encode_utf16().collect();
     engine.draw_surface(
         (w * dpi).ceil() as u32,
         (h * dpi).ceil() as u32,
         |dc, _, _| {
             let (red, green, blue) = palette.selected_fill;
+            let (sr, sg, sb) = palette.selected_stroke;
             let (a, b, c) = palette.selected_fg;
             // SAFETY: local objects and the drawing context are valid until EndDraw.
             unsafe {
                 let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 1.0), None)?;
+                let stroke = dc.CreateSolidColorBrush(&color_rgba(sr, sg, sb, 1.0), None)?;
                 let ink = dc.CreateSolidColorBrush(&color_rgba(a, b, c, 1.0), None)?;
                 let prev = dcomp::set_dpi_transform(dc, dpi);
-                let shape = rrect(0.0, 0.0, w, h, h * 0.5);
+                let shape = rrect(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5 - 0.5);
                 dc.FillRoundedRectangle(&raw const shape, &bg);
-                dc.DrawText(
-                    &utf16,
-                    &format,
-                    &raw const shape.rect,
-                    &ink,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+                dc.DrawRoundedRectangle(&raw const shape, &stroke, 1.0, None);
+                // Vector check mark, crisp at every DPI.
+                let x0 = if layout.compact {
+                    (w - check_w) * 0.5
+                } else {
+                    10.0
+                };
+                let mid = h * 0.5;
+                let point = |x: f32, y: f32| Vector2 {
+                    X: x0 + x * check_w,
+                    Y: mid + (y - 0.5) * check_w * 0.75,
+                };
+                dc.DrawLine(point(0.0, 0.55), point(0.36, 0.92), &ink, 1.75, None);
+                dc.DrawLine(point(0.36, 0.92), point(1.0, 0.1), &ink, 1.75, None);
+                if !layout.compact {
+                    let text = rrect(text_left, 0.0, w - 8.0, h, 0.0);
+                    dc.DrawText(
+                        &utf16,
+                        &format,
+                        &raw const text.rect,
+                        &ink,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
                 dc.SetTransform(&raw const prev);
             }
             Ok(())
@@ -161,6 +248,8 @@ impl DockState {
     pub(in crate::dock) fn clear_edit_visuals(&mut self) {
         if self.edit.visuals.take().is_some() {
             self.edit_root.remove_all_children();
+            self.edit_under.remove_all_children();
+            self.edit.shadows.widget = None;
         }
     }
 
@@ -170,13 +259,72 @@ impl DockState {
         pill: DipRect,
         sm: &ScrollMetrics,
     ) {
-        if self.edit.progress <= 0.0 {
+        if self.edit.chrome.value <= 0.0 && self.edit.reserve.value <= 0.0 {
             return;
         }
         if let Err(error) = self.position_edit_visuals(cells, pill, sm) {
             self.clear_edit_visuals();
             opentaskbar_core::log::warn(format!("Could not create dock editing controls: {error}"));
         }
+    }
+
+    fn create_edit_visuals(&mut self, axis: DockAxis, pill_h: f32) -> Result<()> {
+        let palette = design::active_palette(self.is_dark);
+        let well = self.dcomp.create_node()?;
+        self.edit_under.add_child(&well);
+        let hover = Plate::new(
+            &self.dcomp,
+            &self.edit_under,
+            (
+                palette.hover.0,
+                palette.hover.1,
+                palette.hover.2,
+                if self.is_dark { 0.55 } else { 0.70 },
+            ),
+        )?;
+        let placeholder = Plate::new(
+            &self.dcomp,
+            &self.edit_under,
+            (palette.accent.0, palette.accent.1, palette.accent.2, 0.10),
+        )?;
+        let badge_layer = self.dcomp.create_node()?;
+        let badge_clip = self.dcomp.create_rect_clip()?;
+        badge_layer.set_clip(&badge_clip);
+        let done_sep = self.dcomp.create_node()?;
+        let (r, g, b) = palette.sep_rgb;
+        done_sep.try_set_content(Some(&self.dcomp.create_rounded_rect_surface(
+            1,
+            1,
+            0.0,
+            (r, g, b, 1.0),
+        )?))?;
+        let done = self.dcomp.create_node()?;
+        let thickness = pill_h - 2.0 * layout::cell_inset_dips(pill_h);
+        done.try_set_content(Some(&done_surface(
+            &self.dcomp,
+            self.dpi,
+            self.edit.layout,
+            thickness.min(28.0),
+            &palette,
+        )?))?;
+        self.edit_root.add_child(&badge_layer);
+        self.edit_root.add_child(&done_sep);
+        self.edit_root.add_child(&done);
+        self.edit.visuals = Some(Visuals {
+            items: Vec::new(),
+            done_rect: (0.0, 0.0, 0.0, 0.0),
+            viewport: (axis, 0.0, 0.0),
+            well,
+            well_size: (0, 0),
+            hover,
+            placeholder,
+            badge_layer,
+            badge_clip,
+            badge: badge_surface(&self.dcomp, self.dpi, &palette)?,
+            done,
+            done_sep,
+        });
+        Ok(())
     }
 
     fn position_edit_visuals(
@@ -186,54 +334,138 @@ impl DockState {
         sm: &ScrollMetrics,
     ) -> Result<()> {
         let dpi = self.dpi;
-        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let edge = effective_edge(&self.settings);
+        let axis = layout::axis_for_edge(edge);
         let vertical = axis == DockAxis::Vertical;
-        let palette = design::active_palette(self.is_dark);
-        if self.edit.visuals.is_none() {
-            let strip = self.dcomp.create_node()?;
-            strip.set_clip(&self.scroll_clip);
-            let done = self.dcomp.create_node()?;
-            done.try_set_content(Some(&done_surface(&self.dcomp, dpi, vertical, &palette)?))?;
-            let badge = badge_surface(&self.dcomp, dpi, &palette)?;
-            self.edit_root.add_child(&strip);
-            self.edit_root.add_child(&done);
-            self.edit.visuals = Some(Visuals {
-                strip,
-                done,
-                done_rect: pill,
-                viewport: (axis, sm.vp_left, sm.vp_right),
-                badge,
-                items: Vec::new(),
-            });
-        }
-        let p = self.edit.progress;
-        let (_, end) = axis.main_span(pill);
+        let (start, end) = axis.main_span(pill);
         let (t, b) = axis.cross_span(pill);
-        let mid = (t + b) * 0.5;
-        let (width, height) = if vertical {
-            (42.0, 38.0)
+        if self.edit.visuals.is_none() {
+            self.create_edit_visuals(axis, b - t)?;
+        }
+        let p = self.edit.chrome.unit();
+        let reserve = self.edit.reserve.unit();
+        let inward = layout::bounce_direction(edge);
+        let (win_w, win_h) = self.window_dips_for_layout();
+        let headroom = if inward < 0.0 {
+            t
         } else {
-            (100.0, 30.0)
+            (if vertical { win_w } else { win_h }) - b
         };
-        let (x, y) = axis.point(
-            end - done_span(vertical) + 6.0 + 10.0 * (1.0 - p),
-            mid - if vertical { width } else { height } * 0.5,
-        );
+        let overhang = headroom.clamp(0.0, 8.0);
+        let glass = dcomp::ChipChrome::for_dock(&self.settings) == dcomp::ChipChrome::Glass;
+        let palette = design::active_palette(self.is_dark);
+        let radius = self.pill_radius_dips;
+        let any_drag = self.drag_in_motion();
+        let source = self
+            .content_order_drag
+            .as_ref()
+            .filter(|_| any_drag)
+            .map(|drag| drag.source);
+        let hovered = self.edit.hovered.filter(|_| !any_drag && p >= 1.0);
+        let removal = self.edit.removal;
+        let span = self.edit.layout;
+        let viewport_end = end - self.edit.reserve_dips();
         let Some(v) = self.edit.visuals.as_mut() else {
             return Ok(());
         };
+        let px = |value: f32| (value * dpi).round();
+
+        // Well over the viewport; its size does not change while Done grows.
+        let well = axis.rect(start, t, viewport_end, b);
+        let size = (
+            px(well.2 - well.0).max(1.0) as u32,
+            px(well.3 - well.1).max(1.0) as u32,
+        );
+        if v.well_size != size {
+            v.well.try_set_content(Some(&well_surface(
+                &self.dcomp,
+                size,
+                radius,
+                dpi,
+                &palette,
+                glass,
+            )?))?;
+            v.well_size = size;
+        }
+        v.well
+            .set_rect_and_opacity(1.0, 1.0, px(well.0), px(well.1), p);
+
+        // Done slot after the viewport, sliding in as the pill grows.
+        let thickness = b - t - 2.0 * layout::cell_inset_dips(b - t);
+        let (done_main, done_cross) = if span.compact {
+            (DONE_CIRCLE, DONE_CIRCLE)
+        } else {
+            (DONE_CAPSULE_W, thickness.min(28.0))
+        };
+        let mid = (t + b) * 0.5;
+        let slide = 10.0 * (1.0 - reserve);
+        let sep = axis.rect(
+            viewport_end + 8.0 + slide,
+            mid - (b - t) * 0.3,
+            viewport_end + 9.0 + slide,
+            mid + (b - t) * 0.3,
+        );
+        v.done_sep.set_rect_and_opacity(
+            px(sep.2 - sep.0).max(1.0),
+            px(sep.3 - sep.1).max(1.0),
+            px(sep.0),
+            px(sep.1),
+            reserve,
+        );
+        let lead = if span.compact { 12.0 } else { 16.0 };
+        let done = axis.rect(
+            viewport_end + lead + slide,
+            mid - done_cross * 0.5,
+            viewport_end + lead + slide + done_main,
+            mid + done_cross * 0.5,
+        );
+        v.done_rect = done;
+        let done_opacity = match self.edit.pressed.map(|press| press.control) {
+            Some(Control::Done) => 1.0,
+            _ if self.edit.hovered_control == Some(Control::Done) => 1.0,
+            _ => 0.88,
+        };
+        let done_scale = if self.edit.pressed.map(|press| press.control) == Some(Control::Done) {
+            0.95
+        } else {
+            1.0
+        };
+        let (done_w, done_h) = (done.2 - done.0, done.3 - done.1);
+        v.done.set_rect_and_opacity(
+            done_scale,
+            done_scale,
+            px(done.0 + done_w * (1.0 - done_scale) * 0.5),
+            px(done.1 + done_h * (1.0 - done_scale) * 0.5),
+            reserve * done_opacity,
+        );
+
+        // Badges overhang the inward side, so their clip extends past the pill.
         let (left_inset, right_inset) =
             scroll_chevron_insets(sm.can_scroll_left, sm.can_scroll_right);
         v.viewport = (axis, sm.vp_left + left_inset, sm.vp_right - right_inset);
-        v.done_rect = (x, y, x + width, y + height);
-        v.done
-            .set_rect_and_opacity(1.0, 1.0, (x * dpi).round(), (y * dpi).round(), p);
+        let (cross_lo, cross_hi) = if inward < 0.0 {
+            (t - overhang, b)
+        } else {
+            (t, b + overhang)
+        };
+        let clip = axis.rect(v.viewport.1, cross_lo, v.viewport.2, cross_hi);
+        DcompEngine::update_clip_rect(
+            &v.badge_clip,
+            px(clip.0),
+            px(clip.1),
+            px(clip.2),
+            px(clip.3),
+        );
+        v.badge_layer.set_opacity(if any_drag { 0.0 } else { 1.0 });
+
         for item in &mut v.items {
             item.hit = None;
             item.badge_hit = None;
         }
-        // Use the eased transition as the input to a damped overshoot.
+        // A damped overshoot on the chrome spring pops the badges in.
         let badge_scale = 1.0 + 2.5 * (p - 1.0).powi(3) + 1.5 * (p - 1.0).powi(2);
+        let mut hover_rect = None;
+        let mut placeholder_rect = None;
         for cell in cells {
             let (slot, id, slide) = match cell.item {
                 ContentItem::App(i) if !self.slots[i].is_exiting() => {
@@ -259,102 +491,151 @@ impl DockState {
             };
             let (l, r) = axis.main_span(cell.rect);
             let (top, bottom) = axis.cross_span(cell.rect);
-            let top = top.max(t + 3.0);
-            let bottom = bottom.min(b - 3.0);
-            let mut rect = axis.rect(l + slide, top, r + slide, bottom);
-            let drag_center = match cell.item {
-                ContentItem::App(i) => self
-                    .drag
-                    .filter(|d| d.active && d.idx == i)
-                    .map(|d| d.current_x - d.grab_offset_x),
-                ContentItem::Stack(i) => self
-                    .stack_drag
-                    .filter(|d| d.active && d.from_index == i)
-                    .map(|d| d.current_x - d.grab_offset_x),
-                ContentItem::Tray => self
-                    .tray_drag
-                    .filter(|d| d.active)
-                    .map(|d| d.current_x - d.grab_offset_x),
-                _ => None,
-            };
-            let mut dragging = drag_center.is_some();
-            if let Some(center) = drag_center {
-                let half = (r - l) * 0.5;
-                rect = axis.rect(center - half, top - 2.0, center + half, bottom - 2.0);
-            } else if let ContentItem::Widget(i) = cell.item
-                && let Some(drag) = self.widget_drag.filter(|d| d.active && d.from_index == i)
-            {
-                rect = dragged_widget_rect(axis, rect, drag, sm, true);
-                dragging = true;
+            let rect = axis.rect(l + slide, top.max(t + 2.0), r + slide, bottom.min(b - 2.0));
+            if source == Some(cell.item) {
+                placeholder_rect = Some(rect);
             }
-            let (left, right) = axis.main_span(rect);
-            if right < sm.vp_left || left > sm.vp_right || right - left < 12.0 {
+            if r + slide < sm.vp_left || l + slide > sm.vp_right || r - l < 12.0 {
                 continue;
             }
             while slot >= v.items.len() {
-                let frame = self.dcomp.create_node()?;
                 let badge = self.dcomp.create_node()?;
                 badge.try_set_content(Some(&v.badge))?;
-                v.strip.add_child(&frame);
-                v.strip.add_child(&badge);
+                v.badge_layer.add_child(&badge);
                 v.items.push(Item {
-                    frame,
                     badge,
-                    size: (0, 0),
                     hit: None,
                     badge_hit: None,
                 });
             }
             let item = &mut v.items[slot];
             item.hit = Some((cell.item, rect));
-            let size = (
-                ((rect.2 - rect.0) * dpi).round() as u32,
-                ((rect.3 - rect.1) * dpi).round() as u32,
-            );
-            if item.size != size {
-                item.frame.try_set_content(Some(&frame_surface(
-                    &self.dcomp,
-                    size,
-                    dpi,
-                    &palette,
-                )?))?;
-                item.size = size;
+            if hovered == Some(cell.item) {
+                hover_rect = Some(rect);
             }
-            let alpha = self
-                .edit
-                .removal
-                .filter(|r| Some(r.id) == id)
+            let Some(id) = id.filter(|_| source != Some(cell.item)) else {
+                continue;
+            };
+            let badge = Badge::new(rect, edge, overhang, badge_scale, dpi);
+            if badge.hover_only && hovered != Some(cell.item) {
+                continue;
+            }
+            let alpha = removal
+                .filter(|r| r.id == id)
                 .map_or(p, |r| p * (1.0 - r.progress));
-            item.frame.set_rect_and_opacity(
-                1.0,
-                1.0,
-                (rect.0 * dpi).round(),
-                (rect.1 * dpi).round(),
-                if dragging { alpha } else { alpha * 0.84 },
+            let scale = badge.radius * 2.0 * dpi / (2.0 * BADGE_RADIUS * dpi).ceil();
+            item.badge.set_rect_and_opacity(
+                scale,
+                scale,
+                (badge.x - badge.radius) * dpi,
+                (badge.y - badge.radius) * dpi,
+                alpha,
             );
-            if let Some(id) = id
-                && !dragging
-            {
-                let badge = Badge::new(rect, badge_scale, dpi);
-                let scale = badge.radius * 2.0 * dpi / (2.0 * BADGE_RADIUS * dpi).ceil();
-                item.badge.set_rect_and_opacity(
-                    scale,
-                    scale,
-                    (badge.x - badge.radius) * dpi,
-                    (badge.y - badge.radius) * dpi,
-                    alpha,
-                );
-                item.badge_hit = Some((id, badge));
-            }
+            item.badge_hit = Some((id, badge));
         }
         for item in &v.items {
-            if item.hit.is_none() {
-                item.frame.hide();
-            }
             if item.badge_hit.is_none() {
                 item.badge.hide();
             }
         }
+        let corner = HOVER_RADIUS * layout::small_dock_factor(b - t);
+        v.hover.place(hover_rect, corner, p, dpi);
+        v.placeholder.place(placeholder_rect, corner, p, dpi);
+        Ok(())
+    }
+
+    /// Lift shadows under the app ghost and a dragged widget, in every mode.
+    pub(in crate::dock) fn sync_drag_shadows(
+        &mut self,
+        ghost: Option<DipRect>,
+        widget: Option<DipRect>,
+    ) {
+        let edge = effective_edge(&self.settings);
+        let away = -layout::bounce_direction(edge) * 2.0;
+        let axis = layout::axis_for_edge(edge);
+        let widget = widget.map(|rect| {
+            let (l, r) = axis.main_span(rect);
+            let (t, b) = axis.cross_span(rect);
+            axis.rect(l, t + away, r, b + away)
+        });
+        let ghost = ghost.map(|(l, _, r, b)| {
+            let w = r - l;
+            (l + w * 0.18, b - 4.0, r - w * 0.18, b + 4.0)
+        });
+        let alpha = if self.is_dark { 0.28 } else { 0.18 };
+        let results = [
+            (ghost, 4.0, true, alpha + 0.06),
+            (widget, SHADOW_BLUR, false, alpha),
+        ]
+        .map(|(rect, blur, is_ghost, alpha)| self.place_shadow(rect, blur, is_ghost, alpha));
+        for result in results {
+            if let Err(error) = result {
+                opentaskbar_core::log::warn(format!("Could not draw dock drag shadow: {error}"));
+            }
+        }
+    }
+
+    fn place_shadow(
+        &mut self,
+        rect: Option<DipRect>,
+        blur: f32,
+        ghost: bool,
+        alpha: f32,
+    ) -> Result<()> {
+        let dpi = self.dpi;
+        let slot = if ghost {
+            &mut self.edit.shadows.ghost
+        } else {
+            &mut self.edit.shadows.widget
+        };
+        let Some((l, t, r, b)) = rect else {
+            if let Some(shadow) = slot {
+                shadow.node.hide();
+            }
+            return Ok(());
+        };
+        let key = (
+            ((r - l + 2.0 * blur) * dpi).ceil() as u32,
+            ((b - t + 2.0 * blur) * dpi).ceil() as u32,
+            self.is_dark,
+        );
+        if slot.is_none() {
+            let node = self.dcomp.create_node()?;
+            if ghost {
+                self.edit_shadow.add_child(&node);
+            } else {
+                self.edit_under.add_child(&node);
+            }
+            *slot = Some(Shadow {
+                node,
+                key: (0, 0, false),
+            });
+        }
+        let Some(shadow) = slot.as_mut() else {
+            return Ok(());
+        };
+        if shadow.key != key {
+            let radius = if ghost {
+                (b - t) * 0.5
+            } else {
+                dcomp::preview_chip_radius((b - t).min(r - l))
+            };
+            shadow.node.try_set_content(Some(&shadow_surface(
+                &self.dcomp,
+                (key.0, key.1),
+                radius * dpi,
+                blur * dpi,
+                alpha,
+            )?))?;
+            shadow.key = key;
+        }
+        shadow.node.set_rect_and_opacity(
+            1.0,
+            1.0,
+            ((l - blur) * dpi).round(),
+            ((t - blur) * dpi).round(),
+            1.0,
+        );
         Ok(())
     }
 }

@@ -441,8 +441,12 @@ impl DockState {
     pub(crate) fn sync_window_bounds(&mut self) {
         // Feed the live resting content width (dynamic widget widths, stacks) into
         // the window sizing so the HWND always holds the whole resting strip.
-        let live = self.rest_content_width_at(Instant::now()) + self.edit_window_reserve();
+        let live = self.rest_content_width_at(Instant::now());
         self.effective.live_rest_content_dips = Some(live);
+        if self.edit.active() {
+            self.choose_done_layout();
+        }
+        self.effective.edit_reserve_dips = self.edit_window_reserve();
         self.hover_rest_sm = None;
         let rect = self.window_rect_for_layout();
         if self.last_window_rect != Some(rect) {
@@ -501,6 +505,8 @@ impl DockState {
                 natural_main,
                 max_main,
             );
+            // Done grows the dock past a custom length, up to the monitor.
+            let main = (main + self.effective.edit_reserve_dips).min(max_main.max(main));
             return (cross, main);
         }
         let mon_w = self.mon_w_dips();
@@ -652,13 +658,14 @@ impl DockState {
         if layout::is_vertical(effective_edge(&self.settings)) {
             let (win_w, win_h) = self.window_dips_for_layout();
             let pill_w = self.size_profile().shelf.min(win_w);
-            let natural_h = self.rest_content_width_at(now) + self.edit.reserve(true);
-            let pill_h = side_pill_height_dips(
+            let natural_h = self.rest_content_width_at(now);
+            let pill_h = (side_pill_height_dips(
                 layout::themed_full_width_active(&self.settings),
                 self.settings.dock_custom_width_dips,
                 natural_h,
                 win_h,
-            );
+            ) + self.edit.reserve_dips())
+            .min(win_h.max(1.0));
             return (
                 (win_w - pill_w) * 0.5,
                 (win_h - pill_h) * 0.5,
@@ -676,7 +683,7 @@ impl DockState {
         let pill_w = if layout::themed_full_width_active(&self.settings) {
             mon_w
         } else if let Some(fixed_w) = self.effective.width_dips {
-            fixed_w.min(win_w).min(max_w)
+            (fixed_w + self.edit.reserve_dips()).min(win_w).min(max_w)
         } else {
             // Match `scroll_metrics_for_pill_at` exactly through `content_strip_width`
             // (+ both viewport insets) so a dock that fits on the monitor never
@@ -686,13 +693,14 @@ impl DockState {
             } else {
                 self.app_strip_width_at(now, false)
             };
-            let live_content = self.pill_width_for_app_strip(icons_w) + self.edit.reserve(false);
+            let live_content = self.pill_width_for_app_strip(icons_w);
             let floor_w = scroll_min_pill_width(&self.settings).min(live_content);
             let target = self
                 .settings
                 .dock_custom_width_dips
                 .map_or(live_content, |custom| custom.max(floor_w));
-            target.min(win_w).min(max_w)
+            // Done is appended to the pill, so the viewport keeps its width.
+            (target + self.edit.reserve_dips()).min(win_w).min(max_w)
         };
         let pill_h = self
             .effective
@@ -896,8 +904,7 @@ impl DockState {
         compute_scroll_metrics_with_edge_pad(
             pill_viewport(
                 main_start,
-                (main_end - main_start - self.edit.reserve(axis == layout::DockAxis::Vertical))
-                    .max(1.0),
+                (main_end - main_start - self.edit.reserve_dips()).max(1.0),
             ),
             apps_w,
             self.live_widgets_section_width(apps_w),
@@ -1130,16 +1137,16 @@ impl DockState {
             }
         };
         let inset = layout::cell_inset_dips(cross_end - cross_start);
-        let lift = if self.edit.active() && self.tray_drag.is_some_and(|drag| drag.active) {
-            2.0
+        let lift = if self.tray_drag.is_some_and(|drag| drag.active) {
+            edit_mode::EDIT_LIFT_DIPS * layout::bounce_direction(effective_edge(&self.settings))
         } else {
             0.0
         };
         Some(axis.rect(
             right - self.size_profile().cell,
-            cross_start + inset - lift,
+            cross_start + inset + lift,
             right,
-            cross_end - inset - lift,
+            cross_end - inset + lift,
         ))
     }
 

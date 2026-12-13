@@ -1728,6 +1728,9 @@
     "TrayAppNameFallback": "App",
     "TrayFallbackAppName": "App",
     "DockWidthPixelsValue": "{0} ({1}px)",
+    "DockEditEnter": "Dock bearbeiten",
+    "DockEditDone": "Fertig",
+    "DockEditRemoveWidget": "Widget entfernen",
     "TaskbarReplacementConsentTitle": "Windows-Taskleiste ersetzen?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar kann die Windows-Taskleiste ausblenden und stattdessen das Dock verwenden.\n\nDie Windows-Taskleiste wird automatisch wiederhergestellt, wenn OpenTaskbar beendet wird, und Sie können sie jederzeit in den Einstellungen mit „Windows-Taskleiste wiederherstellen“ zurückholen.\n\nWählen Sie „Ja“, um die Windows-Taskleiste auszublenden, oder „Nein“, um sie zu behalten und das Dock daneben auszuführen. Start, Suche und Schnelleinstellungen werden beim Öffnen ebenfalls neben das Dock verschoben."
   },
