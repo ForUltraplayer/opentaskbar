@@ -2497,6 +2497,7 @@ impl WidgetRuntime {
             }
             "email" => {
                 let init = self.email_activity_spec(
+                    id,
                     &email_activity_display_from_shared(&self.email_activity),
                     settings,
                     is_dark,
@@ -2504,8 +2505,24 @@ impl WidgetRuntime {
                 let cache = Arc::clone(&self.email_activity);
                 show_live!("email", init, |event| match event {
                     LiveEvent::Click(1) => {
-                        if settings.email_client_id().is_empty() {
+                        let display = email_activity_display_from_shared(&cache);
+                        let account = email::email_account_for_page(&display, id);
+                        if settings.email_client_id().is_empty()
+                            && settings.google_email_client_id().is_empty()
+                        {
                             crate::dock::spawn_settings_for_widget("email");
+                        } else if let Some(account) = account {
+                            let gmail_index = display
+                                .accounts
+                                .iter()
+                                .take_while(|a| !std::ptr::eq(*a, account))
+                                .filter(|a| a.provider == telemetry::EmailProvider::Gmail)
+                                .count();
+                            pins::launch(telemetry::email_inbox_url_for_account(
+                                account.provider,
+                                &account.address,
+                                gmail_index,
+                            ));
                         } else {
                             pins::launch("https://outlook.office.com/mail/inbox".to_owned());
                         }
@@ -2515,17 +2532,20 @@ impl WidgetRuntime {
                         telemetry::refresh_email_activity(
                             &cache,
                             &settings.email_client_id(),
+                            &settings.google_email_client_id(),
                             settings.email_credential_revision(),
                             settings.email_refresh_minutes(),
                             true,
                         );
                         LiveOutcome::Update(self.email_activity_spec(
+                            id,
                             &email_activity_display_from_shared(&cache),
                             settings,
                             is_dark,
                         ))
                     }
                     LiveEvent::Update => LiveOutcome::Update(self.email_activity_spec(
+                        id,
                         &email_activity_display_from_shared(&cache),
                         settings,
                         is_dark,

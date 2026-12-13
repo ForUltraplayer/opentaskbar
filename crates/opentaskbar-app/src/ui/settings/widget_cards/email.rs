@@ -2,16 +2,18 @@ use crate::ui::settings::*;
 
 impl SettingsView {
     fn refresh_email_account_summary(&mut self) {
-        self.email_credentials_present = widgets::telemetry::outlook_credentials_present();
+        self.email_credentials_present = widgets::telemetry::outlook_credentials_present()
+            || widgets::telemetry::gmail_credentials_present();
         let client_id = self.settings.email_client_id();
-        if client_id.is_empty() {
+        let google_client_id = self.settings.google_email_client_id();
+        if client_id.is_empty() && google_client_id.is_empty() {
             self.email_accounts.clear();
             self.email_client_id_changed = false;
             self.email_status = Some(loc::t("EmailClientIdMissing"));
             return;
         }
 
-        match widgets::telemetry::outlook_connected_accounts(&client_id) {
+        match widgets::telemetry::connected_email_accounts(&client_id, &google_client_id) {
             Ok(accounts) => {
                 self.email_status = accounts.is_empty().then(|| loc::t("EmailNotConnected"));
                 self.email_accounts = accounts;
@@ -66,6 +68,90 @@ impl SettingsView {
                 cx.notify();
             },
         );
+    }
+
+    fn edit_google_email_client_id(&mut self, cx: &mut Context<Self>) {
+        if self.settings_unreadable.is_some() {
+            return;
+        }
+        let current = self.settings.google_email_client_id();
+        let title = loc::t("GoogleEmailClientId");
+        let hint = loc::t("GoogleEmailClientIdDescription");
+        let is_dark = self.is_dark();
+        run_modal_then(
+            cx,
+            move || prompt::ask_name(0, is_dark, &title, &hint, &current),
+            move |this, entered, cx| {
+                let Some(entered) = entered else {
+                    return;
+                };
+                let pre_action = this.settings.clone();
+                let value = entered.trim();
+                if value.is_empty() {
+                    if this.settings.google_email_client_id().is_empty() {
+                        return;
+                    }
+                    this.settings.clear_google_email_client_id();
+                } else {
+                    let Some(client_id) = settings::normalized_google_client_id(value) else {
+                        this.email_status = Some(loc::t("GoogleEmailClientIdInvalid"));
+                        cx.notify();
+                        return;
+                    };
+                    if client_id == this.settings.google_email_client_id() {
+                        return;
+                    }
+                    this.settings.set_google_email_client_id(client_id);
+                }
+
+                this.settings.mark_email_credentials_changed();
+                this.refresh_email_account_summary();
+                this.save_immediately_scoped(&pre_action, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    fn connect_gmail_account_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.email_connecting || self.settings_unreadable.is_some() {
+            return;
+        }
+        let client_id = self.settings.google_email_client_id();
+        let Some(client_id) = settings::normalized_google_client_id(&client_id) else {
+            self.edit_google_email_client_id(cx);
+            return;
+        };
+        self.email_connect_focus.focus(window);
+        self.email_connecting = true;
+        self.email_status = Some(loc::t("EmailConnecting"));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { widgets::telemetry::connect_gmail_account(&client_id) })
+                .await;
+            let _ = this.update(cx, move |view, cx| {
+                view.email_connecting = false;
+                match result {
+                    Ok(account) => {
+                        let pre_action = view.settings.clone();
+                        view.settings.mark_email_credentials_changed();
+                        view.save_immediately_scoped(&pre_action, cx);
+                        view.refresh_email_account_summary();
+                        view.email_status = None;
+                        view.email_accounts
+                            .retain(|existing| existing.id != account.id);
+                        view.email_accounts.push(account);
+                    }
+                    Err(state) => {
+                        view.refresh_email_account_summary();
+                        view.email_status = Some(loc::t(widgets::email_activity_state_key(state)));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn begin_email_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,7 +223,9 @@ impl SettingsView {
         if self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
-        if !widgets::telemetry::disconnect_outlook_accounts() {
+        let outlook_ok = widgets::telemetry::disconnect_outlook_accounts();
+        let gmail_ok = widgets::telemetry::disconnect_gmail_accounts();
+        if !outlook_ok || !gmail_ok {
             self.email_status = Some(loc::t("EmailFailed"));
             cx.notify();
             return;
@@ -173,6 +261,32 @@ impl SettingsView {
             writable,
             cx.listener(|this, _, _, cx| this.edit_email_client_id(cx)),
         );
+        let google_client_id = self.settings.google_email_client_id();
+        let google_client_id_description = if google_client_id.is_empty() {
+            loc::t("GoogleEmailClientIdDescription")
+        } else {
+            loc::t("EmailClientIdConfigured")
+        };
+        let google_client_id_button = button_with_state(
+            "google-email-client-id-configure",
+            t,
+            loc::t("EmailConfigureClientId"),
+            ButtonVariant::Secondary,
+            writable,
+            cx.listener(|this, _, _, cx| this.edit_google_email_client_id(cx)),
+        );
+        let gmail_connect_button = button_with_state(
+            "gmail-account-connect",
+            t,
+            if self.email_connecting {
+                loc::t("EmailConnecting")
+            } else {
+                loc::t("EmailConnectGmail")
+            },
+            ButtonVariant::Secondary,
+            writable && !self.email_connecting,
+            cx.listener(|this, _, window, cx| this.connect_gmail_account_flow(window, cx)),
+        );
         let connect_button = button_with_focus(
             "email-account-connect",
             t,
@@ -201,6 +315,7 @@ impl SettingsView {
             .justify_end()
             .gap(px(6.0))
             .child(connect_button)
+            .child(gmail_connect_button)
             .child(disconnect_button);
         let account_description = if let Some(status) = &self.email_status {
             status.clone()
@@ -221,6 +336,16 @@ impl SettingsView {
                     loc::t("EmailClientId"),
                     Some(client_id_description.into()),
                     client_id_button,
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E8D7}"),
+                    loc::t("GoogleEmailClientId"),
+                    Some(google_client_id_description.into()),
+                    google_client_id_button,
                     SettingRowLayout::Inline,
                 )
                 .into_any_element(),

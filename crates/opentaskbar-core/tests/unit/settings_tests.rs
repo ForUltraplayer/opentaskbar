@@ -1740,6 +1740,41 @@ fn email_settings_normalize_client_id_and_clamp_refresh_interval() {
 }
 
 #[test]
+fn google_email_client_id_normalizes_and_migrates_variants() {
+    let mut settings = DockSettings::default();
+    assert_eq!(settings.google_email_client_id(), "");
+    settings.set_google_email_client_id(" 123-abc.apps.googleusercontent.com ".to_owned());
+    assert_eq!(
+        settings.google_email_client_id(),
+        "123-abc.apps.googleusercontent.com"
+    );
+    // A Microsoft GUID is not a Google client id and must not replace it.
+    settings.set_google_email_client_id("a0b1c2d3-e4f5-6789-abcd-0123456789ef".to_owned());
+    assert_eq!(
+        settings.google_email_client_id(),
+        "123-abc.apps.googleusercontent.com"
+    );
+    settings.clear_google_email_client_id();
+    assert_eq!(settings.google_email_client_id(), "");
+
+    // Legacy variant spellings in raw JSON adopt onto the canonical key.
+    let normalized =
+        normalize_legacy_json(r#"{"google_client_id":"123-abc.apps.googleusercontent.com"}"#);
+    let loaded: DockSettings = serde_json::from_str(&normalized).unwrap();
+    assert_eq!(
+        loaded.google_email_client_id(),
+        "123-abc.apps.googleusercontent.com"
+    );
+    let normalized =
+        normalize_legacy_json(r#"{"GOOGLECLIENTID":"456-def.apps.googleusercontent.com"}"#);
+    let loaded: DockSettings = serde_json::from_str(&normalized).unwrap();
+    assert_eq!(
+        loaded.google_email_client_id(),
+        "456-def.apps.googleusercontent.com"
+    );
+}
+
+#[test]
 fn brightness_widget_id_canonicalizes_to_the_catalog_spelling() {
     assert!(is_supported_widget_id("Brightness"));
     assert!(is_supported_widget_id("brightness"));

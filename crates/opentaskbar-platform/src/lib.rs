@@ -25,6 +25,7 @@ pub mod core_audio;
 pub mod country_city;
 pub mod cursor_auth;
 pub mod explorer_tray;
+pub mod google_auth;
 pub mod http;
 pub mod hud_monitor;
 pub mod icon_cache;

@@ -26,6 +26,23 @@ pub(crate) fn email_activity_display_from_shared(
     }
 }
 
+/// Current connected-account count from the shared cache (dock expansion).
+pub(crate) fn email_display_account_count(
+    cache: &std::sync::Arc<std::sync::Mutex<telemetry::EmailActivityCache>>,
+) -> usize {
+    match cache.lock() {
+        Ok(guard) => guard
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.accounts.len()),
+        Err(poisoned) => poisoned
+            .into_inner()
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.accounts.len()),
+    }
+}
+
 pub(crate) fn email_activity_state_key(state: telemetry::EmailActivityState) -> &'static str {
     match state {
         telemetry::EmailActivityState::Idle | telemetry::EmailActivityState::Loading => {
@@ -204,13 +221,20 @@ pub(crate) fn email_chip_text(display: &EmailActivityDisplay) -> (String, String
 impl WidgetRuntime {
     pub(crate) fn email_activity_spec(
         &self,
+        widget_id: &str,
         display: &EmailActivityDisplay,
         settings: &DockSettings,
         is_dark: bool,
     ) -> FlyoutSpec {
+        // A per-account chip (`email:<n>`) opens on its own account; the plain
+        // `email` chip keeps the aggregate view unchanged.
+        let specific = email_page_account_index(widget_id)
+            .and_then(|_| email_account_for_page(display, widget_id));
         let account_count = display.accounts.len();
         let subtitle = if account_count == 0 {
             loc::t(display.state_key)
+        } else if specific.is_some() && account_count > 1 {
+            specific.map_or_else(|| loc::t(display.state_key), |a| a.address.clone())
         } else {
             loc::t_fmt("EmailConnectedAccounts", &[&account_count.to_string()])
         };
@@ -219,18 +243,28 @@ impl WidgetRuntime {
             glyph_color: design::palette(is_dark).widget_accent,
             title: loc::t("WidgetEmail"),
             subtitle: Some(subtitle),
-            right_value: Some(display.total_unread.map_or_else(
-                || loc::t(display.state_key),
-                |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
-            )),
+            right_value: Some(match specific {
+                Some(account) if account_count > 1 => email_unread_text(account),
+                _ => display.total_unread.map_or_else(
+                    || loc::t(display.state_key),
+                    |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
+                ),
+            }),
         }];
-        if let Some(count) = display.total_unread {
+        if specific.is_none_or(|_| account_count <= 1)
+            && let Some(count) = display.total_unread
+        {
             blocks.push(FlyoutBlock::MetricColumns(vec![(
                 loc::t("EmailUnread"),
                 count.to_string(),
             )]));
         }
-        for account in &display.accounts {
+        let shown_accounts: Vec<&telemetry::EmailAccountSnapshot> =
+            match specific.filter(|_| account_count > 1) {
+                Some(account) => vec![account],
+                None => display.accounts.iter().collect(),
+            };
+        for account in shown_accounts {
             blocks.push(FlyoutBlock::StatRow {
                 label: account.address.clone(),
                 value: email_account_value(account),
@@ -240,7 +274,7 @@ impl WidgetRuntime {
             blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
         }
         let mut actions = Vec::new();
-        if settings.email_client_id().is_empty() {
+        if settings.email_client_id().is_empty() && settings.google_email_client_id().is_empty() {
             actions.push(FlyoutButton::new(
                 1,
                 loc::t("EmailConfigureClientId"),
@@ -271,6 +305,7 @@ mod tests {
             total_unread: Some(0),
             accounts: vec![telemetry::EmailAccountSnapshot {
                 address: "account@example.com".to_owned(),
+                provider: telemetry::EmailProvider::Outlook,
                 unread_count: Some(0),
                 state: telemetry::EmailAccountState::Available,
                 stale: false,
@@ -294,6 +329,7 @@ mod tests {
             guard.snapshot = Some(telemetry::EmailActivitySnapshot {
                 accounts: vec![telemetry::EmailAccountSnapshot {
                     address: "account@example.com".to_owned(),
+                    provider: telemetry::EmailProvider::Outlook,
                     unread_count: Some(8),
                     state: telemetry::EmailAccountState::AuthenticationRequired,
                     stale: true,
@@ -311,6 +347,7 @@ mod tests {
     fn unread_text_separates_confirmed_zero_from_unknown_and_stale() {
         let account = |unread_count, state, stale| telemetry::EmailAccountSnapshot {
             address: "account@example.com".to_owned(),
+            provider: telemetry::EmailProvider::Outlook,
             unread_count,
             state,
             stale,
@@ -339,6 +376,7 @@ mod tests {
     fn account_value_preserves_current_zero_and_hides_stale_count() {
         let current = telemetry::EmailAccountSnapshot {
             address: "account@example.com".to_owned(),
+            provider: telemetry::EmailProvider::Outlook,
             unread_count: Some(0),
             state: telemetry::EmailAccountState::Available,
             stale: false,
@@ -347,6 +385,7 @@ mod tests {
 
         let stale = telemetry::EmailAccountSnapshot {
             address: "account@example.com".to_owned(),
+            provider: telemetry::EmailProvider::Outlook,
             unread_count: Some(8),
             state: telemetry::EmailAccountState::AuthenticationRequired,
             stale: true,

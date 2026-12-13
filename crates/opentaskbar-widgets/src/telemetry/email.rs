@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OUTLOOK_CREDENTIALS_SECRET: &str = "email:outlook-accounts";
+const GMAIL_CREDENTIALS_SECRET: &str = "email:gmail-accounts";
 const GRAPH_HOST: &str = "graph.microsoft.com";
+const GMAIL_HOST: &str = "gmail.googleapis.com";
 const MAX_EMAIL_ACCOUNTS: usize = 10;
 const MAX_CREDENTIALS_BYTES: usize = 60 * 1024;
 
@@ -103,19 +105,29 @@ pub fn email_inbox_url(address: &str) -> String {
     )
 }
 
+/// Inbox URL for a connected account: Gmail accounts open the Gmail web UI
+/// (account segment = position among the Gmail accounts), everything else the
+/// Microsoft inbox for its address.
+#[must_use]
+pub fn email_inbox_url_for_account(
+    provider: EmailProvider,
+    address: &str,
+    gmail_account_index: usize,
+) -> String {
+    if provider == EmailProvider::Gmail {
+        format!("https://mail.google.com/mail/u/{gmail_account_index}/#inbox")
+    } else {
+        email_inbox_url(address)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmailAccountSnapshot {
     pub address: String,
+    pub provider: EmailProvider,
     pub unread_count: Option<u32>,
     pub state: EmailAccountState,
     pub stale: bool,
-}
-
-impl EmailAccountSnapshot {
-    #[must_use]
-    pub fn provider(&self) -> EmailProvider {
-        EmailProvider::from_address(&self.address)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +155,7 @@ impl EmailActivitySnapshot {
 #[derive(Clone, Debug)]
 pub struct EmailActivityCache {
     pub client_id: String,
+    pub google_client_id: String,
     pub credential_revision: u32,
     pub refresh_minutes: u32,
     pub snapshot: Option<EmailActivitySnapshot>,
@@ -158,6 +171,7 @@ impl Default for EmailActivityCache {
     fn default() -> Self {
         Self {
             client_id: String::new(),
+            google_client_id: String::new(),
             credential_revision: 0,
             refresh_minutes: 5,
             snapshot: None,
@@ -186,10 +200,28 @@ struct EmailAccountCredential {
     expires_at_unix: u64,
 }
 
+/// Gmail credentials live in their own DPAPI secret. Only the refresh token is
+/// stored; access tokens are minted per poll via `google_auth::refresh`, so no
+/// short-lived token idles in the vault. `address` may be empty until the first
+/// successful profile fetch backfills it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GmailCredentialVault {
+    accounts: Vec<GmailAccountCredential>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GmailAccountCredential {
+    #[serde(default)]
+    address: String,
+    refresh_token: String,
+    client_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmailConnectedAccount {
     pub id: String,
     pub address: String,
+    pub provider: EmailProvider,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +233,7 @@ enum EmailFetchError {
 
 struct EmailRefreshRequest<'a> {
     client_id: &'a str,
+    google_client_id: &'a str,
     credential_revision: u32,
     refresh_minutes: u32,
     force: bool,
@@ -210,6 +243,7 @@ struct EmailRefreshRequest<'a> {
 pub fn refresh_email_activity(
     cache: &Arc<Mutex<EmailActivityCache>>,
     client_id: &str,
+    google_client_id: &str,
     credential_revision: u32,
     refresh_minutes: u32,
     force: bool,
@@ -218,6 +252,7 @@ pub fn refresh_email_activity(
         cache,
         EmailRefreshRequest {
             client_id,
+            google_client_id,
             credential_revision,
             refresh_minutes,
             force,
@@ -240,21 +275,28 @@ fn refresh_email_activity_with<F, S>(
 ) where
     F: FnOnce(
             String,
+            String,
             Option<EmailActivitySnapshot>,
         ) -> Result<EmailActivitySnapshot, EmailFetchError>
         + Send
         + 'static,
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
 {
-    let Some(client_id) =
-        opentaskbar_core::settings::normalized_microsoft_client_id(request.client_id)
-    else {
+    let client_id = opentaskbar_core::settings::normalized_microsoft_client_id(request.client_id)
+        .unwrap_or_default();
+    let google_client_id =
+        opentaskbar_core::settings::normalized_google_client_id(request.google_client_id)
+            .unwrap_or_default();
+    // With neither provider id configured there is nothing to poll — unless a
+    // Gmail vault exists, in which case its per-account client ids still apply
+    // (an Outlook-only user keeps the exact previous ClientIdMissing state).
+    if client_id.is_empty() && google_client_id.is_empty() && !gmail_credentials_present() {
         if let Ok(mut guard) = cache.lock() {
             clear_email_activity_cache(&mut guard);
             guard.state = EmailActivityState::ClientIdMissing;
         }
         return;
-    };
+    }
     let now = Instant::now();
     let (generation, previous_snapshot) = {
         let Ok(mut guard) = cache.lock() else {
@@ -262,11 +304,13 @@ fn refresh_email_activity_with<F, S>(
         };
         let refresh_minutes = request.refresh_minutes.clamp(5, 60);
         if guard.client_id != client_id
+            || guard.google_client_id != google_client_id
             || guard.credential_revision != request.credential_revision
             || guard.refresh_minutes != refresh_minutes
         {
             clear_email_activity_cache(&mut guard);
             guard.client_id.clone_from(&client_id);
+            guard.google_client_id.clone_from(&google_client_id);
             guard.credential_revision = request.credential_revision;
             guard.refresh_minutes = refresh_minutes;
         }
@@ -288,12 +332,18 @@ fn refresh_email_activity_with<F, S>(
 
     let worker_cache = Arc::clone(cache);
     let work_client_id = client_id.clone();
+    let work_google_client_id = google_client_id.clone();
     let work = Box::new(move || {
-        let result = fetch(work_client_id.clone(), previous_snapshot);
+        let result = fetch(
+            work_client_id.clone(),
+            work_google_client_id.clone(),
+            previous_snapshot,
+        );
         complete_email_activity_refresh(
             &worker_cache,
             generation,
             &work_client_id,
+            &work_google_client_id,
             result,
             Instant::now(),
         );
@@ -313,13 +363,17 @@ fn complete_email_activity_refresh(
     cache: &Arc<Mutex<EmailActivityCache>>,
     generation: u64,
     client_id: &str,
+    google_client_id: &str,
     result: Result<EmailActivitySnapshot, EmailFetchError>,
     now: Instant,
 ) {
     let Ok(mut guard) = cache.lock() else {
         return;
     };
-    if guard.generation != generation || guard.client_id != client_id {
+    if guard.generation != generation
+        || guard.client_id != client_id
+        || guard.google_client_id != google_client_id
+    {
         return;
     }
     guard.loading = false;
@@ -453,7 +507,11 @@ pub fn connect_outlook_account(
         vault.accounts.push(credential);
     }
     write_email_vault(&vault).map_err(|()| EmailActivityState::Failed)?;
-    Ok(EmailConnectedAccount { id, address })
+    Ok(EmailConnectedAccount {
+        id,
+        address,
+        provider: EmailProvider::Outlook,
+    })
 }
 
 pub fn outlook_connected_accounts(
@@ -473,6 +531,7 @@ pub fn outlook_connected_accounts(
         .map(|account| EmailConnectedAccount {
             id: account.id,
             address: account.address,
+            provider: EmailProvider::Outlook,
         })
         .collect())
 }
@@ -481,67 +540,344 @@ pub fn outlook_credentials_present() -> bool {
     has_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
 }
 
+pub fn gmail_credentials_present() -> bool {
+    has_dpapi_secret(GMAIL_CREDENTIALS_SECRET)
+}
+
 pub fn disconnect_outlook_accounts() -> bool {
     clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
 }
 
+pub fn disconnect_gmail_accounts() -> bool {
+    clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET)
+}
+
+/// Connects a Gmail account in the system browser (Google OAuth, metadata scope
+/// only), then stores its refresh token in the Gmail DPAPI vault. The account
+/// label comes from the Gmail profile endpoint; a profile failure falls back to
+/// an empty label that the first poll backfills.
+pub fn connect_gmail_account(client_id: &str) -> Result<EmailConnectedAccount, EmailActivityState> {
+    let client_id = opentaskbar_core::settings::normalized_google_client_id(client_id)
+        .ok_or(EmailActivityState::ClientIdMissing)?;
+    let mut vault = read_gmail_vault()?.unwrap_or(GmailCredentialVault {
+        accounts: Vec::new(),
+    });
+    let tokens =
+        opentaskbar_platform::google_auth::authorize(&client_id).map_err(map_google_auth_error)?;
+    let address = request_gmail_json("/gmail/v1/users/me/profile", &tokens.access_token)
+        .ok()
+        .and_then(|profile| parse_gmail_profile(&profile))
+        .unwrap_or_default();
+    let credential = GmailAccountCredential {
+        address: address.clone(),
+        refresh_token: tokens.refresh_token,
+        client_id: client_id.clone(),
+    };
+    // Reconnecting replaces the credential for the same address/client pair.
+    if let Some(existing) = vault.accounts.iter_mut().find(|account| {
+        account.client_id == credential.client_id
+            && !credential.address.is_empty()
+            && account.address.eq_ignore_ascii_case(&credential.address)
+    }) {
+        *existing = credential;
+    } else {
+        if vault.accounts.len() >= MAX_EMAIL_ACCOUNTS {
+            return Err(EmailActivityState::Failed);
+        }
+        vault.accounts.push(credential);
+    }
+    write_gmail_vault(&vault).map_err(|()| EmailActivityState::Failed)?;
+    Ok(EmailConnectedAccount {
+        id: address.clone(),
+        provider: EmailProvider::Gmail,
+        address,
+    })
+}
+
+pub fn gmail_connected_accounts(
+    client_id: &str,
+) -> Result<Vec<EmailConnectedAccount>, EmailActivityState> {
+    let client_id = opentaskbar_core::settings::normalized_google_client_id(client_id)
+        .ok_or(EmailActivityState::ClientIdMissing)?;
+    let Some(vault) = read_gmail_vault()? else {
+        return Ok(Vec::new());
+    };
+    if !vault.accounts.is_empty()
+        && !vault
+            .accounts
+            .iter()
+            .any(|account| account.client_id == client_id)
+    {
+        return Err(EmailActivityState::ClientIdChanged);
+    }
+    Ok(vault
+        .accounts
+        .into_iter()
+        .filter(|account| account.client_id == client_id)
+        .map(|account| EmailConnectedAccount {
+            id: account.address.clone(),
+            address: account.address,
+            provider: EmailProvider::Gmail,
+        })
+        .collect())
+}
+
+/// All connected accounts in display order: Outlook accounts first, then Gmail
+/// (the order snapshots/pages use). A vault stored under a different client id
+/// than the configured one reports `ClientIdChanged`, as before.
+pub fn connected_email_accounts(
+    client_id: &str,
+    google_client_id: &str,
+) -> Result<Vec<EmailConnectedAccount>, EmailActivityState> {
+    let mut accounts = Vec::new();
+    if !client_id.trim().is_empty() {
+        accounts.extend(outlook_connected_accounts(client_id)?);
+    } else if outlook_credentials_present() {
+        return Err(EmailActivityState::ClientIdMissing);
+    }
+    if !google_client_id.trim().is_empty() {
+        accounts.extend(gmail_connected_accounts(google_client_id)?);
+    } else if gmail_credentials_present() {
+        match read_gmail_vault()? {
+            Some(vault) if !vault.accounts.is_empty() => {
+                return Err(EmailActivityState::ClientIdChanged);
+            }
+            _ => {}
+        }
+    }
+    Ok(accounts)
+}
+
+/// Disconnects the account at a combined display index (Outlook accounts first,
+/// then Gmail — the snapshot order behind `email:<idx>` pages). Returns false
+/// when no account exists at that index. Used by dock edit-mode removal so
+/// dropping one per-account chip never disables the whole Email widget.
+pub fn disconnect_email_account_at_index(
+    index: usize,
+    client_id: &str,
+    google_client_id: &str,
+) -> bool {
+    let outlook_count = read_email_vault()
+        .ok()
+        .flatten()
+        .filter(|vault| {
+            opentaskbar_core::settings::normalized_microsoft_client_id(&vault.client_id)
+                .is_some_and(|id| id == client_id.trim())
+        })
+        .map_or(0, |vault| vault.accounts.len());
+    if index < outlook_count {
+        let Ok(Some(mut vault)) = read_email_vault() else {
+            return false;
+        };
+        if index >= vault.accounts.len() {
+            return false;
+        }
+        vault.accounts.remove(index);
+        return if vault.accounts.is_empty() {
+            clear_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
+        } else {
+            write_email_vault(&vault).is_ok()
+        };
+    }
+    let gmail_index = index - outlook_count;
+    let Ok(Some(mut vault)) = read_gmail_vault() else {
+        return false;
+    };
+    let matching: Vec<usize> = vault
+        .accounts
+        .iter()
+        .enumerate()
+        .filter(|(_, account)| account.client_id == google_client_id.trim())
+        .map(|(position, _)| position)
+        .collect();
+    let Some(&position) = matching.get(gmail_index) else {
+        return false;
+    };
+    vault.accounts.remove(position);
+    if vault.accounts.is_empty() {
+        clear_dpapi_secret(GMAIL_CREDENTIALS_SECRET)
+    } else {
+        write_gmail_vault(&vault).is_ok()
+    }
+}
+
 fn fetch_email_snapshot(
     client_id: String,
+    google_client_id: String,
     previous: Option<EmailActivitySnapshot>,
 ) -> Result<EmailActivitySnapshot, EmailFetchError> {
-    let mut vault = read_email_vault()
-        .map_err(|_| EmailFetchError::Failed)?
-        .ok_or(EmailFetchError::NotConnected)?;
-    if vault.client_id != client_id {
-        return Err(EmailFetchError::ClientIdChanged);
-    }
-    if vault.accounts.is_empty() || vault.accounts.len() > MAX_EMAIL_ACCOUNTS {
-        return Err(EmailFetchError::NotConnected);
-    }
     let now_unix = unix_now();
-    let mut accounts = Vec::with_capacity(vault.accounts.len());
-    let mut credentials_changed = false;
-    for credential in &mut vault.accounts {
-        let previous_count = previous
-            .as_ref()
-            .and_then(|snapshot| {
-                snapshot
-                    .accounts
-                    .iter()
-                    .find(|account| account.address == credential.address)
-            })
-            .and_then(|account| account.unread_count);
-        match fetch_account_unread(&client_id, credential, now_unix) {
-            Ok((count, refreshed)) => {
-                credentials_changed |= refreshed;
+    let mut accounts: Vec<EmailAccountSnapshot> = Vec::new();
+    let mut client_changed = false;
+    let gmail_vault_peek = read_gmail_vault().map_err(|_| EmailFetchError::Failed)?;
+    let has_gmail_accounts = gmail_vault_peek
+        .as_ref()
+        .is_some_and(|vault| !vault.accounts.is_empty());
+    // Outlook accounts first (unchanged behaviour when no Gmail is connected).
+    if let Some(mut vault) = read_email_vault().map_err(|_| EmailFetchError::Failed)? {
+        if vault.client_id != client_id {
+            if !has_gmail_accounts {
+                return Err(EmailFetchError::ClientIdChanged);
+            }
+            client_changed = true;
+            for credential in &vault.accounts {
+                let previous_count = previous_count_for(previous.as_ref(), &credential.address);
                 accounts.push(EmailAccountSnapshot {
                     address: credential.address.clone(),
-                    unread_count: Some(count),
-                    state: EmailAccountState::Available,
-                    stale: false,
+                    provider: EmailProvider::Outlook,
+                    unread_count: previous_count,
+                    state: EmailAccountState::AuthenticationRequired,
+                    stale: previous_count.is_some(),
                 });
             }
-            Err(error) => accounts.push(EmailAccountSnapshot {
-                address: credential.address.clone(),
-                unread_count: previous_count,
-                state: error,
-                stale: previous_count.is_some(),
-            }),
-        }
-    }
-    if credentials_changed && write_email_vault(&vault).is_err() {
-        for account in &mut accounts {
-            if account.state == EmailAccountState::Available {
-                account.state = EmailAccountState::Failed;
-                account.stale = true;
-                account.unread_count = None;
+        } else if !vault.accounts.is_empty() && vault.accounts.len() <= MAX_EMAIL_ACCOUNTS {
+            let outlook_start = accounts.len();
+            let mut credentials_changed = false;
+            for credential in &mut vault.accounts {
+                let previous_count = previous
+                    .as_ref()
+                    .and_then(|snapshot| {
+                        snapshot
+                            .accounts
+                            .iter()
+                            .find(|account| account.address == credential.address)
+                    })
+                    .and_then(|account| account.unread_count);
+                match fetch_account_unread(&client_id, credential, now_unix) {
+                    Ok((count, refreshed)) => {
+                        credentials_changed |= refreshed;
+                        accounts.push(EmailAccountSnapshot {
+                            address: credential.address.clone(),
+                            provider: EmailProvider::Outlook,
+                            unread_count: Some(count),
+                            state: EmailAccountState::Available,
+                            stale: false,
+                        });
+                    }
+                    Err(error) => accounts.push(EmailAccountSnapshot {
+                        address: credential.address.clone(),
+                        provider: EmailProvider::Outlook,
+                        unread_count: previous_count,
+                        state: error,
+                        stale: previous_count.is_some(),
+                    }),
+                }
+            }
+            if credentials_changed && write_email_vault(&vault).is_err() {
+                for account in &mut accounts[outlook_start..] {
+                    if account.state == EmailAccountState::Available {
+                        account.state = EmailAccountState::Failed;
+                        account.stale = true;
+                        account.unread_count = None;
+                    }
+                }
             }
         }
+    }
+    // Gmail accounts follow Outlook in display order.
+    if let Some(mut vault) = gmail_vault_peek {
+        let mut gmail_changed = false;
+        for credential in &mut vault.accounts {
+            if google_client_id.is_empty() || credential.client_id != google_client_id {
+                client_changed = true;
+                let previous_count = previous_count_for(previous.as_ref(), &credential.address);
+                accounts.push(EmailAccountSnapshot {
+                    address: credential.address.clone(),
+                    provider: EmailProvider::Gmail,
+                    unread_count: previous_count,
+                    state: EmailAccountState::AuthenticationRequired,
+                    stale: previous_count.is_some(),
+                });
+                continue;
+            }
+            match fetch_gmail_account_unread(credential) {
+                Ok((count, changed)) => {
+                    gmail_changed |= changed;
+                    accounts.push(EmailAccountSnapshot {
+                        address: credential.address.clone(),
+                        provider: EmailProvider::Gmail,
+                        unread_count: Some(count),
+                        state: EmailAccountState::Available,
+                        stale: false,
+                    });
+                }
+                Err(error) => {
+                    let previous_count = previous_count_for(previous.as_ref(), &credential.address);
+                    accounts.push(EmailAccountSnapshot {
+                        address: credential.address.clone(),
+                        provider: EmailProvider::Gmail,
+                        unread_count: previous_count,
+                        state: error,
+                        stale: previous_count.is_some(),
+                    });
+                }
+            }
+        }
+        if gmail_changed && write_gmail_vault(&vault).is_err() {
+            for account in &mut accounts {
+                if account.provider == EmailProvider::Gmail
+                    && account.state == EmailAccountState::Available
+                {
+                    account.state = EmailAccountState::Failed;
+                    account.stale = true;
+                    account.unread_count = None;
+                }
+            }
+        }
+    }
+    if accounts.is_empty() {
+        return Err(if client_changed {
+            EmailFetchError::ClientIdChanged
+        } else {
+            EmailFetchError::NotConnected
+        });
     }
     Ok(EmailActivitySnapshot {
         accounts,
         retrieved_at_unix: now_unix,
     })
+}
+
+fn previous_count_for(previous: Option<&EmailActivitySnapshot>, address: &str) -> Option<u32> {
+    previous
+        .and_then(|snapshot| {
+            snapshot
+                .accounts
+                .iter()
+                .find(|account| account.address == address)
+        })
+        .and_then(|account| account.unread_count)
+}
+
+fn fetch_gmail_account_unread(
+    credential: &mut GmailAccountCredential,
+) -> Result<(u32, bool), EmailAccountState> {
+    let mut changed = false;
+    let tokens = opentaskbar_platform::google_auth::refresh(
+        &credential.client_id,
+        &credential.refresh_token,
+    )
+    .map_err(|error| match error {
+        opentaskbar_platform::google_auth::GoogleAuthError::ProviderRejected
+        | opentaskbar_platform::google_auth::GoogleAuthError::InvalidClientId => {
+            EmailAccountState::AuthenticationRequired
+        }
+        _ => EmailAccountState::Failed,
+    })?;
+    if tokens.refresh_token != credential.refresh_token {
+        credential.refresh_token.clone_from(&tokens.refresh_token);
+        changed = true;
+    }
+    let value = request_gmail_json("/gmail/v1/users/me/labels/INBOX", &tokens.access_token)?;
+    let count = parse_gmail_unread_count(&value).ok_or(EmailAccountState::Failed)?;
+    if credential.address.is_empty()
+        && let Ok(profile) = request_gmail_json("/gmail/v1/users/me/profile", &tokens.access_token)
+        && let Some(address) = parse_gmail_profile(&profile)
+    {
+        credential.address = address;
+        changed = true;
+    }
+    Ok((count, changed))
 }
 
 fn fetch_account_unread(
@@ -600,9 +936,13 @@ enum EmailGraphError {
 }
 
 fn request_graph_json(path: &str, token: &str) -> Result<Value, EmailGraphError> {
+    request_bearer_json(GRAPH_HOST, path, token)
+}
+
+fn request_bearer_json(host: &str, path: &str, token: &str) -> Result<Value, EmailGraphError> {
     let authorization = format!("Bearer {token}");
     let (status, body) = winhttp_get(
-        GRAPH_HOST,
+        host,
         path,
         &[
             ("Authorization", authorization.as_str()),
@@ -647,6 +987,25 @@ fn parse_unread_count(value: &Value) -> Option<u32> {
         .and_then(|count| u32::try_from(count).ok())
 }
 
+fn request_gmail_json(path: &str, token: &str) -> Result<Value, EmailAccountState> {
+    request_bearer_json(GMAIL_HOST, path, token).map_err(map_graph_error)
+}
+
+fn parse_gmail_unread_count(value: &Value) -> Option<u32> {
+    value
+        .get("messagesUnread")
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+}
+
+fn parse_gmail_profile(value: &Value) -> Option<String> {
+    value
+        .get("emailAddress")
+        .and_then(Value::as_str)
+        .filter(|address| !address.trim().is_empty() && address.len() <= 320)
+        .map(ToOwned::to_owned)
+}
+
 fn map_graph_error(error: EmailGraphError) -> EmailAccountState {
     match error {
         EmailGraphError::Unauthorized => EmailAccountState::AuthenticationRequired,
@@ -678,6 +1037,22 @@ fn map_outlook_auth_error(
         | OutlookAuthError::CallbackInvalid
         | OutlookAuthError::RequestFailed
         | OutlookAuthError::InvalidTokenResponse => EmailActivityState::Failed,
+    }
+}
+
+fn map_google_auth_error(
+    error: opentaskbar_platform::google_auth::GoogleAuthError,
+) -> EmailActivityState {
+    use opentaskbar_platform::google_auth::GoogleAuthError;
+    match error {
+        GoogleAuthError::InvalidClientId => EmailActivityState::ClientIdMissing,
+        GoogleAuthError::ProviderRejected => EmailActivityState::AuthenticationRequired,
+        GoogleAuthError::RandomUnavailable
+        | GoogleAuthError::ListenerUnavailable
+        | GoogleAuthError::CallbackTimeout
+        | GoogleAuthError::CallbackInvalid
+        | GoogleAuthError::RequestFailed
+        | GoogleAuthError::InvalidTokenResponse => EmailActivityState::Failed,
     }
 }
 
@@ -716,6 +1091,44 @@ fn write_email_vault(vault: &EmailCredentialVault) -> Result<(), ()> {
     let serialized = serde_json::to_string(vault).map_err(|_| ())?;
     if serialized.len() > MAX_CREDENTIALS_BYTES
         || !save_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET, &serialized)
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn read_gmail_vault() -> Result<Option<GmailCredentialVault>, EmailActivityState> {
+    let Some(serialized) = read_dpapi_secret(GMAIL_CREDENTIALS_SECRET) else {
+        return if has_dpapi_secret(GMAIL_CREDENTIALS_SECRET) {
+            Err(EmailActivityState::Failed)
+        } else {
+            Ok(None)
+        };
+    };
+    if serialized.len() > MAX_CREDENTIALS_BYTES {
+        return Err(EmailActivityState::Failed);
+    }
+    let vault: GmailCredentialVault =
+        serde_json::from_str(&serialized).map_err(|_| EmailActivityState::Failed)?;
+    if vault.accounts.len() > MAX_EMAIL_ACCOUNTS
+        || vault.accounts.iter().any(|account| {
+            account.address.len() > 320
+                || account.refresh_token.is_empty()
+                || account.refresh_token.len() > 16 * 1024
+                || opentaskbar_core::settings::normalized_google_client_id(&account.client_id)
+                    .as_deref()
+                    != Some(account.client_id.as_str())
+        })
+    {
+        return Err(EmailActivityState::Failed);
+    }
+    Ok(Some(vault))
+}
+
+fn write_gmail_vault(vault: &GmailCredentialVault) -> Result<(), ()> {
+    let serialized = serde_json::to_string(vault).map_err(|_| ())?;
+    if serialized.len() > MAX_CREDENTIALS_BYTES
+        || !save_dpapi_secret(GMAIL_CREDENTIALS_SECRET, &serialized)
     {
         return Err(());
     }
@@ -794,9 +1207,55 @@ mod tests {
     }
 
     #[test]
+    fn gmail_label_and_profile_parsing_are_bounded() {
+        assert_eq!(
+            parse_gmail_unread_count(&serde_json::json!({ "messagesUnread": 0 })),
+            Some(0)
+        );
+        assert_eq!(
+            parse_gmail_unread_count(&serde_json::json!({ "messagesUnread": 7 })),
+            Some(7)
+        );
+        assert_eq!(
+            parse_gmail_unread_count(&serde_json::json!({ "messagesTotal": 7 })),
+            None
+        );
+        assert_eq!(
+            parse_gmail_profile(&serde_json::json!({ "emailAddress": "user@gmail.com" })),
+            Some("user@gmail.com".to_owned())
+        );
+        assert_eq!(parse_gmail_profile(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn gmail_vault_round_trips_and_reads_legacy_without_address() {
+        let vault = GmailCredentialVault {
+            accounts: vec![GmailAccountCredential {
+                address: "user@gmail.com".to_owned(),
+                refresh_token: "refresh".to_owned(),
+                client_id: "123-abc.apps.googleusercontent.com".to_owned(),
+            }],
+        };
+        let serialized = serde_json::to_string(&vault).expect("serialize gmail vault");
+        let parsed: GmailCredentialVault =
+            serde_json::from_str(&serialized).expect("round-trip gmail vault");
+        assert_eq!(parsed.accounts.len(), 1);
+        assert_eq!(parsed.accounts[0].address, "user@gmail.com");
+        assert_eq!(parsed.accounts[0].refresh_token, "refresh");
+        // Back-compat: a credential written before addresses were backfilled
+        // (no `address` field) still loads, with an empty label.
+        let legacy: GmailCredentialVault = serde_json::from_str(
+            r#"{"accounts":[{"refresh_token":"r","client_id":"123-abc.apps.googleusercontent.com"}]}"#,
+        )
+        .expect("legacy gmail vault loads");
+        assert_eq!(legacy.accounts[0].address, "");
+    }
+
+    #[test]
     fn aggregate_state_distinguishes_full_partial_and_permission_failures() {
         let account = |state| EmailAccountSnapshot {
             address: "account@example.com".to_owned(),
+            provider: EmailProvider::Outlook,
             unread_count: Some(0),
             state,
             stale: false,
@@ -830,12 +1289,14 @@ mod tests {
             accounts: vec![
                 EmailAccountSnapshot {
                     address: "one@example.com".to_owned(),
+                    provider: EmailProvider::Outlook,
                     unread_count: Some(0),
                     state: EmailAccountState::Available,
                     stale: false,
                 },
                 EmailAccountSnapshot {
                     address: "two@example.com".to_owned(),
+                    provider: EmailProvider::Outlook,
                     unread_count: Some(4),
                     state: EmailAccountState::Available,
                     stale: false,
@@ -848,6 +1309,7 @@ mod tests {
         let stale_only = EmailActivitySnapshot {
             accounts: vec![EmailAccountSnapshot {
                 address: "old@example.com".to_owned(),
+                provider: EmailProvider::Outlook,
                 unread_count: Some(8),
                 state: EmailAccountState::AuthenticationRequired,
                 stale: true,
@@ -860,12 +1322,14 @@ mod tests {
             accounts: vec![
                 EmailAccountSnapshot {
                     address: "current@example.com".to_owned(),
+                    provider: EmailProvider::Outlook,
                     unread_count: Some(2),
                     state: EmailAccountState::Available,
                     stale: false,
                 },
                 EmailAccountSnapshot {
                     address: "old@example.com".to_owned(),
+                    provider: EmailProvider::Outlook,
                     unread_count: Some(8),
                     state: EmailAccountState::AuthenticationRequired,
                     stale: true,

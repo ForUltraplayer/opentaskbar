@@ -2064,6 +2064,28 @@ fn dock_expands_one_worldclock_chip_per_configured_city() {
 }
 
 #[test]
+fn dock_expands_one_email_chip_per_connected_account() {
+    let email = descriptor_for("email").expect("email descriptor");
+    let clock = descriptor_for("clock").expect("clock descriptor");
+    let ids = |count: usize| {
+        registry::expand_email_dock_instances(vec![clock, email], count)
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>()
+    };
+    // 0 or 1 account keeps the plain chip unchanged.
+    assert_eq!(ids(0), ["clock", "email"]);
+    assert_eq!(ids(1), ["clock", "email"]);
+    // More than one replaces it at its order position, interned.
+    assert_eq!(ids(3), ["clock", "email:0", "email:1", "email:2"]);
+    let first = registry::expand_email_dock_instances(vec![email], 2)[0];
+    let again = registry::expand_email_dock_instances(vec![email], 2)[0];
+    assert!(std::ptr::eq(first, again), "email instances are interned");
+    assert!(!first.catalog, "instances never add catalog cards");
+    assert_eq!(canonical_widget_id(first.id), "email");
+}
+
+#[test]
 fn currency_click_opens_single_pair_flyout() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();

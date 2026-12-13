@@ -629,6 +629,31 @@ pub fn normalize_legacy_json(raw: &str) -> String {
     // canonical key readers actually look up, then drop the copies.
     migrate_instance_lists(&mut root);
 
+    // The Google client id is an `extra` key like `EmailClientId`; a legacy
+    // file may carry it under a case/snake variant spelling that the exact-key
+    // reader misses. Adopt the first plausible variant onto the canonical key
+    // and drop the copies (mirrors the typed-authority adoption above).
+    {
+        let key = "GoogleClientId";
+        let variants: Vec<String> = root
+            .keys()
+            .filter(|candidate| *candidate != key && is_surface_opacity_variant(candidate, key))
+            .cloned()
+            .collect();
+        if !root.contains_key(key)
+            && let Some(value) = variants
+                .iter()
+                .filter_map(|variant| root.get(variant))
+                .filter_map(Value::as_str)
+                .find_map(normalized_google_client_id)
+        {
+            root.insert(key.to_owned(), Value::String(value));
+        }
+        for variant in variants {
+            root.remove(&variant);
+        }
+    }
+
     // DockIconPaddingX/Y briefly replaced the single horizontal-only padding.
     if let Some(padding) = root
         .get("DockIconPaddingX")
@@ -1031,6 +1056,16 @@ impl DockSettings {
         // Multi-instance finance lists under variant spellings (or as one
         // comma-separated string) adopt onto their canonical `extra` keys.
         migrate_instance_lists(&mut self.extra);
+
+        // A `GoogleClientId` stored under a variant spelling landed in `extra`
+        // beside (or instead of) the canonical key; adopt the first plausible
+        // value onto the canonical key so the exact-key reader finds it.
+        if self.extra_str("GoogleClientId").is_none()
+            && let Some(value) = extra_variant_value(&self.extra, "GoogleClientId")
+            && let Some(client_id) = value.as_str().and_then(normalized_google_client_id)
+        {
+            self.set_extra_string("GoogleClientId", client_id);
+        }
 
         // Retired `full_width` (bool `FullWidth` or reference `Layout` spelling) was
         // deserialized into `extra` once the typed field was removed; a legacy `true`

@@ -742,10 +742,8 @@ impl WidgetRuntime {
                 let display = email_activity_display_from_shared(&self.email_activity);
                 let account = email::email_account_for_page(&display, raw_id);
                 let signed_out = email::email_page_needs_auth(&display, account);
-                let provider = account.map_or(
-                    telemetry::EmailProvider::Generic,
-                    telemetry::EmailAccountSnapshot::provider,
-                );
+                let provider =
+                    account.map_or(telemetry::EmailProvider::Generic, |acct| acct.provider);
                 let address = account.map(|acct| acct.address.clone()).unwrap_or_default();
                 let unread_count =
                     account.and_then(|acct| acct.unread_count.filter(|_| !acct.stale));
@@ -1591,6 +1589,15 @@ impl WidgetRuntime {
                 now.utc_offset_label(),
                 now.relative_day.localized()
             );
+        }
+        // Per-account email chips (`email:<n>`) name their own account, like
+        // the per-city World Clock chips above.
+        if is_email_widget_id(id) {
+            let display = email_activity_display_from_shared(&self.email_activity);
+            return match email::email_account_for_page(&display, id) {
+                Some(account) => format!("{} · {}", account.address, email_unread_text(account)),
+                None => loc::t(display.state_key),
+            };
         }
         match id {
             "clock" => telemetry::local_clock_info().full_date,
@@ -2489,6 +2496,7 @@ impl WidgetRuntime {
                 telemetry::refresh_email_activity(
                     &self.email_activity,
                     &settings.email_client_id(),
+                    &settings.google_email_client_id(),
                     settings.email_credential_revision(),
                     settings.email_refresh_minutes(),
                     true,

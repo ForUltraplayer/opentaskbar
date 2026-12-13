@@ -990,7 +990,12 @@ impl DockState {
             .collect();
         // One chip per configured instance (currency pair, World Clock city, …),
         // right after the primary chip.
-        widgets::registry::expand_widget_instances(ordered, &self.settings)
+        let expanded = widgets::registry::expand_widget_instances(ordered, &self.settings);
+        // One chip per connected email account when more than one is connected.
+        widgets::registry::expand_email_dock_instances(
+            expanded,
+            widgets::email_display_account_count(&self.widget_runtime.email_activity),
+        )
     }
 
     /// Live chip width: settings-driven dynamic width times the density override,

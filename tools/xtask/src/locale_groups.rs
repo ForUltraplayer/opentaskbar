@@ -85,6 +85,7 @@ const RULES: &[(&str, &[&str])] = &[
             "StockMarket",
             "GitStatus",
             "Email",
+            "Google",
             "LocalWidget",
             "TodoProgress",
             "TodoEmpty",

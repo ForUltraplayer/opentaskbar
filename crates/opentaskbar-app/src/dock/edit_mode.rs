@@ -207,6 +207,20 @@ fn remove_widget(settings: &mut DockSettings, id: &str) {
         settings.worldclock_cities.retain(|c| c != city);
         return;
     }
+    // Removing a per-account Email chip (`email:<n>`) disconnects that account
+    // instead of disabling the whole Email widget (the plain chip still
+    // toggles it). The index matches the combined display order (Outlook
+    // accounts first, then Gmail).
+    if let Some(index) = crate::widgets::email_page_account_index(id)
+        && crate::widgets::telemetry::disconnect_email_account_at_index(
+            index,
+            &settings.email_client_id(),
+            &settings.google_email_client_id(),
+        )
+    {
+        settings.mark_email_credentials_changed();
+        return;
+    }
     settings.set_widget_enabled(id, false);
 }
 

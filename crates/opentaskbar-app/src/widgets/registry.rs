@@ -1130,6 +1130,31 @@ pub fn expand_widget_instances(
     out
 }
 
+/// Expands the plain `email` descriptor into one interned chip per connected
+/// account (`email:0`, `email:1`, …) at its order position, mirroring
+/// `expand_email_island_pages`: with 0 or 1 account the plain descriptor is
+/// kept unchanged.
+pub fn expand_email_dock_instances(
+    widgets: Vec<&'static WidgetDescriptor>,
+    email_account_count: usize,
+) -> Vec<&'static WidgetDescriptor> {
+    if email_account_count <= 1 {
+        return widgets;
+    }
+    let mut out = Vec::with_capacity(widgets.len() + email_account_count - 1);
+    for widget in widgets {
+        if widget.id == "email" {
+            out.extend(
+                (0..email_account_count)
+                    .filter_map(|idx| instance_descriptor("email", &format!("email:{idx}"))),
+            );
+        } else {
+            out.push(widget);
+        }
+    }
+    out
+}
+
 /// True when hovering the dock chip may automatically open a popup flyout.
 ///
 /// AI quota widgets open their detail flyout on direct click (respecting

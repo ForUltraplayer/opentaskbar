@@ -1403,6 +1403,7 @@ impl WidgetRuntime {
             telemetry::refresh_email_activity(
                 &self.email_activity,
                 &settings.email_client_id(),
+                &settings.google_email_client_id(),
                 settings.email_credential_revision(),
                 settings.email_refresh_minutes(),
                 false,

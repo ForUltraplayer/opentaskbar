@@ -1382,6 +1382,22 @@ impl DockSettings {
         self.extra.remove("EmailClientId");
     }
 
+    pub fn google_email_client_id(&self) -> String {
+        self.extra_str("GoogleClientId")
+            .and_then(normalized_google_client_id)
+            .unwrap_or_default()
+    }
+
+    pub fn set_google_email_client_id(&mut self, client_id: String) {
+        if let Some(client_id) = normalized_google_client_id(&client_id) {
+            self.set_extra_string("GoogleClientId", client_id);
+        }
+    }
+
+    pub fn clear_google_email_client_id(&mut self) {
+        self.extra.remove("GoogleClientId");
+    }
+
     pub fn email_refresh_minutes(&self) -> u32 {
         self.extra_u32_clamped("EmailRefreshMinutes", 5, 5, 60)
     }
@@ -2000,6 +2016,23 @@ pub fn normalized_microsoft_client_id(value: &str) -> Option<String> {
         return None;
     }
     Some(id.to_ascii_lowercase())
+}
+
+/// Google OAuth client ids end in `.apps.googleusercontent.com`; the local part
+/// is the numeric/project prefix Google issued. Anything else cannot be a
+/// Gmail client id and is rejected rather than stored.
+pub fn normalized_google_client_id(value: &str) -> Option<String> {
+    let id = value.trim();
+    let prefix = id.strip_suffix(".apps.googleusercontent.com")?;
+    if prefix.is_empty()
+        || prefix.len() > 128
+        || !prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(id.to_owned())
 }
 
 fn normalized_stock_exchange(value: &str) -> Option<String> {

@@ -219,13 +219,17 @@ impl SettingsView {
         }
         let stock_market_secret_focus = cx.focus_handle();
         let github_activity_secret_focus = cx.focus_handle();
-        let email_credentials_present = widgets::telemetry::outlook_credentials_present();
+        let email_credentials_present = widgets::telemetry::outlook_credentials_present()
+            || widgets::telemetry::gmail_credentials_present();
         let email_client_id = settings.email_client_id();
+        let google_client_id = settings.google_email_client_id();
         let (email_accounts, email_client_id_changed, email_status) = if email_client_id.is_empty()
+            && google_client_id.is_empty()
         {
             (Vec::new(), false, Some(loc::t("EmailClientIdMissing")))
         } else {
-            match widgets::telemetry::outlook_connected_accounts(&email_client_id) {
+            match widgets::telemetry::connected_email_accounts(&email_client_id, &google_client_id)
+            {
                 Ok(accounts) => {
                     let status = accounts.is_empty().then(|| loc::t("EmailNotConnected"));
                     (accounts, false, status)

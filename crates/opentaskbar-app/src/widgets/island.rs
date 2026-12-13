@@ -888,10 +888,8 @@ impl WidgetRuntime {
                 let display = email_activity_display_from_shared(&self.email_activity);
                 let account = email::email_account_for_page(&display, widget_id);
                 let signed_out = email::email_page_needs_auth(&display, account);
-                let provider = account.map_or(
-                    telemetry::EmailProvider::Generic,
-                    telemetry::EmailAccountSnapshot::provider,
-                );
+                let provider =
+                    account.map_or(telemetry::EmailProvider::Generic, |acct| acct.provider);
                 let provider_name = match provider {
                     telemetry::EmailProvider::Gmail => "Gmail".to_owned(),
                     telemetry::EmailProvider::Outlook => "Outlook".to_owned(),
@@ -2841,6 +2839,7 @@ impl WidgetRuntime {
                 telemetry::refresh_email_activity(
                     &self.email_activity,
                     &settings.email_client_id(),
+                    &settings.google_email_client_id(),
                     settings.email_credential_revision(),
                     settings.email_refresh_minutes(),
                     true,
@@ -2849,9 +2848,21 @@ impl WidgetRuntime {
             }
             ("email", "openinbox") => {
                 let display = email_activity_display_from_shared(&self.email_activity);
-                let address = email::email_account_for_page(&display, widget_id)
-                    .map_or("", |account| account.address.as_str());
-                pins::launch(telemetry::email_inbox_url(address));
+                let account = email::email_account_for_page(&display, widget_id);
+                let address = account.map_or("", |acct| acct.address.as_str());
+                let gmail_index = account.map_or(0, |target| {
+                    display
+                        .accounts
+                        .iter()
+                        .take_while(|a| !std::ptr::eq(*a, target))
+                        .filter(|a| a.provider == telemetry::EmailProvider::Gmail)
+                        .count()
+                });
+                pins::launch(telemetry::email_inbox_url_for_account(
+                    account.map_or(telemetry::EmailProvider::Generic, |acct| acct.provider),
+                    address,
+                    gmail_index,
+                ));
                 true
             }
             ("email", "configure") => {
