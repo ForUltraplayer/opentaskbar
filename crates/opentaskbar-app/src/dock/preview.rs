@@ -210,8 +210,10 @@ fn show_live_peek(popup: HWND, item: &PreviewItem) -> bool {
     }
     let mut normal = rect;
     if iconic {
-        let mut placement = WINDOWPLACEMENT::default();
-        placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
         // SAFETY: `placement` is a valid out-pointer sized via `length`.
         if unsafe { GetWindowPlacement(source, &raw mut placement) } == 0 {
             return false;

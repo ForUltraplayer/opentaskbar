@@ -31,9 +31,11 @@ use scene::Scene;
 const CLASS: &str = "OpenTaskbarAltTab3D";
 const NAVIGATE: u32 = WM_APP + 1;
 const FINISH: u32 = WM_APP + 2;
+const CLOSE_SELECTED: u32 = WM_APP + 3;
 const FRAME: usize = 1;
 /// 10ms (`USER_TIMER_MINIMUM`) avoids Windows' 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
 const FRAME_MS: u32 = 10;
+const FADE_IN_MS: f32 = 90.0;
 
 /// Shared across the dedicated keyboard hook thread and the dock UI thread.
 static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -213,7 +215,7 @@ fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) ->
     match key {
         VK_TAB => Some(if shift { VK_LEFT } else { VK_RIGHT }),
         VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_ESCAPE | VK_RETURN
-        | VK_SPACE
+        | VK_SPACE | VK_DELETE
             if active =>
         {
             Some(key)
@@ -240,10 +242,13 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 {
                     let cancel = action == VK_ESCAPE;
                     let confirm = matches!(action, VK_RETURN | VK_SPACE);
+                    let close_win = action == VK_DELETE;
                     let (cmd, param, stay_active) = if cancel {
                         (FINISH, 0, false)
                     } else if confirm {
                         (FINISH, 1, false)
+                    } else if close_win {
+                        (CLOSE_SELECTED, 0, true)
                     } else {
                         (NAVIGATE, usize::from(action), true)
                     };
@@ -298,6 +303,9 @@ struct Session {
     spring: Spring,
     last: Instant,
     next_capture: Instant,
+    shown_at: Option<Instant>,
+    fade_done: bool,
+    last_cursor: Option<(f32, f32)>,
     wheel: HHOOK,
 }
 
@@ -330,6 +338,9 @@ impl Session {
             spring: Spring::default(),
             last: now,
             next_capture: now,
+            shown_at: None,
+            fade_done: false,
+            last_cursor: None,
             wheel: null_mut(),
         };
         // A fast tap can commit straight from the snapshot, before allocating surfaces.
@@ -379,6 +390,17 @@ impl Session {
             )?;
             scene.focus(self.selected, &self.windows[self.selected])?;
             scene.arrange(self.selected, 0.0)?;
+            if MOTION.get() {
+                scene.set_root_opacity(0.0)?;
+                self.shown_at = Some(Instant::now());
+                self.fade_done = false;
+            } else {
+                self.fade_done = true;
+            }
+            // Start capturing the focused window + nearest side cards immediately on frame 0.
+            if self.style.uses_live_capture() {
+                let _ = scene.refresh(&self.windows, self.selected, false);
+            }
             self.scene = Some(scene);
             self.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel), GetModuleHandleW(null()), 0);
             if self.wheel.is_null() {
@@ -417,35 +439,95 @@ impl Session {
         Ok(())
     }
 
-    fn hover_radial(&mut self, x: f32, y: f32) -> Result<()> {
-        if self.style != AltTabStyle::RadialWheel {
+    fn hover(&mut self, x: f32, y: f32) -> Result<()> {
+        // Ignore the initial stationary cursor position when the overlay opens.
+        if let Some((lx, ly)) = self.last_cursor {
+            if (x - lx).abs() + (y - ly).abs() < 4.0 {
+                return Ok(());
+            }
+        } else {
+            self.last_cursor = Some((x, y));
             return Ok(());
         }
+        self.last_cursor = Some((x, y));
+
         let Some(scene) = &mut self.scene else {
             return Ok(());
         };
-        let Some(next) = scene
-            .layout
-            .radial_slice_at(self.windows.len(), self.selected, x, y)
-        else {
+        let Some(next) = scene.hit(self.windows.len(), self.selected, x, y) else {
             return Ok(());
         };
         if next == self.selected {
             return Ok(());
         }
         let prev = self.selected;
-        let (_, slices) = scene.layout.radial_window(self.windows.len(), next);
         self.selected = next;
-        if MOTION.get() && slices > 1 {
-            let n = slices as isize;
-            let raw = (next as isize - prev as isize).rem_euclid(n);
-            let delta = if raw > n / 2 { raw - n } else { raw };
-            self.spring.shift_by(delta as f32);
+        if MOTION.get() {
+            if self.style == AltTabStyle::RadialWheel {
+                let (_, slices) = scene.layout.radial_window(self.windows.len(), next);
+                if slices > 1 {
+                    let n = slices as isize;
+                    let raw = (next as isize - prev as isize).rem_euclid(n);
+                    let delta = if raw > n / 2 { raw - n } else { raw };
+                    self.spring.shift_by(delta as f32);
+                }
+            } else if self.style != AltTabStyle::OverviewGrid {
+                let delta = (next as isize - prev as isize) as f32;
+                self.spring.shift_by(delta);
+            }
         }
         self.last = Instant::now();
         scene.focus(next, &self.windows[next])?;
         scene.arrange(next, self.spring.offset)?;
         self.timer(FRAME_MS)
+    }
+
+    /// Sends `WM_CLOSE` to the window at `index` and rebuilds the scene without
+    /// dismissing the switcher unless it was the last remaining window.
+    fn close_window(&mut self, index: usize) -> Result<bool> {
+        let Some(window) = self.windows.get(index) else {
+            return Ok(false);
+        };
+        if capture::live(window) {
+            // SAFETY: posting WM_CLOSE requests graceful window close without blocking.
+            unsafe {
+                PostMessageW(window.hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+        self.windows.remove(index);
+        if self.windows.is_empty() {
+            return Ok(true);
+        }
+        if self.selected >= self.windows.len() {
+            self.selected = self.windows.len() - 1;
+        }
+        self.spring = Spring::default();
+        if self.scene.is_some() {
+            let monitor = super::foreground_monitor_or_cursor_fallback();
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: initialized output buffer for monitor query.
+            if unsafe { GetMonitorInfoW(monitor as _, &raw mut info) } != 0 {
+                let r = info.rcMonitor;
+                let (width, height) = (r.right - r.left, r.bottom - r.top);
+                let mut scene = Scene::new(
+                    self.hwnd as usize,
+                    width as f32,
+                    height as f32,
+                    &self.windows,
+                    self.style,
+                )?;
+                scene.focus(self.selected, &self.windows[self.selected])?;
+                scene.arrange(self.selected, 0.0)?;
+                if self.style.uses_live_capture() {
+                    let _ = scene.refresh(&self.windows, self.selected, false);
+                }
+                self.scene = Some(scene);
+            }
+        }
+        Ok(false)
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -456,6 +538,16 @@ impl Session {
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
         if let Some(scene) = &mut self.scene {
+            if !self.fade_done
+                && let Some(shown_at) = self.shown_at
+            {
+                let t = (shown_at.elapsed().as_secs_f32() * 1000.0 / FADE_IN_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                scene.set_root_opacity(eased)?;
+                if t >= 1.0 {
+                    self.fade_done = true;
+                }
+            }
             if self.spring.offset != 0.0 {
                 self.spring.tick(dt);
                 scene.arrange(self.selected, self.spring.offset)?;
@@ -471,11 +563,8 @@ impl Session {
         } else {
             100
         };
-        self.timer(if self.spring.offset == 0.0 {
-            idle_ms
-        } else {
-            FRAME_MS
-        })
+        let needs_fast_tick = self.spring.offset != 0.0 || !self.fade_done;
+        self.timer(if needs_fast_tick { FRAME_MS } else { idle_ms })
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -512,7 +601,23 @@ fn handle(
     }
     let Some(session) = slot else { return Ok(None) };
     if msg == WM_MOUSEMOVE {
-        session.hover_radial(f32::from(l as i16), f32::from((l >> 16) as i16))?;
+        session.hover(f32::from(l as i16), f32::from((l >> 16) as i16))?;
+        return Ok(None);
+    }
+    if msg == CLOSE_SELECTED {
+        if session.close_window(session.selected)? {
+            ACTIVE.store(false, Ordering::Release);
+            drop(slot.take());
+        }
+        return Ok(None);
+    }
+    if msg == WM_MBUTTONUP {
+        if let Some(idx) = session.hit(f32::from(l as i16), f32::from((l >> 16) as i16))
+            && session.close_window(idx)?
+        {
+            ACTIVE.store(false, Ordering::Release);
+            drop(slot.take());
+        }
         return Ok(None);
     }
     let target = match msg {
@@ -551,10 +656,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             msg,
             NAVIGATE
                 | FINISH
+                | CLOSE_SELECTED
                 | WM_TIMER
                 | WM_CLOSE
                 | WM_DISPLAYCHANGE
                 | WM_LBUTTONUP
+                | WM_MBUTTONUP
                 | WM_MOUSEMOVE
         )
     {
@@ -611,6 +718,7 @@ mod tests {
         );
         for key in [
             VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_RETURN, VK_SPACE,
+            VK_DELETE,
         ] {
             assert_eq!(navigation(key, false, LLKHF_ALTDOWN, false, false), None);
             assert_eq!(

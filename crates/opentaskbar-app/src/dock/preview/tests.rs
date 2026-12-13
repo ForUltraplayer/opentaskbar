@@ -481,7 +481,7 @@ fn peek_copy_is_click_through_and_never_activates_the_source() {
         "peek copy must never activate or restore the source window"
     );
     assert!(
-        show_fn.contains("ShowWindow") == false,
+        !show_fn.contains("ShowWindow"),
         "peek copy visibility comes from SetWindowPos below the popup, not ShowWindow on the source"
     );
 }

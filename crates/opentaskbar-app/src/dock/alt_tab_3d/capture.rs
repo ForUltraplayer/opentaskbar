@@ -1,7 +1,6 @@
 //! Window-only capture. Never fall back to sampling the desktop behind a protected window.
 use std::mem::ManuallyDrop;
 
-use super::layout::Layout;
 use crate::design::{d2d::d2d_rect as rect, spatial_glass};
 use crate::dock::dcomp::{DcompEngine, color_rgba};
 use opentaskbar_shell::tracker::RunningWindow;
@@ -187,8 +186,8 @@ impl ThumbnailHost {
                     if query_hr < 0 { query_hr } else { -1 },
                 )));
             }
-            // Cap the offscreen host to a reasonable preview size to bound VRAM.
-            let max_dim = 960.0_f32;
+            // Cap the offscreen host to a high-detail preview size to avoid double downscaling.
+            let max_dim = 1280.0_f32;
             let scale = (max_dim / src_size.cx as f32)
                 .min(max_dim / src_size.cy as f32)
                 .min(1.0);
@@ -310,7 +309,8 @@ impl Capture {
         engine: &DcompEngine,
         surface: &IDCompositionSurface,
         mirror: Option<&IDCompositionSurface>,
-        layout: Layout,
+        surface_w: f32,
+        surface_h: f32,
     ) -> Result<Option<bool>> {
         // Drain any queued older frames so we always paint the most recent one.
         let mut latest: Option<Direct3D11CaptureFrame> = None;
@@ -334,7 +334,15 @@ impl Capture {
             return Ok(None);
         };
         let needs_probe = !self.verified;
-        let result = paint(&frame, engine, surface, mirror, layout, needs_probe);
+        let result = paint(
+            &frame,
+            engine,
+            surface,
+            mirror,
+            surface_w,
+            surface_h,
+            needs_probe,
+        );
         frame.Close()?;
         match result {
             Ok(true) => {
@@ -352,7 +360,8 @@ fn paint(
     engine: &DcompEngine,
     surface: &IDCompositionSurface,
     mirror: Option<&IDCompositionSurface>,
-    l: Layout,
+    surface_w: f32,
+    surface_h: f32,
     needs_probe: bool,
 ) -> Result<bool> {
     let size = frame.ContentSize()?;
@@ -367,13 +376,13 @@ fn paint(
             return Ok(false);
         }
         let src = rect(0.0, 0.0, w, h);
-        let draw = |dc: &ID2D1DeviceContext, dest| -> Result<()> {
+        let draw = |dc: &ID2D1DeviceContext, dest, mode: D2D1_INTERPOLATION_MODE| -> Result<()> {
             let bitmap = dc.CreateBitmapFromDxgiSurface(&texture, None)?;
             dc.DrawBitmap(
                 &bitmap,
                 Some(&raw const dest),
                 1.0,
-                D2D1_INTERPOLATION_MODE_LINEAR,
+                mode,
                 Some(&raw const src),
                 None,
             );
@@ -382,8 +391,13 @@ fn paint(
         if needs_probe {
             // Only a tiny GPU-downsampled probe crosses to the CPU on the first frame,
             // never on every live frame and never a window-sized bitmap.
-            let probe =
-                engine.preview_pixels(12, 8, &mut |dc| draw(dc, rect(0.0, 0.0, 12.0, 8.0)))?;
+            let probe = engine.preview_pixels(12, 8, &mut |dc| {
+                draw(
+                    dc,
+                    rect(0.0, 0.0, 12.0, 8.0),
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                )
+            })?;
             if !probe
                 .pixels()
                 .any(|p| p[3] > 0 && p.0[..3].iter().any(|&c| c > 2))
@@ -391,17 +405,19 @@ fn paint(
                 return Ok(false);
             }
         }
-        let scale = (l.width / w).min(l.height / h);
-        let x = (l.width - w * scale) * 0.5;
-        let y = (l.height - h * scale) * 0.5;
-        let dest = rect(x, y, l.width - x, l.height - y);
+        let scale = (surface_w / w).min(surface_h / h);
+        let x = (surface_w - w * scale) * 0.5;
+        let y = (surface_h - h * scale) * 0.5;
+        let dest = rect(x, y, surface_w - x, surface_h - y);
         let dc = begin(surface)?;
-        let result = draw(&dc, dest);
+        let result = draw(&dc, dest, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
         surface.EndDraw()?;
         result?;
         if let Some(mirror) = mirror {
             let dc = begin(mirror)?;
-            let result = draw_faded(&dc, l.width, l.height, || draw(&dc, dest));
+            let result = draw_faded(&dc, surface_w, surface_h, || {
+                draw(&dc, dest, D2D1_INTERPOLATION_MODE_LINEAR)
+            });
             mirror.EndDraw()?;
             result?;
         }

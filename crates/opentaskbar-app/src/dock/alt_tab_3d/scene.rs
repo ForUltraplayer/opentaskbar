@@ -31,6 +31,9 @@ const REFLECTION_SCALE_Y: f32 = 0.56;
 const CARD_FILL: (u8, u8, u8) = (29, 35, 48);
 const MAX_CONCURRENT_SNAPSHOTS: usize = 3;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Slight supersampling keeps OverviewGrid's 1.055x active scale and 3D
+/// perspective near-edges crisp without excessive VRAM usage.
+const PREVIEW_SUPERSAMPLE: f32 = 1.25;
 
 fn child(
     engine: &DcompEngine,
@@ -428,13 +431,21 @@ struct Card {
     sampled: bool,
 }
 
+/// Dimensions of a supersampled card preview surface in physical pixels.
+fn preview_surface_dims(l: Layout) -> (f32, f32) {
+    let w = (l.width * PREVIEW_SUPERSAMPLE).round().clamp(2.0, 1920.0);
+    let h = (l.height * PREVIEW_SUPERSAMPLE).round().clamp(2.0, 1200.0);
+    (w, h)
+}
+
 /// A card-sized composition surface for a window preview.
 fn preview_surface(engine: &DcompEngine, l: Layout) -> Result<IDCompositionSurface> {
+    let (w, h) = preview_surface_dims(l);
     // SAFETY: dimensions are positive physical pixels bounded by the monitor.
     unsafe {
         engine.dcomp_device.CreateSurface(
-            l.width.max(2.0) as u32,
-            l.height.max(2.0) as u32,
+            w as u32,
+            h as u32,
             DXGI_FORMAT_B8G8R8A8_UNORM,
             DXGI_ALPHA_MODE_PREMULTIPLIED,
         )
@@ -443,6 +454,7 @@ fn preview_surface(engine: &DcompEngine, l: Layout) -> Result<IDCompositionSurfa
 
 impl Card {
     fn preview(&mut self, engine: &DcompEngine, capture: &mut Capture, l: Layout) -> Result<bool> {
+        let (sw, sh) = preview_surface_dims(l);
         if self.surface.is_none() {
             self.surface = Some(preview_surface(engine, l)?);
         }
@@ -455,7 +467,7 @@ impl Card {
             return Ok(false);
         };
         let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
-        let Some(valid) = capture.update(engine, surface, mirror, l)? else {
+        let Some(valid) = capture.update(engine, surface, mirror, sw, sh)? else {
             return Ok(false);
         };
         if !valid {
@@ -514,6 +526,7 @@ pub(super) struct Scene {
     outline: Option<IDCompositionSurface>,
     reflection_base: Option<IDCompositionSurface>,
     icons: Vec<IDCompositionSurface>,
+    titles: Vec<String>,
     title_pill: VisualNode,
     title: VisualNode,
     title_icon: VisualNode,
@@ -585,8 +598,10 @@ impl Scene {
         };
 
         let mut icons = Vec::with_capacity(windows.len());
+        let mut titles = Vec::with_capacity(windows.len());
         for window in windows {
             icons.push(icon(&engine, window)?);
+            titles.push(window.title.clone());
         }
 
         let mut highlight: Option<VisualNode> = None;
@@ -740,6 +755,7 @@ impl Scene {
             outline,
             reflection_base,
             icons,
+            titles,
             title_pill,
             title,
             title_icon,
@@ -753,6 +769,34 @@ impl Scene {
             stream: None,
             snapshots: Vec::new(),
         })
+    }
+
+    pub fn set_root_opacity(&self, opacity: f32) -> Result<()> {
+        let clamped = opacity.clamp(0.0, 1.0);
+        // SAFETY: group and root visuals belong to this engine.
+        unsafe {
+            self.group.set_opacity(clamped);
+            self.title_pill.set_opacity(clamped);
+            self.title.set_opacity(clamped);
+            self.title_icon.set_opacity(clamped);
+            if let Some(h) = &self.highlight {
+                h.set_opacity(clamped);
+            }
+            if let Some(bar) = &self.reflective_bar {
+                bar.thumb.set_opacity(clamped);
+            }
+            if let Some(st) = &self.radial_state {
+                st.ring.set_opacity(clamped);
+                st.wedge.set_opacity(clamped);
+                st.hub_icon.set_opacity(clamped);
+                st.hub_app.set_opacity(clamped);
+                st.hub_title.set_opacity(clamped);
+                for node in &st.icons {
+                    node.set_opacity(clamped);
+                }
+            }
+            self.engine.dcomp_device.Commit()
+        }
     }
 
     pub fn hit(&self, count: usize, selected: usize, x: f32, y: f32) -> Option<usize> {
@@ -954,6 +998,8 @@ impl Scene {
             (l.height * 0.34).min(112.0 * l.dpi),
         );
         let image = child(engine, &root.visual, None)?;
+        let (sw, sh) = preview_surface_dims(l);
+        image.set_transform(l.width / sw, l.height / sh, 0.0, 0.0);
         let clip = engine.create_rect_clip()?;
         let radius = 14.0 * l.dpi;
         DcompEngine::update_rounded_clip_rect(
@@ -966,6 +1012,47 @@ impl Scene {
             radius,
         );
         image.set_clip(&clip);
+        // In OverviewGrid, show a subtle bottom caption bar (icon + title) on every
+        // card so users can scan open windows at a glance.
+        if l.style == AltTabStyle::OverviewGrid {
+            let bar_h = (28.0 * l.dpi).round().min(l.height * 0.32);
+            let bar_y = (l.height - bar_h).round();
+            let bar_bg = panel_colored(
+                engine,
+                l.width - 2.0,
+                bar_h,
+                radius * 0.5,
+                (16, 20, 30),
+                0.82,
+                (255, 255, 255),
+                0.0,
+            )?;
+            let bar_node = child(engine, &root.visual, Some(&bar_bg))?;
+            bar_node.set_transform(1.0, 1.0, 1.0, bar_y);
+            let mini_icon_side = (16.0 * l.dpi).round().clamp(12.0, bar_h - 6.0);
+            let mini_icon = child(engine, &root.visual, Some(&self.icons[i]))?;
+            place_icon(
+                &mini_icon,
+                10.0 * l.dpi + mini_icon_side * 0.5,
+                bar_y + bar_h * 0.5,
+                mini_icon_side,
+            );
+            let text_left = 16.0 * l.dpi + mini_icon_side;
+            let text_w = (l.width - text_left - 10.0 * l.dpi).max(24.0);
+            let (label_surf, _) = draw_text_surface(
+                engine,
+                &self.titles[i],
+                design::fonts::scaled_size(11.5) * l.dpi,
+                false,
+                text_w,
+                bar_h - 4.0 * l.dpi,
+                (235, 240, 248),
+                0.95,
+                false,
+            )?;
+            let label_node = child(engine, &root.visual, Some(&label_surf))?;
+            label_node.set_transform(1.0, 1.0, text_left.round(), (bar_y + 4.0 * l.dpi).round());
+        }
         let border = child(engine, &root.visual, self.outline.as_ref())?;
 
         // Real vertically flipped reflection child visual created ONLY for ReflectiveDeck.
@@ -991,6 +1078,7 @@ impl Scene {
                 (l.height * 0.34).min(112.0 * l.dpi),
             );
             let refl_image = child(engine, &refl_root.visual, None)?;
+            refl_image.set_transform(l.width / sw, l.height / sh, 0.0, 0.0);
             refl_image.set_clip(&clip);
             Some(ReflectionNode {
                 root: refl_root,
