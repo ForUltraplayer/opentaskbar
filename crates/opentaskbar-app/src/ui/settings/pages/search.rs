@@ -32,23 +32,28 @@ impl SettingsView {
             self.refresh_display_monitors(cx);
         }
         if self.page == SettingsPage::Widgets {
-            self.widget_tree_open = true;
             self.widget_category = "All";
-        }
-        if let Some(expand) = entry.expand_widget {
-            self.expanded_widget = Some(expand);
-            match expand {
-                "weather" => self.ensure_weather_cities_loaded(cx),
-                "prayer" => self.ensure_prayer_cities_loaded(cx),
-                _ => {}
-            }
+            let widget = entry.expand_widget.or_else(|| {
+                let id = entry.row_id.strip_prefix("widget-")?;
+                widgets::catalog_widgets()
+                    .find(|w| w.id == id)
+                    .map(|w| w.id)
+            });
+            self.open_widget_editor(
+                widget.map_or(WidgetEditor::General, WidgetEditor::Widget),
+                cx,
+            );
         }
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
         // A fresh anchor is attached to the target row on the next render. Prepaint records
         // that row's origin; the scroll scheduled in `render` then aligns it with the top of
         // the viewport. This works for nested rows, unlike index-based scroll APIs.
         self.highlight_row = Some(entry.row_id.clone());
-        self.scroll_anchor = Some(ScrollAnchor::for_handle(self.scroll_handle.clone()));
+        let handle = self
+            .widget_panel
+            .as_ref()
+            .map_or(&self.scroll_handle, |panel| &panel.scroll);
+        self.scroll_anchor = Some(ScrollAnchor::for_handle(handle.clone()));
         cx.notify();
 
         // Give GPUI a frame to lay out the new page/filter, force the frame that applies the

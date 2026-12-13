@@ -1091,38 +1091,33 @@ pub(crate) fn catalog(
             "github activity review alerts pull requests",
         ),
     ];
-    // The density card renders only while at least one widget is active; its
-    // global density dropdown additionally requires the general scope
-    // (in per-widget scope the card lists per-widget dropdowns instead).
-    if !widgets::active_widgets(settings).is_empty() {
-        if !settings.widget_density_per_widget() {
-            add(
-                SettingsPage::Widgets,
-                "WidgetDensity",
-                &[(
-                    "General",
-                    "WidgetDensityCompact",
-                    "density global general compact full auto scope",
-                )],
-            );
-        }
+    if !settings.widget_density_per_widget() {
         add(
             SettingsPage::Widgets,
             "WidgetDensity",
-            &[
-                (
-                    "WidgetFlyoutTrigger",
-                    "",
-                    "widget flyout trigger click hover open popup",
-                ),
-                (
-                    "ShrinkPriority",
-                    "",
-                    "shrink priority overflow compact bias",
-                ),
-            ],
+            &[(
+                "General",
+                "WidgetDensityCompact",
+                "density global general compact full auto scope",
+            )],
         );
     }
+    add(
+        SettingsPage::Widgets,
+        "WidgetDensity",
+        &[
+            (
+                "WidgetFlyoutTrigger",
+                "",
+                "widget flyout trigger click hover open popup",
+            ),
+            (
+                "ShrinkPriority",
+                "",
+                "shrink priority overflow compact bias",
+            ),
+        ],
+    );
     // Themes — each block's section is the rendered card's title key.
     add(
         SettingsPage::Themes,
@@ -1450,6 +1445,21 @@ pub(crate) fn search<'a>(
     entries: &'a [SettingsSearchEntry],
     query: &str,
 ) -> Vec<&'a SettingsSearchEntry> {
+    search_entries(entries, query, false)
+}
+
+pub(crate) fn search_widgets<'a>(
+    entries: &'a [SettingsSearchEntry],
+    query: &str,
+) -> Vec<&'a SettingsSearchEntry> {
+    search_entries(entries, query, true)
+}
+
+fn search_entries<'a>(
+    entries: &'a [SettingsSearchEntry],
+    query: &str,
+    widgets_only: bool,
+) -> Vec<&'a SettingsSearchEntry> {
     let terms: Vec<String> = query
         .split_whitespace()
         .map(normalize)
@@ -1462,17 +1472,24 @@ pub(crate) fn search<'a>(
     let mut haystack = String::with_capacity(128);
     let mut results = Vec::new();
     for entry in entries {
+        if widgets_only && entry.page != SettingsPage::Widgets {
+            continue;
+        }
         haystack.clear();
         normalize_into(&entry.title, &mut haystack);
         haystack.push(' ');
         normalize_into(&entry.section, &mut haystack);
         haystack.push(' ');
-        normalize_into(&entry.page.title(), &mut haystack);
+        if !widgets_only {
+            normalize_into(&entry.page.title(), &mut haystack);
+        } else if let Some(id) = entry.row_id.strip_prefix("widget-") {
+            normalize_into(id, &mut haystack);
+        }
         haystack.push(' ');
         normalize_into(entry.keywords, &mut haystack);
         if terms.iter().all(|term| haystack.contains(term.as_str())) {
             results.push(entry);
-            if results.len() >= 80 {
+            if !widgets_only && results.len() >= 80 {
                 break;
             }
         }

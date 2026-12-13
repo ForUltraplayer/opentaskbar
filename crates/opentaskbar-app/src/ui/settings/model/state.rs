@@ -316,10 +316,8 @@ impl SettingsView {
             deep_link_page.unwrap_or(SettingsPage::Dock)
         };
         let scroll_handle = ScrollHandle::new();
-        let scroll_anchor =
-            deep_link_widget.map(|_| ScrollAnchor::for_handle(scroll_handle.clone()));
         let mut view = Self {
-            widget_tree_open: true,
+            widget_list_view: false,
             widget_category: "All",
             page: initial_page,
             selected_account_provider: "aiusage_codex",
@@ -395,12 +393,6 @@ impl SettingsView {
             settings,
             widget_runtime,
             custom_widget_errors: HashMap::new(),
-            expanded_widget: deep_link_widget,
-            collapsing_widget: None,
-            widget_card_animations: HashMap::new(),
-            widget_card_animation_generation: 0,
-            widget_card_animation_start: HashMap::new(),
-            widget_card_drawer_heights: HashMap::new(),
             last_rendered_page: initial_page,
             page_transition_generation: 0,
             page_slide_direction: 1.0,
@@ -413,8 +405,8 @@ impl SettingsView {
             sidebar_scroll_handle: ScrollHandle::new(),
             scrollbar_drag: None,
             sidebar_scrollbar_drag: None,
-            highlight_row: deep_link_widget.map(|id| format!("widget-{id}")),
-            scroll_anchor,
+            highlight_row: None,
+            scroll_anchor: None,
             // Surface a rejected settings file from the first frame: saving is
             // blocked for the session, so the banner (with "Start clean")
             // must not wait for a failed Save attempt to appear.
@@ -439,7 +431,6 @@ impl SettingsView {
             update_status: String::new(),
             update_release: None,
             widget_panel: None,
-            panel_opened_at: None,
             flyout_preview: true,
             backup_status: String::new(),
             backup_preview: None,
@@ -501,6 +492,9 @@ impl SettingsView {
         view.refresh_weather_countries(cx);
         view.ensure_weather_cities_loaded(cx);
         view.ensure_prayer_cities_loaded(cx);
+        if let Some(id) = deep_link_widget {
+            view.open_widget_editor(WidgetEditor::Widget(id), cx);
+        }
         cx.on_blur(&view.stepper_edit_focus, window, |view, _, cx| {
             if !view.commit_stepper_edit(cx) {
                 view.cancel_stepper_edit(cx);
@@ -585,6 +579,17 @@ impl SettingsView {
                 || self.settings.language != merged.language;
             let prayer_changed = self.settings.prayer_country != merged.prayer_country
                 || self.settings.active_profile != merged.active_profile;
+            if let Some(panel) = &mut self.widget_panel {
+                if let Ok(baseline) = settings::merge_edited_settings(
+                    &self.saved_settings,
+                    &panel.baseline,
+                    latest.clone(),
+                ) {
+                    panel.baseline = baseline;
+                } else {
+                    return;
+                }
+            }
             self.saved_settings = latest;
             self.settings = merged;
             self.apply_reloaded_settings();
@@ -772,7 +777,13 @@ impl SettingsView {
             return;
         }
         let (buf, sel) = match field {
-            ActiveTextField::Search => (&mut self.search_text, &mut self.search_selection),
+            ActiveTextField::Search => {
+                if self.page == SettingsPage::Widgets {
+                    self.widget_category = "All";
+                    self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                }
+                (&mut self.search_text, &mut self.search_selection)
+            }
             ActiveTextField::CustomThemeName => (
                 &mut self.custom_theme_name,
                 &mut self.custom_theme_name_selection,
@@ -1173,12 +1184,56 @@ impl SettingsView {
         }
     }
 
-    /// `WidgetPanelHost`: Escape/focus return plus 300 ms suppress after close.
-    pub(crate) fn close_widget_panel(&mut self, window: &mut Window) {
-        if self.widget_panel.take().is_some() {
-            self.panel_opened_at = Some(Instant::now());
-            self.restore_overlay_focus(window);
+    pub(crate) fn sync_widget_editor_inputs(
+        &mut self,
+        editor: WidgetEditor,
+        cx: &mut Context<Self>,
+    ) {
+        match editor {
+            WidgetEditor::Widget("weather") => self.sync_weather_picker(cx),
+            WidgetEditor::Widget("prayer") => self.ensure_prayer_cities_loaded(cx),
+            _ => {}
         }
+    }
+
+    pub(crate) fn open_widget_editor(&mut self, editor: WidgetEditor, cx: &mut Context<Self>) {
+        self.finish_stepper_edit(cx);
+        self.open_dropdown = None;
+        match editor {
+            WidgetEditor::Widget("weather") => self.ensure_weather_cities_loaded(cx),
+            WidgetEditor::Widget("prayer") => self.ensure_prayer_cities_loaded(cx),
+            _ => {}
+        }
+        self.widget_panel = Some(WidgetPanel {
+            editor,
+            baseline: self.settings.clone(),
+            scroll: ScrollHandle::new(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn finish_widget_editor(
+        &mut self,
+        apply: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if apply && !self.commit_stepper_edit(cx) {
+            return;
+        }
+        let Some(panel) = self.widget_panel.take() else {
+            return;
+        };
+        self.open_dropdown = None;
+        if !apply {
+            self.cancel_stepper_edit(cx);
+            self.settings = panel.baseline;
+            self.sync_widget_editor_inputs(panel.editor, cx);
+            self.widget_runtime.tick_timers(&self.settings);
+            self.save_pending = self.settings != self.saved_settings;
+        }
+        self.restore_overlay_focus(window);
+        cx.notify();
     }
 
     /// Marks the in-memory edits dirty without writing anything. Explicit-save
@@ -1656,73 +1711,6 @@ impl SettingsView {
                 owner_hwnd, is_dark, anchor_x, anchor_y, spec, border,
             );
         });
-    }
-
-    pub(crate) fn render_widget_panel_overlay(
-        &self,
-        t: &UiTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let id = self.widget_panel?;
-        let ring = t.line_strong;
-        Some(
-            div()
-                .id("widget-panel-host")
-                .absolute()
-                .inset_0()
-                // Keep the scrim inside the rounded window outline.
-                .rounded(px(settings_corner_radius(window_chrome::is_windows_11())))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x9900_0000))
-                .child(
-                    div()
-                        .id("widget-panel-card")
-                        .track_focus(&self.widget_panel_focus)
-                        .tab_group()
-                        .w(px(460.0))
-                        .max_w_full()
-                        .p(px(18.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .rounded(px(14.0))
-                        .bg(rgba(t.surface))
-                        .border_1()
-                        .border_color(rgba(ring))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(fonts::scaled_size(16.0)))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(widgets::widget_name(id)),
-                                )
-                                .child(button(
-                                    "btn-panel-close",
-                                    t,
-                                    loc::t("Close"),
-                                    ButtonVariant::Secondary,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.close_widget_panel(window);
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fonts::scaled_size(12.0)))
-                                .text_color(rgba(t.text_secondary))
-                                .child(loc::t("WidgetPanelHint")),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 }
 

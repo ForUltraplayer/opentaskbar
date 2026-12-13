@@ -115,24 +115,7 @@ impl SettingsView {
         if !self.settings.widget_density_per_widget() {
             return rows;
         }
-        let canonical_id = settings::canonical_widget_setting_id(wid);
-        let current_density = read_density_override(&self.settings, &canonical_id);
-        let canonical_for_write = canonical_id.clone();
-        let density_control = self.enum_dropdown(
-            format!("w-density-{wid}"),
-            t,
-            vec![
-                (loc::t("WidgetDensityAuto"), WidgetDensityMode::Auto),
-                (loc::t("WidgetDensityCompact"), WidgetDensityMode::Compact),
-                (loc::t("WidgetDensityFull"), WidgetDensityMode::Full),
-            ],
-            current_density,
-            move |this, value, cx| {
-                write_density_override(&mut this.settings, &canonical_for_write, value);
-                this.auto_save(cx);
-            },
-            cx,
-        );
+        let density_control = self.render_widget_density_dropdown(wid, t, cx);
         let density_target = match wid {
             "clock" => Some("WidgetDensityOverrideClock"),
             "weather" => Some("WidgetDensityOverrideWeather"),

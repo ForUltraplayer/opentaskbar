@@ -290,29 +290,6 @@ pub(crate) fn settings_transition_offset(direction: f32, progress: f32) -> f32 {
     direction * 6.0 * (1.0 - progress.clamp(0.0, 1.0))
 }
 
-/// Interpolates a card drawer from its currently visible progress to the new target.
-pub(crate) fn widget_card_animation_progress(from: f32, target: f32, delta: f32) -> f32 {
-    let from = from.clamp(0.0, 1.0);
-    let target = target.clamp(0.0, 1.0);
-    from + (target - from) * delta.clamp(0.0, 1.0)
-}
-
-/// Visible progress of an in-flight card animation at `now`.
-pub(crate) fn widget_card_animation_current(
-    started: std::time::Instant,
-    collapsing: bool,
-    from: f32,
-    now: std::time::Instant,
-    duration_ms: u32,
-) -> f32 {
-    let elapsed = now
-        .saturating_duration_since(started)
-        .as_millis()
-        .min(u128::from(u32::MAX)) as f32;
-    let progress = (elapsed / duration_ms.max(1) as f32).clamp(0.0, 1.0);
-    widget_card_animation_progress(from, if collapsing { 0.0 } else { 1.0 }, progress)
-}
-
 /// Display label for a widget filter/category value stored in `widget_filter`.
 pub fn category_label(category: &str) -> String {
     match category {
@@ -584,13 +561,8 @@ pub fn country_flag_path(country: &str) -> Option<SharedString> {
     country_city::country_code_for(country).map(|code| SharedString::from(fonts::flag_path(&code)))
 }
 
-/// True when the widget's inline drawer renders at least one widget-specific
-/// row (see `render_widget_inline_settings` in `widget_cards/drawer.rs`).
-/// The shared per-widget density row appended to every drawer does not count
-/// on its own: it stays editable from the density card above the widget grid,
-/// so a widget with no drawer-specific rows gets no gear button at all.
-/// Delegates to the descriptor `has_settings` flag, which is kept aligned
-/// with the drawer arms in `widgets::registry`.
+/// Only widget-specific rows count here. Every editor also has placement and optional density.
+#[cfg(test)]
 pub fn widget_has_card_drawer(id: &str) -> bool {
     widgets::descriptor_has_settings(id)
 }
@@ -920,10 +892,22 @@ pub(crate) enum WeatherLocationDetection {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WidgetEditor {
+    General,
+    Widget(&'static str),
+}
+
+pub(crate) struct WidgetPanel {
+    pub editor: WidgetEditor,
+    pub baseline: DockSettings,
+    pub scroll: ScrollHandle,
+}
+
 pub struct SettingsView {
     pub page: SettingsPage,
     pub(crate) selected_account_provider: &'static str,
-    pub(crate) widget_tree_open: bool,
+    pub(crate) widget_list_view: bool,
     pub(crate) widget_category: &'static str,
     pub focus: FocusHandle,
     pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,
@@ -1017,21 +1001,6 @@ pub struct SettingsView {
     /// Localized error message from the last failed custom-widget management action (open/edit/remove),
     /// paired with the widget's manifest hash so stale errors are pruned on external removal/recreation.
     pub custom_widget_errors: HashMap<&'static str, (Option<String>, String)>,
-    pub expanded_widget: Option<&'static str>,
-    /// Widget whose drawer is still mounted while its collapse animation runs. The card
-    /// keeps its full-width expanded layout until this clears so the grid does not jump.
-    pub collapsing_widget: Option<&'static str>,
-    /// Animation generation per widget id so rapid toggles restart cleanly instead of
-    /// stacking, and stale completion timers can be ignored.
-    pub widget_card_animations: HashMap<&'static str, u64>,
-    /// Monotonic generation source for card animations. It is never reset when a card
-    /// entry is removed, so a stale timer can never match a freshly restarted animation.
-    pub widget_card_animation_generation: u64,
-    /// Start time, direction and visible progress of the current card animation. Used to
-    /// resume from the current frame when the user reverses a rapid toggle.
-    pub widget_card_animation_start: HashMap<&'static str, (std::time::Instant, bool, f32)>,
-    /// Last measured natural drawer height (DIP) per widget, used for height animation.
-    pub widget_card_drawer_heights: HashMap<&'static str, f32>,
     /// Page that produced the current animation generation, plus the generation itself.
     /// Any navigation path (sidebar, search, deep link) is detected during render.
     pub(crate) last_rendered_page: SettingsPage,
@@ -1086,10 +1055,7 @@ pub struct SettingsView {
     pub saved_settings: DockSettings,
     pub update_status: String,
     pub update_release: Option<update::Release>,
-    // Search (reference SettingsWindow.Search.cs parity)
-    // WidgetPanelHost (Escape / focus return / 300 ms suppress / preview toggle)
-    pub widget_panel: Option<&'static str>,
-    pub panel_opened_at: Option<Instant>,
+    pub(crate) widget_panel: Option<WidgetPanel>,
     pub flyout_preview: bool,
     // Settings features
     pub backup_status: String,
@@ -1493,12 +1459,6 @@ impl SettingsView {
         )
     }
 
-    /// Card id that must keep the expanded grid slot: the open card or the one still
-    /// animating closed.
-    pub(crate) fn widget_card_open_id(&self) -> Option<&'static str> {
-        self.expanded_widget.or(self.collapsing_widget)
-    }
-
     /// Runs `then` once the user has consented to reading `wid`'s local AI
     /// CLI sign-in. Providers without a local credential source, and
     /// providers the user already consented to, run `then` immediately.
@@ -1544,86 +1504,6 @@ impl SettingsView {
                 cx.notify();
             },
         );
-    }
-
-    /// Opens/closes a widget card without stacking animations. A monotonic generation
-    /// prevents stale timers, and the next animation starts from the currently visible
-    /// progress so a rapid reversal does not jump.
-    pub(crate) fn toggle_widget_card(&mut self, wid: &'static str, cx: &mut Context<Self>) {
-        if let Some(previous) = self.expanded_widget
-            && previous != wid
-        {
-            self.widget_card_animations.remove(previous);
-            self.widget_card_animation_start.remove(previous);
-            self.collapsing_widget = None;
-        }
-        let now = std::time::Instant::now();
-        let ms = settings_transition_ms(false);
-        let from = self.widget_card_animation_start.get(wid).map_or_else(
-            || {
-                if self.expanded_widget == Some(wid) {
-                    1.0
-                } else {
-                    0.0
-                }
-            },
-            |(started, collapsing, from)| {
-                widget_card_animation_current(*started, *collapsing, *from, now, ms)
-            },
-        );
-        let collapsing = self.expanded_widget == Some(wid);
-        self.expanded_widget = if collapsing { None } else { Some(wid) };
-        if !collapsing {
-            self.collapsing_widget = None;
-        }
-        self.begin_widget_card_animation(wid, collapsing, from, cx);
-    }
-
-    /// Starts one bounded card animation from `from` progress. Reduced motion resolves
-    /// immediately and never leaves a transient collapsing card or a wake-up timer behind.
-    fn begin_widget_card_animation(
-        &mut self,
-        wid: &'static str,
-        collapsing: bool,
-        from: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let reduced = self.settings_motion_reduced();
-        let generation = self.widget_card_animation_generation.wrapping_add(1).max(1);
-        self.widget_card_animation_generation = generation;
-        if reduced {
-            self.widget_card_animations.remove(wid);
-            self.widget_card_animation_start.remove(wid);
-            self.collapsing_widget = None;
-            return;
-        }
-        self.widget_card_animations.insert(wid, generation);
-        self.widget_card_animation_start.insert(
-            wid,
-            (std::time::Instant::now(), collapsing, from.clamp(0.0, 1.0)),
-        );
-        if collapsing {
-            self.collapsing_widget = Some(wid);
-        }
-        let ms = settings_transition_ms(false);
-        let entity = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(u64::from(ms) + 24))
-                .await;
-            let _ = entity.update(cx, |view, cx| {
-                if view.widget_card_animations.get(wid).copied() != Some(generation) {
-                    return;
-                }
-                view.widget_card_animations.remove(wid);
-                view.widget_card_animation_start.remove(wid);
-                if view.collapsing_widget == Some(wid) && view.expanded_widget != Some(wid) {
-                    view.collapsing_widget = None;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }
 
@@ -1676,53 +1556,5 @@ mod motion_tests {
         assert_eq!(settings_transition_offset(-1.0, 0.0), -6.0);
         assert_eq!(settings_transition_offset(1.0, 1.0), 0.0);
         assert_eq!(settings_transition_offset(1.0, 2.0), 0.0);
-    }
-
-    #[test]
-    fn drawer_progress_reverses_from_the_current_frame() {
-        assert_eq!(widget_card_animation_progress(0.0, 1.0, 0.0), 0.0);
-        assert_eq!(widget_card_animation_progress(0.0, 1.0, 0.75), 0.75);
-        assert_eq!(widget_card_animation_progress(1.0, 0.0, 0.0), 1.0);
-        assert_eq!(widget_card_animation_progress(1.0, 0.0, 0.25), 0.75);
-        // Reopening during a collapse resumes from the visible 40%, not from zero.
-        assert_eq!(widget_card_animation_progress(0.4, 1.0, 0.0), 0.4);
-        assert!((widget_card_animation_progress(0.4, 1.0, 0.5) - 0.7).abs() < 1e-6);
-        assert_eq!(widget_card_animation_progress(0.4, 1.0, 1.0), 1.0);
-        assert_eq!(widget_card_animation_progress(2.0, -1.0, 0.5), 0.5);
-    }
-
-    #[test]
-    fn in_flight_progress_samples_the_current_direction() {
-        let start = std::time::Instant::now();
-        assert_eq!(
-            widget_card_animation_current(
-                start,
-                false,
-                0.0,
-                start + Duration::from_millis(110),
-                220
-            ),
-            0.5
-        );
-        assert_eq!(
-            widget_card_animation_current(
-                start,
-                true,
-                1.0,
-                start + Duration::from_millis(110),
-                220
-            ),
-            0.5
-        );
-        assert_eq!(
-            widget_card_animation_current(
-                start,
-                true,
-                0.6,
-                start + Duration::from_millis(110),
-                220
-            ),
-            0.3
-        );
     }
 }

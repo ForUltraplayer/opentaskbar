@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use std::ops::Range;
 use std::time::Duration;
@@ -57,8 +56,8 @@ use crate::platform::cursor_auth;
 use crate::platform::theme_packs::{self, ThemePackManifest, ThemePreviewSwatches};
 use crate::platform::{country_city, pins, startup_registration, toast, update, win32};
 use crate::ui::components::{
-    ButtonVariant, DISABLED_OPACITY, DropdownOption, DropdownSelectHandler, FocusModalityObserver,
-    FocusPolicy, INPUT_HEIGHT, InputModality, SearchableDropdownHandlers, SearchableDropdownState,
+    ButtonVariant, DropdownOption, DropdownSelectHandler, FocusModalityObserver, FocusPolicy,
+    INPUT_HEIGHT, InputModality, SearchableDropdownHandlers, SearchableDropdownState,
     SettingRowLayout, StatusBannerKind, UiTheme, apply_focus_ring, badge, button,
     button_with_focus, button_with_state, card_button, color_field, compact_card_button,
     current_focus_modality, dialog_button, disabled_hint, dropdown, icon_action_menu, icon_glyph,

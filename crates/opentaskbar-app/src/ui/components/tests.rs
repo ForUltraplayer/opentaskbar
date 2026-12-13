@@ -618,21 +618,13 @@ fn component_radius_and_opacity_tokens_maintain_hierarchy() {
 }
 
 #[test]
-fn widget_card_tokens_preserve_the_existing_optical_metrics() {
+fn widget_card_tokens_match_the_gallery_layout() {
     use super::{spacing, widget_card};
 
-    // The card geometry is tokenized, not redesigned: these are the values the
-    // Settings widget grid was already authored with.
-    assert_eq!(widget_card::PADDING, 13.0);
-    assert_eq!(widget_card::GAP, 10.0);
-    assert_eq!(widget_card::RADIUS, 4.0);
-    assert_eq!(widget_card::COLUMN_GAP, spacing::XL);
-    assert_eq!(widget_card::ACTION_GAP, spacing::XL);
-    assert_eq!(widget_card::TEXT_GAP, spacing::XS);
+    assert_eq!(widget_card::RADIUS, 12.0);
+    assert_eq!(widget_card::COLUMN_GAP, 14.0);
+    assert_eq!(widget_card::STATUS_SIZE, 11.0);
     const {
-        assert!(widget_card::MIN_CONTENT_WIDTH > 0.0);
-
-        // Spacing scale stays monotonic; card gaps are anchored to it.
         assert!(spacing::XS < spacing::SM);
         assert!(spacing::SM < spacing::MD);
         assert!(spacing::MD < spacing::LG);

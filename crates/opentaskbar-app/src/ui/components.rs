@@ -59,33 +59,12 @@ pub(crate) mod spacing {
     pub const XXL: f32 = 16.0;
 }
 
-/// Geometry of a collapsed widget card. Kept separate from control metrics:
-/// cards hold a two-line text block plus actions and do not share a control's radius.
 pub(crate) mod widget_card {
-    use super::spacing;
-
-    pub const PADDING: f32 = 13.0;
-    /// Card-internal gap is 10 DIP: the optical balance of the two-line text
-    /// block, deliberately not rounded to the shared spacing scale.
-    pub const GAP: f32 = 10.0;
-    pub const RADIUS: f32 = 4.0;
-    /// Horizontal space between the two card columns of the widget grid.
-    pub const COLUMN_GAP: f32 = spacing::XL;
-    /// Space between a card's text block and its Settings/switch rail.
-    pub const ACTION_GAP: f32 = spacing::XL;
-    /// Space between the icon/title row and the description row.
-    pub const TEXT_GAP: f32 = spacing::XS;
-    /// Title/description typography, authored for the 13 px reference scale.
-    pub const TITLE_SIZE: f32 = 12.5;
-    pub const DESCRIPTION_SIZE: f32 = 11.0;
-    pub const STATUS_SIZE: f32 = 10.0;
-    /// Minimum width a collapsed card needs for its title, description and actions
-    /// at the 13 px reference scale (`254 * 2 + 12 = 520` DIP two-column breakpoint).
-    pub const MIN_CONTENT_WIDTH: f32 = 254.0;
-    /// Minimum height of a standard collapsed widget card (~two-line text height + padding)
-    /// so single-line and two-line cards align across rows while taller cards can grow.
-    pub const MIN_HEIGHT: f32 = 62.0;
+    pub const COLUMN_GAP: f32 = 14.0;
+    pub const RADIUS: f32 = 12.0;
+    pub const STATUS_SIZE: f32 = 11.0;
 }
+
 /// Base font size for standard GPUI controls (buttons, dropdown triggers/options,
 /// segmented items, slider readouts) authored for the 13 px reference scale.
 const CONTROL_FONT_SIZE: f32 = design::tokens::TypeRole::Control.spec().size_dip;

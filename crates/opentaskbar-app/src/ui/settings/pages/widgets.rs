@@ -1,242 +1,250 @@
-// Best-effort filesystem/registration cleanup; failures are intentionally ignored.
-#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
-#![allow(clippy::redundant_closure_for_method_calls)]
 use crate::ui::settings::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WidgetGridRow<'a> {
-    Expanded(&'a str),
-    Columns {
-        cards: [&'a str; 2],
-        count: usize,
-        columns: usize,
-    },
-}
-
-/// Minimum width needed by one collapsed card (padding/border chrome + controls +
-/// readable text) at `font_scale` (`1.0` = 13 px reference scale).
-pub(crate) fn widget_card_min_width(font_scale: f32) -> f32 {
-    let scale = if font_scale.is_finite() {
-        font_scale.max(1.0)
-    } else {
-        1.0
-    };
-    let chrome = widget_card::PADDING * 2.0 + 2.0;
-    chrome + (widget_card::MIN_CONTENT_WIDTH - chrome) * scale
-}
-
-/// Computes `1` or `2` widget grid columns deterministically from available content width
-/// and UI font scale so two-column cards never squish below a readable width.
 pub(crate) fn widget_grid_columns(available_width: f32, font_scale: f32) -> usize {
     if !available_width.is_finite() {
         return 1;
     }
-    let min_two_col = widget_card_min_width(font_scale) * 2.0 + widget_card::COLUMN_GAP;
-    if available_width >= min_two_col { 2 } else { 1 }
-}
-
-/// Column width formula `(AvailableContentWidth - ColumnGap) / Columns` for tests and
-/// geometry checks; live GPUI slots use zero-padding `flex_1().min_w_0()` wrappers so
-/// Taffy resolves the exact same division inside the active scroll container.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn widget_column_width(available_width: f32, columns: usize) -> f32 {
-    if !available_width.is_finite() {
-        return 0.0;
+    let width = available_width / font_scale.max(1.0);
+    if width >= 1060.0 {
+        4
+    } else if width >= 719.0 {
+        3
+    } else if width >= 471.0 {
+        2
+    } else {
+        1
     }
-    let cols = columns.max(1);
-    let total_gap = widget_card::COLUMN_GAP * (cols - 1) as f32;
-    ((available_width - total_gap) / cols as f32).max(0.0)
 }
 
-/// Pure row planner shared with tests: pairs collapsed cards up to `columns` (`1` or `2`)
-/// and flushes expanded cards onto their own full-width row.
-pub(crate) fn plan_widget_rows<'a>(
-    ids: &[&'a str],
-    expanded_id: Option<&str>,
-    columns: usize,
-) -> Vec<WidgetGridRow<'a>> {
-    let cols = columns.clamp(1, 2);
-    let mut rows = Vec::new();
-    let mut pending: Vec<&'a str> = Vec::with_capacity(cols);
-
-    let flush = |pending: &mut Vec<&'a str>, rows: &mut Vec<WidgetGridRow<'a>>| {
-        if pending.is_empty() {
-            return;
+// Reset only settings owned by this editor. Account links, saved credentials,
+// shared repositories and the enable switch are independent of presentation.
+fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
+    let defaults = DockSettings::default();
+    let WidgetEditor::Widget(id) = editor else {
+        s.global_widget_density = defaults.global_widget_density;
+        s.widget_flyout_trigger = defaults.widget_flyout_trigger;
+        s.extra.remove("WidgetDensityPerWidget");
+        if s.widget_density_per_widget() != defaults.widget_density_per_widget() {
+            // Legacy profiles infer the scope from overrides when the flag is absent.
+            s.set_widget_density_per_widget(defaults.widget_density_per_widget());
         }
-        let count = pending.len();
-        rows.push(WidgetGridRow::Columns {
-            cards: [pending[0], pending.get(1).copied().unwrap_or("")],
-            count,
-            columns: cols,
-        });
-        pending.clear();
+        s.extra.remove("ShrinkPriority");
+        return;
     };
-
-    for &id in ids {
-        if expanded_id == Some(id) && widget_has_card_drawer(id) {
-            flush(&mut pending, &mut rows);
-            rows.push(WidgetGridRow::Expanded(id));
-        } else {
-            pending.push(id);
-            if pending.len() >= cols {
-                flush(&mut pending, &mut rows);
-            }
+    s.dynamic_island_placements
+        .retain(|key, _| !dynamic_island::same_widget_id(key, id));
+    write_density_override(
+        s,
+        &settings::canonical_widget_setting_id(id),
+        WidgetDensityMode::Auto,
+    );
+    let keys: &[&str] = match id {
+        "clock" => {
+            s.clock_24_hour = defaults.clock_24_hour;
+            s.clock_show_seconds = defaults.clock_show_seconds;
+            s.date_style = defaults.date_style;
+            s.clock_date_layout = defaults.clock_date_layout;
+            s.date_format = defaults.date_format;
+            &[]
         }
+        "calendar" => {
+            s.calendar_show_all_day = defaults.calendar_show_all_day;
+            &[]
+        }
+        "weather" => {
+            s.weather_city = defaults.weather_city;
+            s.weather_place = defaults.weather_place;
+            s.weather_unit = defaults.weather_unit;
+            &["WeatherCompactMode"]
+        }
+        "prayer" => {
+            s.prayer_country = defaults.prayer_country;
+            s.prayer_city = defaults.prayer_city;
+            s.prayer_method = defaults.prayer_method;
+            s.prayer_reminder_enabled = defaults.prayer_reminder_enabled;
+            s.prayer_reminder_lead_minutes = defaults.prayer_reminder_lead_minutes;
+            &[widgets::telemetry::PRAYER_COUNTDOWN_HOURS_SETTING]
+        }
+        "worldclock" => {
+            s.worldclock_cities = defaults.worldclock_cities;
+            &[]
+        }
+        "stats" => {
+            s.stats_meters = defaults.stats_meters;
+            &[]
+        }
+        "bluetoothbattery" => {
+            s.wireless_battery_low_threshold = defaults.wireless_battery_low_threshold;
+            s.wireless_battery_poll_seconds = defaults.wireless_battery_poll_seconds;
+            s.wireless_battery_listen_only = defaults.wireless_battery_listen_only;
+            s.ignored_wireless_devices.clear();
+            &["WirelessMultiBrandEnabled"]
+        }
+        "media" => {
+            s.reset_media_ambient_settings();
+            &[
+                "MediaWaveformEnabled",
+                "MediaLyricsEnabled",
+                "MediaLyricsPillEnabled",
+                widgets::MEDIA_PLAYER_FLYOUT_SETTING,
+                widgets::MEDIA_HIDE_WHEN_IDLE_SETTING,
+            ]
+        }
+        "focus" => {
+            s.focus_minutes = defaults.focus_minutes;
+            s.focus_break_minutes = defaults.focus_break_minutes;
+            s.focus_sessions = defaults.focus_sessions;
+            &[]
+        }
+        "awake" => {
+            s.awake_default_minutes = defaults.awake_default_minutes;
+            s.awake_keep_display = defaults.awake_keep_display;
+            &[]
+        }
+        "markets" => {
+            s.markets_primary_symbol = defaults.markets_primary_symbol;
+            &[]
+        }
+        "storage" => &["StorageCompactMode"],
+        "netspeed" => &["NetSpeedCompactMode", "NetSpeedPerAppUsage"],
+        "audio" => &[
+            widgets::AUDIO_WHEEL_VOLUME_SETTING,
+            widgets::VOLUME_WHEEL_STEP_SETTING,
+        ],
+        "brightness" => &[
+            "BrightnessUnison",
+            "BrightnessShowPercent",
+            "BrightnessWheelEnabled",
+            "BrightnessWheelStep",
+        ],
+        "quicknotes" => &["QuickNotesShowTitle"],
+        "filedrop" => &["ShelfMaxItems", "ShelfConfirmClear"],
+        "clipboardhistory" => &[
+            "ClipboardHistoryEnabled",
+            "ClipboardRetentionDays",
+            "ClipboardMaxItems",
+            "ClipboardExcludedApps",
+        ],
+        "currency" => &[
+            "CurrencyBase",
+            "CurrencyQuote",
+            "CurrencyRefreshMinutes",
+            "CurrencyShowChange",
+        ],
+        "crypto" => &[
+            "CryptoWatchlist",
+            "CryptoQuote",
+            "CryptoRefreshMinutes",
+            "CryptoPeriodHours",
+        ],
+        "stockmarket" => &[
+            "StockMarketSymbol",
+            "StockMarketExchange",
+            "StockMarketRefreshMinutes",
+        ],
+        "gitstatus" => &[
+            "GitStatusRepoPath",
+            "GitStatusRefreshSeconds",
+            "GitStatusShowBranch",
+            "GitStatusShowChanges",
+        ],
+        "githubactivity" => &["GitHubActivityRefreshMinutes", "GitHubActivityReviewAlerts"],
+        "twitch" => &[widgets::TWITCH_CHANNELS_SETTING],
+        "kick" => &[widgets::KICK_CHANNELS_SETTING],
+        "countdown" => &["CountdownDefaultMinutes"],
+        id if widgets::telemetry::ai_provider_meta(id).is_some() => {
+            use widgets::telemetry as ai;
+            if let Some(rings) = s
+                .extra
+                .get_mut("AiUsageRingOverrides")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                rings.remove(widgets::canonical_widget_id(id));
+                if rings.is_empty() {
+                    s.extra.remove("AiUsageRingOverrides");
+                }
+            }
+            for key in [
+                ai::AI_SHOW_PERCENT_SETTING,
+                ai::AI_RESET_NOTIFY_SETTING,
+                ai::AI_RESET_BLINK_SETTING,
+            ] {
+                s.extra.remove(&ai::provider_setting_key(key, id));
+            }
+            if id == "aiusage_claude" {
+                s.extra.remove(ai::AI_CLAUDE_OPEN_APP_SETTING);
+            }
+            &[]
+        }
+        _ => &[],
+    };
+    for key in keys {
+        s.extra.remove(*key);
     }
-    flush(&mut pending, &mut rows);
-    rows
 }
 
 impl SettingsView {
-    pub(crate) fn render_widgets(
-        &self,
-        t: &UiTheme,
-        is_dark: bool,
-        columns: usize,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut out: Vec<AnyElement> = Vec::new();
+    fn reset_widget_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.widget_panel.as_ref().map(|panel| panel.editor) else {
+            return;
+        };
+        self.cancel_stepper_edit(cx);
+        self.open_dropdown = None;
+        reset_widget_settings(&mut self.settings, editor);
+        self.sync_widget_editor_inputs(editor, cx);
+        self.auto_save(cx);
+    }
 
-        let active_widgets: Vec<_> = widgets::active_widgets(&self.settings)
-            .into_iter()
-            .filter(|widget| {
-                matches!(self.widget_category, "All" | "Active")
-                    || self.widget_category == widget.category
-            })
-            .collect();
-        if !active_widgets.is_empty() {
-            let placement_rows = active_widgets
-                .iter()
-                .map(|widget| {
-                    self.setting_row(
-                        None,
-                        t,
-                        Some("\u{E8A1}"),
-                        widgets::widget_name(widget.id),
-                        Some(loc::t("DynamicIslandWidgetLocationDescription").into()),
-                        self.render_widget_placement_dropdown(
-                            format!("widget-placement-{}", widget.id),
-                            widget.id,
-                            t,
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            out.push(
-                section_card(t, loc::t("DynamicIslandWidgetLocation"), placement_rows)
-                    .into_any_element(),
-            );
-        }
-
-        if !active_widgets.is_empty() {
-            let per_widget = self.settings.widget_density_per_widget();
-            let scope = segmented_track(
-                t,
-                vec![
-                    segmented_item(
-                        "widget-density-scope-general",
-                        t,
-                        loc::t("General"),
-                        !per_widget,
-                        cx.listener(|this, _, _, cx| {
-                            if this.settings.widget_density_per_widget() {
-                                this.settings.set_widget_density_per_widget(false);
-                                this.auto_save(cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                    segmented_item(
-                        "widget-density-scope-per-widget",
-                        t,
-                        loc::t("WidgetDensityPerWidget"),
-                        per_widget,
-                        cx.listener(|this, _, _, cx| {
-                            if !this.settings.widget_density_per_widget() {
-                                this.settings.set_widget_density_per_widget(true);
-                                this.auto_save(cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                ],
-            );
-            let mut density_rows: Vec<AnyElement> = vec![
-                self.setting_row(
-                    None,
+    fn render_general_widget_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let per_widget = self.settings.widget_density_per_widget();
+        let scope = segmented_track(
+            t,
+            vec![
+                segmented_item(
+                    "widget-density-scope-general",
                     t,
-                    Some("\u{E8B0}"),
-                    loc::t("WidgetDensity"),
-                    Some(loc::t("SettingDescWidgetDensityScope").into()),
-                    scope,
-                    SettingRowLayout::Inline,
-                )
-                .into_any_element(),
-            ];
-            if per_widget {
-                for widget in &active_widgets {
-                    density_rows.push(
-                        self.setting_row(
-                            None,
-                            t,
-                            Some("\u{E80A}"),
-                            widgets::widget_name(widget.id),
-                            Some(loc::t("SettingDescWidgetDensity").into()),
-                            self.render_widget_density_dropdown(widget.id, t, cx),
-                            SettingRowLayout::Inline,
-                        )
-                        .into_any_element(),
-                    );
-                }
-            } else {
-                let density_opts: Vec<DropdownOption> = [
-                    (WidgetDensityMode::Auto, loc::t("WidgetDensityAuto")),
-                    (WidgetDensityMode::Compact, loc::t("WidgetDensityCompact")),
-                    (WidgetDensityMode::Full, loc::t("WidgetDensityFull")),
-                ]
-                .into_iter()
-                .map(|(mode, label)| {
-                    let entity = cx.entity().downgrade();
-                    DropdownOption {
-                        label: SharedString::from(label),
-                        flag_path: None,
-                        glyph: None,
-                        selected: self.settings.global_widget_density == mode,
-                        on_select: std::rc::Rc::new(move |_win, app| {
-                            let _ = entity.update(app, |this, cx| {
-                                this.open_dropdown = None;
-                                this.settings.global_widget_density = mode;
-                                this.auto_save(cx);
-                            });
-                        }),
-                    }
-                })
-                .collect();
-                density_rows.push(self.setting_row(
-                    Some("WidgetDensityCompact"),
-                    t,
-                    Some("\u{E80A}"),
                     loc::t("General"),
-                    None,
-                    self.make_dropdown("widget-density", t, density_opts, cx),
-                    SettingRowLayout::Inline,
-                ));
-            }
-
-            let trigger_opts: Vec<DropdownOption> = [
-                (
-                    opentaskbar_core::settings::WidgetFlyoutTrigger::Click,
-                    loc::t("WidgetFlyoutTriggerClick"),
+                    !per_widget,
+                    cx.listener(|this, _, _, cx| {
+                        if this.settings.widget_density_per_widget() {
+                            this.settings.set_widget_density_per_widget(false);
+                            this.auto_save(cx);
+                            cx.notify();
+                        }
+                    }),
                 ),
-                (
-                    opentaskbar_core::settings::WidgetFlyoutTrigger::Hover,
-                    loc::t("WidgetFlyoutTriggerHover"),
+                segmented_item(
+                    "widget-density-scope-per-widget",
+                    t,
+                    loc::t("WidgetDensityPerWidget"),
+                    per_widget,
+                    cx.listener(|this, _, _, cx| {
+                        if !this.settings.widget_density_per_widget() {
+                            this.settings.set_widget_density_per_widget(true);
+                            this.auto_save(cx);
+                            cx.notify();
+                        }
+                    }),
                 ),
+            ],
+        );
+        let mut density_rows: Vec<AnyElement> = vec![
+            self.setting_row(
+                None,
+                t,
+                Some("\u{E8B0}"),
+                loc::t("WidgetDensity"),
+                Some(loc::t("SettingDescWidgetDensityScope").into()),
+                scope,
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
+        ];
+        if !per_widget {
+            let density_opts: Vec<DropdownOption> = [
+                (WidgetDensityMode::Auto, loc::t("WidgetDensityAuto")),
+                (WidgetDensityMode::Compact, loc::t("WidgetDensityCompact")),
+                (WidgetDensityMode::Full, loc::t("WidgetDensityFull")),
             ]
             .into_iter()
             .map(|(mode, label)| {
@@ -245,11 +253,11 @@ impl SettingsView {
                     label: SharedString::from(label),
                     flag_path: None,
                     glyph: None,
-                    selected: self.settings.widget_flyout_trigger == mode,
+                    selected: self.settings.global_widget_density == mode,
                     on_select: std::rc::Rc::new(move |_win, app| {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
-                            this.settings.widget_flyout_trigger = mode;
+                            this.settings.global_widget_density = mode;
                             this.auto_save(cx);
                         });
                     }),
@@ -257,42 +265,121 @@ impl SettingsView {
             })
             .collect();
             density_rows.push(self.setting_row(
-                Some("WidgetFlyoutTrigger"),
-                t,
-                Some("\u{E8B0}"),
-                loc::t("WidgetFlyoutTrigger"),
-                Some(loc::t("SettingDescWidgetFlyoutTrigger").into()),
-                self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
-                SettingRowLayout::Inline,
-            ));
-            let shrink_priority = self.number_stepper(
-                "shrink-priority",
-                t,
-                self.settings.shrink_priority_bias(),
-                -10,
-                10,
-                |s| s.shrink_priority_bias(),
-                |s, value| s.set_shrink_priority_bias(value),
-                cx,
-            );
-            density_rows.push(self.setting_row(
-                Some("ShrinkPriority"),
+                Some("WidgetDensityCompact"),
                 t,
                 Some("\u{E80A}"),
-                loc::t("ShrinkPriority"),
-                Some(loc::t("ShrinkPriorityDesc").into()),
-                shrink_priority,
+                loc::t("General"),
+                None,
+                self.make_dropdown("widget-density", t, density_opts, cx),
                 SettingRowLayout::Inline,
             ));
-            out.push(section_card(t, loc::t("WidgetDensity"), density_rows).into_any_element());
         }
 
+        let trigger_opts: Vec<DropdownOption> = [
+            (
+                opentaskbar_core::settings::WidgetFlyoutTrigger::Click,
+                loc::t("WidgetFlyoutTriggerClick"),
+            ),
+            (
+                opentaskbar_core::settings::WidgetFlyoutTrigger::Hover,
+                loc::t("WidgetFlyoutTriggerHover"),
+            ),
+        ]
+        .into_iter()
+        .map(|(mode, label)| {
+            let entity = cx.entity().downgrade();
+            DropdownOption {
+                label: SharedString::from(label),
+                flag_path: None,
+                glyph: None,
+                selected: self.settings.widget_flyout_trigger == mode,
+                on_select: std::rc::Rc::new(move |_win, app| {
+                    let _ = entity.update(app, |this, cx| {
+                        this.open_dropdown = None;
+                        this.settings.widget_flyout_trigger = mode;
+                        this.auto_save(cx);
+                    });
+                }),
+            }
+        })
+        .collect();
+        density_rows.push(self.setting_row(
+            Some("WidgetFlyoutTrigger"),
+            t,
+            Some("\u{E8B0}"),
+            loc::t("WidgetFlyoutTrigger"),
+            Some(loc::t("SettingDescWidgetFlyoutTrigger").into()),
+            self.make_dropdown("widget-flyout-trigger", t, trigger_opts, cx),
+            SettingRowLayout::Inline,
+        ));
+        let shrink_priority = self.number_stepper(
+            "shrink-priority",
+            t,
+            self.settings.shrink_priority_bias(),
+            -10,
+            10,
+            DockSettings::shrink_priority_bias,
+            DockSettings::set_shrink_priority_bias,
+            cx,
+        );
+        density_rows.push(self.setting_row(
+            Some("ShrinkPriority"),
+            t,
+            Some("\u{E80A}"),
+            loc::t("ShrinkPriority"),
+            Some(loc::t("ShrinkPriorityDesc").into()),
+            shrink_priority,
+            SettingRowLayout::Inline,
+        ));
+        density_rows
+    }
+
+    pub(crate) fn render_widgets(
+        &self,
+        t: &UiTheme,
+        is_dark: bool,
+        columns: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let columns = if self.widget_list_view { 1 } else { columns };
+        let mut out = Vec::new();
+        let query = self.search_text.trim();
+        let entries = (!query.is_empty()).then(|| self.search_catalog());
+        let mut matches = HashSet::new();
+        if let Some(entries) = &entries {
+            let mut general = false;
+            for entry in settings_search::search_widgets(entries, query) {
+                if let Some(id) = entry
+                    .expand_widget
+                    .or_else(|| entry.row_id.strip_prefix("widget-"))
+                {
+                    matches.insert(id);
+                } else {
+                    general = true;
+                }
+            }
+            if general {
+                out.push(
+                    button(
+                        "widget-general-result",
+                        t,
+                        loc::t("WidgetGeneralSettings"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_widget_editor(WidgetEditor::General, cx);
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
         for &cat in widgets::WIDGET_CATEGORIES.iter() {
             if !matches!(self.widget_category, "All" | "Active") && self.widget_category != cat {
                 continue;
             }
             let items: Vec<&'static widgets::WidgetDescriptor> = widgets::catalog_widgets()
                 .filter(|w| w.category == cat)
+                .filter(|w| entries.is_none() || matches.contains(w.id))
                 .filter(|w| {
                     self.widget_category != "Active" || self.settings.is_widget_enabled(w.id)
                 })
@@ -303,68 +390,241 @@ impl SettingsView {
             out.push(
                 div()
                     .w_full()
-                    .pt(px(spacing::SM))
-                    .text_size(px(fonts::scaled_size(12.0)))
+                    .pt(px(10.0))
+                    .text_size(px(fonts::scaled_size(15.0)))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgba(t.text_secondary))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(10.0))
+                    .text_color(rgba(t.text_primary))
                     .child(category_label(cat))
+                    .child(
+                        div()
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_color(rgba(t.text_secondary))
+                            .child(items.len().to_string()),
+                    )
                     .into_any_element(),
             );
 
-            let item_ids: Vec<&'static str> = items.iter().map(|w| w.id).collect();
-            let planned = plan_widget_rows(&item_ids, self.widget_card_open_id(), columns);
-            for grid_row in planned {
-                match grid_row {
-                    WidgetGridRow::Expanded(wid) => {
-                        if let Some(&w) = items.iter().find(|w| w.id == wid) {
-                            out.push(self.render_widget_card(w, t, is_dark, window, cx));
-                        }
-                    }
-                    WidgetGridRow::Columns {
-                        cards,
-                        count,
-                        columns: cols,
-                    } => {
-                        let mut row = div()
-                            .w_full()
-                            .flex_shrink_0()
+            for cards in items.chunks(columns) {
+                let mut row = div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .gap(px(widget_card::COLUMN_GAP));
+                // Equal, undecorated flex slots also keep the incomplete last row aligned.
+                for widget in cards {
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .gap(px(widget_card::COLUMN_GAP));
-                        // Wrap every card (and any trailing empty slot) in an undecorated
-                        // zero-padding `flex_1().min_w_0()` slot. Without this, Taffy floors
-                        // a card's `flex_basis: 0%` at its padding + border (28 DIP) while
-                        // an empty spacer starts at 0, leaving lone cards 28 DIP wider.
-                        for &wid in cards.iter().take(count) {
-                            if let Some(&w) = items.iter().find(|w| w.id == wid) {
-                                row = row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(self.render_widget_card(w, t, is_dark, window, cx)),
-                                );
-                            }
-                        }
-                        for _ in count..cols {
-                            row = row.child(div().flex_1().min_w_0());
-                        }
-                        out.push(row.into_any_element());
-                    }
+                            .child(self.render_widget_card(widget.id, t, is_dark, cx)),
+                    );
                 }
+                for _ in cards.len()..columns {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                out.push(row.into_any_element());
             }
         }
-
-        if self.widget_category != "All" {
-            if out.is_empty() {
-                out.push(
-                    div()
-                        .text_color(rgba(t.text_secondary))
-                        .child(loc::t("SettingsSearchEmpty"))
-                        .into_any_element(),
-                );
-            }
-            return out;
+        if out.is_empty() {
+            out.push(
+                div()
+                    .text_color(rgba(t.text_secondary))
+                    .child(loc::t("SettingsSearchEmpty"))
+                    .into_any_element(),
+            );
         }
-
         out
+    }
+
+    pub(crate) fn render_widget_panel_overlay(
+        &self,
+        t: &UiTheme,
+        is_dark: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let panel = self.widget_panel.as_ref()?;
+        let mut heading = div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(20.0))
+            .py(px(14.0))
+            .border_b_1()
+            .border_color(rgba(t.border))
+            .text_size(px(fonts::scaled_size(17.0)))
+            .font_weight(gpui::FontWeight::SEMIBOLD);
+        let mut body = div()
+            .id("widget-editor-scroll")
+            .w_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&panel.scroll);
+        let mut rows = Vec::new();
+        match panel.editor {
+            WidgetEditor::General => {
+                heading = heading.child(div().flex_1().child(loc::t("WidgetGeneralSettings")));
+                rows = self.render_general_widget_rows(t, cx);
+            }
+            WidgetEditor::Widget(id) => {
+                heading = heading
+                    .child(widget_card_icon(id, &self.settings, t, is_dark))
+                    .child(div().flex_1().min_w_0().child(widgets::widget_name(id)))
+                    .child(self.widget_enable_switch(id, true, t, cx));
+                body = body.child(self.widget_preview_stage(id, true, t, is_dark));
+                if widgets::custom_widgets::is_custom(id) {
+                    rows.push(self.custom_widget_controls(id, t, cx));
+                }
+                rows.push(
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E8A1}"),
+                        loc::t("DynamicIslandWidgetLocation"),
+                        None,
+                        self.render_widget_placement_dropdown(
+                            format!("widget-placement-{id}"),
+                            id,
+                            t,
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                );
+                rows.extend(self.render_widget_inline_settings(id, t, window, cx));
+            }
+        }
+        let hover = t.surface_hover;
+        heading = heading.child(
+            apply_focus_ring(
+                div()
+                    .id("widget-editor-close")
+                    .tab_index(0)
+                    .size(px(32.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgba(hover))),
+                t,
+                FocusPolicy::FocusVisible,
+            )
+            .child(icon_glyph("\u{E711}", 15.0, t.text_secondary))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
+            ),
+        );
+        body = body.child(div().w_full().flex().flex_col().px(px(18.0)).children(rows));
+        let actions = div()
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .p(px(16.0))
+            .border_t_1()
+            .border_color(rgba(t.border))
+            .child(button(
+                "widget-editor-reset",
+                t,
+                loc::t("ThemeEditorReset"),
+                ButtonVariant::Secondary,
+                cx.listener(|this, _, _, cx| this.reset_widget_editor(cx)),
+            ))
+            .child(div().flex_1())
+            .child(button(
+                "widget-editor-cancel",
+                t,
+                loc::t("Cancel"),
+                ButtonVariant::Secondary,
+                cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
+            ))
+            .child(button(
+                "widget-editor-apply",
+                t,
+                loc::t("Ok"),
+                ButtonVariant::Primary,
+                cx.listener(|this, _, window, cx| this.finish_widget_editor(true, window, cx)),
+            ));
+        Some(
+            div()
+                .id("widget-panel-host")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x0000_0099))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
+                )
+                .child(
+                    div()
+                        .id("widget-panel-card")
+                        .track_focus(&self.widget_panel_focus)
+                        .tab_group()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .w(px(fonts::scaled_size(565.0).max(565.0)))
+                        .max_w(window.viewport_size().width - px(28.0))
+                        .max_h(window.viewport_size().height * 0.92)
+                        .flex()
+                        .flex_col()
+                        .rounded(px(14.0))
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .bg(rgba(t.popover_bg))
+                        .border_1()
+                        .border_color(rgba(t.border))
+                        .child(heading)
+                        .child(body)
+                        .child(actions),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_restores_only_the_selected_widget_and_preserves_activation() {
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("clock", true);
+        settings.set_widget_density_per_widget(true);
+        settings.set_shrink_priority_bias(7);
+        settings.set_git_status_show_changes(false);
+        let expected = settings.clone();
+        settings.clock_show_seconds = !expected.clock_show_seconds;
+        settings.clock_24_hour = !expected.clock_24_hour;
+        settings
+            .dynamic_island_placements
+            .insert("Clock".into(), "island".into());
+        write_density_override(&mut settings, "Clock", WidgetDensityMode::Compact);
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("clock"));
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn resetting_general_settings_keeps_individual_widget_preferences() {
+        let mut settings = DockSettings::default();
+        write_density_override(&mut settings, "Clock", WidgetDensityMode::Full);
+        settings.set_widget_density_per_widget(false);
+        let expected = settings.clone();
+        settings.set_shrink_priority_bias(-5);
+        settings.set_widget_density_per_widget(true);
+        reset_widget_settings(&mut settings, WidgetEditor::General);
+        assert_eq!(settings, expected);
     }
 }

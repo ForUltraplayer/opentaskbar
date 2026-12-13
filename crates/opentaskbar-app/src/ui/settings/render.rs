@@ -232,8 +232,15 @@ impl Render for SettingsView {
         if self.page != self.last_rendered_page {
             self.page_slide_direction =
                 settings_page_slide_direction(self.last_rendered_page, self.page);
+            self.sidebar_scroll_handle
+                .set_offset(gpui::point(px(0.0), px(0.0)));
             self.last_rendered_page = self.page;
             self.page_transition_generation = self.page_transition_generation.wrapping_add(1);
+        }
+        let gallery = self.page == SettingsPage::Widgets;
+        if !gallery && self.widget_panel.is_some() {
+            self.finish_widget_editor(true, window, cx);
+            self.clear_search();
         }
         let motion_enabled = !self.settings_motion_reduced();
         let page_transition_generation = self.page_transition_generation;
@@ -241,12 +248,31 @@ impl Render for SettingsView {
         let maximized = window.is_maximized();
         self.sync_settings_glass(window);
         self.sync_ai_identity_cache_for_page();
-        let t = UiTheme::for_settings_background(
+        let mut t = UiTheme::for_settings_background(
             is_dark,
             self.settings.settings_background,
             self.settings.settings_opacity,
         )
         .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
+        if gallery
+            && is_dark
+            && !crate::design::theme::has_active_theme_customization()
+            && self.settings.settings_background != SurfaceBackground::TrueBlack
+        {
+            // Keep the window opacity and glass mode while matching the gallery's dark surfaces.
+            t.canvas_bg = 0x1213_1500 | (t.canvas_bg & 0xff);
+            t.sidebar_bg = 0x1718_1b00 | (t.sidebar_bg & 0xff);
+            t.surface = 0x1e20_24ff;
+            t.surface_muted = 0x191b_1fff;
+            t.surface_hover = 0x3437_3eff;
+            t.popover_bg = t.surface;
+            t.border = 0x2d30_36ff;
+            t.text_secondary = 0xa3a8_b2ff;
+            t.accent = 0x91b7_ffff;
+            t.accent_soft = 0x242e_41ff;
+            t.switch_on = t.accent;
+            t.switch_off = 0x484d_55ff;
+        }
         // Outer chrome: 8 DIP rounded surface on Windows 11 (matching DWMWCP_ROUND and the
         // SpatialGlassHost clip), square on Windows 10. Exactly one crisp border: the glass
         // host's optical rim when it is active, otherwise a GPUI border on the root.
@@ -288,13 +314,14 @@ impl Render for SettingsView {
             SettingsLayoutMode::IconRail => 24.0,
             SettingsLayoutMode::CompactIconRail => 14.0,
         });
-        let content_width = width
-            - inset * 2.0
-            - px(if icon_rail {
-                SIDEBAR_ICON_RAIL_WIDTH
-            } else {
-                SIDEBAR_WIDTH
-            });
+        let sidebar_width = if icon_rail {
+            SIDEBAR_ICON_RAIL_WIDTH
+        } else if gallery {
+            (f32::from(width) * 0.2).clamp(220.0, 260.0)
+        } else {
+            SIDEBAR_WIDTH
+        };
+        let content_width = width - inset * 2.0 - px(sidebar_width);
         let make_nav = |p: SettingsPage, cx: &mut Context<Self>| -> AnyElement {
             sidebar_nav_item(
                 SharedString::from(format!("nav-{}", p.title())),
@@ -311,6 +338,7 @@ impl Render for SettingsView {
                     this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
                     if this.page != p {
                         this.finish_stepper_edit(cx);
+                        this.clear_search();
                         this.page = p;
                         if p == SettingsPage::Displays {
                             this.refresh_display_monitors(cx);
@@ -324,154 +352,159 @@ impl Render for SettingsView {
             )
             .into_any_element()
         };
-        let top_nav: Vec<AnyElement> = SettingsPage::TOP
-            .into_iter()
-            .map(|p| {
-                if p != SettingsPage::Widgets {
-                    return make_nav(p, cx);
+        let (top_nav, bottom_nav) = if gallery {
+            let mut items = Vec::new();
+            let rail = UiTheme {
+                surface_muted: t.accent_soft,
+                text_primary: t.accent,
+                ..t
+            };
+            items.push(
+                apply_focus_ring(
+                    div()
+                        .id("gallery-back")
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .h(px(if icon_rail { 44.0 } else { 62.0 }))
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgba(t.surface_hover))),
+                    &t,
+                    FocusPolicy::FocusVisible,
+                )
+                .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
+                .when(!icon_rail, |brand| {
+                    let mark =
+                        include_str!("../../../../../resources/assets/brand/app-icon-light.svg")
+                            .split_once(" d=\"")
+                            .and_then(|(_, rest)| rest.split_once('"'))
+                            .and_then(|(path, _)| path_data_canvas(path, (20, 34, 57), 27.0));
+                    brand
+                        .when_some(mark, |brand, logo| {
+                            brand.child(
+                                div()
+                                    .size(px(33.0))
+                                    .rounded(px(9.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(rgba(t.accent))
+                                    .child(logo),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(fonts::scaled_role_size(TypeRole::SectionTitle)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(opentaskbar_core::paths::APP_DATA_FOLDER_NAME),
+                        )
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_search();
+                    this.page = SettingsPage::Dock;
+                    this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+            let catalog: Vec<_> = widgets::catalog_widgets().collect();
+            for (index, category) in ["All", "Active"]
+                .into_iter()
+                .chain(widgets::WIDGET_CATEGORIES.iter().copied())
+                .enumerate()
+            {
+                if index == 2 && !icon_rail {
+                    items.push(
+                        div()
+                            .pt(px(20.0))
+                            .pb(px(6.0))
+                            .px(px(12.0))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                            .text_color(rgba(t.text_secondary))
+                            .child(loc::t("WidgetCategories"))
+                            .into_any_element(),
+                    );
                 }
-                let mut tree = div().flex().flex_col().w_full().min_w_0();
-                tree = tree.child(
+                let glyph = match category {
+                    "All" => "\u{E80A}",
+                    "Active" => "\u{E73E}",
+                    "Time & Weather" => "\u{E823}",
+                    "System & Hardware" => "\u{E9D9}",
+                    "AI Quotas" => "\u{E99A}",
+                    "Developer" => "\u{E943}",
+                    "Finance" => "\u{E8C7}",
+                    "Media & Controls" => "\u{E995}",
+                    "Productivity" => "\u{E7C8}",
+                    _ => "\u{F246}",
+                };
+
+                let count = catalog
+                    .iter()
+                    .filter(|widget| match category {
+                        "All" => true,
+                        "Active" => self.settings.is_widget_enabled(widget.id),
+                        _ => category == widget.category,
+                    })
+                    .count();
+                items.push(
                     sidebar_nav_item(
-                        "nav-widgets-tree",
-                        &t,
-                        p.glyph(),
-                        p.title(),
+                        SharedString::from(format!("nav-widget-category-{index}")),
+                        &rail,
+                        glyph,
+                        if category == "All" {
+                            loc::t("WidgetGalleryAll")
+                        } else {
+                            category_label(category)
+                        },
                         SidebarNavState {
-                            count_badge: None,
-                            active: self.page == p,
+                            count_badge: Some(count.to_string()),
+                            active: self.widget_category == category,
                             icon_only: icon_rail,
                         },
-                        cx.listener(move |this, _, window, cx| {
-                            this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
-                            this.open_dropdown = None;
+                        cx.listener(move |this, _, _, cx| {
                             this.clear_search();
-                            if this.page == SettingsPage::Widgets {
-                                if !icon_rail {
-                                    this.widget_tree_open = !this.widget_tree_open;
-                                }
-                            } else {
-                                this.finish_stepper_edit(cx);
-                                this.page = SettingsPage::Widgets;
-                                this.widget_tree_open = !icon_rail;
-                                this.highlight_row = None;
-                                this.scroll_anchor = None;
-                                this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-                            }
+                            this.widget_category = category;
+                            this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
                             cx.notify();
                         }),
                     )
-                    .when(!icon_rail, |item| {
-                        item.child(div().flex_shrink_0().ml(px(4.0)).child(icon_glyph(
-                            if self.widget_tree_open {
-                                "\u{E70D}"
-                            } else {
-                                "\u{E76C}"
-                            },
-                            12.0,
-                            t.text_secondary,
-                        )))
-                    }),
+                    .min_h(px(42.0))
+                    .flex_shrink_0()
+                    .into_any_element(),
                 );
-                if self.widget_tree_open && !icon_rail {
-                    let categories: Vec<&'static str> = ["All", "Active"]
-                        .into_iter()
-                        .chain(widgets::WIDGET_CATEGORIES.iter().copied())
-                        .collect();
-                    for (index, category) in categories.iter().copied().enumerate() {
-                        let selected = self.page == p && self.widget_category == category;
-                        let last = index + 1 == categories.len();
-                        let glyph = match category {
-                            "All" => "\u{E80A}",
-                            "Active" => "\u{E73E}",
-                            "Time & Weather" => "\u{E823}",
-                            "System & Hardware" => "\u{E9D9}",
-                            "AI Quotas" => "\u{E99A}",
-                            "Developer" => "\u{E943}",
-                            "Finance" => "\u{E8C7}",
-                            "Media & Controls" => "\u{E995}",
-                            "Productivity" => "\u{E7C8}",
-                            _ => "\u{F246}",
-                        };
-                        let branch = div()
-                            .relative()
-                            .w(px(14.0))
-                            .h_full()
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.0))
-                                    .top(px(0.0))
-                                    .w(px(1.0))
-                                    .when(last, |line| line.h(px(16.0)))
-                                    .when(!last, |line| line.h_full())
-                                    .bg(rgba(t.separator)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.0))
-                                    .top(px(16.0))
-                                    .w(px(10.0))
-                                    .h(px(1.0))
-                                    .bg(rgba(if selected { t.accent } else { t.separator })),
-                            );
-                        tree = tree.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .pl(px(12.0))
-                                .min_h(px(32.0))
-                                .child(branch)
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        sidebar_nav_item(
-                                            SharedString::from(format!(
-                                                "nav-widget-category-{index}"
-                                            )),
-                                            &t,
-                                            glyph,
-                                            category_label(category),
-                                            SidebarNavState {
-                                                count_badge: None,
-                                                active: selected,
-                                                icon_only: icon_rail,
-                                            },
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.cancel_hotkey_recording(
-                                                    Self::window_hwnd(window) as isize,
-                                                    cx,
-                                                );
-                                                this.clear_search();
-                                                this.open_dropdown = None;
-                                                this.finish_stepper_edit(cx);
-                                                this.page = SettingsPage::Widgets;
-                                                this.widget_category = category;
-                                                this.highlight_row = None;
-                                                this.scroll_anchor = None;
-                                                this.scroll_handle
-                                                    .set_offset(gpui::point(px(0.0), px(0.0)));
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .px(px(8.0))
-                                        .min_h(px(30.0)),
-                                    ),
-                                ),
-                        );
-                    }
-                }
-                tree.into_any_element()
-            })
-            .collect();
-        let bottom_nav: Vec<AnyElement> = SettingsPage::BOTTOM
-            .into_iter()
-            .map(|p| make_nav(p, cx))
-            .collect();
-
+            }
+            let general = sidebar_nav_item(
+                "gallery-general",
+                &t,
+                "\u{E9E9}",
+                loc::t("WidgetGeneralSettings"),
+                SidebarNavState {
+                    count_badge: None,
+                    active: false,
+                    icon_only: icon_rail,
+                },
+                cx.listener(|this, _, _, cx| this.open_widget_editor(WidgetEditor::General, cx)),
+            )
+            .into_any_element();
+            (items, vec![general, make_nav(SettingsPage::AiAccounts, cx)])
+        } else {
+            (
+                SettingsPage::TOP
+                    .into_iter()
+                    .map(|p| make_nav(p, cx))
+                    .collect::<Vec<_>>(),
+                SettingsPage::BOTTOM
+                    .into_iter()
+                    .map(|p| make_nav(p, cx))
+                    .collect::<Vec<_>>(),
+            )
+        };
         let search_query = self.search_text.trim().to_owned();
-        let content_blocks = if !search_query.is_empty() {
+        let content_blocks = if !gallery && !search_query.is_empty() {
             self.render_search_results(&search_query, &t, cx)
         } else {
             match self.page {
@@ -491,7 +524,7 @@ impl Render for SettingsView {
                         effective_content_width,
                         fonts::scaled_size(1.0),
                     );
-                    self.render_widgets(&t, is_dark, columns, window, cx)
+                    self.render_widgets(&t, is_dark, columns, cx)
                 }
                 SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
                 SettingsPage::Displays => {
@@ -504,6 +537,7 @@ impl Render for SettingsView {
             }
         };
 
+        let panel_overlay = self.render_widget_panel_overlay(&t, is_dark, window, cx);
         // The target row (if any) now carries a clone of this anchor. Schedule its deferred
         // scroll and consume the anchor so subsequent renders don't keep jumping back.
         // `open_search_result` forces the frame in which the callback runs.
@@ -652,11 +686,7 @@ impl Render for SettingsView {
             .flex_col()
             .justify_between()
             .gap(px(12.0))
-            .w(px(if icon_rail {
-                SIDEBAR_ICON_RAIL_WIDTH
-            } else {
-                SIDEBAR_WIDTH
-            }))
+            .w(px(sidebar_width))
             .h_full()
             .p(px(if icon_rail { 8.0 } else { 14.0 }))
             .bg(rgba(t.sidebar_bg))
@@ -704,7 +734,20 @@ impl Render for SettingsView {
                     .children(bottom_nav),
             );
 
-        let mut page_content = div().relative().w_full().flex().flex_col().gap(px(20.0));
+        let mut page_content = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(if gallery {
+                if self.widget_list_view {
+                    8.0
+                } else {
+                    widget_card::COLUMN_GAP
+                }
+            } else {
+                20.0
+            }));
         page_content = page_content.children(content_blocks);
         // Fade/slide only on an actual navigation. The generation key makes rapid page
         // clicks restart from the new page's direction instead of stacking transitions.
@@ -758,7 +801,149 @@ impl Render for SettingsView {
             scroll_wrap = scroll_wrap.child(sb);
         }
 
-        let header_title = if search_query.is_empty() {
+        // Header search: icon on the left, a native text input in the middle and a clear
+        // button on the right. The input is outside the draggable titlebar region.
+        let search_focused = self.search_focus.is_focused(window);
+        let caret_byte = Self::byte_index_for_utf16(&self.search_text, self.search_selection.start);
+        let (text_before, text_after) = self.search_text.split_at(caret_byte);
+        let search_value = if self.search_text.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                .text_color(rgba(t.text_secondary))
+                .child(loc::t(if gallery {
+                    "WidgetGallerySearch"
+                } else {
+                    "SettingsSearchPlaceholder"
+                }))
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_color(rgba(t.text_primary))
+                        .child(text_before.to_owned()),
+                )
+                .when(search_focused, |line| {
+                    line.child(blinking_caret(
+                        "settings-search-caret",
+                        t.text_primary,
+                        search_focused,
+                    ))
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_color(rgba(t.text_primary))
+                        .child(text_after.to_owned()),
+                )
+        };
+
+        let clear_hover = t.surface_hover;
+        let mut search_inner = apply_focus_ring(
+            div()
+                .id("settings-search-field")
+                .track_focus(&self.search_focus)
+                .tab_index(0)
+                .w(px(if gallery {
+                    (f32::from(width) * 0.23).clamp(192.0, 300.0)
+                } else {
+                    230.0
+                }))
+                .h(px(if gallery { 38.0 } else { 26.0 }))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .px(px(9.0))
+                .rounded(px(7.0))
+                .bg(rgba(t.surface))
+                .border_1()
+                .border_color(rgba(if search_focused {
+                    t.focus_indicator
+                } else {
+                    t.border
+                }))
+                .cursor_text(),
+            &t,
+            FocusPolicy::Always,
+        )
+        .on_click(cx.listener(|this: &mut Self, _, window, cx| {
+            this.search_focus.focus(window);
+            cx.notify();
+        }))
+        .on_key_down(
+            cx.listener(|this: &mut Self, event: &KeyDownEvent, window, cx| {
+                if !this.search_focus.is_focused(window) {
+                    return;
+                }
+                if this.handle_text_field_key_down(ActiveTextField::Search, event, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        this.clear_search();
+                        this.highlight_row = None;
+                        this.scroll_anchor = None;
+                        this.focus.focus(window);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        let entries = this.search_catalog();
+                        let query = this.search_text.trim();
+                        let results = if this.page == SettingsPage::Widgets {
+                            settings_search::search_widgets(&entries, query)
+                        } else {
+                            settings_search::search(&entries, query)
+                        };
+                        if let Some(entry) = results.into_iter().next() {
+                            this.open_search_result((*entry).clone(), cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }),
+        )
+        .child(icon_glyph("\u{E721}", 13.0, t.text_secondary))
+        .child(search_value);
+
+        if !self.search_text.is_empty() {
+            search_inner = search_inner.child(
+                div()
+                    .id("settings-search-clear")
+                    .flex_shrink_0()
+                    .w(px(17.0))
+                    .h(px(17.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgba(clear_hover)))
+                    .on_click(cx.listener(|this: &mut Self, _, window, cx| {
+                        this.clear_search();
+                        this.highlight_row = None;
+                        this.scroll_anchor = None;
+                        this.search_focus.focus(window);
+                        cx.notify();
+                    }))
+                    .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
+            );
+        }
+
+        let mut search_field = Some(
+            TextInput::new(search_inner, self.search_focus.clone(), cx.entity()).into_any_element(),
+        );
+
+        let header_title = if gallery || search_query.is_empty() {
             if self.page == SettingsPage::Widgets && self.widget_category != "All" {
                 category_label(self.widget_category)
             } else {
@@ -782,35 +967,112 @@ impl Render for SettingsView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("settings-page-header-drag")
-                    .w_full()
-                    .flex_shrink_0()
-                    .px(inset)
-                    .py(px(if icon_rail { 12.0 } else { 18.0 }))
-                    .border_b_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        crate::platform::win32::start_native_window_drag(window);
-                    })
-                    .child(
+            .when(gallery, |main| {
+                let views = [
+                    (false, "WidgetViewCards", "\u{E80A}"),
+                    (true, "WidgetViewList", "\u{EA37}"),
+                ]
+                .into_iter()
+                .map(|(list, key, glyph)| {
+                    let selected = self.widget_list_view == list;
+                    let fg = if selected {
+                        t.text_primary
+                    } else {
+                        t.text_secondary
+                    };
+                    apply_focus_ring(
                         div()
-                            .text_size(px(fonts::scaled_role_size(TypeRole::PageTitle)))
-                            .line_height(px(fonts::scaled_role_line_height(TypeRole::PageTitle)))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(header_title),
+                            .id(key)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .rounded(px(6.0))
+                            .px(px(12.0))
+                            .h(px(32.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                            .text_color(rgba(fg))
+                            .when(selected, |item| item.bg(rgba(t.surface_hover)))
+                            .hover(move |s| s.bg(rgba(t.surface_hover))),
+                        &t,
+                        FocusPolicy::FocusVisible,
                     )
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(header_subtitle),
-                    ),
-            )
+                    .child(icon_glyph(glyph, 15.0, fg))
+                    .child(loc::t(key))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.widget_list_view = list;
+                        this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                        cx.notify();
+                    }))
+                    .into_any_element()
+                })
+                .collect();
+                main.child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(inset)
+                        .py(px(21.0))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .border_b_1()
+                        .border_color(rgba(t.border))
+                        .child(
+                            div()
+                                .text_size(px(fonts::scaled_size(
+                                    (f32::from(width) * 0.021).clamp(22.0, 28.0),
+                                )))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(header_title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(12.0))
+                                .children(search_field.take())
+                                .child(segmented_track(&t, views)),
+                        ),
+                )
+            })
+            .when(!gallery, |main| {
+                main.child(
+                    div()
+                        .id("settings-page-header-drag")
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(inset)
+                        .py(px(if icon_rail { 12.0 } else { 18.0 }))
+                        .border_b_1()
+                        .border_color(rgba(t.border))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            crate::platform::win32::start_native_window_drag(window);
+                        })
+                        .child(
+                            div()
+                                .text_size(px(fonts::scaled_role_size(TypeRole::PageTitle)))
+                                .line_height(px(fonts::scaled_role_line_height(
+                                    TypeRole::PageTitle,
+                                )))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(header_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
+                                .text_color(rgba(t.text_secondary))
+                                .child(header_subtitle),
+                        ),
+                )
+            })
             .when_some(self.save_error.clone(), |panel, reason| {
                 // A rejected file blocks saving for the session. The only way
                 // out is an explicit decision that backs the original up, so
@@ -863,6 +1125,17 @@ impl Render for SettingsView {
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
+                    .when(
+                        gallery && !settings_dirty && !self.saved_confirmation,
+                        |bar| {
+                            bar.child(
+                                div()
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                                    .text_color(rgba(t.text_secondary))
+                                    .child(loc::t("WidgetGallerySamples")),
+                            )
+                        },
+                    )
                     .child(div().flex_1())
                     .when(settings_dirty, |bar| {
                         bar.child(
@@ -927,137 +1200,6 @@ impl Render for SettingsView {
                     )),
             );
 
-        // Header search: icon on the left, a native text input in the middle and a clear
-        // button on the right. The input is outside the draggable titlebar region.
-        let search_focused = self.search_focus.is_focused(window);
-        let caret_byte = Self::byte_index_for_utf16(&self.search_text, self.search_selection.start);
-        let (text_before, text_after) = self.search_text.split_at(caret_byte);
-        let search_value = if self.search_text.is_empty() {
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(fonts::scaled_size(12.0)))
-                .text_color(rgba(t.text_secondary))
-                .child(loc::t("SettingsSearchPlaceholder"))
-        } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .text_color(rgba(t.text_primary))
-                        .child(text_before.to_owned()),
-                )
-                .when(search_focused, |line| {
-                    line.child(blinking_caret(
-                        "settings-search-caret",
-                        t.text_primary,
-                        search_focused,
-                    ))
-                })
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .text_color(rgba(t.text_primary))
-                        .child(text_after.to_owned()),
-                )
-        };
-
-        let clear_hover = t.surface_hover;
-        let mut search_inner = apply_focus_ring(
-            div()
-                .id("settings-search-field")
-                .track_focus(&self.search_focus)
-                .tab_index(0)
-                .w(px(230.0))
-                .max_w(px(280.0))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .px(px(9.0))
-                .rounded(px(7.0))
-                .bg(rgba(t.surface))
-                .border_1()
-                .border_color(rgba(if search_focused {
-                    t.focus_indicator
-                } else {
-                    t.border
-                }))
-                .cursor_text(),
-            &t,
-            FocusPolicy::Always,
-        )
-        .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-            this.search_focus.focus(window);
-            cx.notify();
-        }))
-        .on_key_down(
-            cx.listener(|this: &mut Self, event: &KeyDownEvent, window, cx| {
-                if !this.search_focus.is_focused(window) {
-                    return;
-                }
-                if this.handle_text_field_key_down(ActiveTextField::Search, event, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        this.clear_search();
-                        this.highlight_row = None;
-                        this.scroll_anchor = None;
-                        this.focus.focus(window);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "enter" => {
-                        if let Some(entry) =
-                            settings_search::search(&this.search_catalog(), this.search_text.trim())
-                                .first()
-                                .cloned()
-                        {
-                            this.open_search_result((*entry).clone(), cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            }),
-        )
-        .child(icon_glyph("\u{E721}", 13.0, t.text_secondary))
-        .child(search_value);
-
-        if !self.search_text.is_empty() {
-            search_inner = search_inner.child(
-                div()
-                    .id("settings-search-clear")
-                    .flex_shrink_0()
-                    .w(px(17.0))
-                    .h(px(17.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgba(clear_hover)))
-                    .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-                        this.clear_search();
-                        this.highlight_row = None;
-                        this.scroll_anchor = None;
-                        this.search_focus.focus(window);
-                        cx.notify();
-                    }))
-                    .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
-            );
-        }
-
-        let search_field =
-            TextInput::new(search_inner, self.search_focus.clone(), cx.entity()).into_any_element();
-
         let hover_cap = t.surface_hover;
         let close_hover = t.destructive;
         let titlebar = div()
@@ -1086,13 +1228,15 @@ impl Render for SettingsView {
                     })
                     .child(
                         div()
-                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.text_primary))
                             .child(loc::t("SettingsTitle")),
                     ),
             )
-            .child(div().flex_shrink_0().mx(px(12.0)).child(search_field))
+            .when_some(search_field, |bar, field| {
+                bar.child(div().flex_shrink_0().mx(px(12.0)).child(field))
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -1137,7 +1281,6 @@ impl Render for SettingsView {
                     ),
             );
 
-        let panel_overlay = self.render_widget_panel_overlay(&t, cx);
         let brush_overlay = self.render_brush_picker_overlay(&t, cx);
         let email_consent_overlay = self.render_email_consent_overlay(&t, window, cx);
         if (panel_overlay.is_some() || brush_overlay.is_some())
@@ -1147,6 +1290,13 @@ impl Render for SettingsView {
             && !self.brush_picker_focus.contains_focused(window, cx)
         {
             self.overlay_return_focus = Some(focused);
+        }
+        if panel_overlay.is_some()
+            && !self.brush_picker_open
+            && !self.email_consent_open
+            && !self.widget_panel_focus.contains_focused(window, cx)
+        {
+            self.widget_panel_focus.focus(window);
         }
         div()
             .id("settings")
@@ -1224,7 +1374,7 @@ impl Render for SettingsView {
                     cx.stop_propagation();
                     return;
                 }
-                this.close_widget_panel(window);
+                this.finish_widget_editor(false, window, cx);
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_scrollbar_drag))
@@ -1290,7 +1440,7 @@ impl Render for SettingsView {
                     self.settings.ui_font_family.clone()
                 },
             ))
-            .text_size(px(fonts::scaled_size(14.0)))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Body)))
             .text_color(rgba(t.text_primary))
             .child(titlebar)
             .child(

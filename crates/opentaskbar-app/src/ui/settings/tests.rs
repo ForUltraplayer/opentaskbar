@@ -1821,108 +1821,22 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
 
 #[test]
 fn widget_grid_columns_and_widths_adapt_to_viewport_and_font_scale() {
-    use crate::ui::components::widget_card;
-    use crate::ui::settings::pages::widgets::{
-        widget_card_min_width, widget_column_width, widget_grid_columns,
-    };
-
-    // At the 13 px reference scale (1.0x), the two-column breakpoint matches 520 DIP.
-    assert_eq!(widget_card_min_width(1.0), 254.0);
-    assert_eq!(widget_grid_columns(519.9, 1.0), 1);
-    assert_eq!(widget_grid_columns(520.0, 1.0), 2);
-    assert_eq!(widget_grid_columns(732.0, 1.0), 2);
-
-    // Non-finite or sub-unit font scales degrade safely without shrinking below 1.0x.
+    use crate::ui::settings::pages::widgets::widget_grid_columns;
+    for (width, columns) in [
+        (470.0, 1),
+        (471.0, 2),
+        (718.0, 2),
+        (719.0, 3),
+        (1059.0, 3),
+        (1060.0, 4),
+    ] {
+        assert_eq!(widget_grid_columns(width, 1.0), columns);
+        assert_eq!(widget_grid_columns(width * 2.0, 2.0), columns);
+    }
     assert_eq!(widget_grid_columns(f32::NAN, 1.0), 1);
     assert_eq!(widget_grid_columns(f32::INFINITY, 1.0), 1);
-    assert_eq!(widget_card_min_width(0.75), 254.0);
-    assert_eq!(widget_card_min_width(f32::NAN), 254.0);
-
-    // Large UI font scales (>1.0x) switch cleanly to a single column inside the 732 DIP pane.
     assert_eq!(widget_grid_columns(732.0, 1.8), 1);
     assert_eq!(widget_grid_columns(1000.0, 1.8), 2);
-
-    // Two-column width satisfies ColumnWidth = (AvailableContentWidth - ColumnGap) / 2.
-    let col_w = widget_column_width(732.0, 2);
-    assert_eq!(col_w, (732.0 - widget_card::COLUMN_GAP) / 2.0);
-    assert_eq!(widget_column_width(732.0, 1), 732.0);
-    assert_eq!(widget_column_width(-20.0, 2), 0.0);
-    assert_eq!(widget_column_width(f32::NAN, 2), 0.0);
-}
-
-#[test]
-fn widget_row_planner_preserves_two_column_slots_for_lone_and_expanded_cards() {
-    use crate::ui::settings::pages::widgets::{WidgetGridRow, plan_widget_rows};
-
-    // Odd count ("drive" / "aiusage_cursor" lone trailing card): the final row still reports
-    // `columns: 2` so the second equal-width grid slot spacer keeps the lone card at half width.
-    let rows = plan_widget_rows(&["cpu", "ram", "drive"], None, 2);
-    assert_eq!(
-        rows,
-        vec![
-            WidgetGridRow::Columns {
-                cards: ["cpu", "ram"],
-                count: 2,
-                columns: 2,
-            },
-            WidgetGridRow::Columns {
-                cards: ["drive", ""],
-                count: 1,
-                columns: 2,
-            },
-        ]
-    );
-
-    // Expanding a card with an inline drawer ("weather") flushes preceding collapsed cards
-    // into a 2-slot row, spans full width, and collapsing restores two-up pairing.
-    let expanded = plan_widget_rows(&["clock", "weather", "drive", "media"], Some("weather"), 2);
-    assert_eq!(
-        expanded,
-        vec![
-            WidgetGridRow::Columns {
-                cards: ["clock", ""],
-                count: 1,
-                columns: 2,
-            },
-            WidgetGridRow::Expanded("weather"),
-            WidgetGridRow::Columns {
-                cards: ["drive", "media"],
-                count: 2,
-                columns: 2,
-            },
-        ]
-    );
-
-    let collapsed = plan_widget_rows(&["clock", "weather", "drive", "media"], None, 2);
-    assert_eq!(
-        collapsed,
-        vec![
-            WidgetGridRow::Columns {
-                cards: ["clock", "weather"],
-                count: 2,
-                columns: 2,
-            },
-            WidgetGridRow::Columns {
-                cards: ["drive", "media"],
-                count: 2,
-                columns: 2,
-            },
-        ]
-    );
-
-    // Narrow / single-column mode emits one card per 1-column row.
-    let single = plan_widget_rows(&["clock", "weather"], Some("clock"), 1);
-    assert_eq!(
-        single,
-        vec![
-            WidgetGridRow::Expanded("clock"),
-            WidgetGridRow::Columns {
-                cards: ["weather", ""],
-                count: 1,
-                columns: 1,
-            },
-        ]
-    );
 }
 
 #[test]
