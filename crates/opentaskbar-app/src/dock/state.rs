@@ -1120,6 +1120,7 @@ pub struct DockState {
     pub(crate) last_animation_request: Option<Instant>,
     /// Dynamic Island page/expanded state (headless policy, shared with the dock host).
     pub(crate) island: IslandState,
+    pub(crate) last_dock_scroll_at: Option<Instant>,
     pub(crate) scroll_offset: f32,
     pub(crate) scroll_target: f32,
     pub(crate) split_capsule_scroll_limit: Option<f32>,
@@ -1697,6 +1698,7 @@ impl DockState {
             widget_anim_parked: false,
             last_animation_request: None,
             island: IslandState::new(Vec::new()),
+            last_dock_scroll_at: None,
             scroll_offset: 0.0,
             scroll_target: 0.0,
             split_capsule_scroll_limit: None,

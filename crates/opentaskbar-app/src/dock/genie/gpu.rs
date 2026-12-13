@@ -763,10 +763,10 @@ fn snapshot_has_visible_pixels(gpu: &Gpu, snapshot: &Snapshot) -> bool {
     }
 }
 
-/// Captures a single frame of an already-minimized window via DWM's live
+/// Captures a single frame of a background or minimized window via DWM's live
 /// thumbnail surface hosted inside a temporary offscreen window. Never activates
 /// or mutates the target window; returns `Ok(None)` if DWM has no thumbnail.
-pub(super) fn capture_minimized_thumbnail(
+pub(super) fn capture_window_thumbnail(
     gpu: &Gpu,
     target_hwnd: HWND,
     cancel: &AtomicBool,
