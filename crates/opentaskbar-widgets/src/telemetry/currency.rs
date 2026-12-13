@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
 const ECB_HOST: &str = "data-api.ecb.europa.eu";
+const FX_OPEN_HOST: &str = "open.er-api.com";
+const FX_OPEN_PATH: &str = "/v6/latest/EUR";
+const MAX_FX_OPEN_BYTES: usize = 256 * 1024;
 const OBSERVATIONS_PER_SERIES: usize = 40;
 const MAX_ECB_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_ECB_ROWS: usize = 4_096;
@@ -89,12 +92,12 @@ pub fn refresh_currency_batch(
     if entries.is_empty() {
         return;
     }
-    // Instant startup hydration from the last verified on-disk ECB CSV (stale-while-revalidate).
-    let disk_rates = entries
+    // Instant startup hydration from the last verified on-disk snapshots (stale-while-revalidate).
+    let needs_hydration = entries
         .iter()
-        .any(|(_, _, cache)| cache.lock().is_ok_and(|g| g.snapshot.is_none()))
-        .then(load_disk_ecb_rates)
-        .flatten();
+        .any(|(_, _, cache)| cache.lock().is_ok_and(|g| g.snapshot.is_none()));
+    let disk_rates = needs_hydration.then(load_disk_ecb_rates).flatten();
+    let disk_open_er = needs_hydration.then(load_disk_open_er).flatten();
 
     let now = Instant::now();
     let interval = std::time::Duration::from_secs(u64::from(refresh_minutes.clamp(15, 120)) * 60);
@@ -123,8 +126,14 @@ pub fn refresh_currency_batch(
             guard.quote.clone_from(&quote);
         }
         if guard.snapshot.is_none()
-            && let Some(rates) = disk_rates.as_ref()
-            && let Some(snapshot) = build_currency_snapshot(rates, &base, &quote)
+            && let Some(snapshot) = disk_rates
+                .as_ref()
+                .and_then(|rates| build_currency_snapshot(rates, &base, &quote))
+                .or_else(|| {
+                    disk_open_er
+                        .as_ref()
+                        .and_then(|fx| build_open_er_snapshot(fx, &base, &quote))
+                })
         {
             guard.status = if snapshot.published_on < snapshot.latest_reference_date {
                 CurrencyStatus::Stale
@@ -165,7 +174,7 @@ pub fn refresh_currency_batch(
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-currency".to_owned())
         .spawn(move || {
-            let fetched = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
+            let ecb_fetched = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
                 .ok_or_else(|| "ECB request failed".to_owned())
                 .and_then(|(status, body)| {
                     if status != 200 {
@@ -175,36 +184,45 @@ pub fn refresh_currency_batch(
                     save_disk_ecb_csv(&body);
                     Ok(rates)
                 });
-            let done_at = Instant::now();
-            match fetched {
+            let mut unresolved = Vec::new();
+            let mut resolved = Vec::new();
+            match &ecb_fetched {
                 Ok(rates) => {
-                    for (base, quote, generation, cache) in worker_claimed {
-                        let outcome = build_currency_snapshot(&rates, &base, &quote).map_or(
-                            CurrencyFetchOutcome::Unavailable,
-                            CurrencyFetchOutcome::Available,
-                        );
-                        complete_currency_fetch(
-                            &cache,
-                            generation,
-                            &base,
-                            &quote,
-                            Ok(outcome),
-                            done_at,
-                        );
+                    for item in worker_claimed {
+                        if let Some(snapshot) = build_currency_snapshot(rates, &item.0, &item.1) {
+                            resolved.push((item, CurrencyFetchOutcome::Available(snapshot)));
+                        } else {
+                            unresolved.push(item);
+                        }
                     }
                 }
-                Err(error) => {
-                    for (base, quote, generation, cache) in worker_claimed {
-                        complete_currency_fetch(
-                            &cache,
-                            generation,
-                            &base,
-                            &quote,
-                            Err(error.clone()),
-                            done_at,
-                        );
-                    }
+                Err(_) => {
+                    unresolved = worker_claimed;
                 }
+            }
+            // Any pair not published by ECB (e.g. RUB, AZN, AED, SAR, UAH) resolves via
+            // open.er-api.com (160+ active ISO 4217 currencies) in a single 3 KB fetch.
+            let open_er = if unresolved.is_empty() {
+                None
+            } else {
+                fetch_open_er_snapshot().ok()
+            };
+            let done_at = Instant::now();
+            for ((base, quote, generation, cache), outcome) in resolved {
+                complete_currency_fetch(&cache, generation, &base, &quote, Ok(outcome), done_at);
+            }
+            for (base, quote, generation, cache) in unresolved {
+                let result = if let Some(fx) = open_er.as_ref() {
+                    Ok(build_open_er_snapshot(fx, &base, &quote).map_or(
+                        CurrencyFetchOutcome::Unavailable,
+                        CurrencyFetchOutcome::Available,
+                    ))
+                } else if let Err(ref error) = ecb_fetched {
+                    Err(error.clone())
+                } else {
+                    Ok(CurrencyFetchOutcome::Unavailable)
+                };
+                complete_currency_fetch(&cache, generation, &base, &quote, result, done_at);
             }
         })
         .is_ok();
@@ -435,16 +453,29 @@ impl EcbRatesMemo {
 
 fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchOutcome, String> {
     let path = ecb_pair_path(base, quote);
-    let (status, body) = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
-        .ok_or_else(|| "ECB request failed".to_owned())?;
-    if status != 200 {
-        return Err(format!("ECB returned HTTP {status}"));
+    let ecb_result = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
+        .ok_or_else(|| "ECB request failed".to_owned())
+        .and_then(|(status, body)| {
+            if status != 200 {
+                return Err(format!("ECB returned HTTP {status}"));
+            }
+            parse_ecb_rates_csv(&body)
+        });
+    if let Ok(rates) = &ecb_result
+        && let Some(snapshot) = build_currency_snapshot(rates, base, quote)
+    {
+        return Ok(CurrencyFetchOutcome::Available(snapshot));
     }
-    let rates = parse_ecb_rates_csv(&body)?;
-    Ok(build_currency_snapshot(&rates, base, quote).map_or(
-        CurrencyFetchOutcome::Unavailable,
-        CurrencyFetchOutcome::Available,
-    ))
+    if let Ok(fx) = fetch_open_er_snapshot() {
+        return Ok(build_open_er_snapshot(&fx, base, quote).map_or(
+            CurrencyFetchOutcome::Unavailable,
+            CurrencyFetchOutcome::Available,
+        ));
+    }
+    match ecb_result {
+        Ok(_) => Ok(CurrencyFetchOutcome::Unavailable),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -495,6 +526,144 @@ impl CurrencyPairCaches {
     pub fn is_empty(&self) -> bool {
         self.caches.is_empty()
     }
+}
+
+fn open_er_disk_cache_path() -> std::path::PathBuf {
+    opentaskbar_core::paths::shared_app_data_dir()
+        .join("rust-cache")
+        .join("fx-latest.json")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct OpenErSnapshot {
+    pub date: String,
+    pub rates: BTreeMap<String, f64>,
+}
+
+fn format_unix_iso_date(unix_secs: i64) -> String {
+    let (year, month, day) = opentaskbar_core::civil_from_days(unix_secs.div_euclid(86_400));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+pub(super) fn parse_open_er_json(body: &str) -> Result<OpenErSnapshot, String> {
+    if body.len() > MAX_FX_OPEN_BYTES {
+        return Err("FX response exceeds supported size".to_owned());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "FX JSON is malformed".to_owned())?;
+    if parsed.get("result").and_then(serde_json::Value::as_str) != Some("success") {
+        return Err("FX response did not succeed".to_owned());
+    }
+    let unix = parsed
+        .get("time_last_update_unix")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|ts| *ts > 0)
+        .ok_or_else(|| "FX timestamp is missing".to_owned())?;
+    let rates_obj = parsed
+        .get("rates")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "FX rates map is missing".to_owned())?;
+    let mut rates = BTreeMap::new();
+    for (code, val) in rates_obj {
+        if valid_currency_code(code)
+            && let Some(rate) = val.as_f64()
+            && rate.is_finite()
+            && rate > 0.0
+        {
+            rates.insert(code.clone(), rate);
+        }
+    }
+    if rates.is_empty() {
+        return Err("FX rates map is empty".to_owned());
+    }
+    rates.entry("EUR".to_owned()).or_insert(1.0);
+    Ok(OpenErSnapshot {
+        date: format_unix_iso_date(unix),
+        rates,
+    })
+}
+
+pub(super) fn build_open_er_snapshot(
+    fx: &OpenErSnapshot,
+    base: &str,
+    quote: &str,
+) -> Option<CurrencyQuoteSnapshot> {
+    let (base, quote) = normalize_currency_pair(base, quote)?;
+    let base_per_eur = if base == "EUR" {
+        1.0
+    } else {
+        *fx.rates.get(&base)?
+    };
+    let quote_per_eur = if quote == "EUR" {
+        1.0
+    } else {
+        *fx.rates.get(&quote)?
+    };
+    let rate = quote_per_eur / base_per_eur;
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let eur_to_quote = (quote != "EUR").then_some(quote_per_eur);
+    let gbp_to_quote = fx
+        .rates
+        .get("GBP")
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|gbp_per_eur| quote_per_eur / gbp_per_eur);
+    Some(CurrencyQuoteSnapshot {
+        base,
+        quote,
+        published_on: fx.date.clone(),
+        latest_reference_date: fx.date.clone(),
+        retrieved_at_unix_ms: current_unix_millis(),
+        rate,
+        change_percent: None,
+        history: vec![CurrencyRatePoint {
+            date: fx.date.clone(),
+            value: Some(rate),
+        }],
+        eur_to_quote,
+        gbp_to_quote,
+    })
+}
+
+fn load_disk_open_er() -> Option<OpenErSnapshot> {
+    let path = open_er_disk_cache_path();
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > MAX_FX_OPEN_BYTES as u64 {
+        return None;
+    }
+    let body = std::fs::read_to_string(&path).ok()?;
+    parse_open_er_json(&body).ok()
+}
+
+fn save_disk_open_er(body: &str) {
+    if body.len() > MAX_FX_OPEN_BYTES {
+        return;
+    }
+    let path = open_er_disk_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn fetch_open_er_snapshot() -> Result<OpenErSnapshot, String> {
+    let (status, body) = winhttp_get_catalog(
+        FX_OPEN_HOST,
+        FX_OPEN_PATH,
+        &[("Accept", "application/json")],
+    )
+    .ok_or_else(|| "FX request failed".to_owned())?;
+    if status != 200 {
+        return Err(format!("FX returned HTTP {status}"));
+    }
+    let parsed = parse_open_er_json(&body)?;
+    save_disk_open_er(&body);
+    Ok(parsed)
 }
 
 fn ecb_disk_cache_path() -> std::path::PathBuf {
@@ -633,6 +802,18 @@ fn spawn_currency_catalog_worker(lock: &'static Mutex<CurrencyCatalogState>) {
     let _ = std::thread::Builder::new()
         .name("otb-currency-catalog".to_owned())
         .spawn(move || {
+            if let Ok(fx) = fetch_open_er_snapshot() {
+                let codes: Vec<String> = fx.rates.keys().cloned().collect();
+                if !codes.is_empty() {
+                    let mut guard = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.codes = codes;
+                    guard.status = SymbolCatalogStatus::Ready;
+                    drop(guard);
+                    return;
+                }
+            }
             let parsed =
                 winhttp_get_catalog(ECB_HOST, ecb_catalog_path(), &[("Accept", "text/csv")])
                     .filter(|(status, _)| *status == 200)
@@ -827,4 +1008,42 @@ fn current_unix_millis() -> u64 {
         .map_or(0, |duration| {
             duration.as_millis().min(u128::from(u64::MAX)) as u64
         })
+}
+
+#[cfg(test)]
+mod open_er_tests {
+    use super::{build_open_er_snapshot, parse_open_er_json};
+
+    #[test]
+    fn open_er_parses_and_resolves_non_ecb_pairs() {
+        let body = r#"{
+            "result": "success",
+            "time_last_update_unix": 1797120152,
+            "base_code": "EUR",
+            "rates": {
+                "EUR": 1,
+                "GBP": 0.834849,
+                "RUB": 89.618617,
+                "TRY": 55.319774,
+                "AZN": 1.844634,
+                "BAD": -1.0
+            }
+        }"#;
+        let fx = parse_open_er_json(body).expect("valid open.er-api payload");
+        assert_eq!(fx.date, "2026-12-13");
+        assert!(!fx.rates.contains_key("BAD"));
+
+        let rub_try = build_open_er_snapshot(&fx, "RUB", "TRY").expect("RUB/TRY cross rate");
+        assert!((rub_try.rate - (55.319_774 / 89.618_617)).abs() < 1e-9);
+        assert_eq!(rub_try.published_on, "2026-12-13");
+        assert_eq!(rub_try.history.len(), 1);
+
+        let eur_azn = build_open_er_snapshot(&fx, "EUR", "AZN").expect("EUR/AZN direct rate");
+        assert!((eur_azn.rate - 1.844_634).abs() < 1e-9);
+    }
+
+    #[test]
+    fn open_er_rejects_error_payloads() {
+        assert!(parse_open_er_json(r#"{"result":"error"}"#).is_err());
+    }
 }
