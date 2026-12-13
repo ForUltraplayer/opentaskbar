@@ -71,6 +71,8 @@ pub struct FlyoutState<'a> {
     pub(crate) targets: Vec<HitTarget>,
     pub(crate) tray_click: TrayClickState,
     pub(crate) hovered_id: Option<u32>,
+    /// Last pointer position inside the flyout client area (physical px) for interactive charts.
+    pub(crate) hover_pt: Option<(f32, f32)>,
     /// Animated `0..=1` hover intensity per target id, stepped by the existing animation timer
     /// so slider thumbs grow/shrink smoothly instead of snapping. Pruned to live targets.
     pub(crate) hover_t: HashMap<u32, f32>,

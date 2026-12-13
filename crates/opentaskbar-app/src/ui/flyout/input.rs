@@ -885,6 +885,14 @@ impl FlyoutState<'_> {
             self.dispatch_live(event);
             return;
         }
+        let has_interactive_chart = self
+            .spec
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::HistoryChart { .. }));
+        let next_pt = Some((x as f32, y as f32));
+        let pt_changed = self.hover_pt != next_pt;
+        self.hover_pt = next_pt;
         let hit = self.hit_at(x, y).map(|target| target.id);
         let was_slider_hover = self
             .hovered_id
@@ -899,7 +907,7 @@ impl FlyoutState<'_> {
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
-        } else if is_slider_hover {
+        } else if is_slider_hover || (has_interactive_chart && pt_changed) {
             // SAFETY: invalidating this thread's flyout HWND.
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -1169,7 +1177,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if let Some(ref mut glass) = state.spatial_glass {
                 glass.clear_pointer();
             }
-            if state.dragging_slider.is_none() && state.hovered_id.take().is_some() {
+            let cleared_hover_pt = state.hover_pt.take().is_some();
+            if (state.dragging_slider.is_none() && state.hovered_id.take().is_some())
+                || cleared_hover_pt
+            {
                 state.sync_hover_animation();
                 unsafe {
                     InvalidateRect(hwnd, std::ptr::null(), 0);

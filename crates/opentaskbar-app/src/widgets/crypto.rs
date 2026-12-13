@@ -129,10 +129,7 @@ fn apply_snapshot(
 ) {
     if let Some(primary) = primary {
         apply_asset(display, primary, quote);
-        display.as_of = primary
-            .last_closed_at_unix
-            .map(format_utc_time)
-            .map(|time| loc::t_fmt("CryptoLastClosedAt", &[&time]));
+        display.as_of = primary.last_closed_at_unix.map(format_utc_time);
         if include_history {
             display.history = primary
                 .history

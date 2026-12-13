@@ -56,6 +56,7 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .map(|target| target.id);
         let hovered_id = self.hovered_id;
+        let hover_pt = self.hover_pt;
         let row_drag = self.row_drag;
         let dragging_slider = self.dragging_slider;
         let editing_state = &self.editing;
@@ -3625,34 +3626,70 @@ impl FlyoutState<'_> {
                         points,
                         accent,
                     } => {
-                        let values = points
+                        let valid_pts: Vec<(usize, f32)> = points
                             .iter()
-                            .flatten()
-                            .copied()
-                            .filter(|value| value.is_finite())
-                            .collect::<Vec<_>>();
-                        let range = values
+                            .enumerate()
+                            .filter_map(|(i, p)| p.filter(|v| v.is_finite()).map(|v| (i, v)))
+                            .collect();
+                        let range = valid_pts
                             .iter()
-                            .copied()
+                            .map(|(_, v)| *v)
                             .reduce(f32::min)
-                            .zip(values.iter().copied().reduce(f32::max));
-                        let label_right = if let Some((min, max)) = range {
-                            let range_txt = format!("{min:.2} - {max:.2}");
-                            let range_w = d2d.measure_text_width(
-                                &range_txt,
-                                sf(10.0),
-                                DWRITE_FONT_WEIGHT_NORMAL,
-                                true,
-                            );
+                            .zip(valid_pts.iter().map(|(_, v)| *v).reduce(f32::max));
+                        let plot_top = yf + sf(18.0);
+                        let plot_h = sf(44.0);
+                        let plot_bot = plot_top + plot_h;
+                        let count = points.len().max(1);
+                        let x_for = |idx: usize| -> f32 {
+                            if count <= 1 {
+                                pad_f + content_wf * 0.5
+                            } else {
+                                pad_f + (idx as f32 / (count - 1) as f32) * content_wf
+                            }
+                        };
+                        let hovered_sample: Option<(usize, f32)> = hover_pt.and_then(|(hx, hy)| {
+                            let hit_y = hy >= plot_top - sf(4.0) && hy <= plot_bot + sf(4.0);
+                            let hit_x = hx >= pad_f && hx <= pad_f + content_wf;
+                            if !hit_x || !hit_y || valid_pts.is_empty() {
+                                return None;
+                            }
+                            valid_pts.iter().copied().min_by(|(ia, _), (ib, _)| {
+                                let da = (x_for(*ia) - hx).abs();
+                                let db = (x_for(*ib) - hx).abs();
+                                da.total_cmp(&db)
+                            })
+                        });
+                        let fmt_val = |v: f32| -> String {
+                            if v.abs() >= 1.0 {
+                                format!("{v:.2}")
+                            } else {
+                                format!("{v:.4}")
+                            }
+                        };
+                        let (right_txt, right_col, right_weight) =
+                            if let Some((_, val)) = hovered_sample {
+                                (fmt_val(val), text_fg, DWRITE_FONT_WEIGHT_SEMI_BOLD)
+                            } else if let Some((min, max)) = range {
+                                (
+                                    format!("{} - {}", fmt_val(min), fmt_val(max)),
+                                    muted_fg,
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                )
+                            } else {
+                                (String::new(), muted_fg, DWRITE_FONT_WEIGHT_NORMAL)
+                            };
+                        let label_right = if !right_txt.is_empty() {
+                            let range_w =
+                                d2d.measure_text_width(&right_txt, sf(10.5), right_weight, true);
                             let range_l = (pad_f + content_wf - range_w - sf(2.0))
                                 .max(pad_f + content_wf * 0.42);
                             d2d.draw_text(
-                                &range_txt,
+                                &right_txt,
                                 d2d_rect(range_l, yf, pad_f + content_wf, yf + sf(16.0)),
-                                sf(10.0),
-                                DWRITE_FONT_WEIGHT_NORMAL,
+                                sf(10.5),
+                                right_weight,
                                 TextAlign::Right,
-                                muted_fg,
+                                right_col,
                                 true,
                             );
                             (range_l - sf(8.0)).max(pad_f + sf(24.0))
@@ -3668,33 +3705,71 @@ impl FlyoutState<'_> {
                             text_fg,
                             false,
                         );
-                        let plot_top = yf + sf(18.0);
-                        let plot_h = sf(42.0);
-                        let plot_bot = plot_top + plot_h;
+                        // Subtle baseline and mid-level hairline for orientation.
+                        let mid_y = plot_top + plot_h * 0.5;
+                        d2d.draw_line(
+                            pad_f,
+                            mid_y,
+                            pad_f + content_wf,
+                            mid_y,
+                            d2d_rgba(if is_dark { (255, 255, 255) } else { (0, 0, 0) }, 0.06),
+                            1.0,
+                        );
                         d2d.draw_line(pad_f, plot_bot, pad_f + content_wf, plot_bot, sep_col, 1.0);
                         if let Some((min, max)) = range {
-                            let slot = content_wf / points.len().max(1) as f32;
-                            let bar_w = (slot * 0.58).clamp(sf(2.0), sf(8.0));
-                            let bars = d2d_rgba(*accent, 0.92);
-                            for (index, point) in points.iter().enumerate() {
-                                let Some(value) = point.filter(|value| value.is_finite()) else {
-                                    continue;
-                                };
+                            let y_for = |value: f32| -> f32 {
                                 let normalized = if max - min <= f32::EPSILON {
-                                    0.72
+                                    0.5
                                 } else {
                                     ((value - min) / (max - min)).clamp(0.0, 1.0)
                                 };
-                                let height = sf(4.0) + normalized * (plot_h - sf(5.0));
-                                let center = pad_f + (index as f32 + 0.5) * slot;
-                                d2d.fill_rrect(
-                                    center - bar_w * 0.5,
-                                    plot_bot - height,
-                                    center + bar_w * 0.5,
+                                plot_bot - sf(4.0) - normalized * (plot_h - sf(8.0))
+                            };
+                            let line_col = d2d_rgba(*accent, 0.96);
+                            let stroke_w = sf(1.8).max(1.4);
+                            if valid_pts.len() == 1 {
+                                let (idx, val) = valid_pts[0];
+                                d2d.fill_circle(x_for(idx), y_for(val), sf(2.6).max(2.0), line_col);
+                            } else {
+                                for pair in valid_pts.windows(2) {
+                                    let (i0, v0) = pair[0];
+                                    let (i1, v1) = pair[1];
+                                    d2d.draw_line(
+                                        x_for(i0),
+                                        y_for(v0),
+                                        x_for(i1),
+                                        y_for(v1),
+                                        line_col,
+                                        stroke_w,
+                                    );
+                                }
+                                if hovered_sample.is_none()
+                                    && let Some(&(last_idx, last_val)) = valid_pts.last()
+                                {
+                                    d2d.fill_circle(
+                                        x_for(last_idx),
+                                        y_for(last_val),
+                                        sf(2.4).max(2.0),
+                                        line_col,
+                                    );
+                                }
+                            }
+                            if let Some((h_idx, h_val)) = hovered_sample {
+                                let hx = x_for(h_idx);
+                                let hy = y_for(h_val);
+                                d2d.draw_line(
+                                    hx,
+                                    plot_top,
+                                    hx,
                                     plot_bot,
-                                    bar_w * 0.5,
-                                    bars,
+                                    d2d_rgba(
+                                        if is_dark { (255, 255, 255) } else { (0, 0, 0) },
+                                        0.22,
+                                    ),
+                                    1.0,
                                 );
+                                d2d.fill_circle(hx, hy, sf(4.5).max(3.6), surface_c);
+                                d2d.fill_circle(hx, hy, sf(3.0).max(2.4), line_col);
                             }
                         }
                         y += s(80.0);
