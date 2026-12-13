@@ -1,6 +1,8 @@
-//! "Schedule shutdown" from the Start context menu. Windows' `shutdown.exe` holds the
-//! countdown, so the PC still shuts down when OpenTaskbar exits or crashes;
-//! the dock only remembers what it asked for, to show it and to cancel it.
+//! The Quick Settings "Schedule shutdown" section. (The Start context menu
+//! entry of the same name instead opens Windows' own `shutdown /i` dialog.)
+//! Windows' `shutdown.exe` holds the countdown, so the PC still shuts down
+//! when OpenTaskbar exits or crashes; the dock only remembers what it asked
+//! for, to show it and to cancel it.
 
 use std::ops::RangeInclusive;
 use std::os::windows::process::CommandExt;
@@ -96,15 +98,8 @@ impl ShutdownTimer {
         }
     }
 
-    /// Unfolds the time field (used by the Start menu entry that replaced the
-    /// always-visible Quick Settings row).
-    pub fn open_section(&mut self) {
-        self.open = true;
-        self.notice = Notice::None;
-    }
-
     /// Whether the Quick Settings flyout should show the shutdown section:
-    /// only while it was opened from the Start menu or a shutdown is pending.
+    /// only while it is unfolded or a shutdown is pending.
     pub fn show_in_quick_settings(&self, now: Instant) -> bool {
         self.open || self.current(now) != Schedule::None
     }

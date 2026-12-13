@@ -182,7 +182,7 @@ fn the_section_only_shows_when_opened_or_pending() {
     assert!(!timer.show_in_quick_settings(now));
     assert_eq!(timer.pending_label(now, true), None);
 
-    timer.open_section();
+    timer.click(SECTION_ID, NOON, now, never_runs);
     assert!(timer.show_in_quick_settings(now));
 
     timer.click(SCHEDULE_ID, NOON, now, |_| Some(0));
