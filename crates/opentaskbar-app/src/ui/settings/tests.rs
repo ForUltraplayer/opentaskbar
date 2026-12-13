@@ -2108,6 +2108,31 @@ fn rendered_row_ids() -> std::collections::HashSet<String> {
     ids
 }
 
+/// Settings under which every conditionally rendered row is on screen
+/// (side dock with explicit sizes, in-widgets start button, general density
+/// scope with an active widget, and non-empty animation effects).
+#[allow(clippy::field_reassign_with_default)] // fixture builder: tweak fields on the default
+fn search_test_settings() -> DockSettings {
+    use opentaskbar_core::settings::{
+        AppearEffect, DockEdge, DockHeightMode, DockWidthMode, IconEffect, StartButtonPlacement,
+        VanishEffect,
+    };
+    let mut settings = DockSettings::default();
+    settings.edge = DockEdge::Left;
+    settings.dock_width_mode = DockWidthMode::Pixels;
+    settings.dock_height_mode = DockHeightMode::Pixels;
+    settings.start_placement = StartButtonPlacement::InWidgets;
+    settings.set_widget_enabled("clock", true);
+    settings.icon_animations.mouseover.effect = IconEffect::Hop;
+    settings.icon_animations.launch.effect = IconEffect::Bounce;
+    settings.icon_animations.restore.effect = IconEffect::Pulse;
+    settings.icon_animations.attention.effect = IconEffect::Shake;
+    settings.icon_animations.appear.effect = AppearEffect::GrowRise;
+    settings.icon_animations.vanish.effect = VanishEffect::ShrinkFade;
+    settings.icon_animations.mouseover_loops = false;
+    settings
+}
+
 #[test]
 fn catalog_matches_rendered_rows() {
     // Rendered anchors that are intentionally not catalogued: duplicate
@@ -2131,7 +2156,7 @@ fn catalog_matches_rendered_rows() {
         render_only.push("UriProtocolRegistration");
     }
     let entries = settings_search::catalog(
-        &DockSettings::default(),
+        &search_test_settings(),
         true,
         &crate::ui::search_widget_refs(),
         crate::platform::uri_protocol::is_supported(),
