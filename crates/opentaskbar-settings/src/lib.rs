@@ -1,0 +1,356 @@
+//! On-demand GPUI Settings window (`OpenTaskBar.exe --settings`).
+//!
+//! Grouped settings with a responsive navigation pane and explicit Save/Cancel
+//! (the dock only picks up edits after Save writes them).
+//! Includes the full `.otbackup` archive UI, theme editor/gallery, hotkey capture,
+//! dynamic search catalogue and widget panel host (`SettingsWindow` parity).
+// Best-effort filesystem/registration cleanup; failures are intentionally ignored.
+#![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+// Two `syn` majors come from third-party build/proc-macro dependencies; the
+// workspace dependency versions are outside this crate's control.
+#![allow(clippy::multiple_crate_versions)]
+// Tests exercise failure paths by design: `unwrap`/`expect`/`panic!` keep assertions
+// terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::Mutex;
+
+use std::ops::Range;
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Application, Bounds, Context, EntityInputHandler,
+    FocusHandle, InteractiveElement, KeyBinding, KeyDownEvent, MouseButton, ScrollAnchor,
+    ScrollHandle, SharedString, TitlebarOptions, UTF16Selection, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, img, prelude::*,
+    pulsating_between, px, rgba, size,
+};
+use opentaskbar_core::dynamic_island;
+use opentaskbar_core::hotkey;
+use opentaskbar_core::i18n::{self as loc, LANGUAGES};
+use opentaskbar_core::paths;
+use opentaskbar_core::settings::{
+    self, AiUsageRing, AltTabStyle, AppTheme, AutoHideMode, ClockDateFormat, ClockDateLayout,
+    ClockDateStyle, DockContentAlignment, DockGapUnit, DockHeightMode, DockPosition, DockSettings,
+    DockSize, DockWidthMode, DynamicIslandClosedDisplay, DynamicIslandIdleMode,
+    DynamicIslandLayout, DynamicIslandStyle, DynamicIslandVisibilityMode, MiddleClickAction,
+    SecondaryAppScope, StartButtonPlacement, SurfaceBackground, TemperatureUnit, WidgetDensityMode,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::{Map, Value, json};
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, HWND_BROADCAST, IsWindowVisible, PostMessageW,
+    RegisterWindowMessageW, WM_CLOSE,
+};
+
+use opentaskbar_design::brush::{BrushSpec, GradientSpec, Hsv, MAX_GRADIENT_STOPS};
+use opentaskbar_design::fonts;
+use opentaskbar_design::spatial_glass::{
+    SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+};
+use opentaskbar_design::theme::{
+    SurfaceKind, ThemeManager, apply_token_overrides, sync_from_settings, theme_surface_tint,
+    token_overrides_from_json,
+};
+use opentaskbar_design::theme_packs::{self, ThemePackManifest, ThemePreviewSwatches};
+use opentaskbar_design::tokens::{EDITOR_TOKENS, Rgba as TokenRgba, TokenKind};
+use opentaskbar_design::widget_pack::WidgetPackManifest;
+use opentaskbar_platform::cursor_auth;
+use opentaskbar_platform::{country_city, pins, startup_registration, toast, update};
+use opentaskbar_ui::chip_spec::{WidgetChipSpec, WidgetIcon};
+mod win32 {
+    pub use opentaskbar_platform::monitors::*;
+    pub use opentaskbar_platform::win32_helpers::{client_area_animations_enabled, dpi_scale};
+}
+use crate::components::{
+    ButtonVariant, DropdownOption, DropdownSelectHandler, FocusModalityObserver, FocusPolicy,
+    INPUT_HEIGHT, InputModality, SearchableDropdownHandlers, SearchableDropdownState,
+    SettingRowLayout, StatusBannerKind, UiTheme, apply_focus_ring, badge, button,
+    button_with_focus, button_with_state, card_button, color_field, compact_card_button,
+    current_focus_modality, dialog_button, disabled_hint, dropdown, icon_glyph, icon_glyph_owned,
+    remove_window_focus_modality, searchable_dropdown, section_card, segmented_item,
+    segmented_track, set_window_focus_modality, sidebar_nav_item, spacing, status_banner,
+    widget_card, window_id_u64,
+};
+use opentaskbar_ui::hotkey_capture::{self, CaptureEvent};
+use opentaskbar_ui::prompt;
+use opentaskbar_ui::settings_search::{self, SettingsSearchEntry};
+use opentaskbar_ui::text_input::{TextInput, apply_keystroke, blinking_caret};
+use opentaskbar_widgets::telemetry::AiAuthSource;
+use opentaskbar_widgets_ui as widgets;
+
+// `civil_from_days` is re-exposed here for the unit tests; backup.rs uses its own import.
+#[cfg(test)]
+use opentaskbar_core::civil_from_days;
+
+/// Renderer the app shell installs to paint dock chip previews offscreen
+/// (the DComp engine itself stays with the dock; settings only needs pixels).
+pub trait ChipPreviewRenderer {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_widget_chip(
+        &self,
+        spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+        data: &opentaskbar_ui::chip_spec::ChipPaintData,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+        border_color: Option<opentaskbar_design::Rgb>,
+        border_thickness: f32,
+        chrome: opentaskbar_ui::chip_spec::ChipChrome,
+    ) -> windows::core::Result<image::RgbaImage>;
+}
+
+thread_local! {
+    /// Installed by the app shell on the settings UI thread (the DComp
+    /// engine is thread-affined, so the renderer is thread-local by design).
+    static CHIP_PREVIEW_RENDERER: std::cell::RefCell<Option<std::sync::Arc<dyn ChipPreviewRenderer>>> =
+        const { std::cell::RefCell::new(None) };
+}
+static PREVIEW_HOST_CALLBACKS: std::sync::OnceLock<(
+    opentaskbar_widgets_ui::OpenSettingsCallback,
+    opentaskbar_widgets_ui::PostGenieCallback,
+    opentaskbar_widgets_ui::NotifyDataReadyCallback,
+)> = std::sync::OnceLock::new();
+
+/// Installs the host callbacks applied to preview widget runtimes (the app
+/// shell wires the dock-backed implementations before opening Settings).
+pub fn install_preview_host_callbacks(
+    open_settings: opentaskbar_widgets_ui::OpenSettingsCallback,
+    post_genie: opentaskbar_widgets_ui::PostGenieCallback,
+    notify_data_ready: opentaskbar_widgets_ui::NotifyDataReadyCallback,
+) {
+    let _ = PREVIEW_HOST_CALLBACKS.set((open_settings, post_genie, notify_data_ready));
+}
+
+pub(crate) fn preview_host_callbacks() -> Option<(
+    opentaskbar_widgets_ui::OpenSettingsCallback,
+    opentaskbar_widgets_ui::PostGenieCallback,
+    opentaskbar_widgets_ui::NotifyDataReadyCallback,
+)> {
+    PREVIEW_HOST_CALLBACKS.get().cloned()
+}
+
+/// Installs the dock-backed chip preview renderer (called once by the app
+/// shell, on the settings UI thread, before opening the settings window).
+#[allow(clippy::arc_with_non_send_sync)] // thread-local by design; never sent across threads
+pub fn install_chip_preview_renderer(renderer: std::sync::Arc<dyn ChipPreviewRenderer>) {
+    CHIP_PREVIEW_RENDERER.with(|slot| *slot.borrow_mut() = Some(renderer));
+}
+
+pub(crate) fn chip_preview_renderer() -> Option<std::sync::Arc<dyn ChipPreviewRenderer>> {
+    CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow().clone())
+}
+
+/// Widget rows for the search catalog, built from the widget registry.
+pub(crate) fn search_widget_refs() -> Vec<opentaskbar_ui::settings_search::SearchWidgetRef> {
+    opentaskbar_widgets_ui::catalog_widgets()
+        .map(|widget| opentaskbar_ui::settings_search::SearchWidgetRef {
+            id: widget.id,
+            name: opentaskbar_widgets_ui::widget_name(widget.id),
+            category: widget.category,
+            category_label: category_label(widget.category),
+        })
+        .collect()
+}
+
+/// Resolves an explicit location fix off the UI thread into `(country, city)`
+/// plus the fix itself as a precise weather place, when its coordinates are usable.
+pub(crate) fn resolve_detected_location(
+    sample: opentaskbar_platform::country_city::GeolocationSample,
+) -> Option<(
+    String,
+    String,
+    Option<opentaskbar_core::settings::WeatherPlace>,
+)> {
+    let (country, city) = sample.resolve_with(|lat, lon, lang| {
+        opentaskbar_widgets::telemetry::reverse_geocode(lat, lon, lang)
+            .map(|geo| (geo.country, geo.name))
+    })?;
+    let place = opentaskbar_core::settings::WeatherPlace {
+        name: city.clone(),
+        latitude: sample.latitude,
+        longitude: sample.longitude,
+    };
+    // Some civic-address providers report no position (0, 0).
+    let has_fix = place.latitude != 0.0 || place.longitude != 0.0;
+    Some((
+        country,
+        city,
+        has_fix
+            .then_some(place)
+            .filter(opentaskbar_core::settings::WeatherPlace::is_valid),
+    ))
+}
+
+mod backup;
+pub mod components;
+mod model;
+mod pages;
+mod render;
+mod theme_editor;
+mod widget_cards;
+pub mod window_chrome;
+
+pub use self::backup::*;
+pub use self::model::*;
+pub use self::theme_editor::*;
+pub use self::widget_cards::*;
+
+/// Window options for the Settings dialog, kept as a function so the fixed-size/resize contract
+/// can be tested directly instead of by scanning this file's source text.
+fn settings_window_options(window_bounds: Option<WindowBounds>) -> WindowOptions {
+    settings_window_options_for(
+        window_bounds,
+        size(px(WIN_W), px(WIN_H)),
+        loc::t("SettingsTitle"),
+    )
+}
+
+fn settings_window_options_for(
+    window_bounds: Option<WindowBounds>,
+    design_size: gpui::Size<gpui::Pixels>,
+    title: String,
+) -> WindowOptions {
+    // Fixed dialog: min == initial size. The initial size may have been clamped below
+    // the design size to fit a small work area, so the minimum never exceeds it.
+    let min_size = match window_bounds {
+        Some(WindowBounds::Windowed(bounds)) => size(
+            bounds.size.width.min(design_size.width),
+            bounds.size.height.min(design_size.height),
+        ),
+        _ => design_size,
+    };
+    WindowOptions {
+        window_bounds,
+        window_min_size: Some(min_size),
+        // Opaque makes GPUI pass ACCENT_DISABLED directly instead of
+        // ACCENT_ENABLE_TRANSPARENTGRADIENT (0x00000000), while keeping GPUI's
+        // DXGI_ALPHA_MODE_PREMULTIPLIED swapchain so rounded corners never turn black.
+        window_background: WindowBackgroundAppearance::Opaque,
+        // Resizing (edge/corner handle) stays off.
+        is_resizable: false,
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        ..Default::default()
+    }
+}
+
+pub fn run_settings_window() {
+    // Single-instance Settings even for external launches: a second `--settings` process
+    // focuses the existing window and exits. The lock lives until this function returns.
+    opentaskbar_core::log::info("Settings: startup requested");
+    let Some(_instance_lock) = window_chrome::acquire_settings_instance() else {
+        opentaskbar_core::log::info("Settings: instance acquisition declined");
+        return;
+    };
+    opentaskbar_platform::monitors::migrate_saved_monitor_bindings(
+        &settings::settings_path(),
+        &opentaskbar_platform::monitors::enumerate_display_monitors(),
+    );
+    let startup = settings::load_with_recovery(&settings::settings_path());
+    let loaded = startup.settings;
+    let settings_unreadable = startup.unreadable;
+    opentaskbar_core::log::info("Settings: configuration loaded");
+    Application::new()
+        .with_assets(fonts::EmbeddedAssets)
+        .run(move |cx: &mut App| {
+            opentaskbar_core::log::info("Settings: GPUI initialized");
+            let _ = fonts::load_bundled_fonts(cx);
+            cx.bind_keys([
+                KeyBinding::new("tab", TabNext, None),
+                KeyBinding::new("shift-tab", TabPrevious, None),
+                KeyBinding::new("escape", CloseWidgetPanel, None),
+            ]);
+            // Fit the fixed dialog into the primary work area (high DPI on small screens) and
+            // center it there instead of on the full display (which ignores the taskbar).
+            let work = cx
+                .primary_display()
+                .and_then(|display| window_chrome::primary_work_area(display.bounds()));
+            let settings_window_size = fit_settings_size(work.map(|w| w.size));
+            let win_size = settings_window_size;
+            let bounds = match work {
+                Some(work) => Bounds::centered_at(work.center(), win_size),
+                None => Bounds::centered(None, win_size, cx),
+            };
+            let window_options = settings_window_options(Some(WindowBounds::Windowed(bounds)));
+            let opened = cx.open_window(window_options, |window, cx| {
+                let view = cx.new(|cx| {
+                    SettingsView::new_with_recovery(
+                        loaded.clone(),
+                        settings_unreadable,
+                        settings_window_size,
+                        window,
+                        cx,
+                    )
+                });
+                let weak_view = view.downgrade();
+                // Native close requests (Alt+F4 / WM_CLOSE) bypass the Settings
+                // caption button, so they share its guarded path: with unsaved
+                // edits the close is confirmed first and never writes them.
+                window.on_window_should_close(cx, move |window, cx| {
+                    let handle = gpui::Window::window_handle(window);
+                    let hwnd = SettingsView::window_hwnd(window) as isize;
+                    weak_view
+                        .update(cx, |view, cx| view.request_window_close(handle, hwnd, cx))
+                        .unwrap_or(true)
+                });
+                view
+            });
+            match opened {
+                Ok(_) => {
+                    opentaskbar_core::log::info("Settings: window created");
+                    cx.activate(true);
+                }
+                Err(error) => {
+                    opentaskbar_core::log::error(format!(
+                        "Settings: window creation failed: {error}"
+                    ));
+                    cx.quit();
+                }
+            }
+        });
+    opentaskbar_design::d2d::release_thread_resources();
+    opentaskbar_design::spatial_glass::release_thread_resources();
+    opentaskbar_design::spatial_glass::release_shared_resources();
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod close_tests {
+    #[test]
+    fn native_close_confirms_before_discarding_pending_settings() {
+        // Check the close wiring without creating a native Settings window:
+        // a dirty close must ask first (and never write), a clean close must
+        // not prompt, and the footer Cancel revert stays confirmation-free.
+        let source = include_str!("lib.rs");
+        // Search only the production part: the full source contains this
+        // test's own needle literals, which would seal the assertions.
+        let production = source.split("#[cfg(test)]\nmod tests;").next().unwrap();
+        let (_, handler) = production
+            .split_once("window.on_window_should_close(")
+            .unwrap();
+        let (handler, _) = handler.split_once("});").unwrap();
+        assert!(handler.contains("view.request_window_close(handle, hwnd, cx)"));
+        assert!(handler.contains(".unwrap_or(true)"));
+        assert!(!production.contains("flush_pending_save"));
+        // The in-window caption close button takes the same guarded path.
+        let render = include_str!("render.rs");
+        assert!(!render.contains("flush_pending_save"));
+        assert!(render.contains("this.request_window_close(handle, hwnd, cx)"));
+        // The shared close guard lives in the model and must consult the
+        // safe-default native confirmation before discarding.
+        let state = include_str!("model/state.rs");
+        assert!(state.contains("prompt::confirm_replace(&title, &message)"));
+        assert!(state.contains("if self.settings == self.saved_settings"));
+        assert!(state.contains("view.discard_pending_changes(cx)"));
+    }
+}

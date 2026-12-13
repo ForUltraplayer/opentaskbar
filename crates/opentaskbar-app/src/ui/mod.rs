@@ -8,12 +8,12 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 
-pub mod components;
 pub mod flyout;
-pub mod settings;
+pub use opentaskbar_settings as settings;
+pub use opentaskbar_settings::components;
 
 pub use opentaskbar_ui::host::register_popup_class;
-pub use opentaskbar_ui::{hotkey_capture, menu, prompt, settings_search, text_input};
+pub use opentaskbar_ui::{hotkey_capture, menu, prompt, settings_search};
 
 /// Widget rows for the settings search catalog, built from the app widget
 /// registry (the `opentaskbar-ui` catalog builder itself stays registry-free).

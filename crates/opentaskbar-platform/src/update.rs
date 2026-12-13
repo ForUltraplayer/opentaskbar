@@ -53,20 +53,6 @@ fn format_display_version(tag: &str) -> String {
     }
 }
 
-fn version_parts(text: &str) -> Option<[u64; 4]> {
-    let clean = text.trim().trim_start_matches(['v', 'V']);
-    let clean = clean.split(['-', '+']).next().unwrap_or(clean);
-    // Match `Version::parse`: more than four components is not a valid release.
-    if clean.split('.').count() > 4 {
-        return None;
-    }
-    let mut parts = [0u64; 4];
-    for (index, part) in clean.split('.').take(4).enumerate() {
-        parts[index] = part.parse().ok()?;
-    }
-    Some(parts)
-}
-
 #[cfg(test)]
 fn is_newer_for(candidate: &str, current: Version) -> bool {
     Version::parse(candidate).is_some_and(|version| version.is_update_for(current))
@@ -253,11 +239,13 @@ pub fn parse_release(json: &str) -> Option<Release> {
 /// Packaged/MSIX builds are intentionally short-circuited: their updates are
 /// delivered by the Store, and `GetCurrentPackageFullName` reports success with
 /// `ERROR_INSUFFICIENT_BUFFER (122)` on the length query.
+#[allow(clippy::result_unit_err)] // `Err(())` is the documented unreachable sentinel.
 pub fn find_newer() -> Result<Option<Release>, ()> {
     find_newer_packaged_guard()
 }
 
 /// Packaged-build guard used by `find_newer()`.
+#[allow(clippy::result_unit_err)]
 pub fn find_newer_packaged_guard() -> Result<Option<Release>, ()> {
     find_newer_with_packaged(!supports_in_app_updates())
 }
@@ -340,15 +328,6 @@ fn fetch_release_json(endpoint: &str) -> Result<String, ()> {
         return Err(());
     }
     String::from_utf8(body).map_err(|_| ())
-}
-
-fn valid_digest(digest: Option<&str>) -> bool {
-    is_valid_sha256_digest(digest)
-}
-
-#[cfg(not(feature = "store"))]
-fn escape_batch(value: &str) -> Result<String, &'static str> {
-    escape_batch_value(value).map_err(|_| "ErrorUpdatePath")
 }
 
 /// Constant-time digest comparison: the number of compared bytes never depends
@@ -1083,6 +1062,32 @@ pub fn is_valid_sha256_digest(digest: Option<&str>) -> bool {
 
 /// Rejects control characters, quotes and newlines in batch paths (`EscapeBatchValue`).
 #[cfg(not(feature = "store"))]
+#[cfg(test)]
+fn version_parts(text: &str) -> Option<[u64; 4]> {
+    let clean = text.trim().trim_start_matches(['v', 'V']);
+    let clean = clean.split(['-', '+']).next().unwrap_or(clean);
+    // Match `Version::parse`: more than four components is not a valid release.
+    if clean.split('.').count() > 4 {
+        return None;
+    }
+    let mut parts = [0u64; 4];
+    for (index, part) in clean.split('.').take(4).enumerate() {
+        parts[index] = part.parse().ok()?;
+    }
+    Some(parts)
+}
+
+#[cfg(test)]
+fn valid_digest(digest: Option<&str>) -> bool {
+    is_valid_sha256_digest(digest)
+}
+
+#[cfg(not(feature = "store"))]
+#[allow(dead_code)]
+fn escape_batch(value: &str) -> Result<String, &'static str> {
+    escape_batch_value(value).map_err(|_| "ErrorUpdatePath")
+}
+
 pub fn escape_batch_value(value: &str) -> Result<String, &'static str> {
     if value.trim().is_empty() {
         return Err("Updater path must not be empty.");

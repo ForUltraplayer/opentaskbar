@@ -3,7 +3,6 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::env;
-use std::path::PathBuf;
 
 // `cc` is used in non-Store builds to compile the embedded native updater.
 #[cfg(feature = "store")]

@@ -43,17 +43,7 @@ pub use opentaskbar_ui::chip_spec::{
     QUICK_SETTINGS_ZONES, QuickSettingsLayout, quick_settings_layout, quick_settings_zone,
 };
 
-/// Effective animation gate that also honors the Windows `SPI_GETCLIENTAREAANIMATION`
-/// accessibility preference for non-critical decorative motion (such as charging waves
-/// and secondary transitions).
-pub fn effective_decorative_motion_enabled(animations_enabled: bool, focus_mode: bool) -> bool {
-    resolve_motion_policy(
-        animations_enabled,
-        focus_mode,
-        crate::platform::win32::client_area_animations_enabled(),
-    )
-    .allows_motion()
-}
+pub use opentaskbar_ui::layout::effective_decorative_motion_enabled;
 
 /// Single gate for every magnification/fisheye path (app icons *and* shell
 /// buttons). Raw `animations_enabled` must never bypass Focus Mode.

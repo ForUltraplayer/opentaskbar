@@ -1,0 +1,492 @@
+#![allow(clippy::assigning_clones, clippy::map_unwrap_or)]
+use crate::components::*;
+
+/// Case- and accent-insensitive fold used by the searchable pickers.
+///
+/// The shared core implementation folds Turkish dotted/dotless `i` together, strips
+/// combining marks and Latin/Greek diacritics. Only the comparison copy is folded; the
+/// original catalogue labels are always displayed unchanged.
+pub use opentaskbar_core::text::fold_search_text;
+
+/// Indices of options matching every whitespace-separated query token.
+pub fn filter_dropdown_options(options: &[DropdownOption], query: &str) -> Vec<usize> {
+    let tokens: Vec<String> = fold_search_text(query.trim())
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| {
+            let haystack = fold_search_text(&option.label);
+            tokens.iter().all(|token| haystack.contains(token))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Lightweight content signature: a same-length replacement list (locale
+/// change, reloaded cities, changed selection) must invalidate the filter cache.
+#[must_use]
+pub fn options_fingerprint(options: &[DropdownOption]) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for option in options {
+        option.label.hash(&mut hash);
+        option.flag_path.hash(&mut hash);
+        option.glyph.hash(&mut hash);
+        option.selected.hash(&mut hash);
+    }
+    hash.finish()
+}
+
+/// Single scroll bound for both the keyboard and wheel handlers.
+#[must_use]
+pub fn clamp_scroll_top(top: usize, len: usize, viewport: usize) -> usize {
+    top.min(len.saturating_sub(viewport))
+}
+
+/// Maps one raw wheel delta (in pixels) to a new virtualized `scroll_top`.
+///
+/// Mirrors GPUI's `ScrollDelta::pixel_delta(px(SEARCH_ROW_H_PX))` followed by
+/// the same row rounding and clamp used by the wheel event handler, but stays
+/// free of window/app state so it can be unit tested exhaustively.
+///
+/// GPUI delivers negative `delta_px` when scrolling down (moving toward later
+/// rows) and positive `delta_px` when scrolling up (moving toward row 0).
+#[must_use]
+pub fn scroll_top_from_wheel(
+    scroll_top: usize,
+    delta_px: f32,
+    len: usize,
+    viewport: usize,
+) -> usize {
+    if delta_px == 0.0 {
+        return clamp_scroll_top(scroll_top, len, viewport);
+    }
+    let rows = (-delta_px / SEARCH_ROW_H_PX).round() as isize;
+    clamp_scroll_top((scroll_top as isize + rows).max(0) as usize, len, viewport)
+}
+
+/// Half-open range of filtered rows that should be materialised by the
+/// virtualized dropdown. Overscan is clamped at both ends so a short list never
+/// produces indices outside `0..total`.
+#[must_use]
+pub fn visible_row_range(
+    total: usize,
+    scroll_top: usize,
+    viewport: usize,
+    overscan: usize,
+) -> Range<usize> {
+    if total == 0 || viewport == 0 {
+        return 0..0;
+    }
+    let viewport = viewport.min(total);
+    let start = scroll_top.min(total - viewport);
+    let before = overscan.min(start);
+    let after = overscan.min(total - start - viewport);
+    (start - before)..(start + viewport + after)
+}
+
+/// Returns the scroll offset that keeps `active` inside the viewport, without
+/// moving the window when the active row is already visible.
+#[must_use]
+pub fn scroll_top_for_active(active: usize, scroll_top: usize, viewport: usize) -> usize {
+    if viewport == 0 {
+        return 0;
+    }
+    if active < scroll_top {
+        active
+    } else if active >= scroll_top.saturating_add(viewport) {
+        active + 1 - viewport
+    } else {
+        scroll_top
+    }
+}
+
+/// Empty-state text comes from the shared `SearchNoResults` locale key (
+/// ships all 14 translations). The legacy per-caller message is retained in the
+/// signature for API compatibility but is deliberately not used.
+pub fn no_results_message() -> SharedString {
+    SharedString::from(loc::t("SearchNoResults"))
+}
+
+/// Single row builder, reused for every virtualized row (recycling): the element
+/// tree only ever holds `viewport + 2 * overscan` instances of this shape.
+pub fn searchable_row(
+    id: &str,
+    theme: &UiTheme,
+    opt_index: usize,
+    opt: &DropdownOption,
+    is_active: bool,
+    accent: u32,
+    close: DropdownSelectHandler,
+) -> gpui::Stateful<Div> {
+    dropdown_option_row(
+        &format!("sdd-opt-{id}"),
+        theme,
+        opt_index,
+        opt,
+        is_active,
+        accent,
+        SEARCH_ROW_H_PX,
+        10.0,
+        Some(close),
+    )
+}
+
+/// Dropdown with a text field pinned above the option list. Filtering is pure
+/// ([`filter_dropdown_options`]); keyboard navigation, Enter and Escape are handled here while
+/// text edits are delegated to `handlers.on_key_down`. The plain [`dropdown`] is untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn searchable_dropdown(
+    id: impl Into<SharedString>,
+    theme: &UiTheme,
+    open: bool,
+    state: &SearchableDropdownState,
+    focus: &FocusHandle,
+    options: &[DropdownOption],
+    placeholder: impl Into<SharedString>,
+    _empty_message: impl Into<SharedString>,
+    handlers: SearchableDropdownHandlers,
+) -> Div {
+    let id: SharedString = id.into();
+    let placeholder: SharedString = placeholder.into();
+    let SearchableDropdownHandlers {
+        on_toggle,
+        on_key_down,
+        on_close,
+        active: read_active,
+    } = handlers;
+
+    let current = options
+        .iter()
+        .find(|option| option.selected)
+        .or_else(|| options.first());
+    let current_label = current
+        .map(|option| option.label.clone())
+        .unwrap_or_else(|| placeholder.clone());
+    let current_flag = current.and_then(|option| option.flag_path.clone());
+    let current_glyph = current.and_then(|option| option.glyph);
+
+    let trigger_bg = if open {
+        theme.surface_hover
+    } else {
+        theme.surface_muted
+    };
+    let trigger_border = if open {
+        theme.line_strong
+    } else {
+        theme.border
+    };
+    let hover_bg = theme.surface_hover;
+    let ring = theme.focus_indicator;
+
+    let mut trigger_left = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .min_w_0()
+        .overflow_hidden();
+    if let Some(path) = current_flag {
+        trigger_left = trigger_left.child(
+            img(path)
+                .w(px(18.0))
+                .h(px(13.0))
+                .rounded(px(2.5))
+                .flex_shrink_0(),
+        );
+    } else if let Some(glyph) = current_glyph {
+        trigger_left = trigger_left.child(icon_glyph(glyph, 12.0, theme.text_secondary));
+    }
+    trigger_left = trigger_left.child(
+        div()
+            .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgba(theme.text_primary))
+            .overflow_hidden()
+            .child(current_label),
+    );
+
+    let toggle_mouse = on_toggle.clone();
+    let toggle_key = on_toggle;
+    let trigger = apply_focus_ring(
+        div()
+            .id(SharedString::from(format!("sdd-trig-{id}")))
+            .min_w(px(CONTROL_RAIL_WIDTH))
+            .h(px(32.0))
+            .px(px(11.0))
+            .rounded(px(CONTROL_RADIUS))
+            .bg(rgba(trigger_bg))
+            .border_1()
+            .border_color(rgba(trigger_border))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .cursor_pointer()
+            .tab_index(0),
+        theme,
+        FocusPolicy::FocusVisible,
+    )
+    .hover(move |s| s.bg(rgba(hover_bg)))
+    .active(|s| s.opacity(0.88))
+    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        cx.stop_propagation();
+        toggle_mouse(window, cx);
+    })
+    .on_click(move |event, window, cx| {
+        if event.is_keyboard() {
+            cx.stop_propagation();
+            toggle_key(window, cx);
+        }
+    })
+    .child(trigger_left)
+    .child(icon_glyph(
+        if open { "\u{E70E}" } else { "\u{E70D}" },
+        10.0,
+        if open {
+            theme.accent
+        } else {
+            theme.text_secondary
+        },
+    ));
+
+    let mut wrap = div().relative().flex_shrink_0().child(trigger);
+
+    if open {
+        // Virtualized filter + debounce: recompute on every query change, then
+        // reuse the cached index list once the query settles. Only the visible
+        // slice below is ever turned into GPUI elements.
+        let now = Instant::now();
+        let scroll_id = id.clone();
+        let fingerprint = options_fingerprint(options);
+        let (filtered, range, scroll_top) = SEARCH_LISTS.with(|lists| {
+            let mut lists = lists.borrow_mut();
+            let slot = lists.entry(scroll_id.clone()).or_default();
+            let changed = slot.debounce.observe(&state.query, now);
+            if changed {
+                slot.scroll_top = 0;
+                slot.user_scrolled = false;
+            }
+            let settled = !changed && slot.debounce.settled(now);
+            if !settled
+                || slot.cached_query != state.query
+                || slot.cached_fingerprint != fingerprint
+            {
+                slot.cached = state.filtered_indices(options);
+                slot.cached_query = state.query.clone();
+                slot.cached_fingerprint = fingerprint;
+            }
+            // Only the keyboard handler drags the viewport to the active row.
+            // A wheel-driven offset must survive the next repaint, otherwise the
+            // scroll would snap straight back to row zero.
+            if !slot.user_scrolled {
+                slot.scroll_top =
+                    scroll_top_for_active(state.active, slot.scroll_top, SEARCH_VIEWPORT_ROWS);
+            }
+            slot.scroll_top =
+                clamp_scroll_top(slot.scroll_top, slot.cached.len(), SEARCH_VIEWPORT_ROWS);
+            (
+                slot.cached.clone(),
+                visible_row_range(
+                    slot.cached.len(),
+                    slot.scroll_top,
+                    SEARCH_VIEWPORT_ROWS,
+                    SEARCH_OVERSCAN_ROWS,
+                ),
+                slot.scroll_top,
+            )
+        });
+        let active_option_index = filtered.get(state.active).copied();
+        let active_handler = active_option_index
+            .and_then(|index| options.get(index))
+            .map(|option| option.on_select.clone());
+
+        let input_close = on_close.clone();
+        let wheel_id = id.clone();
+        let key_scroll_id = id.clone();
+        let key_handler =
+            move |event: &KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        input_close(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        if let Some(handler) = &active_handler {
+                            handler(window, cx);
+                        }
+                        input_close(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" | "down" => {
+                        // The owning entity moves `active`; here we only keep the
+                        // virtual window paged so the new active row stays visible.
+                        on_key_down(event, window, cx);
+                        let len = SEARCH_LISTS.with(|lists| {
+                            lists
+                                .borrow()
+                                .get(&key_scroll_id)
+                                .map_or(0, |slot| slot.cached.len())
+                        });
+                        let next_active = read_active(cx).min(len.saturating_sub(1));
+                        SEARCH_LISTS.with(|lists| {
+                            if let Some(slot) = lists.borrow_mut().get_mut(&key_scroll_id) {
+                                // Keyboard navigation resumes following the active
+                                // row after a wheel-driven offset.
+                                slot.user_scrolled = false;
+                                slot.scroll_top = clamp_scroll_top(
+                                    scroll_top_for_active(
+                                        next_active,
+                                        slot.scroll_top,
+                                        SEARCH_VIEWPORT_ROWS,
+                                    ),
+                                    slot.cached.len(),
+                                    SEARCH_VIEWPORT_ROWS,
+                                );
+                            }
+                        });
+                    }
+                    _ => on_key_down(event, window, cx),
+                }
+            };
+
+        let input_value = if state.query.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
+                .text_color(rgba(theme.text_secondary))
+                .child(placeholder)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
+                .text_color(rgba(theme.text_primary))
+                .child(state.query.clone())
+        };
+
+        let menu_base = div()
+            .relative()
+            .w(px(240.0))
+            // Fixed viewport: only the virtualized slice exists in the tree.
+            .h(px(SEARCH_MENU_H))
+            .overflow_hidden()
+            .p(px(4.0))
+            .rounded(px(POPOVER_RADIUS))
+            .bg(rgba(theme.popover_bg))
+            .border_1()
+            .border_color(rgba(theme.border))
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+
+        let mut menu_list = menu_base
+            .id(SharedString::from(format!("sdd-menu-{id}")))
+            // Wheel paging updates the virtual scroll offset instead of relying on
+            // a native scroll container that would need every row to exist. The
+            // listener lives on the same element as the stable `id()` so GPUI can
+            // dispatch wheel events to the popover even though its body is drawn
+            // deferred with a prepaint-only offset.
+            .on_scroll_wheel(move |event, _window, cx| {
+                let delta_px: f32 = event.delta.pixel_delta(px(SEARCH_ROW_H_PX)).y.into();
+                if delta_px == 0.0 {
+                    return;
+                }
+                SEARCH_LISTS.with(|lists| {
+                    if let Some(slot) = lists.borrow_mut().get_mut(&wheel_id) {
+                        slot.scroll_top = scroll_top_from_wheel(
+                            slot.scroll_top,
+                            delta_px,
+                            slot.cached.len(),
+                            SEARCH_VIEWPORT_ROWS,
+                        );
+                        // Keep the new offset across the repaint triggered below.
+                        slot.user_scrolled = true;
+                    }
+                });
+                // The wheel belongs to the dropdown, not to the enclosing
+                // `settings-scroll`; stop the bubble before it scrolls the page.
+                cx.stop_propagation();
+                cx.refresh_windows();
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                apply_focus_ring(
+                    div()
+                        .id(SharedString::from(format!("sdd-input-{id}")))
+                        .track_focus(focus)
+                        .tab_index(0)
+                        .h(px(28.0))
+                        .mb(px(4.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(theme.surface_muted))
+                        .border_1()
+                        .border_color(rgba(theme.border))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_text(),
+                    theme,
+                    FocusPolicy::Always,
+                )
+                .on_key_down(key_handler)
+                .child(icon_glyph("\u{E721}", 11.0, theme.text_secondary))
+                .child(input_value),
+            );
+
+        if filtered.is_empty() {
+            menu_list = menu_list.child(
+                div()
+                    .w_full()
+                    .px(px(9.0))
+                    .py(px(8.0))
+                    .text_size(px(fonts::scaled_size(12.0)))
+                    .text_color(rgba(theme.text_secondary))
+                    .child(no_results_message()),
+            );
+        }
+
+        // Recycle one row builder across the visible slice only. With thousands
+        // of cities a keystroke now creates ~12 rows instead of thousands.
+        for &opt_index in &filtered[range] {
+            let Some(opt) = options.get(opt_index) else {
+                continue;
+            };
+            let is_active = active_option_index == Some(opt_index);
+            menu_list = menu_list.child(searchable_row(
+                &id,
+                theme,
+                opt_index,
+                opt,
+                is_active,
+                ring,
+                on_close.clone(),
+            ));
+        }
+
+        if filtered.len() > SEARCH_VIEWPORT_ROWS {
+            let track = SEARCH_MENU_H - 46.0;
+            let thumb = (track * SEARCH_VIEWPORT_ROWS as f32 / filtered.len() as f32).max(16.0);
+            let fraction = scroll_top as f32 / (filtered.len() - SEARCH_VIEWPORT_ROWS) as f32;
+            menu_list = menu_list.child(
+                div()
+                    .absolute()
+                    .right(px(3.0))
+                    .top(px(39.0 + fraction * (track - thumb)))
+                    .w(px(3.0))
+                    .h(px(thumb))
+                    .rounded(px(2.0))
+                    .bg(rgba(theme.scrollbar_thumb)),
+            );
+        }
+        wrap = wrap.child(dropdown_popover(menu_list, 32.0));
+    }
+
+    wrap
+}

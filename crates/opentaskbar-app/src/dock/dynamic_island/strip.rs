@@ -1,5 +1,6 @@
 #![allow(clippy::uninlined_format_args)]
 use crate::dock::dynamic_island::*;
+pub use opentaskbar_platform::monitors::{is_focus_mode_widget, island_widget_matches};
 
 /// What an island button / chip click must do. Pure so the flyout dispatch can be
 /// unit tested without a HWND (: no island click may end in a dead end).
@@ -59,17 +60,6 @@ pub fn has_real_widget_flyout(widget_id: &str) -> bool {
             .get(..7)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("custom:"));
     is_custom || registry::widget_has_flyout(registry::canonical_widget_id(id))
-}
-
-/// `true` when two widget IDs name the same widget (`stats` / `SystemStats`, ...).
-pub fn island_widget_matches(a: &str, b: &str) -> bool {
-    policy::same_widget_id(a, b)
-}
-
-/// Clock and Focus stay visible in the island during Focus Mode when
-/// `DynamicIslandShowFocusWidgets` is on.
-pub fn is_focus_mode_widget(widget_id: &str) -> bool {
-    island_widget_matches(widget_id, "clock") || island_widget_matches(widget_id, "focus")
 }
 
 /// Every widget has an expanded live detail card (`WidgetRuntime::island_detail_spec`);

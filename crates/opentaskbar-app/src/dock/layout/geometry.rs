@@ -34,7 +34,6 @@ pub const PREVIEW_DELAY_MS: u64 = 500;
 pub const PREVIEW_FADE_MS: u64 = 140;
 pub const ISLAND_ANIM_MS: u64 = 180;
 
-
 /// The standard dock (Compact at 100%). A thinner shelf is drawn as this one
 /// scaled down: spacing, corners, indicators and widgets shrink together.
 /// Canonical definition lives in `opentaskbar_design` (shared with the design
@@ -61,15 +60,11 @@ pub const BASE_CELL_GAP_DIPS: f32 = 9.0;
 pub const SHELL_GAP_DIPS: f32 = 4.0;
 /// Baseline gap between widget chips and trailing tray/bin buttons.
 pub const WIDGET_GAP_DIPS: f32 = 6.0;
-/// Inner horizontal padding on each end of the content strip.
-pub const CONTENT_EDGE_PAD_DIPS: f32 = 14.0;
-
-
 
 pub use opentaskbar_design::small_dock_factor;
 pub use opentaskbar_ui::layout::{
-    ICON_RESERVED_SHELF_DIPS, PREVIEW_CARD_DIPS, PREVIEW_CARD_LARGE_DIPS, PROFILE_CELL_DIPS,
-    PROFILE_HEADROOM_DIPS, PROFILE_ICON_DIPS, PROFILE_RADIUS_DIPS,
+    CONTENT_EDGE_PAD_DIPS, ICON_RESERVED_SHELF_DIPS, PREVIEW_CARD_DIPS, PREVIEW_CARD_LARGE_DIPS,
+    PROFILE_CELL_DIPS, PROFILE_HEADROOM_DIPS, PROFILE_ICON_DIPS, PROFILE_RADIUS_DIPS,
     PROFILE_SECONDARY_SHELF_DIPS, PROFILE_SHELF_DIPS, SizeProfile, effective_edge,
     magnification_expands_dock, profile_index, size_profile, size_profile_for_height,
     vertical_dock_enabled,
@@ -91,8 +86,6 @@ pub fn divider_height_dips(shelf_dips: f32) -> f32 {
     26.0 * small_dock_factor(shelf_dips)
 }
 
-
-
 /// `RunningAppProjection.AggregateByExecutablePath`: merge all windows of a
 /// shared host into one executable-keyed slot instead of grouping by AUMID.
 /// On by default: windows of one app must appear as one dock icon with a
@@ -105,8 +98,6 @@ pub fn aggregate_by_executable_path(settings: &DockSettings) -> bool {
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
 }
-
-
 
 /// Closest two neighbouring icons may come, edge to edge.
 pub const MIN_ICON_SEPARATION_DIPS: f32 = 2.0;
@@ -271,8 +262,6 @@ pub const RELEASE_SPRING_STIFFNESS: f32 = SPRING_STIFFNESS;
 /// Sum of the raised-cosine weights across a full magnification arch.
 pub const FULL_ARCH_WEIGHT_SUM: f32 = 2.8;
 
-
-
 /// `DockSettings.NotificationBadgesEnabled` (default on). The value is a
 /// typed settings field; an unknown `extra` key must never override it.
 pub fn notification_badges_enabled(settings: &DockSettings) -> bool {
@@ -397,8 +386,6 @@ pub fn hide_offset(edge: DockEdge, cross_size_dips: f32) -> f32 {
         magnitude
     }
 }
-
-
 
 /// Computes exact signed physical window coordinates for a monitor.
 /// `along_dips` is the strip length (width on Bottom, height on Left/Right);

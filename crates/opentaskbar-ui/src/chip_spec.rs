@@ -1504,5 +1504,14 @@ pub fn shell_button_color(
         ShellButton::Search => &settings.search_button_color,
         ShellButton::TaskView => &settings.task_view_button_color,
     };
-    value.as_deref().and_then(opentaskbar_design::brush::parse_hex)
+    value
+        .as_deref()
+        .and_then(opentaskbar_design::brush::parse_hex)
+}
+
+/// Additional chip data normally supplied by the dock's live caches.
+pub enum ChipPaintData {
+    Live,
+    Media(MediaChipHint),
+    Storage(HashMap<String, f32>),
 }

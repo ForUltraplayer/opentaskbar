@@ -73,15 +73,15 @@ mod tests {
     #[test]
     fn settings_concat_lists_cover_every_settings_module() {
         assert_concat_covers(
-            "crates/opentaskbar-app/src/ui/settings/tests.rs",
-            "crates/opentaskbar-app/src/ui/settings",
+            "crates/opentaskbar-settings/src/tests.rs",
+            "crates/opentaskbar-settings/src",
             "",
             true,
         );
         assert_concat_covers(
             "crates/opentaskbar-app/tests/verification_suite.rs",
-            "crates/opentaskbar-app/src/ui/settings",
-            "../src/ui/settings/",
+            "crates/opentaskbar-settings/src",
+            "../../opentaskbar-settings/src/",
             true,
         );
     }

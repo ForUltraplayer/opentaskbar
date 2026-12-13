@@ -1383,20 +1383,17 @@ pub fn resolve_dynamic_island_displays(
 /// Resolves the final target monitor for an island entry while guarding against legacy
 /// custom-position redirects onto explicitly disabled displays or onto a display that
 /// already hosts another island (which would create duplicate islands).
-pub fn resolve_island_target_monitor(
+pub fn resolve_island_target_monitor<S: std::hash::BuildHasher>(
     key: &str,
     default_mon: MonitorInfo,
     monitors: &[MonitorInfo],
     settings: &DockSettings,
-    claimed_devices: &std::collections::HashSet<String>,
+    claimed_devices: &std::collections::HashSet<String, S>,
 ) -> MonitorInfo {
     if let Some((device, _, _)) = settings.dynamic_island_custom_position(key)
-        && let Some(saved) = monitors
-            .iter()
-            .find(|m| monitor_matches_target(m, &device))
+        && let Some(saved) = monitors.iter().find(|m| monitor_matches_target(m, &device))
     {
-        let same_monitor =
-            monitor_matches_target(saved, default_mon.settings_id());
+        let same_monitor = monitor_matches_target(saved, default_mon.settings_id());
         if same_monitor {
             return saved.clone();
         }
@@ -1433,6 +1430,45 @@ pub fn resolve_effective_dynamic_island_displays(
         resolved.push((key, target, widget_ids));
     }
     resolved
+}
+
+/// Resolves which monitors host dock windows and marks which one is the main dock.
+///
+/// The main dock is always placed FIRST in the returned vector so `created.first()`
+/// and the global hotkey owner always correspond to the user's chosen main display.
+/// When `show_on_all_monitors` is `false`, only the main dock monitor is returned even
+/// if a saved `mirror_main_dock` preference is `true`.
+pub fn resolve_dock_monitors(
+    all_monitors: &[MonitorInfo],
+    settings: &DockSettings,
+) -> Vec<(MonitorInfo, bool)> {
+    let Some(main_idx) = main_dock_monitor_index(all_monitors, settings) else {
+        return Vec::new();
+    };
+
+    if settings.show_on_all_monitors {
+        let mut resolved = Vec::with_capacity(all_monitors.len());
+        resolved.push((all_monitors[main_idx].clone(), true));
+        for (idx, monitor) in all_monitors.iter().enumerate() {
+            if idx != main_idx {
+                resolved.push((monitor.clone(), false));
+            }
+        }
+        resolved
+    } else {
+        vec![(all_monitors[main_idx].clone(), true)]
+    }
+}
+
+/// `true` when two widget IDs name the same widget (`stats` / `SystemStats`, ...).
+pub fn island_widget_matches(a: &str, b: &str) -> bool {
+    opentaskbar_core::dynamic_island::same_widget_id(a, b)
+}
+
+/// Clock and Focus stay visible in the island during Focus Mode when
+/// `DynamicIslandShowFocusWidgets` is on.
+pub fn is_focus_mode_widget(widget_id: &str) -> bool {
+    island_widget_matches(widget_id, "clock") || island_widget_matches(widget_id, "focus")
 }
 
 #[cfg(test)]

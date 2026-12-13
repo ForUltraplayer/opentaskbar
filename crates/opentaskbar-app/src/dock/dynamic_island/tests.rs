@@ -2747,3 +2747,177 @@ fn dock_card_backdrop_matches_the_page_and_respects_reduced_motion() {
     let plain = card_backdrop(&mut runtime, "gitstatus", &settings, true, true);
     assert!(plain.palette.is_none() && plain.scene.is_none());
 }
+
+// Relocated from the settings suite (exercises dock-side island
+// resolution; the settings crate cannot depend on dock internals).
+#[test]
+fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
+    use std::collections::HashSet;
+
+    use crate::dock::dynamic_island::{
+        is_dynamic_island_active_on_monitor, is_widget_visible_on_dock,
+        resolve_dynamic_island_displays, resolve_island_target_monitor,
+    };
+    use opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS;
+    use opentaskbar_platform::monitors::MonitorInfo;
+
+    let m1 = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let m2 = MonitorInfo {
+        handle: 2,
+        device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: false,
+    };
+    let monitors = vec![m1.clone(), m2.clone()];
+
+    // Enabling DISPLAY2 explicitly with empty widget assignments must NOT remove
+    // DISPLAY1's automatic main-display fallback.
+    let mut empty_widgets_settings = DockSettings {
+        dynamic_island_enable: true,
+        show_on_all_monitors: false,
+        ..Default::default()
+    };
+    empty_widgets_settings.set_dynamic_island_display_enabled(&m2.device_name, true);
+    let resolved = resolve_dynamic_island_displays(&monitors, &empty_widgets_settings, &[]);
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0].0.device_name, m1.device_name);
+    assert_eq!(resolved[1].0.device_name, m2.device_name);
+
+    // Clearing DISPLAY2's override returns to automatic (main display only).
+    empty_widgets_settings.clear_dynamic_island_display_override(&m2.device_name);
+    assert_eq!(
+        empty_widgets_settings.dynamic_island_display_override(&m2.device_name),
+        None
+    );
+    let auto_only = resolve_dynamic_island_displays(&monitors, &empty_widgets_settings, &[]);
+    assert_eq!(auto_only.len(), 1);
+    assert_eq!(auto_only[0].0.device_name, m1.device_name);
+
+    // With "" (all displays), both monitors host Dynamic Island.
+    let mut settings = DockSettings {
+        dynamic_island_enable: true,
+        show_on_all_monitors: false,
+        ..Default::default()
+    };
+    settings.set_widget_enabled("clock", true);
+    settings.dynamic_island_widget_orders.insert(
+        "DISPLAY2".to_owned(),
+        vec!["clock".to_owned(), "weather".to_owned()],
+    );
+    assert!(opentaskbar_settings::apply_widget_island_placement(
+        &mut settings,
+        "clock",
+        Some(DYNAMIC_ISLAND_ALL_DISPLAYS)
+    ));
+    let active = resolve_dynamic_island_displays(&monitors, &settings, &["clock".to_owned()]);
+    assert_eq!(active.len(), 2);
+
+    // Disabling Dynamic Island on DISPLAY2 removes DISPLAY2's island WITHOUT deleting "" placement or widget order.
+    settings.set_dynamic_island_display_enabled(&m2.device_name, false);
+    assert_eq!(settings.validate(), [] as [&str; 0]);
+    assert!(is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m1.device_name
+    ));
+    assert!(!is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m2.device_name
+    ));
+    assert_eq!(
+        settings
+            .dynamic_island_placements
+            .get(&opentaskbar_core::settings::canonical_widget_setting_id(
+                "clock"
+            ))
+            .map(String::as_str),
+        Some(DYNAMIC_ISLAND_ALL_DISPLAYS)
+    );
+    assert_eq!(
+        settings.dynamic_island_widget_orders.get("DISPLAY2"),
+        Some(&vec!["clock".to_owned(), "weather".to_owned()])
+    );
+
+    // A legacy custom position pointing at disabled DISPLAY2 must NOT move DISPLAY1's island there.
+    settings.set_dynamic_island_custom_position(
+        &m1.device_name.to_ascii_lowercase(),
+        &m2.device_name,
+        24.0,
+        0.0,
+    );
+    let claimed: HashSet<String> = [m1.device_name.to_ascii_lowercase()].into_iter().collect();
+    let target = resolve_island_target_monitor(
+        &m1.device_name.to_ascii_lowercase(),
+        m1.clone(),
+        &monitors,
+        &settings,
+        &claimed,
+    );
+    assert_eq!(target.device_name, m1.device_name);
+
+    // A legacy custom position pointing at an already-claimed monitor must NOT duplicate islands.
+    settings.set_dynamic_island_display_enabled(&m2.device_name, true);
+    let both_claimed: HashSet<String> = [
+        m1.device_name.to_ascii_lowercase(),
+        m2.device_name.to_ascii_lowercase(),
+    ]
+    .into_iter()
+    .collect();
+    let target_no_dup = resolve_island_target_monitor(
+        &m1.device_name.to_ascii_lowercase(),
+        m1.clone(),
+        &monitors,
+        &settings,
+        &both_claimed,
+    );
+    assert_eq!(target_no_dup.device_name, m1.device_name);
+
+    // Focus Mode filters out non-focus widgets while keeping main fallback island intact.
+    settings.focus_mode = true;
+    settings.set_dynamic_island_show_focus_widgets(false);
+    settings.set_dynamic_island_display_enabled(&m2.device_name, false);
+    assert!(is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m1.device_name
+    ));
+    assert!(!is_dynamic_island_active_on_monitor(
+        &monitors,
+        &settings,
+        &m2.device_name
+    ));
+
+    // Disabling DISPLAY1 as well leaves clock visible on the dock so it never vanishes.
+    settings.focus_mode = false;
+    settings.set_dynamic_island_display_enabled(&m1.device_name, false);
+    assert!(is_widget_visible_on_dock(&settings, "clock", &monitors, ""));
+
+    // Round-trip serialization preserves per-display overrides.
+    settings.set_dynamic_island_display_enabled(&m2.device_name, true);
+    let json = serde_json::to_string(&settings).unwrap();
+    let roundtrip: DockSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        roundtrip.dynamic_island_display_override(&m2.device_name),
+        Some(true)
+    );
+    assert_eq!(
+        roundtrip.dynamic_island_display_override(&m1.device_name),
+        Some(false)
+    );
+}

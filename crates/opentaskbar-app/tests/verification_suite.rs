@@ -1322,50 +1322,58 @@ fn every_search_entry_maps_to_real_target_row() {
     // Settings is split into a module tree; scan the facade plus every module file so the
     // rendered-target catalogue still sees identical combined source text.
     let settings_src = concat!(
-        include_str!("../src/ui/settings.rs"),
-        include_str!("../src/ui/settings/backup.rs"),
-        include_str!("../src/ui/settings/model.rs"),
-        include_str!("../src/ui/settings/model/actions.rs"),
-        include_str!("../src/ui/settings/model/fields.rs"),
-        include_str!("../src/ui/settings/model/helpers.rs"),
-        include_str!("../src/ui/settings/model/state.rs"),
-        include_str!("../src/ui/settings/render.rs"),
-        include_str!("../src/ui/settings/theme_editor.rs"),
-        include_str!("../src/ui/settings/widget_cards.rs"),
-        include_str!("../src/ui/settings/widget_cards/ai_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/analytics_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/calendar_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/card.rs"),
-        include_str!("../src/ui/settings/widget_cards/developer_drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/helpers.rs"),
-        include_str!("../src/ui/settings/widget_cards/preview.rs"),
-        include_str!("../src/ui/settings/widget_cards/git_status.rs"),
-        include_str!("../src/ui/settings/widget_cards/github_activity.rs"),
-        include_str!("../src/ui/settings/widget_cards/email.rs"),
-        include_str!("../src/ui/settings/widget_cards/stock_market.rs"),
-        include_str!("../src/ui/settings/window_chrome.rs"),
-        include_str!("../src/ui/settings/pages/mod.rs"),
-        include_str!("../src/ui/settings/pages/about.rs"),
-        include_str!("../src/ui/settings/pages/ai_auth.rs"),
-        include_str!("../src/ui/settings/pages/backup_ui.rs"),
-        include_str!("../src/ui/settings/pages/displays.rs"),
-        include_str!("../src/ui/settings/pages/dock.rs"),
-        include_str!("../src/ui/settings/pages/island.rs"),
-        include_str!("../src/ui/settings/pages/prayer.rs"),
-        include_str!("../src/ui/settings/pages/preferences.rs"),
-        include_str!("../src/ui/settings/pages/search.rs"),
-        include_str!("../src/ui/settings/pages/themes.rs"),
-        include_str!("../src/ui/settings/pages/themes/accent.rs"),
-        include_str!("../src/ui/settings/pages/themes/animations.rs"),
-        include_str!("../src/ui/settings/pages/themes/brush_picker.rs"),
-        include_str!("../src/ui/settings/pages/themes/cards.rs"),
-        include_str!("../src/ui/settings/pages/themes/page.rs"),
-        include_str!("../src/ui/settings/pages/themes/presets.rs"),
-        include_str!("../src/ui/settings/pages/themes/preview.rs"),
-        include_str!("../src/ui/settings/pages/themes/studio.rs"),
-        include_str!("../src/ui/settings/pages/weather.rs"),
-        include_str!("../src/ui/settings/pages/widgets.rs"),
+        include_str!("../../opentaskbar-settings/src/lib.rs"),
+        include_str!("../../opentaskbar-settings/src/backup.rs"),
+        include_str!("../../opentaskbar-settings/src/model.rs"),
+        include_str!("../../opentaskbar-settings/src/model/actions.rs"),
+        include_str!("../../opentaskbar-settings/src/model/fields.rs"),
+        include_str!("../../opentaskbar-settings/src/model/helpers.rs"),
+        include_str!("../../opentaskbar-settings/src/model/state.rs"),
+        include_str!("../../opentaskbar-settings/src/render.rs"),
+        include_str!("../../opentaskbar-settings/src/theme_editor.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/ai_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/analytics_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/calendar_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/card.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/developer_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/helpers.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/preview.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/git_status.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/github_activity.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/email.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/stock_market.rs"),
+        include_str!("../../opentaskbar-settings/src/window_chrome.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/mod.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/about.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/ai_auth.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/animations.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/backup_ui.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/displays.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/dock.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/island.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/prayer.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/preferences.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/search.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/accent.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/brush_picker.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/cards.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/page.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/presets.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/preview.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/studio.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/weather.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/widgets.rs"),
+        include_str!("../../opentaskbar-settings/src/components.rs"),
+        include_str!("../../opentaskbar-settings/src/components/buttons.rs"),
+        include_str!("../../opentaskbar-settings/src/components/cards.rs"),
+        include_str!("../../opentaskbar-settings/src/components/dropdown.rs"),
+        include_str!("../../opentaskbar-settings/src/components/focus.rs"),
+        include_str!("../../opentaskbar-settings/src/components/layout.rs"),
+        include_str!("../../opentaskbar-settings/src/components/search.rs"),
+        include_str!("../../opentaskbar-settings/src/components/text.rs"),
     );
     let mut rendered_targets: HashSet<String> = HashSet::new();
 
@@ -1439,7 +1447,7 @@ fn every_search_entry_maps_to_real_target_row() {
     // Animation rows bind through `animation_slider(("RowId", "slider-id"), ...)`
     // tuples and the `EVENT_CARDS` table, so their ids never appear as a
     // literal first argument of `setting_row`.
-    let animations_src = include_str!("../src/ui/settings/pages/themes/animations.rs");
+    let animations_src = include_str!("../../opentaskbar-settings/src/pages/animations.rs");
     assert!(
         animations_src.contains("effect_row: \""),
         "animations.rs must keep the EVENT_CARDS row-id table"
@@ -1486,7 +1494,8 @@ fn every_search_entry_maps_to_real_target_row() {
         rendered_targets.insert(format!("widget-{}", w.id));
     }
     // Developer widget drawers bind their secret and account rows dynamically with `setting_row(Some(key), ..)`.
-    let developer_drawer_src = include_str!("../src/ui/settings/widget_cards/developer_drawer.rs");
+    let developer_drawer_src =
+        include_str!("../../opentaskbar-settings/src/widget_cards/developer_drawer.rs");
     assert!(
         developer_drawer_src.contains("self.setting_row(")
             && developer_drawer_src.contains("Some(key),"),

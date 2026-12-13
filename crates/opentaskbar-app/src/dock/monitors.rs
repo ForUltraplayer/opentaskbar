@@ -3,38 +3,8 @@ use crate::dock::*;
 
 pub use opentaskbar_platform::monitors::{
     main_dock_monitor_index, migrate_monitor_bindings, migrate_reloaded_monitor_bindings,
-    migrate_saved_monitor_bindings, monitor_matches_target,
+    migrate_saved_monitor_bindings, monitor_matches_target, resolve_dock_monitors,
 };
-
-
-
-/// Resolves which monitors host dock windows and marks which one is the main dock.
-///
-/// The main dock is always placed FIRST in the returned vector so `created.first()`
-/// and the global hotkey owner always correspond to the user's chosen main display.
-/// When `show_on_all_monitors` is `false`, only the main dock monitor is returned even
-/// if a saved `mirror_main_dock` preference is `true`.
-pub fn resolve_dock_monitors(
-    all_monitors: &[MonitorInfo],
-    settings: &DockSettings,
-) -> Vec<(MonitorInfo, bool)> {
-    let Some(main_idx) = main_dock_monitor_index(all_monitors, settings) else {
-        return Vec::new();
-    };
-
-    if settings.show_on_all_monitors {
-        let mut resolved = Vec::with_capacity(all_monitors.len());
-        resolved.push((all_monitors[main_idx].clone(), true));
-        for (idx, monitor) in all_monitors.iter().enumerate() {
-            if idx != main_idx {
-                resolved.push((monitor.clone(), false));
-            }
-        }
-        resolved
-    } else {
-        vec![(all_monitors[main_idx].clone(), true)]
-    }
-}
 
 /// Combines Windows' display DPI with the user's per-display dock multiplier.
 /// The result applies to dock-local DIP geometry; monitor bounds stay physical pixels.

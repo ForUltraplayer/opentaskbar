@@ -4,6 +4,7 @@ members = [
   "crates/opentaskbar-core",
   "crates/opentaskbar-design",
   "crates/opentaskbar-shell",
+  "crates/opentaskbar-settings",
   "crates/opentaskbar-ui",
   "crates/opentaskbar-widgets-ui",
   "crates/opentaskbar-platform",

@@ -96,8 +96,6 @@ pub fn is_shell_button_visible(settings: &DockSettings, kind: ShellButton) -> bo
 
 pub use opentaskbar_ui::chip_spec::shell_button_color;
 
-
-
 pub fn is_lead_shell_button(settings: &DockSettings, kind: ShellButton) -> bool {
     is_shell_button_visible(settings, kind)
         && (kind != ShellButton::Start

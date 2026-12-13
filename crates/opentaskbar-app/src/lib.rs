@@ -52,6 +52,8 @@ mod dock;
 #[cfg(windows)]
 mod platform;
 #[cfg(windows)]
+mod preview_renderer;
+#[cfg(windows)]
 mod taskbar_consent;
 #[cfg(windows)]
 use opentaskbar_ui::touch;
@@ -459,6 +461,12 @@ pub fn run() {
             opentaskbar_core::i18n::init(Some(&settings.language));
             design::fonts::apply_settings(&settings);
             apply_startup_context(&settings);
+            preview_renderer::install();
+            opentaskbar_settings::install_preview_host_callbacks(
+                std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
+                std::sync::Arc::new(crate::dock::post_genie_window_action),
+                std::sync::Arc::new(crate::dock::notify_widget_data_ready),
+            );
             ui::settings::run_settings_window();
             return;
         }

@@ -6,45 +6,14 @@
 //! set of app-coupled modules (`theme_packs`, `update`, `win32`).
 
 pub use opentaskbar_platform::{
-    command_bridge, core_audio, cursor_auth, explorer_tray, http, hud_monitor, jumplist, live_tray,
-    logon_task, notification_listener, pins, privacy_dots, radio, render_mode, shell_files,
-    shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
-    taskbar_pin_monitor, toast, tray_host, update, uri_protocol, volume_watch, win32_ex, win32_helpers,
+    command_bridge, core_audio, explorer_tray, hud_monitor, jumplist, live_tray, logon_task,
+    notification_listener, pins, privacy_dots, radio, render_mode, shell_files, shell_shortcuts_ex,
+    start_menu_state, startup_registration, taskbar_overlay, taskbar_pin_monitor, toast, tray_host,
+    update, uri_protocol, volume_watch, win32_ex, win32_helpers,
 };
 
 pub mod gpu_preference;
 pub use opentaskbar_ui::launcher_compat;
-
-pub mod country_city {
-    pub use opentaskbar_platform::country_city::*;
-
-    /// Resolves an explicit location fix off the UI thread into `(country, city)`
-    /// plus the fix itself as a precise weather place, when its coordinates are usable.
-    pub fn resolve_detected_location(
-        sample: GeolocationSample,
-    ) -> Option<(
-        String,
-        String,
-        Option<opentaskbar_core::settings::WeatherPlace>,
-    )> {
-        let (country, city) = sample.resolve_with(|lat, lon, lang| {
-            crate::widgets::telemetry::reverse_geocode(lat, lon, lang)
-                .map(|geo| (geo.country, geo.name))
-        })?;
-        let place = opentaskbar_core::settings::WeatherPlace {
-            name: city.clone(),
-            latitude: sample.latitude,
-            longitude: sample.longitude,
-        };
-        // Some civic-address providers report no position (0, 0).
-        let has_fix = place.latitude != 0.0 || place.longitude != 0.0;
-        Some((
-            country,
-            city,
-            (has_fix && place.is_valid()).then_some(place),
-        ))
-    }
-}
 
 pub mod icon_cache {
     pub use opentaskbar_platform::icon_cache::*;
@@ -96,7 +65,6 @@ pub mod win32 {
         trim_working_set,
     };
     pub use opentaskbar_ui::context_menu::*;
-    pub use opentaskbar_ui::drag::start_native_window_drag;
 }
 
 /// Localized "<Widget> — Settings" label for widget context menus (the app

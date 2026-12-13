@@ -319,7 +319,7 @@ fn production_import_rejects_unsupported_manifest_version() {
     // Keep the archive producer's literal pinned so a v1-only gate cannot be
     // silently paired with a producer that writes a different version.
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &[
             "fn inspect_backup(",
             "\"OpenTaskbarFullBackup\"",
@@ -428,7 +428,7 @@ fn production_settings_backup_round_trip_in_a_temp_directory() {
     assert!(!dir.exists());
 
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &[
             "fn build_backup(",
             "fn inspect_backup(",
@@ -472,7 +472,7 @@ fn backup_entries_reject_traversal_executables_and_unsafe_theme_ids() {
     assert!(settings.validate().contains(&"ThemePackInvalid"));
 
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &["fn safe_backup_path(", "ParentDir", "theme/"],
     );
     common::assert_source_has(
@@ -489,7 +489,7 @@ fn backup_entries_reject_traversal_executables_and_unsafe_theme_ids() {
 #[test]
 fn production_import_cleans_staging_directory() {
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/backup.rs",
+        "crates/opentaskbar-settings/src/backup.rs",
         &[
             "pub fn prepare(",
             "fn commit_themes(",
@@ -500,7 +500,7 @@ fn production_import_cleans_staging_directory() {
         ],
     );
     common::assert_source_has(
-        "crates/opentaskbar-app/src/ui/settings/tests.rs",
+        "crates/opentaskbar-settings/src/tests.rs",
         &[
             "import_backup_stages_themes_and_cleans_staging_on_success",
             "import_backup_cleans_staging_when_commit_fails",

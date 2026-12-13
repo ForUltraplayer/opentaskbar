@@ -3,10 +3,9 @@
 //! Extracted from the dock layout module so the GPUI settings layer can
 //! preview dock geometry without depending on dock internals.
 
-use opentaskbar_core::settings::{
-    DockEdge, DockSettings, DockSize, MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics,
-};
+use opentaskbar_core::settings::{DockEdge, DockSettings, DockSize, dock_metrics};
 use opentaskbar_design::small_dock_factor;
+use opentaskbar_design::tokens::resolve_motion_policy;
 
 // `DockMetrics.For` size profiles at 100% scale, in `profile_index` order:
 // ExtraSmall / Small / Compact / Medium / Large / ExtraLarge.
@@ -163,3 +162,22 @@ pub fn themed_full_width_active(settings: &DockSettings) -> bool {
     settings.dock_width_mode == opentaskbar_core::settings::DockWidthMode::Fill
         || settings.dock_shell_style == opentaskbar_core::settings::DockShellStyle::FullWidthBar
 }
+
+/// Effective animation gate that also honors the Windows `SPI_GETCLIENTAREAANIMATION`
+/// accessibility preference for non-critical decorative motion (such as charging waves
+/// and secondary transitions).
+pub fn effective_decorative_motion_enabled(animations_enabled: bool, focus_mode: bool) -> bool {
+    resolve_motion_policy(
+        animations_enabled,
+        focus_mode,
+        opentaskbar_platform::win32_helpers::client_area_animations_enabled(),
+    )
+    .allows_motion()
+}
+
+/// Settings key of the user-adjustable end padding, in DIPs.
+pub const CONTENT_EDGE_PAD_SETTING: &str = "DockContentEdgePad";
+/// Largest end padding the setting accepts.
+pub const CONTENT_EDGE_PAD_MAX_DIPS: i64 = 24;
+/// Inner horizontal padding on each end of the content strip.
+pub const CONTENT_EDGE_PAD_DIPS: f32 = 14.0;

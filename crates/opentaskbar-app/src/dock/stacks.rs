@@ -1,6 +1,6 @@
 use crate::dock::*;
-pub use opentaskbar_platform::monitors::strip_display_prefix;
 use crate::ui::flyout::FlyoutButton;
+pub use opentaskbar_platform::monitors::strip_display_prefix;
 
 #[derive(Eq, PartialEq)]
 pub struct HeapStackEntry {
@@ -365,8 +365,6 @@ pub fn build_stack_flyout_spec(
 pub fn open_folder_in_explorer(path: &str) {
     pins::launch_with_args("explorer.exe".to_owned(), format!("\"{path}\""));
 }
-
-
 
 /// Folder-stack row title: the file name without a shortcut's `.lnk` / `.url`
 /// extension (case-insensitive). The row keeps the full path for launching.

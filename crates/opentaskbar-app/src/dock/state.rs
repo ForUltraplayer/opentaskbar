@@ -464,8 +464,6 @@ pub fn resolve_is_dark(theme: AppTheme) -> bool {
 
 pub use opentaskbar_ui::chip_spec::ShellButton;
 
-
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BounceKind {
     Launch,

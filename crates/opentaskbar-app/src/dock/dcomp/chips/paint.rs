@@ -11,6 +11,7 @@ use crate::widgets::{
 pub use opentaskbar_ui::atmosphere_motif::{
     draw_atmosphere_motif, draw_atmosphere_motif_with_progress,
 };
+pub use opentaskbar_ui::chip_spec::ChipPaintData;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
@@ -640,13 +641,6 @@ fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
         0.0
     };
     ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD + 2.0
-}
-
-/// Additional chip data normally supplied by the dock's live caches.
-pub(crate) enum ChipPaintData {
-    Live,
-    Media(crate::widgets::MediaChipHint),
-    Storage(HashMap<String, f32>),
 }
 
 type ChipTarget<R> =
