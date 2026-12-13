@@ -6,6 +6,49 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
+/// Applies a one-snapshot hysteresis to live app windows. Newly observed
+/// windows must survive two consecutive enumerations before becoming slots;
+/// an existing window must be absent from two consecutive enumerations before
+/// it is removed. A destroyed or hidden HWND still leaves immediately.
+pub(crate) fn stabilize_window_snapshot(
+    previous: &[RunningWindow],
+    previous_snapshot: &[RunningWindow],
+    current: &[RunningWindow],
+    is_live: impl Fn(&RunningWindow) -> bool,
+) -> Vec<RunningWindow> {
+    let same_window = |a: &RunningWindow, b: &RunningWindow| a.hwnd == b.hwnd && a.pid == b.pid;
+    let mut stable: Vec<_> = current
+        .iter()
+        .filter(|window| {
+            previous.iter().any(|old| same_window(old, window))
+                || previous_snapshot.iter().any(|old| same_window(old, window))
+        })
+        .cloned()
+        .collect();
+
+    for (index, old) in previous.iter().enumerate() {
+        if current.iter().any(|window| same_window(old, window))
+            || !is_live(old)
+            || !previous_snapshot
+                .iter()
+                .any(|window| same_window(old, window))
+        {
+            continue;
+        }
+        stable.insert(index.min(stable.len()), old.clone());
+    }
+
+    stable
+}
+
+fn tracked_window_is_live(window: &RunningWindow) -> bool {
+    let mut pid = 0;
+    // SAFETY: the snapshot contains a HWND captured by EnumWindows; it may have
+    // been destroyed or recycled since then, so compare its current owner PID.
+    unsafe { GetWindowThreadProcessId(window.hwnd as HWND, &mut pid) };
+    pid == window.pid && tracked_window_is_visible(window.hwnd)
+}
+
 /// Physical screen rect of a shell button from its resting DIP cell. An empty
 /// result (hidden button) never overwrites a real anchor.
 pub(crate) fn shell_button_screen_anchor_in(
@@ -159,7 +202,13 @@ impl DockState {
         if let Some(rx) = &self.window_snapshot_rx {
             match rx.try_recv() {
                 Ok(windows) => {
-                    self.running_windows = windows;
+                    self.running_windows = stabilize_window_snapshot(
+                        &self.running_windows,
+                        &self.window_snapshot_previous,
+                        &windows,
+                        tracked_window_is_live,
+                    );
+                    self.window_snapshot_previous = windows;
                     self.last_window_snapshot = Some(now);
                     self.window_snapshot_in_flight = false;
                 }
@@ -2133,6 +2182,98 @@ impl DockState {
             budget.effective_max_scale,
             budget.fraction,
         )
+    }
+}
+
+#[cfg(test)]
+mod stabilization_tests {
+    use super::stabilize_window_snapshot;
+    use crate::dock::RunningWindow;
+
+    fn window(hwnd: usize, pid: u32) -> RunningWindow {
+        RunningWindow {
+            hwnd,
+            pid,
+            title: format!("window-{hwnd}"),
+            exe_path: format!("C:\\apps\\app-{pid}.exe"),
+            aumid: String::new(),
+            is_foreground: false,
+        }
+    }
+
+    #[test]
+    fn new_window_must_appear_in_consecutive_snapshots() {
+        let candidate = window(1, 10);
+        let first = stabilize_window_snapshot(&[], &[], std::slice::from_ref(&candidate), |_| true);
+        assert!(first.is_empty());
+
+        let confirmed = stabilize_window_snapshot(
+            &first,
+            std::slice::from_ref(&candidate),
+            std::slice::from_ref(&candidate),
+            |_| true,
+        );
+        assert_eq!(confirmed.len(), 1);
+        assert_eq!(confirmed[0].hwnd, candidate.hwnd);
+    }
+
+    #[test]
+    fn a_transient_new_window_never_becomes_a_dock_slot() {
+        let candidate = window(1, 10);
+        let first = stabilize_window_snapshot(&[], &[], std::slice::from_ref(&candidate), |_| true);
+        let gone =
+            stabilize_window_snapshot(&first, std::slice::from_ref(&candidate), &[], |_| true);
+        assert!(gone.is_empty());
+    }
+
+    #[test]
+    fn one_missing_snapshot_does_not_remove_a_live_window() {
+        let existing = window(1, 10);
+        let stable = stabilize_window_snapshot(
+            std::slice::from_ref(&existing),
+            std::slice::from_ref(&existing),
+            &[],
+            |_| true,
+        );
+        assert_eq!(stable.len(), 1);
+
+        let returned =
+            stabilize_window_snapshot(&stable, &[], std::slice::from_ref(&existing), |_| true);
+        assert_eq!(returned.len(), 1);
+    }
+
+    #[test]
+    fn two_missing_snapshots_remove_a_window_and_destroyed_windows_leave_immediately() {
+        let existing = window(1, 10);
+        let first_missing = stabilize_window_snapshot(
+            std::slice::from_ref(&existing),
+            std::slice::from_ref(&existing),
+            &[],
+            |_| true,
+        );
+        let second_missing = stabilize_window_snapshot(&first_missing, &[], &[], |_| true);
+        assert!(second_missing.is_empty());
+
+        let destroyed = stabilize_window_snapshot(
+            std::slice::from_ref(&existing),
+            std::slice::from_ref(&existing),
+            &[],
+            |_| false,
+        );
+        assert!(destroyed.is_empty());
+    }
+
+    #[test]
+    fn recycled_hwnd_with_a_new_pid_is_not_treated_as_the_old_window() {
+        let old = window(1, 10);
+        let reused = window(1, 11);
+        let stable = stabilize_window_snapshot(
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&reused),
+            |_| false,
+        );
+        assert!(stable.is_empty());
     }
 }
 

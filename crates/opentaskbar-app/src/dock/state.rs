@@ -861,6 +861,8 @@ pub struct DockState {
     pub(crate) slots: Vec<DockSlot>,
     /// Window snapshot from the last async `sync_slots` call, reused by auto-hide overlap checks.
     pub(crate) running_windows: Vec<RunningWindow>,
+    /// Raw previous enumeration pass, used to ignore one-pass window flaps.
+    pub(crate) window_snapshot_previous: Vec<RunningWindow>,
     /// Worker replies to `enumerate_windows_async`; the UI thread only drains them.
     pub(crate) window_snapshot_rx: Option<mpsc::Receiver<Vec<RunningWindow>>>,
     pub(crate) window_snapshot_in_flight: bool,
@@ -1512,7 +1514,8 @@ impl DockState {
             effective,
             pins,
             slots: initial_slots,
-            running_windows: initial_running,
+            running_windows: initial_running.clone(),
+            window_snapshot_previous: initial_running,
             window_snapshot_rx: None,
             window_snapshot_in_flight: false,
             window_snapshot_dirty: false,
