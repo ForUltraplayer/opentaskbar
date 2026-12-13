@@ -238,12 +238,17 @@ impl Render for SettingsView {
             self.page_transition_generation = self.page_transition_generation.wrapping_add(1);
         }
         let gallery = self.page == SettingsPage::Widgets;
+        let theme_gallery = self.page == SettingsPage::Themes;
+        let dedicated_gallery = gallery || theme_gallery;
         if !gallery && self.widget_panel.is_some() {
             self.finish_widget_editor(true, window, cx);
             self.clear_search();
         }
+        if !theme_gallery && self.theme_studio_open {
+            self.theme_studio_open = false;
+        }
         self.sync_widget_previews(gallery, is_dark, window);
-        let motion_enabled = !gallery && !self.settings_motion_reduced();
+        let motion_enabled = !dedicated_gallery && !self.settings_motion_reduced();
         let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
@@ -255,7 +260,7 @@ impl Render for SettingsView {
             self.settings.settings_opacity,
         )
         .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
-        if gallery
+        if dedicated_gallery
             && is_dark
             && !crate::design::theme::has_active_theme_customization()
             && self.settings.settings_background != SurfaceBackground::TrueBlack
@@ -317,7 +322,7 @@ impl Render for SettingsView {
         });
         let sidebar_width = if icon_rail {
             SIDEBAR_ICON_RAIL_WIDTH
-        } else if gallery {
+        } else if dedicated_gallery {
             (f32::from(width) * 0.2).clamp(SIDEBAR_WIDTH, 270.0)
         } else {
             SIDEBAR_WIDTH
@@ -465,6 +470,204 @@ impl Render for SettingsView {
             )
             .into_any_element();
             (items, vec![general, make_nav(SettingsPage::AiAccounts, cx)])
+        } else if theme_gallery {
+            let all_packs = theme_packs::discover(&Self::themes_root());
+            let built_in_count = all_packs
+                .iter()
+                .filter(|pack| theme_packs::is_built_in(&pack.id))
+                .count()
+                + 1;
+            let custom_count = all_packs
+                .iter()
+                .filter(|pack| !theme_packs::is_built_in(&pack.id))
+                .count();
+            let rail = UiTheme {
+                surface_muted: t.accent_soft,
+                text_primary: t.accent,
+                ..t
+            };
+            let mut items = Vec::new();
+            items.push(
+                apply_focus_ring(
+                    div()
+                        .id("theme-gallery-back")
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .h(px(42.0))
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgba(t.surface_hover))),
+                    &t,
+                    FocusPolicy::FocusVisible,
+                )
+                .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
+                .when(!icon_rail, |row| {
+                    row.child(
+                        div()
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(loc::t("Settings")),
+                    )
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_search();
+                    this.theme_studio_open = false;
+                    this.page = SettingsPage::Dock;
+                    this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+            let make_theme_nav = |id: &'static str,
+                                  glyph: &'static str,
+                                  label: String,
+                                  filter: ThemeNavFilter,
+                                  count: Option<usize>,
+                                  cx: &mut Context<Self>|
+             -> AnyElement {
+                sidebar_nav_item(
+                    id,
+                    &rail,
+                    glyph,
+                    label,
+                    SidebarNavState {
+                        count_badge: count.map(|n| n.to_string()),
+                        active: self.theme_nav_filter == filter,
+                        icon_only: icon_rail,
+                    },
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_dropdown = None;
+                        this.theme_nav_filter = filter;
+                        this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                        cx.notify();
+                    }),
+                )
+                .min_h(px(40.0))
+                .flex_shrink_0()
+                .into_any_element()
+            };
+            items.push(make_theme_nav(
+                "nav-theme-all",
+                "\u{E80A}",
+                loc::t("WidgetCategoryAll"),
+                ThemeNavFilter::All,
+                None,
+                cx,
+            ));
+            if !icon_rail {
+                items.push(
+                    div()
+                        .pt(px(16.0))
+                        .pb(px(4.0))
+                        .px(px(12.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(loc::t("ThemePack"))
+                        .into_any_element(),
+                );
+            }
+            items.push(make_theme_nav(
+                "nav-theme-builtin",
+                "\u{E81E}",
+                loc::t("ThemeBuiltInBadge"),
+                ThemeNavFilter::BuiltIn,
+                Some(built_in_count),
+                cx,
+            ));
+            items.push(make_theme_nav(
+                "nav-theme-custom",
+                "\u{E70F}",
+                loc::t("ThemeCustomBadge"),
+                ThemeNavFilter::Custom,
+                Some(custom_count),
+                cx,
+            ));
+            if !icon_rail {
+                items.push(
+                    div()
+                        .pt(px(16.0))
+                        .pb(px(4.0))
+                        .px(px(12.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(loc::t("Settings"))
+                        .into_any_element(),
+                );
+            }
+            items.push(make_theme_nav(
+                "nav-theme-glass",
+                "\u{EB42}",
+                loc::t("SectionTheme"),
+                ThemeNavFilter::Glass,
+                None,
+                cx,
+            ));
+            items.push(make_theme_nav(
+                "nav-theme-surfaces",
+                "\u{E7F4}",
+                loc::t("SectionSurfaces"),
+                ThemeNavFilter::Surfaces,
+                None,
+                cx,
+            ));
+            items.push(make_theme_nav(
+                "nav-theme-type",
+                "\u{E8D3}",
+                loc::t("SectionDisplayCare"),
+                ThemeNavFilter::TypographyOled,
+                None,
+                cx,
+            ));
+            let bottom = vec![
+                sidebar_nav_item(
+                    "theme-rail-new",
+                    &t,
+                    "\u{E710}",
+                    loc::t("ThemePackNew"),
+                    SidebarNavState {
+                        count_badge: None,
+                        active: self.theme_studio_open,
+                        icon_only: icon_rail,
+                    },
+                    cx.listener(|this, _, win, cx| {
+                        this.open_theme_studio(true, win, cx);
+                    }),
+                )
+                .into_any_element(),
+                sidebar_nav_item(
+                    "theme-rail-import",
+                    &t,
+                    "\u{E896}",
+                    loc::t("ThemePackImport"),
+                    SidebarNavState {
+                        count_badge: None,
+                        active: false,
+                        icon_only: icon_rail,
+                    },
+                    cx.listener(|this, _, _, cx| this.import_theme(cx)),
+                )
+                .into_any_element(),
+                sidebar_nav_item(
+                    "theme-rail-folder",
+                    &t,
+                    "\u{E8B7}",
+                    loc::t("ThemePackOpenFolder"),
+                    SidebarNavState {
+                        count_badge: None,
+                        active: false,
+                        icon_only: icon_rail,
+                    },
+                    cx.listener(|_, _, _, _| {
+                        pins::launch(Self::themes_root().to_string_lossy().into_owned());
+                    }),
+                )
+                .into_any_element(),
+            ];
+            (items, bottom)
         } else {
             (
                 SettingsPage::TOP
@@ -479,7 +682,9 @@ impl Render for SettingsView {
         };
         let search_query = self.search_text.trim().to_owned();
         let mut account_choices = None;
-        let content_blocks = if !gallery && !search_query.is_empty() {
+        let effective_content_width =
+            (f32::from(content_width) - root_border_width.unwrap_or(0.0) * 2.0).max(0.0);
+        let content_blocks = if !dedicated_gallery && !search_query.is_empty() {
             self.render_search_results(&search_query, &t, cx)
         } else {
             match self.page {
@@ -492,16 +697,15 @@ impl Render for SettingsView {
                             widgets::custom_widgets::manifest_hash,
                         );
                     }
-                    let effective_content_width = (f32::from(content_width)
-                        - root_border_width.unwrap_or(0.0) * 2.0)
-                        .max(0.0);
                     self.render_widgets(&t, effective_content_width, cx)
                 }
                 SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
                 SettingsPage::Displays => {
                     self.render_displays(&t, f32::from(content_width).max(320.0), cx)
                 }
-                SettingsPage::Themes => self.render_themes(&t, is_dark, window, cx),
+                SettingsPage::Themes => {
+                    self.render_themes(&t, is_dark, effective_content_width, window, cx)
+                }
                 SettingsPage::AiAccounts => {
                     let (choices, detail) = self.render_ai_accounts(&t, window, cx);
                     account_choices = Some(choices);
@@ -725,12 +929,12 @@ impl Render for SettingsView {
                 .id("settings-search-field")
                 .track_focus(&self.search_focus)
                 .tab_index(0)
-                .w(px(if gallery {
-                    (f32::from(width) * 0.23).clamp(192.0, 300.0)
+                .w(px(if dedicated_gallery {
+                    (f32::from(width) * 0.21).clamp(180.0, 264.0)
                 } else {
                     230.0
                 }))
-                .h(px(if gallery { 38.0 } else { 26.0 }))
+                .h(px(if dedicated_gallery { 36.0 } else { 26.0 }))
                 .flex()
                 .items_center()
                 .gap(px(7.0))
@@ -817,7 +1021,7 @@ impl Render for SettingsView {
             TextInput::new(search_inner, self.search_focus.clone(), cx.entity()).into_any_element(),
         );
 
-        let header_title = if gallery || search_query.is_empty() {
+        let header_title = if dedicated_gallery || search_query.is_empty() {
             if self.page == SettingsPage::Widgets && self.widget_category != "All" {
                 category_label(self.widget_category)
             } else {
@@ -914,7 +1118,91 @@ impl Render for SettingsView {
                         ),
                 )
             })
-            .when(!gallery, |main| {
+            .when(theme_gallery, |main| {
+                let mode_items = [
+                    (AppTheme::System, "theme-mode-system", loc::t("ThemeSystem")),
+                    (AppTheme::Light, "theme-mode-light", loc::t("Light")),
+                    (AppTheme::Dark, "theme-mode-dark", loc::t("Dark")),
+                ]
+                .into_iter()
+                .map(|(mode, id, label)| {
+                    segmented_item(
+                        id,
+                        &t,
+                        label,
+                        self.settings.theme == mode,
+                        cx.listener(move |this, _, win, cx| {
+                            if this.settings.theme != mode {
+                                this.settings.theme = mode;
+                                this.theme_preview_bg = match mode {
+                                    AppTheme::Light => ThemePreviewBg::Light,
+                                    AppTheme::Dark => ThemePreviewBg::Dark,
+                                    AppTheme::System | AppTheme::Unknown => {
+                                        if win32::read_system_is_dark() {
+                                            ThemePreviewBg::Dark
+                                        } else {
+                                            ThemePreviewBg::Light
+                                        }
+                                    }
+                                };
+                                this.apply_theme_change(Some(win), cx);
+                            }
+                        }),
+                    )
+                })
+                .collect();
+                main.child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(inset)
+                        .py(px(18.0))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .border_b_1()
+                        .border_color(rgba(t.border))
+                        .child(
+                            div()
+                                .text_size(px(fonts::scaled_size(
+                                    (f32::from(width) * 0.021).clamp(21.0, 26.0),
+                                )))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(header_title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(segmented_track(&t, mode_items))
+                                .children(search_field.take())
+                                .child(button(
+                                    "btn-theme-header-new",
+                                    &t,
+                                    loc::t("ThemePackNew"),
+                                    ButtonVariant::Primary,
+                                    cx.listener(|this, _, win, cx| {
+                                        this.open_theme_studio(true, win, cx);
+                                    }),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px(inset)
+                        .py(px(14.0))
+                        .border_b_1()
+                        .border_color(rgba(t.border))
+                        .child(self.render_theme_live_preview(&t, is_dark, cx)),
+                )
+            })
+            .when(!dedicated_gallery, |main| {
                 main.child(
                     div()
                         .id("settings-page-header-drag")
@@ -1001,6 +1289,20 @@ impl Render for SettingsView {
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
+                    .when(theme_gallery && self.theme_prev_snapshot.is_some(), |bar| {
+                        bar.child(button(
+                            "btn-theme-undo",
+                            &t,
+                            loc::t("Restore"),
+                            ButtonVariant::Secondary,
+                            cx.listener(|this, _, win, cx| {
+                                if let Some(prev) = this.theme_prev_snapshot.take() {
+                                    this.settings = prev;
+                                    this.apply_theme_change(Some(win), cx);
+                                }
+                            }),
+                        ))
+                    })
                     .child(div().flex_1())
                     .when(settings_dirty, |bar| {
                         bar.child(
@@ -1146,22 +1448,32 @@ impl Render for SettingsView {
                     ),
             );
 
+        let theme_studio_overlay = self.render_theme_studio_overlay(&t, is_dark, window, cx);
         let brush_overlay = self.render_brush_picker_overlay(&t, cx);
         let email_consent_overlay = self.render_email_consent_overlay(&t, window, cx);
-        if (panel_overlay.is_some() || brush_overlay.is_some())
+        if (panel_overlay.is_some() || theme_studio_overlay.is_some() || brush_overlay.is_some())
             && self.overlay_return_focus.is_none()
             && let Some(focused) = window.focused(cx)
             && !self.widget_panel_focus.contains_focused(window, cx)
+            && !self.theme_studio_focus.contains_focused(window, cx)
             && !self.brush_picker_focus.contains_focused(window, cx)
         {
             self.overlay_return_focus = Some(focused);
         }
         if panel_overlay.is_some()
+            && !self.theme_studio_open
             && !self.brush_picker_open
             && !self.email_consent_open
             && !self.widget_panel_focus.contains_focused(window, cx)
         {
             self.widget_panel_focus.focus(window);
+        }
+        if theme_studio_overlay.is_some()
+            && !self.brush_picker_open
+            && !self.email_consent_open
+            && !self.theme_studio_focus.contains_focused(window, cx)
+        {
+            self.theme_studio_focus.focus(window);
         }
         div()
             .id("settings")
@@ -1182,6 +1494,11 @@ impl Render for SettingsView {
                     window.focus_next();
                     if !this.brush_picker_focus.contains_focused(window, cx) {
                         this.brush_picker_focus.focus(window);
+                    }
+                } else if this.theme_studio_open {
+                    window.focus_next();
+                    if !this.theme_studio_focus.contains_focused(window, cx) {
+                        this.theme_studio_focus.focus(window);
                     }
                 } else if this.widget_panel.is_some() {
                     window.focus_next();
@@ -1209,6 +1526,11 @@ impl Render for SettingsView {
                     if !this.brush_picker_focus.contains_focused(window, cx) {
                         this.brush_picker_focus.focus(window);
                     }
+                } else if this.theme_studio_open {
+                    window.focus_prev();
+                    if !this.theme_studio_focus.contains_focused(window, cx) {
+                        this.theme_studio_focus.focus(window);
+                    }
                 } else if this.widget_panel.is_some() {
                     window.focus_prev();
                     if !this.widget_panel_focus.contains_focused(window, cx) {
@@ -1229,6 +1551,15 @@ impl Render for SettingsView {
                 }
                 if this.brush_picker_open {
                     this.close_brush_picker(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.theme_studio_open {
+                    this.theme_studio_open = false;
+                    if let Some(prev) = this.overlay_return_focus.take() {
+                        prev.focus(window);
+                    }
+                    cx.notify();
                     cx.stop_propagation();
                     return;
                 }
@@ -1306,6 +1637,9 @@ impl Render for SettingsView {
             )
             .when(panel_overlay.is_some(), |root| {
                 root.child(panel_overlay.unwrap())
+            })
+            .when(theme_studio_overlay.is_some(), |root| {
+                root.child(theme_studio_overlay.unwrap())
             })
             .when(brush_overlay.is_some(), |root| {
                 root.child(brush_overlay.unwrap())

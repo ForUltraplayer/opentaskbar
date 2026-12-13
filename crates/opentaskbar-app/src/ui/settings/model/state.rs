@@ -310,6 +310,18 @@ impl SettingsView {
         let mut view = Self {
             widget_list_view: false,
             widget_category: "All",
+            theme_nav_filter: ThemeNavFilter::All,
+            theme_surface_tab: ThemeSurfaceTab::Dock,
+            theme_preview_bg: if is_dark {
+                ThemePreviewBg::Dark
+            } else {
+                ThemePreviewBg::Light
+            },
+            theme_preview_flyout_open: false,
+            theme_studio_open: false,
+            theme_studio_focus: cx.focus_handle(),
+            theme_studio_scroll: ScrollHandle::new(),
+            theme_prev_snapshot: None,
             page: initial_page,
             selected_account_provider: "aiusage_codex",
             focus,

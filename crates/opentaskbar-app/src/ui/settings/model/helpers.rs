@@ -882,6 +882,31 @@ pub(crate) struct WidgetPanel {
     pub scroll: ScrollHandle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThemeNavFilter {
+    All,
+    BuiltIn,
+    Custom,
+    Glass,
+    Surfaces,
+    TypographyOled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThemeSurfaceTab {
+    Dock,
+    Menu,
+    Widget,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThemePreviewBg {
+    Dark,
+    Light,
+    Grid,
+}
+
 pub(crate) struct SettingsScrollDrag {
     pub id: &'static str,
     pub handle: ScrollHandle,
@@ -894,6 +919,14 @@ pub struct SettingsView {
     pub(crate) selected_account_provider: &'static str,
     pub(crate) widget_list_view: bool,
     pub(crate) widget_category: &'static str,
+    pub(crate) theme_nav_filter: ThemeNavFilter,
+    pub(crate) theme_surface_tab: ThemeSurfaceTab,
+    pub(crate) theme_preview_bg: ThemePreviewBg,
+    pub(crate) theme_preview_flyout_open: bool,
+    pub(crate) theme_studio_open: bool,
+    pub(crate) theme_studio_focus: FocusHandle,
+    pub(crate) theme_studio_scroll: ScrollHandle,
+    pub(crate) theme_prev_snapshot: Option<DockSettings>,
     pub focus: FocusHandle,
     pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,
     pub(crate) disabled_hint_focus: HashMap<String, FocusHandle>,

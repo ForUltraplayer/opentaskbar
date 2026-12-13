@@ -4,7 +4,46 @@
 #![allow(clippy::assigning_clones, clippy::map_unwrap_or)]
 use crate::ui::settings::*;
 
+use crate::ui::settings::pages::themes::resolved_theme_token_rgba;
+
+fn relative_luminance(c: TokenRgba) -> f64 {
+    let channel = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+pub(crate) fn contrast_ratio(a: TokenRgba, b: TokenRgba) -> f64 {
+    let l1 = relative_luminance(a);
+    let l2 = relative_luminance(b);
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
 impl SettingsView {
+    pub(crate) fn open_theme_studio(
+        &mut self,
+        create_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dropdown = None;
+        if create_new {
+            self.custom_theme_name = loc::t("ThemePackNewDefault");
+            let len = self.custom_theme_name.encode_utf16().count();
+            self.custom_theme_name_selection = len..len;
+        }
+        self.theme_studio_open = true;
+        self.theme_studio_scroll
+            .set_offset(gpui::point(px(0.0), px(0.0)));
+        self.custom_theme_name_focus.focus(window);
+        cx.notify();
+    }
+
     pub(crate) fn save_studio_custom_theme(
         &mut self,
         update_existing: bool,
@@ -74,6 +113,7 @@ impl SettingsView {
                 self.custom_theme_name_selection = len..len;
                 persist_theme_tokens(&mut self.settings, Map::new());
                 self.theme_status = loc::t("ThemeSavedMessage");
+                self.theme_studio_open = false;
                 self.apply_theme_change_immediate(Some(window), &pre_action, cx);
             }
             Err(err) => {
@@ -83,249 +123,72 @@ impl SettingsView {
         }
     }
 
-    pub(crate) fn render_theme_studio(
+    pub(crate) fn render_theme_studio_overlay(
         &self,
         t: &UiTheme,
         is_dark: bool,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut body: Vec<AnyElement> = Vec::new();
-        body.push(
-            self.highlight_target(
-                "ThemeStudio",
-                t,
+    ) -> Option<AnyElement> {
+        if !self.theme_studio_open {
+            return None;
+        }
+        let pal = crate::design::active_palette(is_dark);
+        let surf_col = resolved_theme_token_rgba("DockMaterial", pal.dock_pill);
+        let card_col = resolved_theme_token_rgba("WidgetCard", pal.elevated);
+        let accent_col = resolved_theme_token_rgba("AccentBrush", pal.accent);
+        let text_col = resolved_theme_token_rgba("TextPrimary", pal.text_primary);
+        let border_col = resolved_theme_token_rgba("DockBorderMaterial", pal.border_rgb);
+        let ratio = contrast_ratio(surf_col, text_col);
+
+        let preview_strip = div()
+            .w_full()
+            .h(px(82.0))
+            .bg(rgba(t.surface_muted))
+            .border_b_1()
+            .border_color(rgba(t.border))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
                 div()
-                    .w_full()
-                    .px(px(16.0))
-                    .pt(px(12.0))
-                    .pb(px(10.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(10.0))
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(12.0))
+                    .bg(rgba(surf_col.to_gpui()))
+                    .border_1()
+                    .border_color(rgba(border_col.to_gpui()))
                     .child(
                         div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(loc::t("ThemeStudioSubtitle")),
-                    ),
-            )
-            .into_any_element(),
-        );
-
-        // 8 One-Click Material & Look Presets
-        let presets: [(&str, &str, &str); 8] = [
-            ("liquid_glass", "ThemePresetLiquidGlass", "\u{EB42}"),
-            ("frosted_acrylic", "ThemePresetFrostedAcrylic", "\u{E706}"),
-            ("dark_mica", "ThemePresetDarkMica", "\u{E708}"),
-            ("oled_black", "ThemePresetOledBlack", "\u{E793}"),
-            ("solid_flat", "ThemePresetSolidFlat", "\u{E81E}"),
-            ("minimal", "ThemePresetMinimal", "\u{E738}"),
-            ("vibrant", "ThemePresetVibrant", "\u{E790}"),
-            ("high_contrast", "ThemePresetHighContrast", "\u{E793}"),
-        ];
-        let mut preset_wrap = div().w_full().flex().flex_wrap().gap(px(6.0));
-        for (preset_id, label_key, _glyph) in presets {
-            let pid: &'static str = preset_id;
-            let hover_bg = t.surface_hover;
-            let hover_bd = t.accent;
-            preset_wrap = preset_wrap.child(
-                apply_focus_ring(
-                    div()
-                        .id(SharedString::from(format!("theme-preset-{preset_id}")))
-                        .tab_index(0)
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .bg(rgba(t.surface_muted))
-                        .border_1()
-                        .border_color(rgba(t.border))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0)),
-                    t,
-                    FocusPolicy::FocusVisible,
-                )
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgba(hover_bg)).border_color(rgba(hover_bd)))
-                .active(|s| s.opacity(0.86))
-                .on_click(cx.listener(move |this, _, win, cx| {
-                    this.apply_theme_preset(pid, win, cx);
-                }))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
-                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        this.apply_theme_preset(pid, win, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(11.5)))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgba(t.text_primary))
-                        .child(loc::t(label_key)),
-                ),
-            );
-        }
-        body.push(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .py(px(10.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgba(t.text_secondary))
-                        .child(loc::t("ThemeMaterialPresets")),
-                )
-                .child(preset_wrap)
-                .into_any_element(),
-        );
-
-        // 10 Curated Accent Swatch Pills
-        let mono_hex = if is_dark { "#FFE4E4E7" } else { "#FF27272A" };
-        let accents: [(&str, &str); 10] = [
-            ("aurora", "#FF38BDF8"),
-            ("mauve", "#FFCBA6F7"),
-            ("nord", "#FF88C0D0"),
-            ("gruvbox", "#FFFABD2F"),
-            ("solarized", "#FF2AA198"),
-            ("tokyo", "#FF7AA2F7"),
-            ("emerald", "#FF10B981"),
-            ("rose", "#FFF43F5E"),
-            ("coral", "#FFF97316"),
-            ("mono", mono_hex),
-        ];
-        let mut swatch_bar = div()
-            .w_full()
-            .min_h(px(24.0))
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(7.0));
-        let active_accent_u32 = t.accent;
-        for (slug, hex) in accents {
-            let color_u32 = parse_hex_color(hex).unwrap_or(t.accent);
-            let is_selected = (color_u32 & 0xFFFF_FF00) == (active_accent_u32 & 0xFFFF_FF00);
-            let check_ink = if (color_u32 >> 24) as u16 * 3
-                + ((color_u32 >> 16) & 0xFF) as u16 * 6
-                + ((color_u32 >> 8) & 0xFF) as u16
-                > 1500
-            {
-                0x1111_11ff
-            } else {
-                0xffff_ffff
-            };
-            let hex_click = hex.to_owned();
-            let hex_key = hex.to_owned();
-            swatch_bar = swatch_bar.child(
-                apply_focus_ring(
-                    div()
-                        .id(SharedString::from(format!("studio-accent-{slug}")))
-                        .tab_index(0)
-                        .size(px(24.0))
-                        .flex_shrink_0()
-                        .rounded(px(6.0))
-                        .bg(rgba(color_u32))
-                        .border_2()
-                        .border_color(rgba(if is_selected {
-                            t.text_primary
-                        } else {
-                            t.border
-                        }))
-                        .flex()
-                        .items_center()
-                        .justify_center(),
-                    t,
-                    FocusPolicy::FocusVisible,
-                )
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.88))
-                .when(is_selected, |el| {
-                    el.child(icon_glyph("\u{E73E}", 11.0, check_ink))
-                })
-                .on_click(cx.listener(move |this, _, win, cx| {
-                    this.apply_accent_swatch(&hex_click, win, cx);
-                }))
-                .on_key_down(cx.listener(
-                    move |this, ev: &KeyDownEvent, win, cx| {
-                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            this.apply_accent_swatch(&hex_key, win, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                )),
-            );
-        }
-        body.push(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .py(px(10.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div().flex().items_center().gap(px(8.0)).child(
+                            .size(px(20.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(accent_col.to_gpui())),
+                    )
+                    .child(
                         div()
-                            .text_size(px(fonts::scaled_size(13.0)))
+                            .size(px(20.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(card_col.to_gpui())),
+                    )
+                    .child(
+                        div()
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(card_col.to_gpui()))
+                            .border_1()
+                            .border_color(rgba(border_col.to_gpui()))
+                            .text_size(px(fonts::scaled_size(11.5)))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(t.text_primary))
-                            .child(loc::t("ColorSwatchAccent")),
+                            .text_color(rgba(text_col.to_gpui()))
+                            .child(loc::t("SurfaceDock")),
                     ),
-                )
-                .child(swatch_bar)
-                .into_any_element(),
-        );
+            );
 
-        // 8 Direct Visual Color Picker Swatch Triggers (2-column grid)
-        let quick_tokens: [(&str, &str); 8] = [
-            ("DockMaterial", "ThemeFieldDockMaterial"),
-            ("AccentBrush", "ThemeFieldAccentBrush"),
-            ("TextPrimary", "ThemeFieldTextPrimary"),
-            ("TextSecondary", "ThemeFieldTextSecondary"),
-            ("DockBorderMaterial", "ThemeFieldDockBorderMaterial"),
-            ("WidgetCard", "ThemeFieldWidgetCard"),
-            ("MenuMaterial", "ThemeFieldMenuMaterial"),
-            ("SettingsBackground", "ThemeFieldSettingsBackground"),
-        ];
-        let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
-        for pair in quick_tokens.chunks(2) {
-            let mut row = div().w_full().flex().gap(px(8.0));
-            for &(token_key, label_key) in pair {
-                let resolved = ThemeManager::resolve(token_key)
-                    .and_then(|v| crate::design::theme::token_rgba(&v))
-                    .unwrap_or_else(|| TokenRgba::from_rgb(0x38, 0xbd, 0xf8));
-                row = row.child(div().flex_1().min_w_0().child(color_field(
-                    SharedString::from(format!("studio-pick-{token_key}")),
-                    t,
-                    Some(resolved.to_gpui()),
-                    loc::t(label_key),
-                    Some(SharedString::from(resolved.hex())),
-                    true,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_token_brush_picker(token_key, cx);
-                    }),
-                    None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
-                )));
-            }
-            grid = grid.child(row);
-        }
-        body.push(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .py(px(10.0))
-                .child(grid)
-                .into_any_element(),
-        );
-
-        // Custom Theme Pack Saver Bar (native EntityInputHandler text field + Save / Update / Reset)
+        // Name input
         let name_focused = self.custom_theme_name_focus.is_focused(window);
         let name_caret = Self::byte_index_for_utf16(
             &self.custom_theme_name,
@@ -336,7 +199,7 @@ impl SettingsView {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(fonts::scaled_size(12.0)))
+                .text_size(px(fonts::scaled_size(12.5)))
                 .text_color(rgba(t.text_secondary))
                 .child(loc::t("ThemePackNewDefault"))
         } else {
@@ -348,7 +211,7 @@ impl SettingsView {
                 .overflow_hidden()
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_size(px(fonts::scaled_size(12.5)))
                         .text_color(rgba(t.text_primary))
                         .child(name_before.to_owned()),
                 )
@@ -361,7 +224,7 @@ impl SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_size(px(fonts::scaled_size(12.5)))
                         .text_color(rgba(t.text_primary))
                         .child(name_after.to_owned()),
                 )
@@ -372,10 +235,10 @@ impl SettingsView {
                 .track_focus(&self.custom_theme_name_focus)
                 .tab_index(0)
                 .flex_1()
-                .min_w(px(160.0))
+                .min_w(px(180.0))
                 .h(px(INPUT_HEIGHT))
                 .px(px(10.0))
-                .rounded(px(4.0))
+                .rounded(px(7.0))
                 .bg(rgba(t.surface_muted))
                 .border_1()
                 .border_color(rgba(if name_focused {
@@ -408,47 +271,39 @@ impl SettingsView {
             cx.entity(),
         );
 
-        let is_active_custom = !self.settings.theme_pack.trim().is_empty()
-            && !theme_packs::is_built_in(&self.settings.theme_pack);
-        let mut saver_bar = div()
-            .w_full()
-            .px(px(16.0))
-            .py(px(10.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .child(name_input)
-            .child(button(
-                "btn-theme-save-new",
-                t,
-                loc::t("ThemeSaveAsNew"),
-                ButtonVariant::Primary,
-                cx.listener(|this, _, win, cx| this.save_studio_custom_theme(false, win, cx)),
-            ));
-        if is_active_custom {
-            saver_bar = saver_bar.child(button(
-                "btn-theme-update-custom",
-                t,
-                loc::t("ThemeUpdateCustom"),
-                ButtonVariant::Secondary,
-                cx.listener(|this, _, win, cx| this.save_studio_custom_theme(true, win, cx)),
-            ));
+        // 8 core color tokens (2-column grid); clicking opens the full Solid/Gradient Brush Picker.
+        let quick_tokens: [(&str, &str); 8] = [
+            ("DockMaterial", "ThemeFieldDockMaterial"),
+            ("WidgetCard", "ThemeFieldWidgetCard"),
+            ("AccentBrush", "ThemeFieldAccentBrush"),
+            ("TextPrimary", "ThemeFieldTextPrimary"),
+            ("DockBorderMaterial", "ThemeFieldDockBorderMaterial"),
+            ("MenuMaterial", "ThemeFieldMenuMaterial"),
+            ("TextSecondary", "ThemeFieldTextSecondary"),
+            ("SettingsBackground", "ThemeFieldSettingsBackground"),
+        ];
+        let mut token_grid = div().w_full().flex().flex_col().gap(px(8.0));
+        for pair in quick_tokens.chunks(2) {
+            let mut row = div().w_full().flex().gap(px(8.0));
+            for &(token_key, label_key) in pair {
+                let resolved = resolved_theme_token_rgba(token_key, pal.accent);
+                row = row.child(div().flex_1().min_w_0().child(color_field(
+                    SharedString::from(format!("studio-pick-{token_key}")),
+                    t,
+                    Some(resolved.to_gpui()),
+                    loc::t(label_key),
+                    Some(SharedString::from(resolved.hex())),
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_token_brush_picker(token_key, cx);
+                    }),
+                    None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
+                )));
+            }
+            token_grid = token_grid.child(row);
         }
-        saver_bar = saver_bar.child(button(
-            "btn-theme-reset-overrides",
-            t,
-            loc::t("ThemeEditorReset"),
-            ButtonVariant::Secondary,
-            cx.listener(|this, _, win, cx| {
-                persist_theme_tokens(&mut this.settings, Map::new());
-                this.token_apply_status = loc::t("TokenApplyHint");
-                this.apply_theme_change(Some(win), cx);
-            }),
-        ));
-        body.push(saver_bar.into_any_element());
 
-        // Collapsible Advanced Token Inspector (preserves ThemeTokens & ThemeBrushPicker targets)
+        // Collapsible advanced token inspector
         let tokens_map: Map<String, Value> = self
             .settings
             .extra
@@ -462,51 +317,7 @@ impl SettingsView {
         );
         let show_advanced = self.advanced_tokens_open || force_open;
 
-        body.push(
-            self.highlight_target(
-                "ThemeTokens",
-                t,
-                div()
-                    .w_full()
-                    .px(px(16.0))
-                    .py(px(9.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(fonts::scaled_size(12.5)))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgba(t.text_primary))
-                                    .child(loc::t("ThemeAdvancedTokens")),
-                            )
-                            .when(!tokens_map.is_empty(), |row| {
-                                row.child(badge(t, tokens_map.len().to_string(), true))
-                            }),
-                    )
-                    .child(button(
-                        "btn-toggle-advanced-tokens",
-                        t,
-                        if show_advanced {
-                            loc::t("Close")
-                        } else {
-                            loc::t("Open")
-                        },
-                        ButtonVariant::Secondary,
-                        cx.listener(|this, _, _, cx| {
-                            this.advanced_tokens_open = !this.advanced_tokens_open;
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .into_any_element(),
-        );
-
+        let mut adv_rows: Vec<AnyElement> = Vec::new();
         if show_advanced {
             let cat_opts: Vec<DropdownOption> = THEME_TOKEN_CATEGORIES
                 .iter()
@@ -582,34 +393,34 @@ impl SettingsView {
                 None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
             );
 
-            body.push(
+            adv_rows.push(
                 self.setting_row(
                     None,
                     t,
-                    Some("\u{E790}"),
+                    None,
                     loc::t("ThemeTokenCategory"),
-                    Some(loc::t("SettingDescThemeTokenCategory").into()),
+                    None,
                     self.make_dropdown("token-cat", t, cat_opts, cx),
                     SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );
-            body.push(
+            adv_rows.push(
                 self.setting_row(
                     None,
                     t,
-                    Some("\u{E790}"),
+                    None,
                     loc::t("ThemeTokenName"),
-                    Some(loc::t("SettingDescThemeTokenName").into()),
+                    None,
                     self.make_dropdown("token-key", t, token_opts, cx),
                     SettingRowLayout::Inline,
                 )
                 .into_any_element(),
             );
-            body.push(self.setting_row(
+            adv_rows.push(self.setting_row(
                 Some("ThemeBrushPicker"),
                 t,
-                Some("\u{E790}"),
+                None,
                 loc::t("ThemeBrushPicker"),
                 None,
                 brush_trigger,
@@ -631,13 +442,13 @@ impl SettingsView {
                 let sw_u32 = parse_hex_color(&value).unwrap_or(t.accent);
                 let remove_key = name.clone();
                 let edit_key = name.clone();
-                body.push(
+                adv_rows.push(
                     self.setting_row(
                         None,
                         t,
-                        Some("\u{E790}"),
+                        None,
                         name.clone(),
-                        Some(loc::t("SettingDescThemeCustomEntry").into()),
+                        None,
                         color_field(
                             SharedString::from(format!("tok-sw-{name}")),
                             t,
@@ -669,6 +480,221 @@ impl SettingsView {
             }
         }
 
-        section_card(t, loc::t("ThemeStudioTitle"), body).into_any_element()
+        let is_active_custom = !self.settings.theme_pack.trim().is_empty()
+            && !theme_packs::is_built_in(&self.settings.theme_pack);
+
+        let body = div()
+            .id("theme-studio-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.theme_studio_scroll)
+            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .px(px(18.0))
+            .py(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(name_input),
+            )
+            .child(token_grid)
+            .child(
+                self.highlight_target(
+                    "ThemeTokens",
+                    t,
+                    div()
+                        .w_full()
+                        .pt(px(8.0))
+                        .border_t_1()
+                        .border_color(rgba(t.border))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(fonts::scaled_size(12.5)))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgba(t.text_primary))
+                                        .child(loc::t("ThemeAdvancedTokens")),
+                                )
+                                .child(compact_card_button(
+                                    "btn-toggle-advanced-tokens",
+                                    t,
+                                    if show_advanced {
+                                        loc::t("Close")
+                                    } else {
+                                        loc::t("Open")
+                                    },
+                                    ButtonVariant::Secondary,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.advanced_tokens_open = !this.advanced_tokens_open;
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .children(adv_rows),
+                ),
+            );
+
+        let contrast_color = if ratio >= 4.5 {
+            t.text_secondary
+        } else {
+            t.destructive
+        };
+        let footer = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(12.0))
+            .border_t_1()
+            .border_color(rgba(t.border))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .mr_auto()
+                    .text_size(px(fonts::scaled_size(12.0)))
+                    .text_color(rgba(contrast_color))
+                    .child(format!("{ratio:.1}:1")),
+            )
+            .child(button(
+                "btn-theme-reset-overrides",
+                t,
+                loc::t("ThemeEditorReset"),
+                ButtonVariant::Secondary,
+                cx.listener(|this, _, win, cx| {
+                    persist_theme_tokens(&mut this.settings, Map::new());
+                    this.token_apply_status = loc::t("TokenApplyHint");
+                    this.apply_theme_change(Some(win), cx);
+                }),
+            ))
+            .when(is_active_custom, |bar| {
+                bar.child(button(
+                    "btn-theme-update-custom",
+                    t,
+                    loc::t("ThemeUpdateCustom"),
+                    ButtonVariant::Secondary,
+                    cx.listener(|this, _, win, cx| this.save_studio_custom_theme(true, win, cx)),
+                ))
+            })
+            .child(button(
+                "btn-theme-save-new",
+                t,
+                loc::t("ThemeSaveAsNew"),
+                ButtonVariant::Primary,
+                cx.listener(|this, _, win, cx| this.save_studio_custom_theme(false, win, cx)),
+            ));
+
+        let dialog = self.highlight_target(
+            "ThemeStudio",
+            t,
+            div()
+                .track_focus(&self.theme_studio_focus)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .w(px(560.0))
+                .max_w(px(580.0))
+                .max_h(px(620.0))
+                .rounded(px(14.0))
+                .bg(rgba(t.surface))
+                .border_1()
+                .border_color(rgba(t.border))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(18.0))
+                        .py(px(13.0))
+                        .border_b_1()
+                        .border_color(rgba(t.border))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(fonts::scaled_size(15.0)))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgba(t.text_primary))
+                                .child(loc::t("ThemeStudioTitle")),
+                        )
+                        .child(
+                            div()
+                                .id("theme-studio-close")
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover({
+                                    let hover_bg = t.surface_hover;
+                                    move |s| s.bg(rgba(hover_bg))
+                                })
+                                .on_click(cx.listener(|this, _, win, cx| {
+                                    this.theme_studio_open = false;
+                                    if let Some(prev) = this.overlay_return_focus.take() {
+                                        prev.focus(win);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon_glyph("\u{E711}", 12.0, t.text_secondary)),
+                        ),
+                )
+                .child(preview_strip)
+                .child(body)
+                .child(footer),
+        );
+
+        Some(
+            div()
+                .id("theme-studio-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x0809_0bc0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(20.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, win, cx| {
+                        this.theme_studio_open = false;
+                        if let Some(prev) = this.overlay_return_focus.take() {
+                            prev.focus(win);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(dialog)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contrast_ratio;
+    use crate::design::tokens::Rgba as TokenRgba;
+
+    #[test]
+    fn contrast_ratio_matches_wcag_extremes() {
+        let black = TokenRgba::from_rgb(0, 0, 0);
+        let white = TokenRgba::from_rgb(255, 255, 255);
+        assert!((contrast_ratio(black, white) - 21.0).abs() < 0.05);
+        assert!((contrast_ratio(black, black) - 1.0).abs() < 0.01);
     }
 }

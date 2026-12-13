@@ -44,6 +44,31 @@ impl SettingsView {
                 cx,
             );
         }
+        if self.page == SettingsPage::Themes {
+            self.theme_nav_filter = ThemeNavFilter::All;
+            self.theme_surface_tab = match entry.row_id.as_str() {
+                "SurfaceMenu"
+                | "SurfaceOpacityLabel:Menu"
+                | "SurfaceOpacityLabel:Surfaces"
+                | "SurfaceBorderMenu" => ThemeSurfaceTab::Menu,
+                "SurfaceWidget" | "SurfaceOpacityLabel:Widget" | "SurfaceBorderWidget" => {
+                    ThemeSurfaceTab::Widget
+                }
+                "SurfaceSettings" | "SurfaceOpacityLabel:Settings" | "SurfaceBorderSettings" => {
+                    ThemeSurfaceTab::Settings
+                }
+                _ => ThemeSurfaceTab::Dock,
+            };
+            if matches!(
+                entry.row_id.as_str(),
+                "ThemeStudio" | "ThemeTokens" | "ThemeBrushPicker"
+            ) {
+                self.theme_studio_open = true;
+                if matches!(entry.row_id.as_str(), "ThemeTokens" | "ThemeBrushPicker") {
+                    self.advanced_tokens_open = true;
+                }
+            }
+        }
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
         // A fresh anchor is attached to the target row on the next render. Prepaint records
         // that row's origin; the scroll scheduled in `render` then aligns it with the top of

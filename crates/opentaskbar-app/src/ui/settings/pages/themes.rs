@@ -14,6 +14,7 @@ mod brush_picker;
 mod cards;
 mod page;
 mod presets;
+mod preview;
 mod studio;
 
 pub use self::accent::*;
@@ -21,4 +22,5 @@ pub use self::brush_picker::*;
 pub use self::cards::*;
 pub use self::page::*;
 pub use self::presets::*;
+pub use self::preview::*;
 pub use self::studio::*;
