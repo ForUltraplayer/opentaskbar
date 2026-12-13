@@ -20,8 +20,19 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::{Interface, Result, factory};
 use windows_numerics::{Matrix3x2, Vector2};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowDisplayAffinity, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+use windows_sys::Win32::{
+    Foundation::{HWND as RawHwnd, RECT as RawRect, SIZE},
+    Graphics::Dwm::{
+        DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
+        DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+        DwmUpdateThumbnailProperties,
+    },
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetSystemMetrics, GetWindowDisplayAffinity,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        WS_POPUP,
+    },
 };
 
 pub(super) fn live(window: &RunningWindow) -> bool {
@@ -36,11 +47,11 @@ pub(super) fn live(window: &RunningWindow) -> bool {
 
 pub(super) fn available(window: &RunningWindow) -> bool {
     let mut affinity = 0;
-    // SAFETY: read-only queries. On systems that cannot report affinity WGC
-    // still enforces exclusion and we reject empty frames before display.
+    // SAFETY: read-only queries. Minimized (`IsIconic`) windows are supported via
+    // an offscreen DWM thumbnail host in `Capture::start`. On systems that cannot
+    // report affinity WGC still enforces exclusion and we reject empty frames before display.
     unsafe {
         live(window)
-            && IsIconic(window.hwnd as _) == 0
             && (GetWindowDisplayAffinity(window.hwnd as _, &raw mut affinity) == 0 || affinity == 0)
     }
 }
@@ -126,9 +137,122 @@ unsafe fn draw_faded(
     }
 }
 
+/// Offscreen DWM thumbnail host used to capture minimized (`IsIconic`) windows
+/// whose last-rendered surface is still held by DWM even when the user is on the desktop.
+struct ThumbnailHost {
+    hwnd: RawHwnd,
+    thumb: isize,
+}
+
+impl ThumbnailHost {
+    fn new(target_hwnd: RawHwnd) -> Result<Self> {
+        // SAFETY: read-only virtual screen metrics and an offscreen tool window
+        // owned by this thread, destroyed on drop.
+        unsafe {
+            let vleft = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vtop = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let raw_host = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                windows::core::w!("STATIC").as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                vleft.saturating_sub(4096),
+                vtop.saturating_sub(4096),
+                64,
+                64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            if raw_host.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let mut thumb: isize = 0;
+            let reg_hr = DwmRegisterThumbnail(raw_host, target_hwnd, &raw mut thumb);
+            if reg_hr < 0 || thumb == 0 {
+                DestroyWindow(raw_host);
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    reg_hr,
+                )));
+            }
+            let host = Self {
+                hwnd: raw_host,
+                thumb,
+            };
+            let mut src_size = SIZE { cx: 0, cy: 0 };
+            let query_hr = DwmQueryThumbnailSourceSize(thumb, &raw mut src_size);
+            if query_hr < 0 || src_size.cx <= 0 || src_size.cy <= 0 {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    if query_hr < 0 { query_hr } else { -1 },
+                )));
+            }
+            // Cap the offscreen host to a reasonable preview size to bound VRAM.
+            let max_dim = 960.0_f32;
+            let scale = (max_dim / src_size.cx as f32)
+                .min(max_dim / src_size.cy as f32)
+                .min(1.0);
+            let width = ((src_size.cx as f32 * scale).round() as i32).clamp(16, 1920);
+            let height = ((src_size.cy as f32 * scale).round() as i32).clamp(16, 1080);
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                raw_host,
+                std::ptr::null_mut(),
+                vleft.saturating_sub(width).saturating_sub(256),
+                vtop.saturating_sub(height).saturating_sub(256),
+                width,
+                height,
+                windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOOWNERZORDER,
+            );
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY,
+                rcDestination: RawRect {
+                    left: 0,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                },
+                rcSource: RawRect::default(),
+                opacity: 255,
+                fVisible: 1,
+                fSourceClientAreaOnly: 0,
+            };
+            let upd_hr = DwmUpdateThumbnailProperties(thumb, &raw const props);
+            if upd_hr < 0 {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    upd_hr,
+                )));
+            }
+            ShowWindow(raw_host, SW_SHOWNOACTIVATE);
+            Ok(host)
+        }
+    }
+}
+
+impl Drop for ThumbnailHost {
+    fn drop(&mut self) {
+        // SAFETY: both handles were created by `ThumbnailHost::new` on this thread.
+        unsafe {
+            if self.thumb != 0 {
+                let _: i32 = DwmUnregisterThumbnail(self.thumb);
+            }
+            if !self.hwnd.is_null() {
+                DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
 pub(super) struct Capture {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
+    /// Kept alive for minimized windows so DWM continues compositing into it
+    /// while WGC captures the offscreen thumbnail host.
+    _host: Option<ThumbnailHost>,
+    /// Set once a non-empty frame has been verified; avoids per-frame GPU->CPU
+    /// readback stalls on subsequent live frames of the same window.
+    verified: bool,
 }
 
 impl Drop for Capture {
@@ -142,10 +266,20 @@ impl Capture {
     pub fn start(window: &RunningWindow) -> Result<Self> {
         let dxgi: IDXGIDevice = spatial_glass::shared_d3d11_device()?.cast()?;
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        // SAFETY: read-only Win32 query on a live window handle.
+        let is_iconic = unsafe { IsIconic(window.hwnd as _) != 0 };
+        let host = if is_iconic {
+            Some(ThumbnailHost::new(window.hwnd as _)?)
+        } else {
+            None
+        };
+        let capture_hwnd = host
+            .as_ref()
+            .map_or(HWND(window.hwnd as _), |h| HWND(h.hwnd));
         // SAFETY: the caller checks window identity and capture eligibility,
         // and the DXGI device is held until WinRT acquires its own reference.
         let (item, device) = unsafe {
-            let item: GraphicsCaptureItem = interop.CreateForWindow(HWND(window.hwnd as _))?;
+            let item: GraphicsCaptureItem = interop.CreateForWindow(capture_hwnd)?;
             (
                 item,
                 CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?
@@ -159,7 +293,12 @@ impl Capture {
             item.Size()?,
         )?;
         let session = pool.CreateCaptureSession(&item)?;
-        let capture = Self { session, pool };
+        let capture = Self {
+            session,
+            pool,
+            _host: host,
+            verified: false,
+        };
         drop(capture.session.SetIsCursorCaptureEnabled(false));
         drop(capture.session.SetIsBorderRequired(false));
         capture.session.StartCapture()?;
@@ -167,20 +306,44 @@ impl Capture {
     }
 
     pub fn update(
-        &self,
+        &mut self,
         engine: &DcompEngine,
         surface: &IDCompositionSurface,
         mirror: Option<&IDCompositionSurface>,
         layout: Layout,
     ) -> Result<Option<bool>> {
-        let frame = match self.pool.TryGetNextFrame() {
-            Ok(frame) => frame,
-            Err(e) if e.code() == S_OK => return Ok(None),
-            Err(e) => return Err(e),
+        // Drain any queued older frames so we always paint the most recent one.
+        let mut latest: Option<Direct3D11CaptureFrame> = None;
+        loop {
+            match self.pool.TryGetNextFrame() {
+                Ok(frame) => {
+                    if let Some(prev) = latest.replace(frame) {
+                        drop(prev.Close());
+                    }
+                }
+                Err(e) if e.code() == S_OK => break,
+                Err(e) => {
+                    if let Some(prev) = latest {
+                        drop(prev.Close());
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let Some(frame) = latest else {
+            return Ok(None);
         };
-        let result = paint(&frame, engine, surface, mirror, layout);
+        let needs_probe = !self.verified;
+        let result = paint(&frame, engine, surface, mirror, layout, needs_probe);
         frame.Close()?;
-        result.map(Some)
+        match result {
+            Ok(true) => {
+                self.verified = true;
+                Ok(Some(true))
+            }
+            Ok(false) => Ok(Some(false)),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -190,6 +353,7 @@ fn paint(
     surface: &IDCompositionSurface,
     mirror: Option<&IDCompositionSurface>,
     l: Layout,
+    needs_probe: bool,
 ) -> Result<bool> {
     let size = frame.ContentSize()?;
     let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
@@ -215,13 +379,17 @@ fn paint(
             );
             Ok(())
         };
-        // Only a tiny GPU-downsampled probe crosses to the CPU, never a window-sized bitmap.
-        let probe = engine.preview_pixels(12, 8, &mut |dc| draw(dc, rect(0.0, 0.0, 12.0, 8.0)))?;
-        if !probe
-            .pixels()
-            .any(|p| p[3] > 0 && p.0[..3].iter().any(|&c| c > 8))
-        {
-            return Ok(false);
+        if needs_probe {
+            // Only a tiny GPU-downsampled probe crosses to the CPU on the first frame,
+            // never on every live frame and never a window-sized bitmap.
+            let probe =
+                engine.preview_pixels(12, 8, &mut |dc| draw(dc, rect(0.0, 0.0, 12.0, 8.0)))?;
+            if !probe
+                .pixels()
+                .any(|p| p[3] > 0 && p.0[..3].iter().any(|&c| c > 2))
+            {
+                return Ok(false);
+            }
         }
         let scale = (l.width / w).min(l.height / h);
         let x = (l.width - w * scale) * 0.5;

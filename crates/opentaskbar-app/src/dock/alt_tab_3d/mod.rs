@@ -6,6 +6,9 @@ mod scene;
 
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::{
@@ -18,7 +21,7 @@ use windows::core::{Error, Result};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
-    System::LibraryLoader::GetModuleHandleW,
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -29,11 +32,69 @@ const CLASS: &str = "OpenTaskbarAltTab3D";
 const NAVIGATE: u32 = WM_APP + 1;
 const FINISH: u32 = WM_APP + 2;
 const FRAME: usize = 1;
+/// 10ms (`USER_TIMER_MINIMUM`) avoids Windows' 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
+const FRAME_MS: u32 = 10;
+
+/// Shared across the dedicated keyboard hook thread and the dock UI thread.
+static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct HookThread {
+    thread_id: u32,
+    join: Option<JoinHandle<()>>,
+}
+
+impl HookThread {
+    fn start() -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Result<u32>>(1);
+        let join = thread::Builder::new()
+            .name("alt-tab-hook".into())
+            .spawn(move || {
+                // SAFETY: installs a low-level keyboard hook on this dedicated
+                // message-only thread so dock UI/GPU work can never cause a
+                // Windows LowLevelHooksTimeout that drops Alt+Tab to Explorer.
+                unsafe {
+                    let instance = GetModuleHandleW(null());
+                    let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), instance, 0);
+                    if hook.is_null() {
+                        let _ = tx.send(Err(Error::from_thread()));
+                        return;
+                    }
+                    let mut msg = std::mem::zeroed::<MSG>();
+                    // Force message queue creation before publishing the thread ID.
+                    PeekMessageW(&raw mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+                    let _ = tx.send(Ok(GetCurrentThreadId()));
+                    while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&raw const msg);
+                        DispatchMessageW(&raw const msg);
+                    }
+                    unhook(hook);
+                }
+            })
+            .map_err(|_| Error::from_thread())?;
+        let thread_id = rx.recv().map_err(|_| Error::from_thread())??;
+        Ok(Self {
+            thread_id,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for HookThread {
+    fn drop(&mut self) {
+        // SAFETY: thread_id is a live Win32 thread with a message queue.
+        unsafe {
+            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
 
 thread_local! {
     static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
-    static KEYBOARD: Cell<HHOOK> = const { Cell::new(null_mut()) };
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static HOOK_THREAD: RefCell<Option<HookThread>> = const { RefCell::new(None) };
     static MOTION: Cell<bool> = const { Cell::new(false) };
     static STYLE: Cell<AltTabStyle> = const { Cell::new(AltTabStyle::CoverFlow) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
@@ -88,14 +149,18 @@ pub(super) fn apply_settings(settings: &DockSettings) {
             log::warn(format!("Alt+Tab window: {}", Error::from_thread()));
             return;
         }
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), instance, 0);
-        if hook.is_null() {
-            log::warn(format!("Alt+Tab keyboard hook: {}", Error::from_thread()));
-            DestroyWindow(hwnd);
-            return;
+        TARGET_HWND.store(hwnd as usize, Ordering::Release);
+        match HookThread::start() {
+            Ok(thread) => {
+                TARGET.set(hwnd);
+                HOOK_THREAD.with(|slot| *slot.borrow_mut() = Some(thread));
+            }
+            Err(err) => {
+                TARGET_HWND.store(0, Ordering::Release);
+                log::warn(format!("Alt+Tab keyboard hook: {err}"));
+                DestroyWindow(hwnd);
+            }
         }
-        TARGET.set(hwnd);
-        KEYBOARD.set(hook);
     }
 }
 
@@ -107,10 +172,11 @@ fn unhook(handle: HHOOK) {
 }
 
 fn disable() {
-    unhook(KEYBOARD.replace(null_mut()));
+    TARGET_HWND.store(0, Ordering::Release);
+    ACTIVE.store(false, Ordering::Release);
+    HOOK_THREAD.with(|slot| drop(slot.borrow_mut().take()));
     let hwnd = TARGET.replace(null_mut());
     if !hwnd.is_null() {
-        ACTIVE.set(false);
         // COM may pump a settings reload during a draw. In that case the
         // outer dispatch drops the session and destroys the old target.
         if !SESSION.with(|state| {
@@ -135,7 +201,7 @@ fn down(key: u16) -> bool {
 }
 
 fn post(message: u32, value: usize) -> bool {
-    let hwnd = TARGET.get();
+    let hwnd = TARGET_HWND.load(Ordering::Acquire) as HWND;
     // SAFETY: only scalar commands go to our own UI thread.
     !hwnd.is_null() && unsafe { PostMessageW(hwnd, message, value, 0) } != 0
 }
@@ -161,10 +227,10 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         // SAFETY: WH_KEYBOARD_LL supplies this struct for HC_ACTION only.
         let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
         let key = event.vkCode as u16;
-        let active = ACTIVE.get();
+        let active = ACTIVE.load(Ordering::Acquire);
         if event.flags & LLKHF_UP != 0 {
             if active && matches!(key, VK_LMENU | VK_RMENU | VK_MENU) && post(FINISH, 1) {
-                ACTIVE.set(false);
+                ACTIVE.store(false, Ordering::Release);
             }
         } else if event.flags & LLKHF_INJECTED == 0 {
             let alt = event.flags & LLKHF_ALTDOWN != 0;
@@ -182,7 +248,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                         (NAVIGATE, usize::from(action), true)
                     };
                     if post(cmd, param) {
-                        ACTIVE.set(stay_active);
+                        ACTIVE.store(stay_active, Ordering::Release);
                         return 1;
                     }
                 } else if active
@@ -192,7 +258,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     )
                     && post(FINISH, 0)
                 {
-                    ACTIVE.set(false);
+                    ACTIVE.store(false, Ordering::Release);
                 }
             }
         }
@@ -203,7 +269,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
 
 unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
     // A NOACTIVATE window cannot rely on foreground wheel routing.
-    if code == HC_ACTION as i32 && msg as u32 == WM_MOUSEWHEEL && data != 0 && ACTIVE.get() {
+    if code == HC_ACTION as i32
+        && msg as u32 == WM_MOUSEWHEEL
+        && data != 0
+        && ACTIVE.load(Ordering::Acquire)
+    {
         // SAFETY: WH_MOUSE_LL provides MSLLHOOKSTRUCT for the callback duration.
         let delta = unsafe { (*(data as *const MSLLHOOKSTRUCT)).mouseData >> 16 } as i16;
         if delta != 0
@@ -342,7 +412,7 @@ impl Session {
             self.next_capture = self.last;
             scene.focus(next, &self.windows[next])?;
             scene.arrange(next, self.spring.offset)?;
-            self.timer(16)?;
+            self.timer(FRAME_MS)?;
         }
         Ok(())
     }
@@ -375,7 +445,7 @@ impl Session {
         self.last = Instant::now();
         scene.focus(next, &self.windows[next])?;
         scene.arrange(next, self.spring.offset)?;
-        self.timer(16)
+        self.timer(FRAME_MS)
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -390,20 +460,21 @@ impl Session {
                 self.spring.tick(dt);
                 scene.arrange(self.selected, self.spring.offset)?;
             }
+            let animating = self.spring.offset.abs() > 0.05;
             if self.style.uses_live_capture() && now >= self.next_capture {
-                scene.refresh(&self.windows, self.selected)?;
-                self.next_capture = now + Duration::from_millis(60);
+                scene.refresh(&self.windows, self.selected, animating)?;
+                self.next_capture = now + Duration::from_millis(40);
             }
         }
         let idle_ms = if self.style.uses_live_capture() {
-            66
+            40
         } else {
             100
         };
         self.timer(if self.spring.offset == 0.0 {
             idle_ms
         } else {
-            16
+            FRAME_MS
         })
     }
 
@@ -434,7 +505,7 @@ fn handle(
         } else {
             *slot = Session::start(hwnd, step)?;
             if slot.is_none() {
-                ACTIVE.set(false);
+                ACTIVE.store(false, Ordering::Release);
             }
         }
         return Ok(None);
@@ -447,22 +518,22 @@ fn handle(
     let target = match msg {
         FINISH => (w == 1).then_some(session.selected),
         WM_LBUTTONUP => {
-            ACTIVE.set(false);
+            ACTIVE.store(false, Ordering::Release);
             session.hit(f32::from(l as i16), f32::from((l >> 16) as i16))
         }
         // A release may arrive between PeekMessage and dispatch. Let the
         // queued FINISH choose commit vs. cancel before tearing down the session.
-        WM_TIMER if !ACTIVE.get() => return Ok(None),
+        WM_TIMER if !ACTIVE.load(Ordering::Acquire) => return Ok(None),
         WM_TIMER if down(VK_MENU) => {
             session.tick()?;
             return Ok(None);
         }
         WM_TIMER => {
-            ACTIVE.set(false);
+            ACTIVE.store(false, Ordering::Release);
             Some(session.selected)
         }
         _ => {
-            ACTIVE.set(false);
+            ACTIVE.store(false, Ordering::Release);
             None
         }
     };
@@ -508,7 +579,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 return Ok(None);
             }
             if result.is_err() {
-                ACTIVE.set(false);
+                ACTIVE.store(false, Ordering::Release);
                 drop(slot.take());
             }
             result

@@ -29,6 +29,8 @@ use super::layout::{Layout, Pose};
 
 const REFLECTION_SCALE_Y: f32 = 0.56;
 const CARD_FILL: (u8, u8, u8) = (29, 35, 48);
+const MAX_CONCURRENT_SNAPSHOTS: usize = 3;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(1500);
 
 fn child(
     engine: &DcompEngine,
@@ -440,7 +442,7 @@ fn preview_surface(engine: &DcompEngine, l: Layout) -> Result<IDCompositionSurfa
 }
 
 impl Card {
-    fn preview(&mut self, engine: &DcompEngine, capture: &Capture, l: Layout) -> Result<bool> {
+    fn preview(&mut self, engine: &DcompEngine, capture: &mut Capture, l: Layout) -> Result<bool> {
         if self.surface.is_none() {
             self.surface = Some(preview_surface(engine, l)?);
         }
@@ -456,11 +458,16 @@ impl Card {
         let Some(valid) = capture.update(engine, surface, mirror, l)? else {
             return Ok(false);
         };
-        self.image.try_set_content(valid.then_some(surface))?;
-        self.icon.set_opacity(if valid { 0.0 } else { 1.0 });
+        if !valid {
+            // An initial blank frame may arrive before the window paints; keep waiting
+            // until a real frame arrives or the caller's timeout expires.
+            return Ok(false);
+        }
+        self.image.try_set_content(Some(surface))?;
+        self.icon.set_opacity(0.0);
         if let Some(refl) = &self.reflection {
-            refl.image.try_set_content(mirror.filter(|_| valid))?;
-            refl.icon.set_opacity(if valid { 0.0 } else { 1.0 });
+            refl.image.try_set_content(mirror)?;
+            refl.icon.set_opacity(0.0);
         }
         self.sampled = true;
         Ok(true)
@@ -518,13 +525,13 @@ pub(super) struct Scene {
     pub layout: Layout,
     accent: (u8, u8, u8),
     stream: Option<Capture>,
-    snapshot: Option<(usize, Capture, Instant)>,
+    snapshots: Vec<(usize, Capture, Instant)>,
 }
 
 impl Drop for Scene {
     fn drop(&mut self) {
         self.stream = None;
-        self.snapshot = None;
+        self.snapshots.clear();
         self.engine.detach_target();
     }
 }
@@ -744,7 +751,7 @@ impl Scene {
             layout: l,
             accent,
             stream: None,
-            snapshot: None,
+            snapshots: Vec::new(),
         })
     }
 
@@ -764,9 +771,17 @@ impl Scene {
     }
 
     pub fn focus(&mut self, i: usize, window: &RunningWindow) -> Result<()> {
-        self.stream = None;
-        self.snapshot = None;
-        if let Some(card) = self.cards.get_mut(&i) {
+        // Promote an in-progress snapshot for the newly focused card instead of
+        // cancelling it, and keep other side-card snapshots running across Tab presses.
+        self.stream = self
+            .snapshots
+            .iter()
+            .position(|(idx, _, _)| *idx == i)
+            .map(|pos| self.snapshots.swap_remove(pos).1);
+        if self.stream.is_none()
+            && let Some(card) = self.cards.get_mut(&i)
+            && card.surface.is_none()
+        {
             card.sampled = false;
         }
         let l = self.layout;
@@ -1138,7 +1153,12 @@ impl Scene {
         Ok(())
     }
 
-    pub fn refresh(&mut self, windows: &[RunningWindow], selected: usize) -> Result<()> {
+    pub fn refresh(
+        &mut self,
+        windows: &[RunningWindow],
+        selected: usize,
+        animating: bool,
+    ) -> Result<()> {
         if !self.layout.style.uses_live_capture() {
             return Ok(());
         }
@@ -1149,42 +1169,54 @@ impl Scene {
         if !capture::available(window) {
             self.stream = None;
             card.fallback()?;
-        } else if let Some(stream) = &self.stream {
+        } else if let Some(stream) = &mut self.stream {
             if card.preview(&self.engine, stream, self.layout).is_err() {
                 self.stream = None;
                 card.fallback()?;
             }
-        } else if !card.sampled {
+        } else if !animating {
             self.stream = Capture::start(window).ok();
-            card.sampled = self.stream.is_none();
+            if self.stream.is_none() && card.surface.is_none() {
+                card.sampled = true;
+            }
         }
-        // Keep one live stream. Side cards get one snapshot at a time, nearest first.
-        if let Some((i, stream, started)) = self.snapshot.take() {
-            if let Some(card) = self.cards.get_mut(&i) {
-                if !capture::available(&windows[i])
-                    || started.elapsed() > Duration::from_millis(350)
-                {
-                    card.fallback()?;
-                } else {
-                    match card.preview(&self.engine, &stream, self.layout) {
-                        Ok(false) => self.snapshot = Some((i, stream, started)),
-                        Ok(true) => {}
-                        Err(_) => card.fallback()?,
-                    }
+
+        // Pump all in-progress side-card snapshots (bounded to MAX_CONCURRENT_SNAPSHOTS).
+        let mut remaining = Vec::with_capacity(self.snapshots.len());
+        for (i, mut stream, started) in self.snapshots.drain(..) {
+            let Some(card) = self.cards.get_mut(&i) else {
+                continue;
+            };
+            if !capture::available(&windows[i]) || started.elapsed() > SNAPSHOT_TIMEOUT {
+                card.fallback()?;
+            } else {
+                match card.preview(&self.engine, &mut stream, self.layout) {
+                    Ok(false) => remaining.push((i, stream, started)),
+                    Ok(true) => {}
+                    Err(_) => card.fallback()?,
                 }
             }
-        } else if let Some(&(i, _)) = self
-            .stack
-            .iter()
-            .rev()
-            .find(|(i, _)| *i != selected && !self.cards[i].sampled)
-        {
-            if capture::available(&windows[i])
-                && let Ok(stream) = Capture::start(&windows[i])
-            {
-                self.snapshot = Some((i, stream, Instant::now()));
-            } else if let Some(card) = self.cards.get_mut(&i) {
-                card.fallback()?;
+        }
+        self.snapshots = remaining;
+
+        // Start new side-card snapshots only when the spring has settled so WGC
+        // session creation never stutters mid-transition.
+        if !animating {
+            while self.snapshots.len() < MAX_CONCURRENT_SNAPSHOTS {
+                let next = self.stack.iter().rev().find_map(|&(i, _)| {
+                    (i != selected
+                        && !self.cards[&i].sampled
+                        && !self.snapshots.iter().any(|(idx, _, _)| *idx == i))
+                    .then_some(i)
+                });
+                let Some(i) = next else { break };
+                if capture::available(&windows[i])
+                    && let Ok(stream) = Capture::start(&windows[i])
+                {
+                    self.snapshots.push((i, stream, Instant::now()));
+                } else if let Some(card) = self.cards.get_mut(&i) {
+                    card.fallback()?;
+                }
             }
         }
         self.commit()
@@ -1301,10 +1333,10 @@ mod tests {
         scene.focus(1, &window)?;
         scene.arrange(1, 0.5)?;
         scene.arrange(1, 0.0)?;
-        let stream = Capture::start(&window)?;
+        let mut stream = Capture::start(&window)?;
         let start = Instant::now();
         let card = scene.cards.get_mut(&1).unwrap();
-        while !card.preview(&scene.engine, &stream, scene.layout)? {
+        while !card.preview(&scene.engine, &mut stream, scene.layout)? {
             assert!(
                 start.elapsed() < Duration::from_secs(3),
                 "WGC frame timed out"
