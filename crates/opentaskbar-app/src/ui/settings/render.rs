@@ -471,16 +471,6 @@ impl Render for SettingsView {
             .into_any_element();
             (items, vec![general, make_nav(SettingsPage::AiAccounts, cx)])
         } else if theme_gallery {
-            let all_packs = theme_packs::discover(&Self::themes_root());
-            let built_in_count = all_packs
-                .iter()
-                .filter(|pack| theme_packs::is_built_in(&pack.id))
-                .count()
-                + 1;
-            let custom_count = all_packs
-                .iter()
-                .filter(|pack| !theme_packs::is_built_in(&pack.id))
-                .count();
             let rail = UiTheme {
                 surface_muted: t.accent_soft,
                 text_primary: t.accent,
@@ -526,7 +516,6 @@ impl Render for SettingsView {
                                   glyph: &'static str,
                                   label: String,
                                   filter: ThemeNavFilter,
-                                  count: Option<usize>,
                                   cx: &mut Context<Self>|
              -> AnyElement {
                 sidebar_nav_item(
@@ -535,7 +524,7 @@ impl Render for SettingsView {
                     glyph,
                     label,
                     SidebarNavState {
-                        count_badge: count.map(|n| n.to_string()),
+                        count_badge: None,
                         active: self.theme_nav_filter == filter,
                         icon_only: icon_rail,
                     },
@@ -555,7 +544,6 @@ impl Render for SettingsView {
                 "\u{E80A}",
                 loc::t("WidgetCategoryAll"),
                 ThemeNavFilter::All,
-                None,
                 cx,
             ));
             if !icon_rail {
@@ -575,7 +563,6 @@ impl Render for SettingsView {
                 "\u{E81E}",
                 loc::t("ThemeBuiltInBadge"),
                 ThemeNavFilter::BuiltIn,
-                Some(built_in_count),
                 cx,
             ));
             items.push(make_theme_nav(
@@ -583,7 +570,6 @@ impl Render for SettingsView {
                 "\u{E70F}",
                 loc::t("ThemeCustomBadge"),
                 ThemeNavFilter::Custom,
-                Some(custom_count),
                 cx,
             ));
             if !icon_rail {
@@ -603,7 +589,6 @@ impl Render for SettingsView {
                 "\u{EB42}",
                 loc::t("SectionTheme"),
                 ThemeNavFilter::Glass,
-                None,
                 cx,
             ));
             items.push(make_theme_nav(
@@ -611,7 +596,6 @@ impl Render for SettingsView {
                 "\u{E7F4}",
                 loc::t("SectionSurfaces"),
                 ThemeNavFilter::Surfaces,
-                None,
                 cx,
             ));
             items.push(make_theme_nav(
@@ -619,7 +603,6 @@ impl Render for SettingsView {
                 "\u{E8D3}",
                 loc::t("SectionDisplayCare"),
                 ThemeNavFilter::TypographyOled,
-                None,
                 cx,
             ));
             let bottom = vec![

@@ -16,7 +16,6 @@ impl SettingsView {
         &self,
         t: &UiTheme,
         spec: ThemeCardSpec,
-        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ThemeCardSpec {
@@ -248,8 +247,8 @@ impl SettingsView {
 
         div()
             .id(SharedString::from(format!("theme-card-{card_id}")))
-            .w(px(width))
-            .flex_shrink_0()
+            .flex_1()
+            .min_w_0()
             .rounded(px(12.0))
             .bg(rgba(t.surface))
             .border_1()

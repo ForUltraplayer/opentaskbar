@@ -26,15 +26,6 @@ pub(crate) fn theme_grid_columns(available_width: f32) -> usize {
     }
 }
 
-pub(crate) fn theme_grid_layout(width: f32) -> (usize, f32) {
-    if !width.is_finite() || width <= 0.0 {
-        return (1, 220.0);
-    }
-    let columns = theme_grid_columns(width);
-    let gaps = THEME_CARD_GAP * (columns - 1) as f32;
-    (columns, ((width - gaps) / columns as f32).max(140.0))
-}
-
 impl SettingsView {
     pub(crate) fn render_themes(
         &self,
@@ -145,7 +136,7 @@ impl SettingsView {
                 specs.retain(|spec| spec.title.to_lowercase().contains(&query));
             }
 
-            let (columns, card_w) = theme_grid_layout(available_width);
+            let columns = theme_grid_columns(available_width);
             let mut pack_head = div()
                 .w_full()
                 .flex()
@@ -155,22 +146,10 @@ impl SettingsView {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(fonts::scaled_size(14.5)))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgba(t.text_primary))
-                                .child(loc::t("ThemePack")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fonts::scaled_size(12.0)))
-                                .text_color(rgba(t.text_secondary))
-                                .child(specs.len().to_string()),
-                        ),
+                        .text_size(px(fonts::scaled_size(14.5)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgba(t.text_primary))
+                        .child(loc::t("ThemePack")),
                 )
                 .child(
                     div()
@@ -222,11 +201,14 @@ impl SettingsView {
             } else {
                 let mut cards: Vec<AnyElement> = specs
                     .into_iter()
-                    .map(|spec| self.render_theme_card(t, spec, card_w, cx))
+                    .map(|spec| self.render_theme_card(t, spec, cx))
                     .collect();
                 while !cards.is_empty() {
                     let take = columns.min(cards.len());
-                    let chunk: Vec<AnyElement> = cards.drain(..take).collect();
+                    let mut chunk: Vec<AnyElement> = cards.drain(..take).collect();
+                    while chunk.len() < columns {
+                        chunk.push(div().flex_1().min_w_0().into_any_element());
+                    }
                     grid_rows = grid_rows.child(
                         div()
                             .w_full()
@@ -270,9 +252,6 @@ impl SettingsView {
             ];
             let preset_cols = if available_width >= 660.0 { 4 } else { 2 };
             let preset_gap = 9.0;
-            let preset_w = ((available_width - preset_gap * (preset_cols - 1) as f32)
-                / preset_cols as f32)
-                .max(120.0);
             let mut preset_grid = div().w_full().flex().flex_col().gap(px(preset_gap));
             for chunk in presets.chunks(preset_cols) {
                 let mut row = div().w_full().flex().gap(px(preset_gap));
@@ -285,7 +264,8 @@ impl SettingsView {
                             div()
                                 .id(SharedString::from(format!("theme-preset-{preset_id}")))
                                 .tab_index(0)
-                                .w(px(preset_w))
+                                .flex_1()
+                                .min_w_0()
                                 .px(px(11.0))
                                 .py(px(9.0))
                                 .rounded(px(9.0))
@@ -622,9 +602,9 @@ impl SettingsView {
                             .child(loc::t("ThemeMaterialPresets")),
                     )
                     .child(preset_grid)
-                    .child(section_card(t, loc::t("SectionTheme"), glass_rows))
                     .into_any_element(),
             );
+            out.push(section_card(t, loc::t("SectionTheme"), glass_rows).into_any_element());
         }
 
         // ---------------------------------------------------------------------
@@ -686,7 +666,7 @@ impl SettingsView {
                     self.highlight_target(
                         "DockBackground",
                         t,
-                        div().child(self.surface_row(
+                        div().w_full().flex().flex_col().child(self.surface_row(
                             t,
                             cx,
                             "surf-dock",
@@ -700,7 +680,7 @@ impl SettingsView {
                     self.highlight_target(
                         "DockOpacity",
                         t,
-                        div().child(disabled_hint(
+                        div().w_full().flex().flex_col().child(disabled_hint(
                             SharedString::from("hint-opacity-0"),
                             t,
                             self.settings.dock_background == SurfaceBackground::None,
@@ -740,7 +720,7 @@ impl SettingsView {
                     self.highlight_target(
                         "SurfaceOpacityLabel:Surfaces",
                         t,
-                        div().child(disabled_hint(
+                        div().w_full().flex().flex_col().child(disabled_hint(
                             SharedString::from("hint-opacity-1"),
                             t,
                             self.settings.menu_background == SurfaceBackground::None,
@@ -1140,6 +1120,23 @@ impl SettingsView {
                 ),
             ];
 
+            let mut surface_card = div()
+                .w_full()
+                .rounded(px(12.0))
+                .bg(rgba(t.surface))
+                .border_1()
+                .border_color(rgba(t.border))
+                .flex()
+                .flex_col();
+            let row_count = surface_rows.len();
+            for (idx, row) in surface_rows.into_iter().enumerate() {
+                surface_card = surface_card.child(row);
+                if idx + 1 < row_count {
+                    surface_card =
+                        surface_card.child(div().h(px(1.0)).mx(px(16.0)).bg(rgba(t.separator)));
+                }
+            }
+
             out.push(
                 div()
                     .w_full()
@@ -1163,18 +1160,7 @@ impl SettingsView {
                             )
                             .child(surface_tabs),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .rounded(px(12.0))
-                            .bg(rgba(t.surface))
-                            .border_1()
-                            .border_color(rgba(t.border))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .children(surface_rows),
-                    )
+                    .child(surface_card)
                     .into_any_element(),
             );
 
@@ -1343,7 +1329,7 @@ impl SettingsView {
                 self.highlight_target(
                     "SurfaceTrueBlack",
                     t,
-                    div().w_full().child(section_card(
+                    section_card(
                         t,
                         loc::t("SectionDisplayCare"),
                         vec![
@@ -1501,7 +1487,7 @@ impl SettingsView {
                                 SettingRowLayout::Inline,
                             ),
                         ],
-                    )),
+                    ),
                 )
                 .into_any_element(),
             );
@@ -1513,7 +1499,7 @@ impl SettingsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{theme_grid_columns, theme_grid_layout};
+    use super::theme_grid_columns;
 
     #[test]
     fn theme_grid_columns_scales_with_width() {
@@ -1522,15 +1508,5 @@ mod tests {
         assert_eq!(theme_grid_columns(720.0), 3);
         assert_eq!(theme_grid_columns(1080.0), 4);
         assert_eq!(theme_grid_columns(f32::NAN), 2);
-    }
-
-    #[test]
-    fn theme_grid_layout_preserves_positive_card_width() {
-        let (cols, card_w) = theme_grid_layout(800.0);
-        assert_eq!(cols, 3);
-        assert!(card_w > 240.0);
-        let (fallback_cols, fallback_w) = theme_grid_layout(0.0);
-        assert_eq!(fallback_cols, 1);
-        assert!(fallback_w > 0.0);
     }
 }
