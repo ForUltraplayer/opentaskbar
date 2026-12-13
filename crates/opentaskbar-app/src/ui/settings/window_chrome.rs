@@ -30,9 +30,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LoadImageW, PostMessageW, RemovePropW,
     SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
-    SetWindowPos, ShowWindow, WM_APP, WM_DISPLAYCHANGE, WM_EXITSIZEMOVE, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED, WS_BORDER,
-    WS_CAPTION, WS_DLGFRAME, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SetWindowPos, ShowWindow, WM_APP, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED,
+    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::platform::win32_helpers::{set_window_long_ptr, wide};
@@ -90,7 +90,6 @@ unsafe extern "system" {
 pub(crate) struct WindowChanges {
     pub display: bool,
     pub theme: bool,
-    pub drag_ended: bool,
 }
 
 #[derive(Default)]
@@ -106,7 +105,6 @@ static WINDOW_CHANGE_STATE: Mutex<WindowChangeState> = Mutex::new(WindowChangeSt
     pending: WindowChanges {
         display: false,
         theme: false,
-        drag_ended: false,
     },
     closed: false,
     waker: None,
@@ -133,7 +131,7 @@ pub(crate) fn next_window_change() -> impl Future<Output = Option<WindowChanges>
             if state.closed {
                 return Poll::Ready(None);
             }
-            if state.pending.display || state.pending.theme || state.pending.drag_ended {
+            if state.pending.display || state.pending.theme {
                 return Poll::Ready(Some(std::mem::take(&mut state.pending)));
             }
             state.waker = Some(cx.waker().clone());
@@ -151,7 +149,6 @@ pub(crate) fn notify_window_change(change: WindowChanges) {
         }
         state.pending.display |= change.display;
         state.pending.theme |= change.theme;
-        state.pending.drag_ended |= change.drag_ended;
         state.waker.take()
     });
     if let Some(waker) = waker {
@@ -321,7 +318,6 @@ unsafe extern "system" fn nc_subclass_proc(
             notify_window_change(WindowChanges {
                 display: true,
                 theme: false,
-                drag_ended: false,
             });
             // SAFETY: forwarding to GPUI's window proc so its own display metrics update.
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -331,20 +327,15 @@ unsafe extern "system" fn nc_subclass_proc(
             notify_window_change(WindowChanges {
                 display: false,
                 theme: true,
-                drag_ended: false,
             });
             // SAFETY: forwarding to GPUI's window proc for its own appearance handling.
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
-        WM_EXITSIZEMOVE => {
-            notify_window_change(WindowChanges {
-                display: false,
-                theme: false,
-                drag_ended: true,
-            });
-            // SAFETY: forwarding to GPUI's window proc after notifying drag completion.
-            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-        }
+        // GPUI's `handle_size_move_loop` starts a 10ms Win32 timer that forces a full
+        // layout + D3D11 redraw on every tick during `SC_MOVE`. Because Settings is
+        // fixed-size (`is_resizable: false`), moving never changes layout; swallowing
+        // these messages lets DWM move the composited surface at native refresh rate.
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => 0,
         WM_NCDESTROY => {
             clear_window_change_subscriber();
             let prop = wide(SETTINGS_WINDOW_PROP);

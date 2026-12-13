@@ -320,6 +320,7 @@ impl SettingsView {
             theme_preview_island_expanded: false,
             theme_packs_cache: None,
             last_glass_sync: None,
+            system_is_dark: win32::read_system_is_dark(),
             theme_studio_open: false,
             theme_studio_focus: cx.focus_handle(),
             theme_studio_scroll: ScrollHandle::new(),
@@ -515,22 +516,19 @@ impl SettingsView {
             while let Some(changes) = window_chrome::next_window_change().await {
                 if this
                     .update(cx, |view, cx| {
-                        if changes.drag_ended
-                            && let Some(ref mut glass) = view.spatial_glass
-                        {
-                            glass.set_dragging(false);
-                        }
                         if changes.display {
                             view.refresh_display_monitors(cx);
                         }
-                        if changes.theme
-                            && view.settings.theme == AppTheme::System
-                            && view.resolve_is_dark()
-                                != (crate::design::theme::ThemeManager::effective_theme()
-                                    == AppTheme::Dark)
-                        {
-                            sync_from_settings(&view.settings);
-                            cx.notify();
+                        if changes.theme {
+                            view.system_is_dark = win32::read_system_is_dark();
+                            if view.settings.theme == AppTheme::System
+                                && view.resolve_is_dark()
+                                    != (crate::design::theme::ThemeManager::effective_theme()
+                                        == AppTheme::Dark)
+                            {
+                                sync_from_settings(&view.settings);
+                                cx.notify();
+                            }
                         }
                     })
                     .is_err()
@@ -1172,7 +1170,7 @@ impl SettingsView {
         match self.settings.theme {
             AppTheme::Dark => true,
             AppTheme::Light => false,
-            AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
+            AppTheme::System | AppTheme::Unknown => self.system_is_dark,
         }
     }
 

@@ -489,7 +489,6 @@ impl SettingsView {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.theme_studio_scroll)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .px(px(18.0))
             .py(px(14.0))
             .flex()

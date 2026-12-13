@@ -933,9 +933,6 @@ mod imp {
         last_pointer: Option<(f32, f32, f32)>,
         /// Last successfully committed root opacity.
         last_opacity: f32,
-        /// While dragging a large window, swap the live HostBackdropBrush blur to the
-        /// pre-allocated solid tint brush so DWM does not re-run dual Gaussian blurs every pixel.
-        dragging: bool,
     }
 
     impl Drop for SpatialGlassHost {
@@ -1079,7 +1076,6 @@ mod imp {
                 last_root_offset: Cell::new(None),
                 last_pointer: Some((-1000.0, -1000.0, 58.0)),
                 last_opacity: 1.0,
-                dragging: false,
             })
         }
 
@@ -1122,31 +1118,9 @@ mod imp {
             }
         }
 
-        /// Temporarily swaps the live `HostBackdropBrush` double-blur effect to the
-        /// pre-allocated solid tint brush during interactive window drags (`SC_MOVE`) so DWM
-        /// composites at full monitor refresh rate, then restores live glass on release.
-        pub fn set_dragging(&mut self, dragging: bool) {
-            if self.dragging == dragging {
-                return;
-            }
-            self.dragging = dragging;
-            if dragging {
-                self.clear_pointer();
-                let _ = self.primary.bind_color(self.tint_brush.as_ref());
-                if let Some(segment) = &self.secondary {
-                    let _ = segment.bind_color(self.tint_brush.as_ref());
-                }
-            } else {
-                let _ = self.primary.bind(self.effect_brush.as_ref());
-                if let Some(segment) = &self.secondary {
-                    let _ = segment.bind(self.effect_brush.as_ref());
-                }
-            }
-        }
-
         /// Moves the 3D cursor edge light in window-local pixel coordinates (0 allocations).
         pub fn set_pointer(&mut self, x_px: f32, y_px: f32) {
-            if self.dragging || !self.config.enabled || !self.config.pointer_light {
+            if !self.config.enabled || !self.config.pointer_light {
                 return;
             }
             self.move_light(x_px, y_px);
@@ -1370,19 +1344,12 @@ mod imp {
             effect_brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
             effect_brush.SetSourceParameter(&HSTRING::from("Tint"), &tint_brush)?;
             self.point_light.SetColor(point_light_color(p))?;
-            if self.dragging {
-                self.primary.bind_color(Some(&tint_brush))?;
-                if let Some(segment) = &self.secondary {
-                    let _ = segment.bind_color(Some(&tint_brush));
-                }
-            } else {
-                self.primary.bind(Some(&effect_brush))?;
-                if let Some(segment) = &self.secondary
-                    && let Err(err) = segment.bind(Some(&effect_brush))
-                {
-                    let _ = self.primary.bind(self.effect_brush.as_ref());
-                    return Err(err);
-                }
+            self.primary.bind(Some(&effect_brush))?;
+            if let Some(segment) = &self.secondary
+                && let Err(err) = segment.bind(Some(&effect_brush))
+            {
+                let _ = self.primary.bind(self.effect_brush.as_ref());
+                return Err(err);
             }
             effect_brush_guard.disarm();
             factory_guard.disarm();
@@ -1608,11 +1575,6 @@ mod imp {
             let brush = effect
                 .map(Interface::cast::<CompositionBrush>)
                 .transpose()?;
-            self.glass_visual.SetBrush(brush.as_ref())
-        }
-
-        fn bind_color(&self, color: Option<&CompositionColorBrush>) -> WinResult<()> {
-            let brush = color.map(Interface::cast::<CompositionBrush>).transpose()?;
             self.glass_visual.SetBrush(brush.as_ref())
         }
 
@@ -2654,7 +2616,6 @@ mod imp {
         pub fn apply_config(&mut self, config: SpatialGlassConfig) {
             self.config = config;
         }
-        pub fn set_dragging(&mut self, _dragging: bool) {}
         pub fn set_pointer(&mut self, _x_px: f32, _y_px: f32) {}
         pub fn clear_pointer(&mut self) {}
         pub fn set_root_offset(&self, _offset_x_px: f32, _offset_y_px: f32) {}

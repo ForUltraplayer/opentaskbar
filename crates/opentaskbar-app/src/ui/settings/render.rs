@@ -761,9 +761,6 @@ impl Render for SettingsView {
                             .flex_col()
                             .overflow_y_scroll()
                             .track_scroll(&self.sidebar_scroll_handle)
-                            .on_scroll_wheel(cx.listener(|_, _, _, cx| {
-                                cx.notify();
-                            }))
                             .children(top_nav),
                     )
                     .children(sidebar_scrollbar_el),
@@ -1204,15 +1201,9 @@ impl Render for SettingsView {
                         .flex()
                         .flex_col()
                         .gap(px(3.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, _| {
-                                if let Some(ref mut glass) = this.spatial_glass {
-                                    glass.set_dragging(true);
-                                }
-                                crate::platform::win32::start_native_window_drag(window);
-                            }),
-                        )
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            crate::platform::win32::start_native_window_drag(window);
+                        })
                         .child(
                             div()
                                 .text_size(px(fonts::scaled_role_size(TypeRole::PageTitle)))
@@ -1385,15 +1376,9 @@ impl Render for SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, _| {
-                            if let Some(ref mut glass) = this.spatial_glass {
-                                glass.set_dragging(true);
-                            }
-                            crate::platform::win32::start_native_window_drag(window);
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        crate::platform::win32::start_native_window_drag(window);
+                    })
                     .child(
                         div()
                             .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
@@ -1675,7 +1660,6 @@ impl SettingsView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(handle)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
     }
 
     fn settings_scrollbar(
@@ -1685,21 +1669,28 @@ impl SettingsView {
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let cur_off: f32 = (-handle.offset().y).into();
-        ScrollbarGeometry::from_handle(handle).map(|geometry| {
+        ScrollbarGeometry::from_handle(handle).map(|_| {
             let active_alpha = ((t.scrollbar_thumb & 0xff) + 0x40).min(0xff);
             let active_fill = rgba(t.scrollbar_thumb & 0xffff_ff00 | active_alpha);
+            let idle_fill = rgba(t.scrollbar_thumb);
             let active = self
                 .scrollbar_drag
                 .as_ref()
                 .is_some_and(|drag| drag.id == id);
             let track = handle.clone();
-            let thumb = handle.clone();
+            let paint_handle = handle.clone();
             let thin = id != "settings-scrollbar";
+            let thumb_w = if active {
+                if thin { 6.0 } else { 8.0 }
+            } else if thin {
+                4.0
+            } else {
+                6.0
+            };
+            let thumb_fill = if active { active_fill } else { idle_fill };
 
             div()
                 .id(id)
-                .group(id)
                 .absolute()
                 .top_0()
                 .bottom_0()
@@ -1712,8 +1703,17 @@ impl SettingsView {
                         if let Some(geometry) = ScrollbarGeometry::from_handle(&track) {
                             let mouse_y = f32::from(ev.position.y);
                             let viewport_y = f32::from(ev.position.y - track.bounds().origin.y);
-                            let offset = geometry.click_offset(viewport_y);
-                            track.set_offset(gpui::point(px(0.0), px(-offset)));
+                            let cur_off: f32 = (-track.offset().y).into();
+                            let thumb_top = geometry.thumb_top(cur_off);
+                            let offset = if viewport_y >= thumb_top
+                                && viewport_y <= thumb_top + geometry.thumb_h
+                            {
+                                cur_off
+                            } else {
+                                let next = geometry.click_offset(viewport_y);
+                                track.set_offset(gpui::point(px(0.0), px(-next)));
+                                next
+                            };
                             this.scrollbar_drag = Some(SettingsScrollDrag {
                                 id,
                                 handle: track.clone(),
@@ -1726,38 +1726,31 @@ impl SettingsView {
                     }),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .top(px(geometry.thumb_top(cur_off)))
-                        .w_full()
-                        .h(px(geometry.thumb_h))
-                        .flex()
-                        .justify_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                                let offset = f32::from(-thumb.offset().y);
-                                this.scrollbar_drag = Some(SettingsScrollDrag {
-                                    id,
-                                    handle: thumb.clone(),
-                                    start_y: f32::from(ev.position.y),
-                                    start_offset: offset,
-                                });
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(if thin { 4.0 } else { 6.0 }))
-                                .rounded(px(4.0))
-                                .bg(rgba(t.scrollbar_thumb))
-                                .group_hover(id, move |style| style.bg(active_fill))
-                                .when(active, |thumb| {
-                                    thumb.w(px(if thin { 6.0 } else { 8.0 })).bg(active_fill)
-                                }),
-                        ),
+                    // Paint the thumb from the live `ScrollHandle` offset so wheel scrolling
+                    // never needs `cx.notify()` / full SettingsView tree rebuilds.
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            if let Some(geometry) = ScrollbarGeometry::from_handle(&paint_handle) {
+                                let cur_off: f32 = (-paint_handle.offset().y).into();
+                                let top = geometry.thumb_top(cur_off);
+                                let track_w: f32 = bounds.size.width.into();
+                                let left = ((track_w - thumb_w) * 0.5).max(0.0);
+                                let thumb_bounds = gpui::Bounds::new(
+                                    gpui::point(
+                                        bounds.origin.x + px(left),
+                                        bounds.origin.y + px(top),
+                                    ),
+                                    gpui::size(px(thumb_w), px(geometry.thumb_h)),
+                                );
+                                window.paint_quad(
+                                    gpui::fill(thumb_bounds, thumb_fill)
+                                        .corner_radii(gpui::Corners::all(px(4.0))),
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
                 )
                 .into_any_element()
         })
@@ -1770,9 +1763,6 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.end_stepper_repeat(cx);
-        if let Some(ref mut glass) = self.spatial_glass {
-            glass.set_dragging(false);
-        }
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }

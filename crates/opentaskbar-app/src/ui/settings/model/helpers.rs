@@ -849,6 +849,7 @@ pub struct SettingsView {
     pub(crate) theme_packs_cache:
         Option<(bool, Vec<crate::ui::settings::pages::themes::ThemeCardSpec>)>,
     pub(crate) last_glass_sync: Option<(SpatialGlassConfig, u32, u32, u32)>,
+    pub(crate) system_is_dark: bool,
     pub(crate) theme_studio_open: bool,
     pub(crate) theme_studio_focus: FocusHandle,
     pub(crate) theme_studio_scroll: ScrollHandle,
