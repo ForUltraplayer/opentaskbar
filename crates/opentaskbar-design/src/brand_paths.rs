@@ -241,6 +241,9 @@ pub fn currency_brand_path(code: &str) -> Option<&'static str> {
         "JPY" | "CNY" => Some(
             "F1 M5.5 4H8.3L12 10.2L15.7 4H18.5L13.5 11.8H17V13.6H13.2V15.4H17V17.2H13.2V20H10.8V17.2H7V15.4H10.8V13.6H7V11.8H10.5L5.5 4Z",
         ),
+        "RUB" => Some(
+            "F0 M8 4H13.8C17.2 4 19.4 6.1 19.4 9.1C19.4 12.1 17.2 14.2 13.8 14.2H10.6V16H15.8V17.8H10.6V20.5H8V17.8H5.8V16H8V14.2H5.8V12.2H8V4Z M10.6 6.2V12H13.6C15.5 12 16.8 10.9 16.8 9.1C16.8 7.3 15.5 6.2 13.6 6.2H10.6Z",
+        ),
         "XAU" | "GOLD" => Some("F1 M6.5 9H17.5L20 17H4L6.5 9Z M8.5 6H15.5L16.8 8.2H7.2L8.5 6Z"),
         _ => None,
     }
@@ -256,9 +259,39 @@ pub fn currency_brand_color(code: &str) -> Option<Rgb> {
         "GBP" => Some((0x6d, 0x28, 0xd9)),
         "TRY" => Some((0xdc, 0x26, 0x26)),
         "JPY" | "CNY" => Some((0xe1, 0x1d, 0x48)),
+        "RUB" => Some((0x3b, 0x82, 0xf6)),
         "XAU" | "GOLD" => Some((0xd9, 0xa5, 0x20)),
         _ => None,
     }
+}
+
+/// Resolves a vector logo and brand color for a finance flyout header title
+/// (e.g. `"ETH/USD"`, `"USD/TRY"`, `"RUB/TRY"`, `"NVDA"`).
+#[must_use]
+pub fn finance_hero_logo(title: &str) -> Option<(&'static str, Rgb)> {
+    let symbol = title.split('/').next().unwrap_or(title).trim();
+    if symbol.is_empty() {
+        return None;
+    }
+    if let Some(path) = crypto_brand_path(symbol) {
+        return Some((
+            path,
+            crypto_brand_color(symbol).unwrap_or((0x62, 0x7e, 0xea)),
+        ));
+    }
+    if let Some(path) = currency_brand_path(symbol) {
+        return Some((
+            path,
+            currency_brand_color(symbol).unwrap_or((0x1f, 0x9d, 0x55)),
+        ));
+    }
+    if let Some(path) = stock_brand_path(symbol) {
+        return Some((
+            path,
+            stock_brand_color(symbol).unwrap_or((0x3b, 0x82, 0xf6)),
+        ));
+    }
+    None
 }
 
 /// Vector silhouette (24x24 viewBox) for well-known public stock tickers.
@@ -796,7 +829,7 @@ pub unsafe fn draw_brand_logo(
 /// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_logo(
     factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
+    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     data: &str,
     dest: D2D_RECT_F,
     color: Rgb,

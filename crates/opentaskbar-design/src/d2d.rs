@@ -620,6 +620,28 @@ mod dc_renderer {
             }
         }
 
+        /// Paints a 24x24 vector brand logo path inside `rect` using the live D2D render target.
+        pub fn draw_brand_path(
+            &mut self,
+            data: &str,
+            rect: D2D_RECT_F,
+            color: (u8, u8, u8),
+            alpha: f32,
+        ) -> bool {
+            // SAFETY: `_factory` and `target` are live Direct2D objects on this thread.
+            unsafe {
+                crate::brand_paths::draw_path_data_logo(
+                    &self._factory,
+                    &self.target,
+                    data,
+                    rect,
+                    color,
+                    alpha,
+                )
+                .is_ok()
+            }
+        }
+
         fn create_premul_bitmap(&self, w: u32, h: u32, premul: &[u8]) -> Option<ID2D1Bitmap> {
             let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT {

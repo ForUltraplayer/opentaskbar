@@ -447,7 +447,13 @@ impl FlyoutState<'_> {
                         right_value,
                     } => {
                         let well = sf(44.0);
-                        let icon_rgb = system_ink.unwrap_or(*glyph_color);
+                        let is_finance_glyph = matches!(*glyph, 0xe945 | 0xe8c7 | 0xe9d2);
+                        let brand_logo = is_finance_glyph
+                            .then(|| opentaskbar_design::brand_paths::finance_hero_logo(title))
+                            .flatten();
+                        let icon_rgb = system_ink
+                            .or_else(|| brand_logo.map(|(_, rgb)| rgb))
+                            .unwrap_or(*glyph_color);
                         let well_fill = d2d_rgba(icon_rgb, if is_dark { 0.16 } else { 0.13 });
                         let well_stroke = d2d_rgba(icon_rgb, if is_dark { 0.34 } else { 0.28 });
                         d2d.fill_rrect_bordered(
@@ -460,13 +466,47 @@ impl FlyoutState<'_> {
                             well_stroke,
                             1.0,
                         );
-                        let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
-                        d2d.draw_glyph(
-                            ch,
-                            d2d_rect(pad_f, yf, pad_f + well, yf + well),
-                            sf(22.0),
-                            d2d_rgba(icon_rgb, 1.0),
-                        );
+                        let drew_brand = brand_logo.is_some_and(|(path, _)| {
+                            let inset = sf(10.0);
+                            d2d.draw_brand_path(
+                                path,
+                                d2d_rect(
+                                    pad_f + inset,
+                                    yf + inset,
+                                    pad_f + well - inset,
+                                    yf + well - inset,
+                                ),
+                                icon_rgb,
+                                1.0,
+                            )
+                        });
+                        if !drew_brand {
+                            if is_finance_glyph
+                                && let Some(ch) = title
+                                    .split('/')
+                                    .next()
+                                    .and_then(|s| s.trim().chars().find(|c| c.is_alphanumeric()))
+                            {
+                                let mono = ch.to_uppercase().to_string();
+                                d2d.draw_text(
+                                    &mono,
+                                    d2d_rect(pad_f, yf, pad_f + well, yf + well),
+                                    sf(20.0),
+                                    DWRITE_FONT_WEIGHT_BOLD,
+                                    TextAlign::Center,
+                                    d2d_rgba(icon_rgb, 1.0),
+                                    false,
+                                );
+                            } else {
+                                let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E706}');
+                                d2d.draw_glyph(
+                                    ch,
+                                    d2d_rect(pad_f, yf, pad_f + well, yf + well),
+                                    sf(22.0),
+                                    d2d_rgba(icon_rgb, 1.0),
+                                );
+                            }
+                        }
 
                         let art_reserve = 0.0;
                         // Size the right-hand value by measurement: the largest face whose
