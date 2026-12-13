@@ -36,6 +36,25 @@ pub struct WifiNetwork {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothPeer {
     pub name: String,
+    /// PnP instance id (`BTHENUM\DEV_<MAC12>\...`, `BTHLE\DEV_<MAC12>\...`). Carries the
+    /// stable MAC identity so consumers can match battery rows by `bt:<MAC12>` instead
+    /// of by friendly name.
+    pub instance_id: String,
+}
+
+/// Dedupe identity for one enumerated peer: the canonical Bluetooth MAC when the
+/// instance id carries one, else the normalized instance id, and only the lowercase
+/// name as a last resort. Two distinct devices sharing a friendly name therefore
+/// stay separate rows.
+fn bluetooth_peer_dedupe_key(instance_id: &str, name: &str) -> String {
+    if let Some(bt_id) = crate::wireless_battery::bt_id_from_instance(instance_id) {
+        return bt_id.to_ascii_lowercase();
+    }
+    let instance = instance_id.trim();
+    if !instance.is_empty() {
+        return format!("instance:{}", instance.to_ascii_lowercase());
+    }
+    format!("name:{}", name.trim().to_ascii_lowercase())
 }
 
 /// Result of the WinRT Wi-Fi access request.
@@ -437,12 +456,43 @@ pub fn bluetooth_peers() -> Vec<BluetoothPeer> {
             .trim_end_matches('\0')
             .trim()
             .to_owned();
-        if !name.is_empty() && seen.insert(name.to_lowercase()) {
-            rows.push(BluetoothPeer { name });
+        if !name.is_empty() && seen.insert(bluetooth_peer_dedupe_key(&instance_id, &name)) {
+            rows.push(BluetoothPeer { name, instance_id });
         }
     }
     // SAFETY: `set` came from SetupDiGetClassDevsW above.
     unsafe { SetupDiDestroyDeviceInfoList(set) };
     rows.sort_by_key(|row| row.name.to_lowercase());
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_dedupe_keys_by_mac_identity_before_name() {
+        // Same friendly name, distinct MACs: both peers must keep their own row.
+        let a = bluetooth_peer_dedupe_key(r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0", "Buds Pro");
+        let b = bluetooth_peer_dedupe_key(r"BTHLE\DEV_112233445566\7&1&0", "Buds Pro");
+        assert_ne!(a, b);
+
+        // Same MAC, different names / service nodes: one physical device.
+        let c = bluetooth_peer_dedupe_key(r"BTHENUM\{0000110B}-...\7&1&0&AABBCCDDEEFF_C", "X");
+        assert_eq!(a, c);
+
+        // Embedded-MAC forms canonicalize to the same `bt:<mac12>` key.
+        assert_eq!(
+            bluetooth_peer_dedupe_key(r"BTHLE\DEV_aabbccddeeff\7&1&0", "Lowercase"),
+            a
+        );
+
+        // No MAC: fall back to the instance id, then to the lowercase name.
+        let no_mac = bluetooth_peer_dedupe_key(r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97", "Buds Pro");
+        assert_eq!(no_mac, "instance:bthhfenum\\bthhfpaudio\\8&3a2b&0&97");
+        assert_eq!(
+            bluetooth_peer_dedupe_key("", "Buds Pro"),
+            bluetooth_peer_dedupe_key("  ", "buds pro")
+        );
+    }
 }

@@ -9,7 +9,7 @@ use crate::ui::flyout::FlyoutButton;
 use crate::widgets::*;
 use opentaskbar_platform::quick_network;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// `MessageBeep` type for the "Default Beep" system sound (`MB_OK`).
@@ -92,7 +92,12 @@ fn quick_network_snapshot() -> &'static Mutex<QuickNetworkSnapshot> {
     SNAPSHOT.get_or_init(|| Mutex::new(QuickNetworkSnapshot::default()))
 }
 
-/// Pairs the WinRT paired-device list with the PnP battery/kind snapshot.
+/// Pairs the WinRT paired-device list with the unified battery snapshot. Matching is
+/// MAC-first: the peer's PnP instance and the battery row's stable id must resolve to
+/// the same canonical `bt:<MAC12>` (surviving different friendly names), falling back
+/// to an exact name match and then the cleaned-name substring heuristic. Only
+/// verified-live rows show a battery; a stale or disconnected row (or an unknown
+/// level) leaves `battery: None` — never a made-up `0`.
 fn quick_bluetooth_rows(
     peers: Vec<quick_network::BluetoothPeer>,
     battery: &[telemetry::BluetoothBatteryDevice],
@@ -100,10 +105,21 @@ fn quick_bluetooth_rows(
     peers
         .into_iter()
         .map(|peer| {
+            let peer_bt = telemetry::canonical_bt_id(&peer.instance_id);
             let lower = peer.name.to_lowercase();
-            let meta = battery
-                .iter()
-                .find(|device| device.name.eq_ignore_ascii_case(&peer.name))
+            let meta = peer_bt
+                .as_deref()
+                .and_then(|bt| {
+                    battery.iter().find(|device| {
+                        telemetry::canonical_bt_id(&device.id)
+                            .is_some_and(|device_bt| device_bt.eq_ignore_ascii_case(bt))
+                    })
+                })
+                .or_else(|| {
+                    battery
+                        .iter()
+                        .find(|device| device.name.eq_ignore_ascii_case(&peer.name))
+                })
                 .or_else(|| {
                     battery.iter().find(|device| {
                         let name = device.name.to_lowercase();
@@ -111,12 +127,14 @@ fn quick_bluetooth_rows(
                     })
                 });
             let kind = meta.map_or_else(
-                || telemetry::classify_bluetooth_device(&peer.name, ""),
+                || telemetry::classify_bluetooth_device(&peer.name, &peer.instance_id),
                 |device| device.kind,
             );
             QuickBluetoothRow {
                 name: peer.name,
-                battery: meta.map(|device| device.percent.min(100) as u8),
+                battery: meta
+                    .filter(|device| device.is_live())
+                    .map(|device| device.percent.min(100) as u8),
                 glyph: kind.fluent_glyph_u16(),
             }
         })
@@ -126,7 +144,12 @@ fn quick_bluetooth_rows(
 static QUICK_NETWORK_SCANNING: AtomicBool = AtomicBool::new(false);
 static QUICK_BLUETOOTH_SCANNING: AtomicBool = AtomicBool::new(false);
 
-fn start_quick_network_scan(update: flyout::LiveUpdateHandle, wifi_on: bool, bluetooth_on: bool) {
+fn start_quick_network_scan(
+    update: flyout::LiveUpdateHandle,
+    wifi_on: bool,
+    bluetooth_on: bool,
+    bt_live_battery: Vec<telemetry::BluetoothBatteryDevice>,
+) {
     // Wi-Fi and Bluetooth scans run on separate supervised threads: a hung
     // Bluetooth enumeration must not block the Wi-Fi list (or wedge the
     // scanning flag) forever.
@@ -203,17 +226,30 @@ fn start_quick_network_scan(update: flyout::LiveUpdateHandle, wifi_on: bool, blu
                 // Supervised scan: enumeration can hang inside WinRT (observed
                 // on Windows 11, where the async status query never returns),
                 // so the inner thread is abandoned on timeout instead of
-                // wedging this flag (and the Wi-Fi list) forever.
+                // wedging this flag (and the Wi-Fi list) forever. The shared
+                // cancel flag also stops the abandoned thread's bounded WinRT
+                // waits as soon as the supervision window expires.
                 let (tx, rx) = std::sync::mpsc::channel();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = Arc::clone(&cancel);
                 let inner = std::thread::Builder::new()
                     .name("opentaskbar-quick-bluetooth-scan".to_owned())
                     .spawn(move || {
-                        let battery = telemetry::query_bluetooth_battery_pnp().unwrap_or_default();
+                        let battery = telemetry::query_bluetooth_battery_unified(
+                            &worker_cancel,
+                            &bt_live_battery,
+                        );
                         let rows = quick_bluetooth_rows(quick_network::bluetooth_peers(), &battery);
                         let _ = tx.send(rows);
                     });
                 let rows = match inner {
-                    Ok(_) => rx.recv_timeout(Duration::from_secs(12)).ok(),
+                    Ok(_) => {
+                        let rows = rx.recv_timeout(Duration::from_secs(12)).ok();
+                        if rows.is_none() {
+                            cancel.store(true, Ordering::SeqCst);
+                        }
+                        rows
+                    }
                     Err(_) => None,
                 };
                 let (handle, changed) = {
@@ -3349,7 +3385,19 @@ impl WidgetRuntime {
                 };
                 let update = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(update.clone()));
-                start_quick_network_scan(update.clone(), self.wifi_on, self.bluetooth_on);
+                // Live Wireless Battery widget rows travel with the scan so the worker
+                // can prefer them over its own snapshots; the lock is only held here,
+                // never on the worker.
+                let bt_live_battery = self.bt_battery.lock().map_or_else(
+                    |poisoned| poisoned.into_inner().devices.clone(),
+                    |cache| cache.devices.clone(),
+                );
+                start_quick_network_scan(
+                    update.clone(),
+                    self.wifi_on,
+                    self.bluetooth_on,
+                    bt_live_battery,
+                );
                 let init = self.build_quick_network_spec(is_dark, focus);
                 let connect_update = update.clone();
                 show_live!(id, init, |ev| match ev {
@@ -3754,5 +3802,97 @@ impl WidgetRuntime {
             _ => {}
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod quick_bluetooth_tests {
+    use super::*;
+
+    fn peer(name: &str, instance_id: &str) -> quick_network::BluetoothPeer {
+        quick_network::BluetoothPeer {
+            name: name.to_owned(),
+            instance_id: instance_id.to_owned(),
+        }
+    }
+
+    fn live_row(id: &str, name: &str, percent: u32) -> telemetry::BluetoothBatteryDevice {
+        telemetry::BluetoothBatteryDevice::new(
+            id.to_owned(),
+            name.to_owned(),
+            percent,
+            telemetry::BluetoothDeviceKind::Headphones,
+        )
+    }
+
+    #[test]
+    fn mac_identity_matches_even_when_names_differ() {
+        // Dual-mode devices report different friendly names per PnP function; the
+        // canonical `bt:<MAC12>` identity must still pair the peer with its battery.
+        let rows = quick_bluetooth_rows(
+            vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
+            &[live_row("bt:AABBCCDDEEFF", "Completely Different Name", 77)],
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].battery, Some(77));
+        assert_eq!(
+            rows[0].glyph,
+            telemetry::BluetoothDeviceKind::Headphones.fluent_glyph_u16()
+        );
+
+        // A different MAC (and unrelated name) on the battery row is not this peer's
+        // battery: MAC-first must not fall through to a foreign device.
+        let rows = quick_bluetooth_rows(
+            vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
+            &[live_row("bt:112233445566", "Other Cans", 30)],
+        );
+        assert_eq!(rows[0].battery, None);
+    }
+
+    #[test]
+    fn name_fallback_matches_cleaned_names_and_drops_unrelated() {
+        // No MAC in the peer instance: the cleaned-name exact -> substring fallback
+        // pairs "Buds Pro" with its "Hands-Free AG" battery row.
+        let rows = quick_bluetooth_rows(
+            vec![peer("Buds Pro", r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97")],
+            &[live_row("bt-pnp:LEGACY", "Buds Pro Hands-Free AG", 55)],
+        );
+        assert_eq!(rows[0].battery, Some(55));
+
+        // Unrelated names never borrow a battery.
+        let rows = quick_bluetooth_rows(
+            vec![peer("Car Kit", r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97")],
+            &[live_row("bt-pnp:LEGACY", "Buds Pro Hands-Free AG", 55)],
+        );
+        assert_eq!(rows[0].battery, None);
+    }
+
+    #[test]
+    fn stale_or_disconnected_rows_never_show_a_battery() {
+        let mut stale = live_row("bt:AABBCCDDEEFF", "Studio Cans", 0);
+        stale.stale = true;
+        stale.connected = false;
+        let rows = quick_bluetooth_rows(
+            vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
+            &[stale],
+        );
+        // Unknown / disconnected stale rows must stay `None`, never `Some(0)`.
+        assert_eq!(rows[0].battery, None);
+
+        let mut stale_known = live_row("bt:AABBCCDDEEFF", "Studio Cans", 50);
+        stale_known.stale = true;
+        stale_known.connected = false;
+        let rows = quick_bluetooth_rows(
+            vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
+            &[stale_known],
+        );
+        assert_eq!(rows[0].battery, None);
+
+        // A genuine live 0% is still a real reading and stays visible.
+        let rows = quick_bluetooth_rows(
+            vec![peer("Studio Cans", r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0")],
+            &[live_row("bt:AABBCCDDEEFF", "Studio Cans", 0)],
+        );
+        assert_eq!(rows[0].battery, Some(0));
     }
 }
