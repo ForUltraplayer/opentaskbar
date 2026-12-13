@@ -1561,6 +1561,7 @@ impl DockState {
                 can_move_later,
                 &self.settings,
                 self.dock_menu_anchor(),
+                &crate::platform::widget_settings_menu_label(owner),
             );
             self.reassert_taskbar_hidden_after_modal();
             self.hover_flyout_open = false;

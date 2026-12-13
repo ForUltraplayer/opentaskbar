@@ -2108,3 +2108,5 @@ pub fn explorer_select(path: &str) -> BuildLaunchInfo {
 #[cfg(test)]
 #[path = "../tests/unit/jumplist_ws_g_tests.rs"]
 mod ws_g_tests;
+
+pub mod broker;

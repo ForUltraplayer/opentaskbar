@@ -232,7 +232,7 @@ mod imp {
     /// command key unpackaged, or the installed package manifest packaged.
     #[must_use]
     pub fn is_registered() -> bool {
-        if opentaskbar_platform::app_identity::is_packaged() {
+        if crate::app_identity::is_packaged() {
             return true;
         }
         let Some(key) = open_key_read(PROTOCOL_COMMAND_SUBKEY) else {
@@ -254,7 +254,7 @@ mod imp {
     /// Packaged installs register via the manifest instead, so HKCU writes
     /// are refused there (they would land in the virtualized package hive).
     pub fn register() -> Result<(), &'static str> {
-        if opentaskbar_platform::app_identity::is_packaged() {
+        if crate::app_identity::is_packaged() {
             return Err("UriProtocolStoreManaged");
         }
         let exe = current_exe_path().ok_or("UriProtocolWriteError")?;
@@ -299,7 +299,7 @@ mod imp {
     /// Removes `HKCU\Software\Classes\opentaskbar` and its child subkeys.
     /// Packaged installs are manifest-managed; HKCU deletion is refused.
     pub fn unregister() -> Result<(), &'static str> {
-        if opentaskbar_platform::app_identity::is_packaged() {
+        if crate::app_identity::is_packaged() {
             return Err("UriProtocolStoreManaged");
         }
         // Delete child keys bottom-up so `RegDeleteKeyW` succeeds without requiring `RegDeleteTreeW`.
@@ -337,7 +337,7 @@ mod imp {
     /// Manifest registration is active while the package is installed.
     #[must_use]
     pub fn is_registered() -> bool {
-        opentaskbar_platform::app_identity::is_packaged()
+        crate::app_identity::is_packaged()
     }
 
     /// Store builds never write to `HKCU\Software\Classes`.

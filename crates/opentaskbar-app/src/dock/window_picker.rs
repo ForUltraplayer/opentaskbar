@@ -1122,7 +1122,7 @@ pub fn show(monitor: usize, windows: Vec<RunningWindow>, anchor: (i32, i32, i32,
         let _ = register_session_notification(hwnd, 0);
     }
 
-    let is_dark = win32::read_system_is_dark();
+    let is_dark = crate::design::windows_palette::system_is_dark();
     set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
     set_dwm_u32(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(is_dark));
     set_dwm_u32(

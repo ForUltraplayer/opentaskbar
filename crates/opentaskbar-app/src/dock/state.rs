@@ -458,7 +458,7 @@ pub fn resolve_is_dark(theme: AppTheme) -> bool {
     match theme {
         AppTheme::Dark => true,
         AppTheme::Light => false,
-        AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
+        AppTheme::System | AppTheme::Unknown => crate::design::windows_palette::system_is_dark(),
     }
 }
 

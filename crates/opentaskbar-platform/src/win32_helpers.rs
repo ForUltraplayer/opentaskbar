@@ -194,6 +194,21 @@ pub fn close_window_via_uia(hwnd: usize, pid: u32) -> bool {
 }
 
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+
+/// `DWMWINDOWCORNERPREFERENCE` value that disables Win11 corner rounding.
+const DWMWCP_DONOTROUND: u32 = 1;
+/// `DWMWA_COLOR_NONE` sentinel clearing the DWM border color.
+const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
@@ -308,6 +323,97 @@ pub fn dpi_scale(hwnd: usize) -> f32 {
 pub fn primary_screen_px() -> (i32, i32) {
     // SAFETY: querying primary monitor physical dimensions.
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+pub fn is_shift_down() -> bool {
+    unsafe { (GetKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000) != 0 }
+}
+
+pub fn is_ctrl_down() -> bool {
+    unsafe { (GetKeyState(i32::from(VK_CONTROL)) as u16 & 0x8000) != 0 }
+}
+
+pub fn configure_native_dock_hwnd(hwnd_val: usize) {
+    if hwnd_val == 0 {
+        return;
+    }
+    let hwnd = hwnd_val as HWND;
+    // SAFETY: `hwnd` is a live top-level window owned by the current thread.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as usize;
+        let next = (ex & !(WS_EX_APPWINDOW as usize)) | (WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as usize;
+        set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize);
+
+        // Enable Windows 11 HostBackdropBrush sampling on transparent WS_EX_NOREDIRECTIONBITMAP
+        // dock/island windows without setting DWMWA_SYSTEMBACKDROP_TYPE (which causes a giant
+        // rectangular gray backdrop) and without DWMNCRP_DISABLED (which blocks HostBackdropBrush).
+        const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
+        let use_host_backdrop: u32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_HOSTBACKDROPBRUSH,
+            (&use_host_backdrop as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        let margins = windows_sys::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        let corner = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&corner as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+
+        let border_none = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&border_none as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+pub fn reposition_dock_window(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
+    if hwnd == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    // SAFETY: moving/resizing our own dock window without changing Z-order or stealing focus.
+    unsafe {
+        SetWindowPos(
+            hwnd as HWND,
+            std::ptr::null_mut(),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+pub fn trim_working_set() {
+    // SAFETY: pseudo handle for current process.
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
 }
 
 #[cfg(test)]

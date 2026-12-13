@@ -1,73 +1,37 @@
-//! Win32 bridge for OpenTaskBar dock windows:
-//! - Window styles & Win11 DWM chrome stripping (borderless transparent popups)
-//! - Multi-monitor enumeration with signed physical coordinates & per-monitor DPI (Issue #95)
-//! - System dark/light theme detection via Windows Personalize registry key (Issue #88)
-//! - Native context menus (Dock, Per-App, Task View), file drop extraction, and key modifiers
-#![allow(
-    clippy::undocumented_unsafe_blocks,
-    clippy::borrow_as_ptr,
-    clippy::ref_as_ptr,
-    clippy::ptr_cast_constness,
-    clippy::inline_always,
-    clippy::large_stack_arrays,
-    clippy::unchecked_time_subtraction
-)]
-// Best-effort filesystem/registration cleanup; failures are intentionally ignored.
+//! Native popup context menus for the dock, tray, folder stacks, widgets,
+//! and jump lists, rendered with the shared design tokens.
+//!
+//! Extracted from the app crate's `platform::win32` glue so the flyout/menu
+//! popup layer owns its context menus. Widget-label localization is injected
+//! by the caller (`widget_settings_label`) to keep the app widget registry
+//! out of this crate.
+// Legacy Win32 FFI glue; new code must satisfy the workspace lints.
+#![allow(clippy::undocumented_unsafe_blocks)]
+#![allow(clippy::borrow_as_ptr, clippy::ref_as_ptr)]
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::unwrap_used)]
-// Mirrors the reference Win32 helper signatures.
 #![allow(clippy::fn_params_excessive_bools)]
 
-use super::win32_helpers::set_window_long_ptr;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::os::windows::io::AsRawHandle;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+
+use opentaskbar_platform::win32_helpers::dpi_scale;
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenuEx,
+};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+use opentaskbar_platform::jumplist::broker::{
+    JUMPLIST_ICON_WORKER_ACTIVE, JUMPLIST_SYNC_WAIT_BUDGET, jump_list_key,
+    resolve_jump_list_bounded,
 };
-use windows_sys::Win32::System::IO::CancelSynchronousIo;
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
-};
-use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, VK_CONTROL, VK_SHIFT,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW,
-    HTCAPTION, HWND_TOPMOST, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW,
-    SC_MOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenuEx, WM_SYSCOMMAND,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-};
+use opentaskbar_platform::monitors::MonitorInfo;
 
-// Monitor enumeration/fullscreen/capture probes and the small query helpers
-// now live in `opentaskbar-platform`; re-exported here so every existing
-// `crate::platform::win32::*` path keeps resolving.
-pub use opentaskbar_platform::monitors::*;
-pub use opentaskbar_platform::win32_helpers::{
-    client_area_animations_enabled, dpi_scale, extract_dropped_files,
-    extract_dropped_files_bounded, forced_colors_enabled, forced_window_colors,
-};
-
-const DWMWCP_DONOTROUND: u32 = 1;
-const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
-const MONITORINFOF_PRIMARY: u32 = 1;
+use crate::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
 const MENU_SEARCH: u32 = 999;
 const MENU_FOCUS_MODE: u32 = 998;
@@ -120,554 +84,6 @@ const JUMPLIST_ID_MAX: u32 = 2399;
 /// this range so they cannot collide with dock/jumplist ids.
 const APP_NATIVE_MENU_ID_BASE: u32 = 2400;
 const APP_NATIVE_MENU_ID_MAX: u32 = 2599;
-/// One Jump List icon worker at a time across menus. Rapid open/close cannot keep
-/// spawning threads when a shell icon lookup is temporarily blocked.
-static JUMPLIST_ICON_WORKER_ACTIVE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-const JUMPLIST_CACHE_CAPACITY: usize = 8;
-const JUMPLIST_READ_TIMEOUT: Duration = Duration::from_secs(3);
-/// Maximum time a first-click menu waits for an in-flight Jump List worker
-/// before falling back, preventing a cold-cache miss from showing the fallback
-/// menu on the first right-click while still keeping the UI responsive.
-const JUMPLIST_SYNC_WAIT_BUDGET: Duration = Duration::from_millis(600);
-const JUMPLIST_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
-static JUMPLIST_PIPE_THREADS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-struct JumpListCacheEntry {
-    list: std::sync::Arc<CachedJumpList>,
-    expires_at: Instant,
-    last_used: Instant,
-    taskbar_generation: usize,
-}
-
-struct CachedJumpList {
-    list: crate::platform::jumplist::ApplicationJumpList,
-}
-
-impl Drop for CachedJumpList {
-    fn drop(&mut self) {
-        crate::platform::jumplist::release_session(self.list.session_id);
-    }
-}
-
-struct JumpListReadRequest {
-    key: String,
-    window_hwnd: usize,
-    shortcut_path: String,
-    taskbar_generation: usize,
-}
-
-static JUMPLIST_CACHE: OnceLock<Mutex<HashMap<String, JumpListCacheEntry>>> = OnceLock::new();
-static JUMPLIST_READ_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-static JUMPLIST_READY: OnceLock<Condvar> = OnceLock::new();
-static JUMPLIST_READ_BROKER: OnceLock<Mutex<Option<SyncSender<JumpListReadRequest>>>> =
-    OnceLock::new();
-
-fn jump_list_cache() -> &'static Mutex<HashMap<String, JumpListCacheEntry>> {
-    JUMPLIST_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn jump_list_pending() -> &'static Mutex<HashSet<String>> {
-    JUMPLIST_READ_PENDING.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn jump_list_ready() -> &'static Condvar {
-    JUMPLIST_READY.get_or_init(Condvar::new)
-}
-
-fn jump_list_key(window_hwnd: usize, shortcut_path: &str, taskbar_generation: usize) -> String {
-    format!(
-        "{taskbar_generation}:{window_hwnd:016x}:{}",
-        shortcut_path.trim().to_lowercase()
-    )
-}
-
-fn cached_jump_list(key: &str) -> Option<std::sync::Arc<CachedJumpList>> {
-    let now = Instant::now();
-    let mut cache = jump_list_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    invalidate_stale_jump_lists(&mut cache, crate::platform::live_tray::taskbar_generation());
-    prune_expired_jump_lists(&mut cache, now);
-    cache.get_mut(key).map(|entry| {
-        entry.last_used = now;
-        entry.list.clone()
-    })
-}
-
-fn reserve_jump_list_cache_slot(key: &str) {
-    let now = Instant::now();
-    let mut cache = jump_list_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    invalidate_stale_jump_lists(&mut cache, crate::platform::live_tray::taskbar_generation());
-    prune_expired_jump_lists(&mut cache, now);
-    if cache
-        .get(key)
-        .is_some_and(|entry| std::sync::Arc::strong_count(&entry.list) == 1)
-        && let Some(entry) = cache.remove(key)
-    {
-        drop(entry);
-    }
-    while cache.len() >= JUMPLIST_CACHE_CAPACITY {
-        let oldest = cache
-            .iter()
-            .filter(|(_, entry)| std::sync::Arc::strong_count(&entry.list) == 1)
-            .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(key, _)| key.clone());
-        let Some(oldest) = oldest else {
-            break;
-        };
-        if let Some(entry) = cache.remove(&oldest) {
-            drop(entry);
-        }
-    }
-}
-
-fn prune_expired_jump_lists(cache: &mut HashMap<String, JumpListCacheEntry>, now: Instant) {
-    cache.retain(|_, entry| entry.expires_at > now);
-}
-
-fn invalidate_stale_jump_lists(
-    cache: &mut HashMap<String, JumpListCacheEntry>,
-    taskbar_generation: usize,
-) {
-    cache.retain(|_, entry| entry.taskbar_generation == taskbar_generation);
-}
-
-fn cache_jump_list(
-    key: String,
-    taskbar_generation: usize,
-    list: crate::platform::jumplist::ApplicationJumpList,
-) {
-    let now = Instant::now();
-    let lifetime = match list.status {
-        crate::platform::jumplist::JumpListStatus::Ready
-        | crate::platform::jumplist::JumpListStatus::Empty => Duration::from_secs(30),
-        crate::platform::jumplist::JumpListStatus::IdentityUnavailable
-        | crate::platform::jumplist::JumpListStatus::Unsupported
-        | crate::platform::jumplist::JumpListStatus::Unavailable => Duration::from_secs(5),
-    };
-    let mut cache = jump_list_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    invalidate_stale_jump_lists(&mut cache, taskbar_generation);
-    prune_expired_jump_lists(&mut cache, now);
-    if let Some(previous) = cache.insert(
-        key,
-        JumpListCacheEntry {
-            list: std::sync::Arc::new(CachedJumpList { list }),
-            expires_at: now + lifetime,
-            last_used: now,
-            taskbar_generation,
-        },
-    ) {
-        drop(previous);
-    }
-}
-
-fn spawn_jump_list_broker() -> Option<SyncSender<JumpListReadRequest>> {
-    let (tx, rx) = mpsc::sync_channel::<JumpListReadRequest>(1);
-    std::thread::Builder::new()
-        .name("opentaskbar-jumplist-broker".into())
-        .spawn(move || {
-            while let Ok(request) = rx.recv() {
-                let _pending = JumpListPendingGuard(request.key.clone());
-                let Some(response) = run_jump_list_worker(&request) else {
-                    continue;
-                };
-                if crate::platform::live_tray::taskbar_generation() != request.taskbar_generation {
-                    continue;
-                }
-                if !crate::platform::jumplist::worker_result_is_valid(&response) {
-                    continue;
-                }
-                let mut list = crate::platform::jumplist::adopt_worker_result(&response);
-                while list.is_none() {
-                    let before = jump_list_cache()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .len();
-                    reserve_jump_list_cache_slot(&request.key);
-                    let after = jump_list_cache()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .len();
-                    if after >= before {
-                        break;
-                    }
-                    list = crate::platform::jumplist::adopt_worker_result(&response);
-                }
-                if let Some(list) = list {
-                    reserve_jump_list_cache_slot(&request.key);
-                    cache_jump_list(request.key.clone(), request.taskbar_generation, list);
-                }
-            }
-        })
-        .ok()
-        .map(|_| tx)
-}
-
-fn submit_jump_list_request(request: JumpListReadRequest) -> bool {
-    let state = JUMPLIST_READ_BROKER.get_or_init(|| Mutex::new(None));
-    let mut broker = state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut request = request;
-    for _ in 0..2 {
-        if broker.is_none() {
-            *broker = spawn_jump_list_broker();
-        }
-        let Some(sender) = broker.as_ref() else {
-            return false;
-        };
-        match sender.try_send(request) {
-            Ok(()) => return true,
-            Err(mpsc::TrySendError::Full(_)) => return false,
-            Err(mpsc::TrySendError::Disconnected(returned)) => {
-                request = returned;
-                *broker = None;
-            }
-        }
-    }
-    false
-}
-
-struct JumpListPendingGuard(String);
-
-impl Drop for JumpListPendingGuard {
-    fn drop(&mut self) {
-        jump_list_pending()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.0);
-        jump_list_ready().notify_all();
-    }
-}
-
-fn request_jump_list(
-    key: String,
-    window_hwnd: usize,
-    shortcut_path: &str,
-    taskbar_generation: usize,
-) {
-    if shortcut_path.trim().is_empty() || cached_jump_list(&key).is_some() {
-        return;
-    }
-    {
-        let mut pending = jump_list_pending()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !pending.insert(key.clone()) {
-            return;
-        }
-    }
-    if !submit_jump_list_request(JumpListReadRequest {
-        key: key.clone(),
-        window_hwnd,
-        shortcut_path: shortcut_path.to_owned(),
-        taskbar_generation,
-    }) {
-        jump_list_pending()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-        jump_list_ready().notify_all();
-    }
-}
-
-fn wait_for_pending_jump_list(key: &str, budget: Duration) {
-    if budget.is_zero() {
-        return;
-    }
-    let deadline = Instant::now() + budget;
-    let mut pending = jump_list_pending()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while pending.contains(key) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        let (guard, timeout) = jump_list_ready()
-            .wait_timeout(pending, remaining)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending = guard;
-        if timeout.timed_out() {
-            break;
-        }
-    }
-    drop(pending);
-}
-
-fn resolve_jump_list_bounded(
-    key: &str,
-    window_hwnd: usize,
-    shortcut_path: &str,
-    taskbar_generation: usize,
-    budget: Duration,
-) -> Option<std::sync::Arc<CachedJumpList>> {
-    if let Some(list) = cached_jump_list(key) {
-        return Some(list);
-    }
-    if shortcut_path.trim().is_empty() {
-        return None;
-    }
-    request_jump_list(
-        key.to_owned(),
-        window_hwnd,
-        shortcut_path,
-        taskbar_generation,
-    );
-    wait_for_pending_jump_list(key, budget);
-    cached_jump_list(key)
-}
-
-struct KillOnCloseJob(windows_sys::Win32::Foundation::HANDLE);
-
-impl Drop for KillOnCloseJob {
-    fn drop(&mut self) {
-        // SAFETY: this job handle was returned by CreateJobObjectW and is owned here.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-fn attach_kill_on_close_job(child: &Child) -> Option<KillOnCloseJob> {
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        return None;
-    }
-    let job = KillOnCloseJob(job);
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let set = unsafe {
-        SetInformationJobObject(
-            job.0,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-    };
-    if set == 0 {
-        return None;
-    }
-    let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle().cast()) };
-    (assigned != 0).then_some(job)
-}
-
-fn stop_child(child: &mut Child, job: KillOnCloseJob) {
-    // SAFETY: the job owns this one internal helper process; terminating it does
-    // not affect the application or any external process.
-    let terminated = unsafe { TerminateJobObject(job.0, 1) } != 0;
-    let exited = wait_for_child_exit(child, Duration::from_millis(500));
-    // Closing the kill-on-close job terminates any remaining worker descendants,
-    // which closes their inherited anonymous-pipe handles before pipe threads stop.
-    drop(job);
-    if !exited && !wait_for_child_exit(child, Duration::from_millis(500)) {
-        opentaskbar_core::log::warn(format!(
-            "Jump List helper did not exit after job termination (TerminateJobObject={terminated})"
-        ));
-    }
-}
-
-fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Err(_) => return false,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => return false,
-        }
-    }
-}
-
-fn finish_pipe_thread(thread: std::thread::JoinHandle<()>) {
-    if thread.is_finished() {
-        let _ = thread.join();
-        return;
-    }
-    // SAFETY: the handle is a live Windows thread handle owned by JoinHandle.
-    let cancelled = unsafe { CancelSynchronousIo(thread.as_raw_handle().cast()) } != 0;
-    let deadline = Instant::now() + Duration::from_millis(250);
-    while !thread.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    if thread.is_finished() {
-        let _ = thread.join();
-    } else {
-        opentaskbar_core::log::warn(format!(
-            "Jump List pipe worker did not stop after cancellation (CancelSynchronousIo={cancelled})"
-        ));
-        drop(thread);
-    }
-}
-
-struct JumpListPipeThreadGuard;
-
-impl Drop for JumpListPipeThreadGuard {
-    fn drop(&mut self) {
-        JUMPLIST_PIPE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
-}
-
-fn run_jump_list_worker(request: &JumpListReadRequest) -> Option<Vec<u8>> {
-    let deadline = Instant::now() + JUMPLIST_READ_TIMEOUT;
-    let exe = std::env::current_exe().ok()?;
-    run_jump_list_worker_at(&exe, request, deadline)
-}
-
-fn run_jump_list_worker_at(
-    exe: &std::path::Path,
-    request: &JumpListReadRequest,
-    deadline: Instant,
-) -> Option<Vec<u8>> {
-    use std::os::windows::process::CommandExt;
-
-    let mut child = Command::new(exe)
-        .arg(crate::platform::jumplist::WORKER_ARG)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .ok()?;
-    // The worker blocks reading stdin before dispatching shell work, so it
-    // cannot create shell descendants before this job assignment completes.
-    let Some(job) = attach_kill_on_close_job(&child) else {
-        let killed = child.kill().is_ok();
-        let reaped = wait_for_child_exit(&mut child, Duration::from_millis(500));
-        if !reaped {
-            opentaskbar_core::log::warn(format!(
-                "Jump List helper could not be assigned to a kill-on-close job (direct kill={killed})"
-            ));
-        }
-        return None;
-    };
-    let input = if let Ok(input) = serde_json::to_vec(&serde_json::json!({
-        "window_hwnd": request.window_hwnd,
-        "shortcut_path": request.shortcut_path,
-        "language": loc::language(),
-    })) {
-        input
-    } else {
-        stop_child(&mut child, job);
-        return None;
-    };
-    let Some(mut stdin) = child.stdin.take() else {
-        stop_child(&mut child, job);
-        return None;
-    };
-    let Some(stdout) = child.stdout.take() else {
-        stop_child(&mut child, job);
-        return None;
-    };
-    if JUMPLIST_PIPE_THREADS
-        .compare_exchange(
-            0,
-            2,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_err()
-    {
-        stop_child(&mut child, job);
-        return None;
-    }
-    let (stdout_tx, stdout_rx) = mpsc::sync_channel(1);
-    let reader = std::thread::Builder::new()
-        .name("opentaskbar-jumplist-reader".into())
-        .spawn(move || {
-            let _guard = JumpListPipeThreadGuard;
-            let mut bytes = Vec::new();
-            let result = stdout
-                .take((JUMPLIST_RESPONSE_MAX_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes);
-            let _ = stdout_tx.send(result);
-        });
-    let Ok(reader) = reader else {
-        JUMPLIST_PIPE_THREADS.store(0, std::sync::atomic::Ordering::Release);
-        stop_child(&mut child, job);
-        return None;
-    };
-    let (stdin_tx, stdin_rx) = mpsc::sync_channel(1);
-    let writer = std::thread::Builder::new()
-        .name("opentaskbar-jumplist-writer".into())
-        .spawn(move || {
-            let _guard = JumpListPipeThreadGuard;
-            let result = stdin.write_all(&input).and_then(|()| stdin.flush());
-            drop(stdin);
-            let _ = stdin_tx.send(result);
-        });
-    let Ok(writer) = writer else {
-        JUMPLIST_PIPE_THREADS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        stop_child(&mut child, job);
-        finish_pipe_thread(reader);
-        return None;
-    };
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let response = match stdout_rx.recv_timeout(remaining) {
-        Ok(Ok(bytes)) if bytes.len() <= JUMPLIST_RESPONSE_MAX_BYTES => Some(bytes),
-        _ => None,
-    };
-    let mut job = Some(job);
-    if response.is_none()
-        && let Some(job) = job.take()
-    {
-        stop_child(&mut child, job);
-    }
-    let mut succeeded = false;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                succeeded = status.success();
-                break;
-            }
-            Err(_) => {
-                if let Some(job) = job.take() {
-                    stop_child(&mut child, job);
-                }
-                break;
-            }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                if let Some(job) = job.take() {
-                    stop_child(&mut child, job);
-                }
-                break;
-            }
-        }
-    }
-    drop(job);
-    finish_pipe_thread(writer);
-    let writer_ok = matches!(stdin_rx.try_recv(), Ok(Ok(())));
-    finish_pipe_thread(reader);
-    response.filter(|_| succeeded && writer_ok)
-}
-
-pub(crate) fn run_jump_list_worker_for_test(
-    exe: &std::path::Path,
-    window_hwnd: usize,
-    shortcut_path: &str,
-) -> Option<Vec<u8>> {
-    run_jump_list_worker_at(
-        exe,
-        &JumpListReadRequest {
-            key: String::new(),
-            window_hwnd,
-            shortcut_path: shortcut_path.to_owned(),
-            taskbar_generation: 0,
-        },
-        Instant::now() + JUMPLIST_READ_TIMEOUT,
-    )
-}
-
 struct JumpListIconWorkerGuard;
 
 impl Drop for JumpListIconWorkerGuard {
@@ -695,6 +111,7 @@ const STACK_MENU_REMOVE: u32 = 4104;
 const STACK_MENU_CONTENTS: u32 = 4105;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+
 pub enum RecycleBinAction {
     None,
     Open,
@@ -739,20 +156,6 @@ pub enum WidgetContextAction {
     Dock(ContextAction),
 }
 
-fn widget_settings_menu_label(widget_id: &str) -> String {
-    if let Some(desc) = crate::widgets::registry::widget_descriptor(widget_id) {
-        let localized = loc::t(desc.name_key);
-        let widget_label = if localized.is_empty() || localized == desc.name_key {
-            desc.name
-        } else {
-            localized.as_str()
-        };
-        format!("{widget_label} — {}", loc::t("Settings"))
-    } else {
-        format!("{} — {}", loc::t("Widgets"), loc::t("Settings"))
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn widget_menu_entries(
     widget_id: &str,
@@ -762,6 +165,7 @@ fn widget_menu_entries(
     can_move_earlier: bool,
     can_move_later: bool,
     settings: &DockSettings,
+    widget_settings_label: &str,
 ) -> Vec<MenuEntry> {
     let in_island = island_expanded.is_some();
     let current_target = settings
@@ -814,7 +218,7 @@ fn widget_menu_entries(
     let mut entries = vec![MenuEntry::item(
         MENU_WIDGET_SETTINGS,
         MenuIcon::Settings,
-        widget_settings_menu_label(widget_id),
+        widget_settings_label,
     )];
     if let Some(expanded) = island_expanded {
         entries.push(MenuEntry::item(
@@ -918,7 +322,8 @@ pub fn show_widget_context_menu(
     can_move_earlier: bool,
     can_move_later: bool,
     settings: &DockSettings,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
+    widget_settings_label: &str,
 ) -> WidgetContextAction {
     let entries = widget_menu_entries(
         widget_id,
@@ -928,6 +333,7 @@ pub fn show_widget_context_menu(
         can_move_earlier,
         can_move_later,
         settings,
+        widget_settings_label,
     );
     let chosen = menu::show_popup_menu_with_anchor(
         hwnd,
@@ -1003,120 +409,6 @@ pub enum TaskViewAction {
     NewDesktop,
     TaskView,
 }
-
-/// Uses the same Windows taskbar appearance as the theme manager.
-pub fn read_system_is_dark() -> bool {
-    crate::design::windows_palette::system_is_dark()
-}
-
-pub fn is_shift_down() -> bool {
-    unsafe { (GetKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000) != 0 }
-}
-
-pub fn is_ctrl_down() -> bool {
-    unsafe { (GetKeyState(i32::from(VK_CONTROL)) as u16 & 0x8000) != 0 }
-}
-
-/// Starts a native Win32 caption drag on a borderless GPUI window.
-pub fn start_native_window_drag(window: &gpui::Window) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = win32.hwnd.get() as HWND;
-    // SAFETY: the window handle belongs to this GPUI window and point is writable.
-    // Queue the move so the native modal loop starts after GPUI releases its app borrow.
-    unsafe {
-        let mut point = POINT { x: 0, y: 0 };
-        if GetCursorPos(&mut point) == 0 {
-            return;
-        }
-        let coords = ((point.x as u32 & 0xffff) | ((point.y as u32 & 0xffff) << 16)) as LPARAM;
-        let _ = ReleaseCapture();
-        // A synthetic non-client mouse-down would be sent back through GPUI's input callback.
-        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, (SC_MOVE | HTCAPTION) as WPARAM, coords);
-    }
-}
-
-pub fn configure_native_dock_hwnd(hwnd_val: usize) {
-    if hwnd_val == 0 {
-        return;
-    }
-    let hwnd = hwnd_val as HWND;
-    // SAFETY: `hwnd` is a live top-level window owned by the current thread.
-    unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as usize;
-        let next = (ex & !(WS_EX_APPWINDOW as usize)) | (WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as usize;
-        set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize);
-
-        // Enable Windows 11 HostBackdropBrush sampling on transparent WS_EX_NOREDIRECTIONBITMAP
-        // dock/island windows without setting DWMWA_SYSTEMBACKDROP_TYPE (which causes a giant
-        // rectangular gray backdrop) and without DWMNCRP_DISABLED (which blocks HostBackdropBrush).
-        const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 17;
-        let use_host_backdrop: u32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_HOSTBACKDROPBRUSH,
-            (&use_host_backdrop as *const u32).cast(),
-            size_of::<u32>() as u32,
-        );
-        let margins = windows_sys::Win32::UI::Controls::MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        let _ = windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd, &margins);
-
-        let corner = DWMWCP_DONOTROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            (&corner as *const u32).cast(),
-            size_of::<u32>() as u32,
-        );
-
-        let border_none = DWMWA_COLOR_NONE;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            (&border_none as *const u32).cast(),
-            size_of::<u32>() as u32,
-        );
-
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-    }
-}
-
-pub fn reposition_dock_window(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
-    if hwnd == 0 || w <= 0 || h <= 0 {
-        return;
-    }
-    // SAFETY: moving/resizing our own dock window without changing Z-order or stealing focus.
-    unsafe {
-        SetWindowPos(
-            hwnd as HWND,
-            std::ptr::null_mut(),
-            x,
-            y,
-            w,
-            h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
-
-use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
 fn map_context_action(id: u32) -> ContextAction {
     match id {
@@ -1317,7 +609,7 @@ pub fn show_start_context_menu(
     is_dark: bool,
     settings: &DockSettings,
     scheduled_shutdown: Option<String>,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
 ) -> ContextAction {
     let mut entries = vec![
         MenuEntry::with_shortcut(
@@ -1433,7 +725,7 @@ pub fn show_dock_context_menu_with_entries(
     is_dark: bool,
     settings: &DockSettings,
     extra: Vec<MenuEntry>,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
 ) -> (u32, ContextAction) {
     let entries = build_dock_menu_entries(settings, extra);
     let chosen = menu::show_popup_menu_with_anchor(
@@ -1498,11 +790,11 @@ pub fn show_app_jump_list_menu_at(
     align_bottom: bool,
     align_right: bool,
 ) -> JumpListMenuOutcome {
-    use crate::platform::jumplist;
+    use opentaskbar_platform::jumplist;
     let mut outcome = JumpListMenuOutcome::default();
     let window = app_window.unwrap_or(0);
     let launch_path = app_launch_path.to_owned();
-    let taskbar_generation = crate::platform::live_tray::taskbar_generation();
+    let taskbar_generation = opentaskbar_platform::live_tray::taskbar_generation();
     let key = jump_list_key(window, &launch_path, taskbar_generation);
     let Some(list) = resolve_jump_list_bounded(
         &key,
@@ -1778,18 +1070,18 @@ pub fn show_app_context_menu(
     running: bool,
     is_group: bool,
     settings: &DockSettings,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
 ) -> AppContextAction {
     // Keep the command map and session local to this popup, including cancellation.
     let mut jump_entries = Vec::new();
     let mut jump_commands = HashMap::new();
     let mut jump_session = None;
     let mut jump_list_lease = None;
-    let mut pending_jump_icons: Vec<(u32, crate::platform::jumplist::JumpListIconSource)> =
+    let mut pending_jump_icons: Vec<(u32, opentaskbar_platform::jumplist::JumpListIconSource)> =
         Vec::new();
     // A closed pinned app must resolve its shortcut, not the dock's own HWND.
     let identity_hwnd = app_window.unwrap_or(0);
-    let taskbar_generation = crate::platform::live_tray::taskbar_generation();
+    let taskbar_generation = opentaskbar_platform::live_tray::taskbar_generation();
     let jump_list_key = jump_list_key(identity_hwnd, app_launch_path, taskbar_generation);
     let jump_list = resolve_jump_list_bounded(
         &jump_list_key,
@@ -1798,9 +1090,10 @@ pub fn show_app_context_menu(
         taskbar_generation,
         JUMPLIST_SYNC_WAIT_BUDGET,
     );
-    let initial_icon_px = crate::platform::icon_cache::jumplist_icon_px_for_dpi(dpi_scale(hwnd));
+    let initial_icon_px =
+        opentaskbar_platform::icon_cache::jumplist_icon_px_for_dpi(dpi_scale(hwnd));
     if let Some(list) = jump_list {
-        use crate::platform::jumplist::JumpListGroupKind;
+        use opentaskbar_platform::jumplist::JumpListGroupKind;
 
         jump_list_lease = Some(list.clone());
         jump_session = Some(list.list.session_id);
@@ -1917,7 +1210,7 @@ pub fn show_app_context_menu(
                 // cached icons for this menu instead of stacking another thread.
                 return;
             }
-            let target_px = crate::platform::icon_cache::jumplist_icon_px_for_dpi(menu_dpi);
+            let target_px = opentaskbar_platform::icon_cache::jumplist_icon_px_for_dpi(menu_dpi);
             let spawned = std::thread::Builder::new()
                 .name("opentaskbar-jumplist-icons".into())
                 .spawn(move || {
@@ -1968,7 +1261,7 @@ pub fn show_app_context_menu(
         APP_MENU_TERMINATE => AppContextAction::Terminate,
         id if (JUMPLIST_ID_BASE..=JUMPLIST_ID_MAX).contains(&id) => {
             if let (Some(session), Some(command)) = (jump_session, jump_commands.remove(&id)) {
-                crate::platform::jumplist::invoke_command(session, command, hwnd);
+                opentaskbar_platform::jumplist::invoke_command(session, command, hwnd);
             }
             AppContextAction::None
         }
@@ -1993,7 +1286,7 @@ pub fn show_taskview_context_menu(
     hwnd: usize,
     is_dark: bool,
     settings: &DockSettings,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
 ) -> TaskViewAction {
     let entries = vec![
         MenuEntry::item(
@@ -2027,7 +1320,7 @@ pub fn show_recycle_bin_context_menu(
     hwnd: usize,
     is_dark: bool,
     settings: &DockSettings,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
 ) -> RecycleBinAction {
     let entries = vec![
         MenuEntry::item(BIN_MENU_OPEN, MenuIcon::Folder, loc::t("OpenRecycleBin")),
@@ -2076,7 +1369,7 @@ pub fn show_folder_stack_context_menu(
     is_dark: bool,
     folder_name: &str,
     settings: &DockSettings,
-    anchor: Option<crate::ui::menu::MenuAnchor>,
+    anchor: Option<crate::menu::MenuAnchor>,
 ) -> FolderStackAction {
     let entries = folder_stack_menu_entries(folder_name);
     match menu::show_popup_menu_with_anchor(
@@ -2097,12 +1390,569 @@ pub fn show_folder_stack_context_menu(
     }
 }
 
-pub fn trim_working_set() {
-    // SAFETY: pseudo handle for current process.
-    unsafe {
-        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::{
+        ContextAction, MENU_CONTROL_CENTER, MENU_EXIT, MENU_FOCUS_MODE, MENU_NOTIFICATION_CENTER,
+        MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP, MENU_STACK_ADD_CUSTOM,
+        MENU_TASKMGR, MENU_TRAY_OVERFLOW, MENU_WIDGET_REMOVE, MENU_WIDGET_SETTINGS, MenuEntry,
+        MenuIcon, STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN, STACK_MENU_REMOVE,
+        WidgetContextAction, build_dock_menu_entries, folder_stack_menu_entries,
+        map_context_action, map_widget_context_action, widget_menu_entries,
+    };
+    use opentaskbar_core::settings::DockSettings;
+
+    #[test]
+    fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
+        let settings = DockSettings::default();
+        let extra_one_id = 9001;
+        let extra_two_id = 9002;
+        let entries = build_dock_menu_entries(
+            &settings,
+            vec![
+                MenuEntry::item(extra_one_id, MenuIcon::Monitor, "Quick action"),
+                MenuEntry::item(extra_two_id, MenuIcon::Folder, "Files"),
+            ],
+        );
+
+        // MENU_EXIT must always be the very last entry, isolated by a separator.
+        assert!(
+            matches!(
+                entries.last(),
+                Some(MenuEntry::Item {
+                    id,
+                    icon: MenuIcon::Power,
+                    destructive: true,
+                    ..
+                }) if *id == MENU_EXIT
+            ),
+            "expected destructive MENU_EXIT last"
+        );
+        assert!(
+            matches!(entries.get(entries.len() - 2), Some(MenuEntry::Separator)),
+            "expected separator immediately before MENU_EXIT"
+        );
+
+        let extra_one_idx = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == extra_one_id))
+            .expect("first extra entry");
+        let extra_two_idx = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == extra_two_id))
+            .expect("second extra entry");
+        let profiles_idx = entries
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    MenuEntry::Submenu {
+                        icon: MenuIcon::Layers,
+                        label,
+                        ..
+                    } if *label == loc::t("Profiles")
+                )
+            })
+            .expect("profiles submenu");
+        let settings_idx = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == MENU_SETTINGS))
+            .expect("settings entry");
+        let search_idx = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item { id, .. } if *id == MENU_SEARCH))
+            .expect("search entry");
+        let notif_idx = entries
+            .iter()
+            .position(
+                |e| matches!(e, MenuEntry::Item { id, .. } if *id == MENU_NOTIFICATION_CENTER),
+            )
+            .expect("notification center entry");
+        let first_sep_idx = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Separator))
+            .expect("extra separator");
+
+        // Extra entries lead before the first separator; Dock & Workspace (Profiles, FolderStacks,
+        // FocusMode, Settings) come above Quick System Access (Search, Control Center, Notifications).
+        assert_eq!(extra_one_idx, 0);
+        assert_eq!(extra_two_idx, 1);
+        assert!(extra_two_idx < first_sep_idx);
+        assert!(first_sep_idx < profiles_idx);
+        assert!(profiles_idx < settings_idx);
+        assert!(settings_idx < search_idx);
+        assert!(search_idx < notif_idx);
+
+        // 4 separators when extra entries are present (3 in base menu).
+        let sep_count = entries
+            .iter()
+            .filter(|e| matches!(e, MenuEntry::Separator))
+            .count();
+        assert_eq!(sep_count, 4);
+
+        // MENU_RESTORE uses the dedicated RestoreWindowsTaskbar key, and base menu also keeps Exit last.
+        let restore_label = entries
+            .iter()
+            .find_map(|e| match e {
+                MenuEntry::Item { id, label, .. } if *id == MENU_RESTORE => Some(label.as_str()),
+                _ => None,
+            })
+            .expect("restore taskbar entry");
+        assert_eq!(restore_label, loc::t("RestoreWindowsTaskbar"));
+
+        let base = build_dock_menu_entries(&settings, Vec::new());
+        assert!(matches!(
+            base.last(),
+            Some(MenuEntry::Item {
+                id,
+                destructive: true,
+                ..
+            }) if *id == MENU_EXIT
+        ));
+        assert!(matches!(
+            base.get(base.len() - 2),
+            Some(MenuEntry::Separator)
+        ));
+    }
+
+    #[test]
+    fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles() {
+        let entries = build_dock_menu_entries(&DockSettings::default(), Vec::new());
+        let icon_for_id = |target: u32| -> MenuIcon {
+            entries
+                .iter()
+                .find_map(|e| match e {
+                    MenuEntry::Item { id, icon, .. } if *id == target => Some(*icon),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing menu item {target}"))
+        };
+        let notif_icon = icon_for_id(MENU_NOTIFICATION_CENTER);
+        let taskmgr_icon = icon_for_id(MENU_TASKMGR);
+        let focus_icon = icon_for_id(MENU_FOCUS_MODE);
+        let profiles_icon = entries
+            .iter()
+            .find_map(|e| match e {
+                MenuEntry::Submenu { icon, label, .. } if *label == loc::t("Profiles") => {
+                    Some(*icon)
+                }
+                _ => None,
+            })
+            .expect("profiles submenu");
+
+        assert_eq!(notif_icon, MenuIcon::Bell);
+        assert_eq!(taskmgr_icon, MenuIcon::Activity);
+        assert_eq!(focus_icon, MenuIcon::Focus);
+        assert_eq!(profiles_icon, MenuIcon::Layers);
+
+        let icons = [notif_icon, taskmgr_icon, focus_icon, profiles_icon];
+        for i in 0..icons.len() {
+            for j in (i + 1)..icons.len() {
+                assert_ne!(icons[i], icons[j], "duplicate menu icon at ({i}, {j})");
+            }
+        }
+
+        // Only Task Manager uses MenuIcon::Activity in the dock menu.
+        let activity_ids: Vec<u32> = entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item {
+                    id,
+                    icon: MenuIcon::Activity,
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(activity_ids, vec![MENU_TASKMGR]);
+
+        assert_eq!(
+            map_context_action(MENU_CONTROL_CENTER),
+            ContextAction::ControlCenter
+        );
+        assert_eq!(
+            map_context_action(MENU_NOTIFICATION_CENTER),
+            ContextAction::Notifications
+        );
+
+        // Sanity-check key items across groups exist in order.
+        let ordered_ids: Vec<u32> = entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ordered_ids,
+            vec![
+                MENU_FOCUS_MODE,
+                MENU_SETTINGS,
+                MENU_SEARCH,
+                MENU_CONTROL_CENTER,
+                MENU_NOTIFICATION_CENTER,
+                MENU_TRAY_OVERFLOW,
+                MENU_TASKMGR,
+                MENU_SHOW_DESKTOP,
+                MENU_RESTORE,
+                MENU_EXIT,
+            ]
+        );
+    }
+
+    #[test]
+    fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove() {
+        assert_eq!(
+            map_context_action(MENU_STACK_ADD_CUSTOM),
+            ContextAction::AddCustomFolderStack
+        );
+        let entries = build_dock_menu_entries(&DockSettings::default(), Vec::new());
+        let stack_submenu = entries
+            .iter()
+            .find_map(|e| match e {
+                MenuEntry::Submenu { label, items, .. } if *label == loc::t("FolderStacks") => {
+                    Some(items)
+                }
+                _ => None,
+            })
+            .expect("FolderStacks submenu");
+        assert!(stack_submenu.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id,
+                icon: MenuIcon::Plus,
+                ..
+            } if *id == MENU_STACK_ADD_CUSTOM
+        )));
+
+        let stack_menu = folder_stack_menu_entries("Projects");
+        assert!(matches!(
+            stack_menu.first(),
+            Some(MenuEntry::Item {
+                id,
+                icon: MenuIcon::Folder,
+                label,
+                ..
+            }) if *id == STACK_MENU_OPEN && label.contains("Projects")
+        ));
+        assert!(stack_menu.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id,
+                icon: MenuIcon::Plus,
+                ..
+            } if *id == STACK_MENU_ADD
+        )));
+        assert!(stack_menu.iter().any(|e| matches!(
+            e,
+            MenuEntry::Item {
+                id,
+                icon: MenuIcon::Settings,
+                ..
+            } if *id == STACK_MENU_MANAGE
+        )));
+        assert!(matches!(
+            stack_menu.last(),
+            Some(MenuEntry::Item {
+                id,
+                icon: MenuIcon::Trash,
+                destructive: true,
+                ..
+            }) if *id == STACK_MENU_REMOVE
+        ));
+        assert!(matches!(
+            stack_menu.get(stack_menu.len() - 2),
+            Some(MenuEntry::Separator)
+        ));
+    }
+
+    #[test]
+    fn widget_context_menu_exposes_open_settings_above_remove() {
+        let settings = DockSettings::default();
+        let entries = widget_menu_entries(
+            "clock",
+            None,
+            &[],
+            None,
+            false,
+            false,
+            &settings,
+            "Clock — Settings",
+        );
+
+        let settings_idx = entries
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    MenuEntry::Item {
+                        id,
+                        icon: MenuIcon::Settings,
+                        ..
+                    } if *id == MENU_WIDGET_SETTINGS
+                )
+            })
+            .expect("widget settings menu item");
+        let remove_idx = entries
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    MenuEntry::Item {
+                        id,
+                        destructive: true,
+                        ..
+                    } if *id == MENU_WIDGET_REMOVE
+                )
+            })
+            .expect("remove widget menu item");
+
+        assert_eq!(settings_idx, 0, "widget settings should appear at the top");
+        assert!(settings_idx < remove_idx);
+        assert_eq!(
+            map_widget_context_action(MENU_WIDGET_SETTINGS),
+            WidgetContextAction::OpenSettings
+        );
+
+        // Dock-only items (Profiles/Focus/Quick settings/Task Manager/Show
+        // desktop/Restore...) must not leak into the widget menu; only the
+        // dock-wide Quit action stays.
+        let ids: Vec<u32> = entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for dock_only in [
+            MENU_FOCUS_MODE,
+            MENU_SEARCH,
+            MENU_CONTROL_CENTER,
+            MENU_NOTIFICATION_CENTER,
+            MENU_TRAY_OVERFLOW,
+            MENU_TASKMGR,
+            MENU_SHOW_DESKTOP,
+            MENU_SETTINGS,
+        ] {
+            assert!(
+                !ids.contains(&dock_only),
+                "widget menu must not contain dock-only item {dock_only}"
+            );
+        }
+        assert!(
+            !ids.contains(&MENU_RESTORE),
+            "widget menu must not contain dock-only Restore"
+        );
+        assert!(ids.contains(&MENU_EXIT), "widget menu keeps Quit");
+        assert!(!ids.contains(&super::MENU_ISLAND_TOGGLE_DETAILS));
+        assert!(!ids.contains(&super::MENU_ISLAND_TOGGLE_PIN));
+    }
+
+    #[test]
+    fn island_widget_menu_exposes_details_and_pin_in_both_states() {
+        use super::{MENU_ISLAND_TOGGLE_DETAILS, MENU_ISLAND_TOGGLE_PIN};
+
+        let mut settings = DockSettings::default();
+        for expanded in [false, true] {
+            for pinned in [false, true] {
+                settings.set_dynamic_island_pinned(pinned);
+                let entries = widget_menu_entries(
+                    "battery",
+                    None,
+                    &[],
+                    Some(expanded),
+                    false,
+                    false,
+                    &settings,
+                    "Battery — Settings",
+                );
+                let details_label = loc::t(if expanded {
+                    "DynamicIslandCollapse"
+                } else {
+                    "DynamicIslandExpand"
+                });
+                let pin_label = loc::t("DynamicIslandPin");
+                let pin_label = if pinned {
+                    format!("✓ {pin_label}")
+                } else {
+                    pin_label
+                };
+                assert!(entries.iter().any(|entry| matches!(
+                    entry,
+                    MenuEntry::Item { id, label, .. }
+                        if *id == MENU_ISLAND_TOGGLE_DETAILS && *label == details_label
+                )));
+                assert!(entries.iter().any(|entry| matches!(
+                    entry,
+                    MenuEntry::Item { id, label, .. }
+                        if *id == MENU_ISLAND_TOGGLE_PIN && *label == pin_label
+                )));
+            }
+        }
+        assert_eq!(
+            map_widget_context_action(MENU_ISLAND_TOGGLE_DETAILS),
+            WidgetContextAction::ToggleIslandDetails
+        );
+        assert_eq!(
+            map_widget_context_action(MENU_ISLAND_TOGGLE_PIN),
+            WidgetContextAction::ToggleIslandPin
+        );
+    }
+
+    #[test]
+    fn native_commands_keep_their_original_ids_and_internal_separators() {
+        use super::{APP_NATIVE_MENU_ID_BASE, remap_app_native_entries};
+        let mut next_id = APP_NATIVE_MENU_ID_BASE;
+        let mut commands = std::collections::HashMap::new();
+        let items = remap_app_native_entries(
+            vec![
+                MenuEntry::item(1, MenuIcon::Terminal, "Restore"),
+                MenuEntry::Separator,
+                MenuEntry::item(2, MenuIcon::None, "Options"),
+            ],
+            &mut next_id,
+            &mut commands,
+        );
+        let [
+            MenuEntry::Item { id: first, .. },
+            MenuEntry::Separator,
+            MenuEntry::Item { id: second, .. },
+        ] = items.as_slice()
+        else {
+            panic!("expected two commands separated by a divider");
+        };
+        assert_eq!(*first, APP_NATIVE_MENU_ID_BASE);
+        assert!(*first > 1000);
+        assert_eq!(commands.get(first), Some(&1));
+        assert_eq!(commands.get(second), Some(&2));
+    }
+
+    #[test]
+    fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
+        use super::{
+            APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_MINIMIZE,
+            APP_MENU_NEW_WINDOW, APP_MENU_RENAME_GROUP, APP_MENU_RESTORE, APP_MENU_TERMINATE,
+            APP_MENU_TOGGLE_PIN, APP_NATIVE_MENU_ID_BASE, JUMPLIST_ID_BASE,
+            build_app_context_menu_sections, remap_app_native_entries,
+        };
+        use std::collections::HashMap;
+
+        // Running & visible & unpinned with no app-specific items: top is empty, bottom has 7 items.
+        let (top_empty, bottom_running) =
+            build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false, false);
+        assert!(top_empty.is_empty());
+        let bottom_ids: Vec<u32> = bottom_running
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item { id, .. } => *id,
+                other => panic!("expected flat item in fixed bottom section, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            bottom_ids,
+            vec![
+                APP_MENU_NEW_WINDOW,
+                APP_MENU_ADMIN,
+                APP_MENU_TOGGLE_PIN,
+                APP_MENU_CREATE_GROUP,
+                APP_MENU_MINIMIZE,
+                APP_MENU_CLOSE,
+                APP_MENU_TERMINATE,
+            ]
+        );
+        // Minimized running app offers Restore instead of Minimize.
+        let (_, bottom_minimized) =
+            build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, true, false);
+        assert!(
+            bottom_minimized.iter().any(
+                |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_RESTORE)
+            )
+        );
+        assert!(
+            !bottom_minimized.iter().any(
+                |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_MINIMIZE)
+            )
+        );
+        // A group slot offers Rename group instead of Create group.
+        let (_, bottom_group) =
+            build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true);
+        assert!(bottom_group.iter().any(
+            |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_RENAME_GROUP)
+        ));
+        assert!(!bottom_group.iter().any(
+            |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_CREATE_GROUP)
+        ));
+        // Pin label dynamically reflects pinned state, and Terminate stays destructive.
+        assert!(matches!(
+            &bottom_running[2],
+            MenuEntry::Item { label, .. } if *label == loc::t("PinApplication")
+        ));
+        assert!(matches!(
+            &bottom_running[6],
+            MenuEntry::Item {
+                destructive: true,
+                ..
+            }
+        ));
+
+        // Not running & pinned: bottom has exact 4 items (no Minimize / Close / Terminate) and shows Unpin.
+        let (_, bottom_stopped) =
+            build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false, false);
+        let stopped_ids: Vec<u32> = bottom_stopped
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item { id, .. } => *id,
+                other => panic!("expected flat item in fixed bottom section, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            stopped_ids,
+            vec![
+                APP_MENU_NEW_WINDOW,
+                APP_MENU_ADMIN,
+                APP_MENU_TOGGLE_PIN,
+                APP_MENU_CREATE_GROUP,
+            ]
+        );
+        assert!(matches!(
+            &bottom_stopped[2],
+            MenuEntry::Item { label, .. } if *label == loc::t("Unpin")
+        ));
+
+        // With Jump List + filtered native submenu: top preserves order with a single separator
+        // between them and preserves nested submenus without flattening.
+        let mut next_id = APP_NATIVE_MENU_ID_BASE;
+        let mut commands = HashMap::new();
+        let native = remap_app_native_entries(
+            vec![MenuEntry::submenu(
+                MenuIcon::None,
+                "Tools",
+                vec![MenuEntry::item(42, MenuIcon::None, "Console")],
+            )],
+            &mut next_id,
+            &mut commands,
+        );
+        let jump = vec![
+            MenuEntry::item(JUMPLIST_ID_BASE, MenuIcon::None, "Store"),
+            MenuEntry::submenu(
+                MenuIcon::Layers,
+                "Recently Played",
+                vec![MenuEntry::item(
+                    JUMPLIST_ID_BASE + 1,
+                    MenuIcon::None,
+                    "Hades",
+                )],
+            ),
+        ];
+        let (top, _) = build_app_context_menu_sections(jump, native, true, true, false, false);
+        assert_eq!(top.len(), 4);
+        assert!(matches!(&top[0], MenuEntry::Item { label, .. } if label == "Store"));
+        assert!(matches!(&top[1], MenuEntry::Submenu { label, .. } if label == "Recently Played"));
+        assert!(matches!(&top[2], MenuEntry::Separator));
+        assert!(
+            matches!(&top[3], MenuEntry::Submenu { label, items, .. } if label == "Tools" && items.len() == 1)
+        );
+        assert_eq!(commands.get(&APP_NATIVE_MENU_ID_BASE), Some(&42));
     }
 }
-
-#[cfg(test)]
-mod tests;

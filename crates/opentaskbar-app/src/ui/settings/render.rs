@@ -1124,7 +1124,7 @@ impl Render for SettingsView {
                                     AppTheme::Light => ThemePreviewBg::Light,
                                     AppTheme::Dark => ThemePreviewBg::Dark,
                                     AppTheme::System | AppTheme::Unknown => {
-                                        if win32::read_system_is_dark() {
+                                        if crate::design::windows_palette::system_is_dark() {
                                             ThemePreviewBg::Dark
                                         } else {
                                             ThemePreviewBg::Light

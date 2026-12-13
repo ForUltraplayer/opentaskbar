@@ -27,6 +27,9 @@ use opentaskbar_design as design;
 
 pub mod atmosphere;
 pub mod atmosphere_motif;
+pub mod context_menu;
+#[cfg(feature = "gpui")]
+pub mod drag;
 pub mod flyout;
 pub mod host;
 pub mod hotkey_capture;

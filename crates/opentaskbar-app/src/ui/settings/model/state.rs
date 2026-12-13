@@ -162,7 +162,9 @@ impl SettingsView {
         let is_dark = match settings.theme {
             AppTheme::Dark => true,
             AppTheme::Light => false,
-            AppTheme::System | AppTheme::Unknown => win32::read_system_is_dark(),
+            AppTheme::System | AppTheme::Unknown => {
+                crate::design::windows_palette::system_is_dark()
+            }
         };
         let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
         let glass_cfg = SpatialGlassConfig::from_settings(
@@ -330,7 +332,7 @@ impl SettingsView {
             theme_preview_island_expanded: false,
             theme_packs_cache: None,
             last_glass_sync: None,
-            system_is_dark: win32::read_system_is_dark(),
+            system_is_dark: crate::design::windows_palette::system_is_dark(),
             theme_studio_open: false,
             theme_studio_focus: cx.focus_handle(),
             theme_studio_scroll: ScrollHandle::new(),
@@ -530,7 +532,7 @@ impl SettingsView {
                             view.refresh_display_monitors(cx);
                         }
                         if changes.theme {
-                            view.system_is_dark = win32::read_system_is_dark();
+                            view.system_is_dark = crate::design::windows_palette::system_is_dark();
                             if view.settings.theme == AppTheme::System
                                 && view.resolve_is_dark()
                                     != (crate::design::theme::ThemeManager::effective_theme()

@@ -1649,7 +1649,7 @@ fn multi_window_click_activates_windows_without_picker() {
 fn native_app_menu_wrappers_are_wired_into_the_context_menu() {
     let src = concat!(
         include_str!("messages/wndproc.rs"),
-        include_str!("../platform/win32.rs"),
+        include_str!("../../../opentaskbar-ui/src/context_menu.rs"),
     );
     for needle in [
         "menu::native_app_menu_entries(target)",

@@ -14,7 +14,7 @@ workspace = true
 default = []
 # GPUI-backed caret widget (`text_input::blinking_caret`); only the
 # settings-process host enables this.
-gpui = ["dep:gpui"]
+gpui = ["dep:gpui", "dep:raw-window-handle"]
 # Retained for the workspace `store` feature graph (channel parity).
 store = []
 
@@ -25,6 +25,7 @@ opentaskbar-platform = { path = "../opentaskbar-platform" }
 opentaskbar-shell = { path = "../opentaskbar-shell" }
 opentaskbar-widgets = { path = "../opentaskbar-widgets" }
 gpui = { workspace = true, optional = true }
+raw-window-handle = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

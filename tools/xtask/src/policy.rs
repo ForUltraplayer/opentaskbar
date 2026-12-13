@@ -199,7 +199,7 @@ fn check_store_tray_isolation(root: &Path, errors: &mut Vec<String>) -> Result<(
 /// never *whether* it exists.
 const PARITY_LIFECYCLE_GATED_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/platform/update.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
@@ -225,7 +225,7 @@ const PARITY_PENDING_APPROVAL_FILES: &[&str] = &[
 const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/lib.rs",
     "crates/opentaskbar-app/src/platform/update.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/ui/settings/model/actions.rs",
     "crates/opentaskbar-app/src/ui/settings/model/state.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
@@ -243,7 +243,7 @@ const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
 const PARITY_CFG_FEATURE_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
     "crates/opentaskbar-app/src/platform/update.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-shell/build.rs",
@@ -289,7 +289,7 @@ fn relative_slash(root: &Path, path: &Path) -> String {
 /// the baseline deliberately in the same change).
 const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/build.rs", 3),
-    ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
+    ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
     ("crates/opentaskbar-app/src/platform/update.rs", 23),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
@@ -309,7 +309,7 @@ const PARITY_BASELINE_PENDING: &[(&str, usize)] = &[
 const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/src/lib.rs", 1),
     ("crates/opentaskbar-app/src/platform/update.rs", 2),
-    ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
+    ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
     ("crates/opentaskbar-app/src/ui/settings/model/actions.rs", 1),
     // URI registration sync on save: the HKCU Url *mechanism* is unpackaged-only,
     // while the preference itself applies in both channels (packaged installs

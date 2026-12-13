@@ -1211,6 +1211,7 @@ impl DynamicIslandWindow {
             can_later,
             &self.settings,
             self.island_menu_anchor(),
+            &crate::platform::widget_settings_menu_label(&wid),
         ) {
             WidgetContextAction::PlaceAllDisplays => {
                 self.settings

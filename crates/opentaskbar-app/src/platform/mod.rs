@@ -6,13 +6,13 @@
 //! set of app-coupled modules (`theme_packs`, `update`, `win32`).
 
 pub use opentaskbar_platform::{
-    brightness, core_audio, cursor_auth, explorer_tray, http, hud_monitor, jumplist, live_tray,
-    logon_task, notification_listener, pins, privacy_dots, radio, render_mode, shell_files,
-    shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
-    taskbar_pin_monitor, toast, tray_host, win32_ex, win32_helpers, wireless_battery,
+    brightness, command_bridge, core_audio, cursor_auth, explorer_tray, http, hud_monitor,
+    jumplist, live_tray, logon_task, notification_listener, pins, privacy_dots, radio, render_mode,
+    shell_files, shell_shortcuts_ex, start_menu_state, startup_registration, taskbar_overlay,
+    taskbar_pin_monitor, toast, tray_host, uri_protocol, volume_watch, win32_ex, win32_helpers,
+    wireless_battery,
 };
 
-pub mod command_bridge;
 pub mod gpu_preference;
 pub use opentaskbar_ui::launcher_compat;
 
@@ -80,6 +80,44 @@ mod embedded_asset_tests {
         }
     }
 }
-pub mod uri_protocol;
-pub mod volume_watch;
-pub mod win32;
+/// Compatibility shim for the former app-local `platform::win32` glue module.
+/// Monitor enumeration/fullscreen/capture probes, the jump-list broker, and
+/// the small query helpers now live in `opentaskbar-platform`; the native
+/// context menus and GPUI caption drag live in `opentaskbar-ui`. Re-exported
+/// here so every existing `crate::platform::win32::*` path keeps resolving
+/// while the deliberately app-coupled files (`update`, `gpu_preference`)
+/// stay in this directory (native-updater embedding and exported driver
+/// symbols are binary-coupled).
+pub mod win32 {
+    pub use opentaskbar_platform::jumplist::broker::*;
+    pub use opentaskbar_platform::monitors::*;
+    pub use opentaskbar_platform::win32_helpers::{
+        client_area_animations_enabled, configure_native_dock_hwnd, dpi_scale,
+        extract_dropped_files, extract_dropped_files_bounded, forced_colors_enabled,
+        forced_window_colors, is_ctrl_down, is_shift_down, reposition_dock_window,
+        trim_working_set,
+    };
+    pub use opentaskbar_ui::context_menu::*;
+    pub use opentaskbar_ui::drag::start_native_window_drag;
+}
+
+/// Localized "<Widget> — Settings" label for widget context menus (the app
+/// widget registry lives here; the context-menu builder in `opentaskbar-ui`
+/// receives the finished label as data).
+pub(crate) fn widget_settings_menu_label(widget_id: &str) -> String {
+    if let Some(desc) = crate::widgets::registry::widget_descriptor(widget_id) {
+        let localized = opentaskbar_core::i18n::t(desc.name_key);
+        let widget_label = if localized.is_empty() || localized == desc.name_key {
+            desc.name
+        } else {
+            localized.as_str()
+        };
+        format!("{widget_label} — {}", opentaskbar_core::i18n::t("Settings"))
+    } else {
+        format!(
+            "{} — {}",
+            opentaskbar_core::i18n::t("Widgets"),
+            opentaskbar_core::i18n::t("Settings")
+        )
+    }
+}
