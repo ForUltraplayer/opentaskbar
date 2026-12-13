@@ -1961,76 +1961,107 @@ impl SettingsView {
     fn render_worldclock_watchlist(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tracked = widgets::telemetry::tracked_world_cities(&self.settings);
         let tracked_ids: Vec<&'static str> = tracked.iter().map(|c| c.id).collect();
-        let reset_btn = button(
-            "btn-worldclock-reset",
-            t,
-            loc::t("WorldClockResetDefaults"),
-            ButtonVariant::Secondary,
-            cx.listener(|this, _, _, cx| {
-                this.settings.worldclock_cities.clear();
-                this.auto_save(cx);
-            }),
-        );
-        let header = self.setting_row(
+        let summary = if tracked.len() > 2 {
+            loc::t_fmt("CryptoWatchlistSelected", &[&tracked.len().to_string()])
+        } else {
+            tracked
+                .iter()
+                .map(|c| c.code)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let entity = cx.entity().downgrade();
+        let options = widgets::telemetry::WORLD_CITIES
+            .iter()
+            .map(|city| {
+                let city_id = city.id;
+                let selected = tracked_ids.contains(&city_id);
+                let entity = entity.clone();
+                DropdownOption {
+                    label: SharedString::from(format!("{} · {}", city.code, city.name)),
+                    flag_path: None,
+                    glyph: None,
+                    selected,
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let _ = entity.update(app, |this, cx| {
+                            this.open_dropdown = None;
+                            let mut list: Vec<String> =
+                                widgets::telemetry::tracked_world_cities(&this.settings)
+                                    .into_iter()
+                                    .map(|c| c.id.to_owned())
+                                    .collect();
+                            let changed =
+                                if let Some(pos) = list.iter().position(|id| id == city_id) {
+                                    if list.len() > 1 {
+                                        list.remove(pos);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    list.push(city_id.to_owned());
+                                    true
+                                };
+                            if changed {
+                                this.settings.worldclock_cities = list;
+                                this.auto_save(cx);
+                            }
+                            cx.notify();
+                        });
+                    }),
+                }
+            })
+            .collect();
+        let mut rows = vec![self.setting_row(
             Some("WorldClockWatchlist"),
             t,
             Some("\u{E774}"),
             loc::t("WorldClockWatchlist"),
             None,
-            reset_btn,
+            self.make_dropdown_labeled(
+                "worldclock-cities",
+                SharedString::from(summary),
+                t,
+                options,
+                cx,
+            ),
             SettingRowLayout::Inline,
-        );
-        let mut grid = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.0))
-            .pt(px(2.0))
-            .pb(px(4.0));
-        for city in widgets::telemetry::WORLD_CITIES {
-            let active = tracked_ids.contains(&city.id);
+        )];
+        let can_remove = tracked.len() > 1;
+        for (idx, city) in tracked.iter().enumerate() {
             let city_id = city.id;
-            let pill = div()
-                .id(SharedString::from(format!("wc-city-{city_id}")))
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(rgba(if active { t.accent } else { t.border }))
-                .bg(rgba(if active {
-                    t.accent_soft
-                } else {
-                    t.surface_muted
-                }))
-                .text_size(px(fonts::scaled_size(11.0)))
-                .font_weight(if active {
-                    gpui::FontWeight::SEMIBOLD
-                } else {
-                    gpui::FontWeight::NORMAL
-                })
-                .text_color(rgba(if active { t.accent } else { t.text_primary }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgba(t.surface_hover)))
-                .child(format!("{} · {}", city.code, city.name))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            let remove_btn = button_with_state(
+                SharedString::from(format!("btn-worldclock-remove-{idx}")),
+                t,
+                loc::t("WidgetRemove"),
+                ButtonVariant::Secondary,
+                can_remove,
+                cx.listener(move |this, _, _, cx| {
                     let mut list: Vec<String> =
                         widgets::telemetry::tracked_world_cities(&this.settings)
                             .into_iter()
                             .map(|c| c.id.to_owned())
                             .collect();
-                    if let Some(pos) = list.iter().position(|id| id == city_id) {
-                        if list.len() > 1 {
-                            list.remove(pos);
-                        }
-                    } else {
-                        list.push(city_id.to_owned());
+                    if list.len() > 1
+                        && let Some(pos) = list.iter().position(|id| id == city_id)
+                    {
+                        list.remove(pos);
+                        this.settings.worldclock_cities = list;
+                        this.auto_save(cx);
                     }
-                    this.settings.worldclock_cities = list;
-                    this.auto_save(cx);
-                }));
-            grid = grid.child(pill);
+                }),
+            );
+            rows.push(self.setting_row(
+                None,
+                t,
+                Some("\u{E823}"),
+                format!("{} · {}", city.code, city.name),
+                None,
+                remove_btn,
+                SettingRowLayout::Inline,
+            ));
         }
-        vec![header, grid.into_any_element()]
+        rows
     }
 }
 
