@@ -1169,6 +1169,27 @@ pub fn build_slots_for(
     build_slot_list(pins, running, Some(prev), settings)
 }
 
+/// Preview-card order must not reshuffle when a window is activated: native
+/// taskbar previews keep their positions, while EnumWindows z-order (our
+/// enumeration source) promotes the foreground window to the front. Windows
+/// already present in the previous slot snapshot keep that relative order;
+/// genuinely new windows append at the end in enumeration order.
+fn stable_preview_order<'w>(list: &[&'w RunningWindow], old: &DockSlot) -> Vec<&'w RunningWindow> {
+    let mut ordered: Vec<&RunningWindow> = list.to_vec();
+    if ordered.len() < 2 || old.windows.len() < 2 {
+        return ordered;
+    }
+    let previous_pos: HashMap<usize, usize> = old
+        .windows
+        .iter()
+        .enumerate()
+        .map(|(pos, item)| (item.hwnd, pos))
+        .collect();
+    // Stable sort: equal keys (new windows) keep enumeration order.
+    ordered.sort_by_key(|win| previous_pos.get(&win.hwnd).copied().unwrap_or(usize::MAX));
+    ordered
+}
+
 pub(super) fn build_slot_list(
     pins: &[PinnedApp],
     running: &[RunningWindow],
@@ -1381,6 +1402,7 @@ pub(super) fn build_slot_list(
                     merge_slot_badge(title_badge, alert_badge)
                 };
                 emitted_keys.insert(key.clone());
+                let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
                     key,
                     pinned: true,
@@ -1390,7 +1412,7 @@ pub(super) fn build_slot_list(
                     icon_source,
                     icon_candidates,
                     rep_hwnd,
-                    windows: list
+                    windows: ordered
                         .iter()
                         .map(|w| PreviewItem {
                             hwnd: w.hwnd,
@@ -1509,6 +1531,7 @@ pub(super) fn build_slot_list(
                 } else {
                     merge_slot_badge(title_badge, alert_badge)
                 };
+                let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
                     key: group_key.clone(),
                     pinned: false,
@@ -1518,7 +1541,7 @@ pub(super) fn build_slot_list(
                     icon_source,
                     icon_candidates,
                     rep_hwnd,
-                    windows: list
+                    windows: ordered
                         .iter()
                         .map(|w| PreviewItem {
                             hwnd: w.hwnd,

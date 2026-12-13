@@ -106,6 +106,55 @@ fn chromium_browser_and_pwa_stay_separate_even_when_aggregating_by_exe() {
 }
 
 #[test]
+fn preview_order_survives_activation_zorder_changes() {
+    fn win(hwnd: usize, title: &str, foreground: bool) -> RunningWindow {
+        RunningWindow {
+            hwnd,
+            pid: 4242,
+            title: title.to_owned(),
+            exe_path: r"C:\Apps\test.exe".to_owned(),
+            aumid: "testapp".to_owned(),
+            is_foreground: foreground,
+        }
+    }
+    let settings = DockSettings::default();
+    let first = vec![
+        win(11, "A", false),
+        win(22, "B", false),
+        win(33, "C", false),
+    ];
+    let slots = build_slot_list(&[], &first, None, &settings);
+    let hwnds = |slots: &[DockSlot]| -> Vec<usize> {
+        slots
+            .iter()
+            .find(|s| !s.windows.is_empty())
+            .expect("one running slot")
+            .windows
+            .iter()
+            .map(|w| w.hwnd)
+            .collect()
+    };
+    assert_eq!(hwnds(&slots), [11, 22, 33]);
+
+    // Activating B promotes it to the front of EnumWindows z-order; the
+    // preview cards must keep their established positions anyway.
+    let second = vec![win(22, "B", true), win(11, "A", false), win(33, "C", false)];
+    let slots = build_slot_list(&[], &second, Some(&slots), &settings);
+    assert_eq!(hwnds(&slots), [11, 22, 33]);
+
+    // A window opened afterwards appends at the end instead of jumping to
+    // the front just because it starts out active.
+    let third = vec![
+        win(44, "D", true),
+        win(22, "B", false),
+        win(11, "A", false),
+        win(33, "C", false),
+    ];
+    let slots = build_slot_list(&[], &third, Some(&slots), &settings);
+    assert_eq!(hwnds(&slots), [11, 22, 33, 44]);
+}
+
+#[test]
 fn different_notification_ids_have_independent_pins() {
     let mut settings = DockSettings::default();
     let first = r"path:c:\apps\tray.exe|7";
