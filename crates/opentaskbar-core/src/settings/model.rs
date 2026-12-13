@@ -389,6 +389,47 @@ pub enum AiUsageRing {
     Unknown,
 }
 
+/// Visual layout and animation style of the opt-in Alt+Tab window switcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AltTabStyle {
+    ReflectiveDeck,
+    OverviewGrid,
+    IconStrip,
+    RadialWheel,
+    /// The default, and what any unrecognised or retired value loads as.
+    /// `serde(other)` requires it to stay the last variant.
+    #[default]
+    #[serde(other)]
+    CoverFlow,
+}
+
+impl AltTabStyle {
+    /// Picker order.
+    pub const ALL: [Self; 5] = [
+        Self::CoverFlow,
+        Self::ReflectiveDeck,
+        Self::OverviewGrid,
+        Self::IconStrip,
+        Self::RadialWheel,
+    ];
+
+    #[must_use]
+    pub const fn locale_key(self) -> &'static str {
+        match self {
+            Self::CoverFlow => "AltTabStyleCoverFlow",
+            Self::ReflectiveDeck => "AltTabStyleReflectiveDeck",
+            Self::OverviewGrid => "AltTabStyleOverviewGrid",
+            Self::IconStrip => "AltTabStyleIconStrip",
+            Self::RadialWheel => "AltTabStyleRadialWheel",
+        }
+    }
+
+    #[must_use]
+    pub const fn uses_live_capture(self) -> bool {
+        !matches!(self, Self::IconStrip | Self::RadialWheel)
+    }
+}
+
 /// `DockMetrics`: the single source of truth for dock geometry (all values DIPs).
 pub mod dock_metrics {
     use super::{DockGapUnit, DockHeightMode, DockSize};
@@ -1012,6 +1053,9 @@ pub struct DockSettings {
     /// Opt in to replacing the system Alt+Tab switcher.
     #[serde(default)]
     pub enable_3d_alt_tab: bool,
+    /// Visual layout style of the Alt+Tab window switcher (default `CoverFlow`).
+    #[serde(default)]
+    pub alt_tab_style: AltTabStyle,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1360,6 +1404,7 @@ impl Default for DockSettings {
             replace_windows_taskbar: true,
             command_palette_compat_enabled: true,
             enable_3d_alt_tab: false,
+            alt_tab_style: AltTabStyle::CoverFlow,
 
             language: default_language(),
             ui_font_family: String::new(),

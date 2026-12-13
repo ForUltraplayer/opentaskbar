@@ -584,6 +584,10 @@ impl DockSlot {
         !self.pinned && self.close_started.is_some()
     }
 
+    pub(crate) fn exit_finished(&self, now: Instant) -> bool {
+        self.is_exiting() && close_progress(self.close_started, self.close_duration, now) >= 1.0
+    }
+
     pub(crate) fn layout_fraction(&self, now: Instant) -> f32 {
         if self.is_exiting() {
             1.0 - close_progress(self.close_started, self.close_duration, now)
@@ -1175,6 +1179,7 @@ pub struct DockState {
     /// navigation and direct Win32 key paths (#164). Always armed through
     /// `arm_win_key_reveal` so the setting gate cannot be bypassed.
     pub(crate) win_key_reveal_until: Option<Instant>,
+    pub(crate) dock_frame_due: bool,
     pub(crate) last_frame: Option<Instant>,
     pub(crate) last_window_rect: Option<(i32, i32, i32, i32)>,
     pub(crate) anim_signal: Arc<(Mutex<bool>, Condvar)>,
@@ -1739,6 +1744,7 @@ impl DockState {
                 initial_corner_visible,
             ),
             win_key_reveal_until: None,
+            dock_frame_due: false,
             last_frame: None,
             last_window_rect: Some(initial_rect),
             anim_signal,

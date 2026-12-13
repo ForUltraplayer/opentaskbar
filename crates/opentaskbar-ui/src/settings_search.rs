@@ -20,7 +20,6 @@ mod keywords;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
     Dock,
-    Animations,
     Widgets,
     DynamicIsland,
     Displays,
@@ -31,9 +30,8 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const TOP: [Self; 6] = [
+    pub const TOP: [Self; 5] = [
         Self::Dock,
-        Self::Animations,
         Self::Widgets,
         Self::DynamicIsland,
         Self::Displays,
@@ -44,11 +42,10 @@ impl SettingsPage {
     pub fn title(self) -> String {
         match self {
             Self::Dock => loc::t("Dock"),
-            Self::Animations => loc::t("Animations"),
             Self::Widgets => loc::t("Widgets"),
             Self::DynamicIsland => loc::t("DynamicIslandTitle"),
             Self::Displays => loc::t("SectionDisplays"),
-            Self::Themes => loc::t("Themes"),
+            Self::Themes => loc::t("SettingsPageCustomizationTitle"),
             Self::AiAccounts => loc::t("AiAccountsHeading"),
             Self::Preferences => loc::t("Preferences"),
             Self::About => loc::t("About"),
@@ -58,7 +55,6 @@ impl SettingsPage {
     pub fn icon(self) -> opentaskbar_design::icons::AppIcon {
         match self {
             Self::Dock => opentaskbar_design::icons::AppIcon::NavDock,
-            Self::Animations => opentaskbar_design::icons::AppIcon::Activity,
             Self::Widgets => opentaskbar_design::icons::AppIcon::NavWidgets,
             Self::DynamicIsland => opentaskbar_design::icons::AppIcon::NavDynamicIsland,
             Self::Displays => opentaskbar_design::icons::AppIcon::Monitor,
@@ -76,7 +72,6 @@ impl SettingsPage {
     pub fn description(self) -> String {
         match self {
             Self::Dock => loc::t("SettingsPageDockDescription"),
-            Self::Animations => loc::t("SettingsPageAnimationsDescription"),
             Self::Widgets => loc::t("SettingsPageWidgetsDescription"),
             Self::DynamicIsland => loc::t("DynamicIslandEnableDescription"),
             Self::Displays => loc::t("SettingsPageDisplaysDescription"),
@@ -190,7 +185,7 @@ pub fn catalog(
     // Animations — master card. The FPS slider is the single frame-rate
     // authority (`animation_fps`); the old DisplayCare cap dropdown is gone.
     add(
-        SettingsPage::Animations,
+        SettingsPage::Themes,
         "Animations",
         &[
             (
@@ -215,10 +210,23 @@ pub fn catalog(
             ),
         ],
     );
+    // Animations — the Alt+Tab rows close the master card.
+    add(
+        SettingsPage::Themes,
+        "Animations",
+        &[
+            ("Settings3dAltTab", "", "alt+tab alt tab 3d window switcher"),
+            (
+                "SettingsAltTabStyle",
+                "",
+                "alt+tab alt tab style layout switcher cover flow reflective deck overview grid icon strip radial wheel",
+            ),
+        ],
+    );
     // Animations — magnification card (switch, dock growth, fisheye preset,
     // then the tuning sliders the card actually renders).
     add(
-        SettingsPage::Animations,
+        SettingsPage::Themes,
         "AnimMagnifySection",
         &[
             (
@@ -243,12 +251,12 @@ pub fn catalog(
         ],
     );
     add(
-        SettingsPage::Animations,
+        SettingsPage::Themes,
         "AnimPressSection",
         &[("AnimPressDepth", "", "press depth click shrink percent")],
     );
     // Animation event/appear/vanish rows render only for the controls the
-    // chosen effect uses, mirroring `pages/animations.rs`.
+    // chosen effect uses, mirroring `pages/themes/animations.rs`.
     let anim = settings.icon_animations.sanitized();
     for (section, effect, loops_while_hovering, prefix) in [
         (
@@ -306,7 +314,7 @@ pub fn catalog(
             .iter()
             .map(|(title, row_id, kw)| (title.as_str(), row_id.as_str(), *kw))
             .collect();
-        add(SettingsPage::Animations, section, &owned);
+        add(SettingsPage::Themes, section, &owned);
     }
     let mut appear_items: Vec<(&str, &str, &str)> =
         vec![("AnimEffect", "AnimAppearEffect", "appear effect picker")];
@@ -324,7 +332,7 @@ pub fn catalog(
             "appear duration milliseconds",
         ));
     }
-    add(SettingsPage::Animations, "AnimAppearSection", &appear_items);
+    add(SettingsPage::Themes, "AnimAppearSection", &appear_items);
     let mut vanish_items: Vec<(&str, &str, &str)> =
         vec![("AnimEffect", "AnimVanishEffect", "vanish effect picker")];
     if matches!(
@@ -344,7 +352,7 @@ pub fn catalog(
             "vanish duration milliseconds",
         ));
     }
-    add(SettingsPage::Animations, "AnimVanishSection", &vanish_items);
+    add(SettingsPage::Themes, "AnimVanishSection", &vanish_items);
     // Dock — position & alignment, size & scale, and spacing. Conditional
     // rows mirror `pages/dock.rs`: width/height value steppers exist only
     // for explicit sizes, and the top gap only on side docks without fill
@@ -1274,8 +1282,6 @@ pub fn catalog(
             ),
         ],
     );
-    // Animation controls live on the Animations page (single authority);
-    // no Themes-side entries remain for them.
     add(
         SettingsPage::Themes,
         "SectionSurfaces",
@@ -1414,11 +1420,6 @@ pub fn catalog(
         "SectionSystem",
         &[
             ("Startup", "", "run at startup boot launch"),
-            (
-                "Settings3dAltTab",
-                "",
-                "alt+tab alt tab 3d window switcher carousel",
-            ),
             (
                 "CommandPaletteCompat",
                 "",

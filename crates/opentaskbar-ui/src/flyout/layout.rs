@@ -164,6 +164,13 @@ fn audio_slider_ratio(spec: &FlyoutSpec, id: u32) -> Option<f32> {
     })
 }
 
+/// The sample to send before a slider release: the release position, unless the slider
+/// already shows it (moves are sampled, so the last one can trail the pointer).
+pub fn release_sample(spec: &FlyoutSpec, id: u32, ratio: f32) -> Option<LiveEvent> {
+    let current = audio_slider_ratio(spec, id)?;
+    ((ratio - current).abs() >= 0.005).then_some(LiveEvent::Slider { id, ratio })
+}
+
 /// Next ratio after a wheel step from a live current ratio, or `None` when the
 /// value would not change (clamped at the ends).
 pub fn wheel_next_ratio(current: f32, step: f32, wheel_delta: i16) -> Option<f32> {

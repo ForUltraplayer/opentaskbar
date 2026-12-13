@@ -1684,27 +1684,36 @@ impl WidgetRuntime {
         }
     }
 
+    /// Multi-monitor Brightness flyout (`320` DIP): a hero readout, one slider card per
+    /// monitor and the link, refresh and display-settings tools below the list.
+    ///
+    /// `slots` binds slider `100 + n` to a monitor id for the whole session, so a rescan
+    /// that reorders or drops displays can never retarget a drag in progress.
     pub fn build_brightness_spec(
         &self,
         settings: &DockSettings,
-        _is_dark: bool,
-    ) -> (FlyoutSpec, Vec<String>) {
+        is_dark: bool,
+        slots: &mut Vec<String>,
+    ) -> FlyoutSpec {
         let snap = self.brightness.snapshot();
-        let unison = settings.brightness_unison();
         let supported_count = snap.monitors.iter().filter(|m| m.is_supported()).count();
-        let mut blocks = Vec::new();
-        let mut monitor_ids = Vec::new();
-
-        if supported_count >= 2 {
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(1, loc::t("BrightnessLinkAll"), unison),
-                FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-            ]));
-        } else {
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-            ]));
-        }
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: 0xE706,
+            glyph_color: design::palette(is_dark).widget_accent,
+            title: loc::t("WidgetBrightness"),
+            subtitle: match snap.monitors.as_slice() {
+                [] => None,
+                [only] => Some(only.name.clone()),
+                many => Some(loc::t_fmt(
+                    "BrightnessDisplayCount",
+                    &[&many.len().to_string()],
+                )),
+            },
+            right_value: Some(
+                Self::brightness_primary_percent(&snap)
+                    .map_or_else(|| "—".to_owned(), |level| format_percent(u32::from(level))),
+            ),
+        }];
 
         if !snap.initialized && snap.loading {
             blocks.push(FlyoutBlock::Note(loc::t("BrightnessDetecting")));
@@ -1712,11 +1721,17 @@ impl WidgetRuntime {
             blocks.push(FlyoutBlock::Note(loc::t("BrightnessNoMonitors")));
         } else {
             let show_primary_badge = snap.monitors.len() > 1;
-            for (idx, mon) in snap.monitors.iter().take(16).enumerate() {
-                monitor_ids.push(mon.id.clone());
+            for mon in &snap.monitors {
+                let slot = slots.iter().position(|id| *id == mon.id).or_else(|| {
+                    (slots.len() < BRIGHTNESS_SLIDERS.count()).then(|| {
+                        slots.push(mon.id.clone());
+                        slots.len() - 1
+                    })
+                });
+                let Some(slot) = slot else { continue };
                 let supported = mon.is_supported();
                 blocks.push(FlyoutBlock::BrightnessSlider {
-                    slider_id: 100 + idx as u32,
+                    slider_id: BRIGHTNESS_SLIDERS.start() + slot as u32,
                     name: mon.name.clone(),
                     badge: (mon.is_primary && show_primary_badge)
                         .then(|| loc::t("BrightnessPrimaryBadge")),
@@ -1737,7 +1752,16 @@ impl WidgetRuntime {
             }
         }
 
-        blocks.push(FlyoutBlock::Separator);
+        let mut tools = Vec::new();
+        if supported_count >= 2 {
+            tools.push(FlyoutButton::new(
+                1,
+                loc::t("BrightnessLinkAll"),
+                settings.brightness_unison(),
+            ));
+        }
+        tools.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
+        blocks.push(FlyoutBlock::ButtonBar(tools));
         blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
             3,
             loc::t("DisplayOpenSettings"),
@@ -1751,16 +1775,14 @@ impl WidgetRuntime {
                 .map(|m| m.level),
             self.night_light_on,
         );
-        (
-            FlyoutSpec {
-                atmosphere: Some(SurfaceAtmosphere::Brightness(brightness_mood)),
-                title: loc::t("WidgetBrightness"),
-                subtitle: None,
-                width_dips: 320.0,
-                blocks,
-            },
-            monitor_ids,
-        )
+        FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::Brightness(brightness_mood)),
+            // The hero carries the title; a header strip would repeat it.
+            title: String::new(),
+            subtitle: None,
+            width_dips: 320.0,
+            blocks,
+        }
     }
 
     /// Placeholder flyout for an analytics widget id that does not resolve to a provider.

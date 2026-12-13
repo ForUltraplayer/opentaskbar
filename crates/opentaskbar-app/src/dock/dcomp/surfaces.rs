@@ -490,6 +490,49 @@ impl DcompEngine {
             .clear();
     }
 
+    /// Animate only the card root. Both properties start on the same commit.
+    pub(crate) fn animate_card(
+        &self,
+        from: f32,
+        to: f32,
+        (x, y): (f32, f32),
+        seconds: f32,
+    ) -> bool {
+        // SAFETY: all animations and the root belong to this device.
+        unsafe {
+            let curve = |a: f32, b: f32| {
+                let anim = self.dcomp_device.CreateAnimation().ok()?;
+                let v = (b - a) / seconds;
+                let (linear, quadratic, cubic) = if to == 0.0 {
+                    (0.0, v / seconds, 0.0)
+                } else {
+                    (3.0 * v, -3.0 * v / seconds, v / seconds / seconds)
+                };
+                anim.AddCubic(0.0, a, linear, quadratic, cubic).ok()?;
+                anim.End(f64::from(seconds), b).ok()?;
+                Some(anim)
+            };
+            let distance = if x != 0.0 { x } else { y };
+            let (Some(alpha), Some(offset), Ok(root)) = (
+                curve(from, to),
+                curve(distance * (1.0 - from), distance * (1.0 - to)),
+                self.root.cast::<IDCompositionVisual3>(),
+            ) else {
+                return false;
+            };
+            self.root_alpha.set(None);
+            self.root_x.set(None);
+            self.root_y.set(None);
+            self.dirty.set(true);
+            root.SetOpacity(&alpha).is_ok()
+                && if x != 0.0 {
+                    self.root.SetOffsetX(&offset).is_ok()
+                } else {
+                    self.root.SetOffsetY(&offset).is_ok()
+                }
+        }
+    }
+
     /// Fades the whole DComp tree to `to`. A DirectComposition animation runs on the
     /// compositor (zero UI-thread frames); falls back to an instant opacity set.
     pub fn animate_root_opacity(&self, from: f32, to: f32, duration_secs: f32) {
@@ -4183,17 +4226,32 @@ impl DcompEngine {
                             }
                             IslandDevBody::Heatmap {
                                 cells,
+                                first_day,
+                                summary,
                                 less_label,
                                 more_label,
                             } => {
+                                use crate::dock::dynamic_island::{
+                                    DEV_HEATMAP_GAP, DEV_HEATMAP_MONTHS_H,
+                                    dev_heatmap_month_labels, dev_heatmap_metrics,
+                                };
+                                use crate::widgets::telemetry;
                                 const ROWS: usize = 7;
-                                let cols = (cells.len() / ROWS).max(1);
-                                let gap = 2.0_f32;
-                                let legend_h = 16.0_f32;
-                                let avail_h = (body_h - legend_h - 8.0).max(28.0);
-                                let cell_sz = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32)
-                                    .min((avail_h - gap * (ROWS as f32 - 1.0)) / ROWS as f32)
-                                    .clamp(5.0, 11.0);
+                                let weeks = cells.len() / ROWS;
+                                let grid = dev_heatmap_metrics(inner_w, body_h, weeks);
+                                // Oldest weeks are trimmed first; the newest stays flush right.
+                                let skipped = cells.len().saturating_sub(grid.cols * ROWS);
+                                let grid_w = grid.cols as f32 * (grid.cell_w + grid.col_gap)
+                                    - grid.col_gap;
+                                let grid_l = inner_r - grid_w;
+                                let col_x = |col: usize| {
+                                    grid_l + col as f32 * (grid.cell_w + grid.col_gap)
+                                };
+                                let grid_t = if grid.months {
+                                    body_t + DEV_HEATMAP_MONTHS_H
+                                } else {
+                                    body_t
+                                };
                                 let palette = design::HeatmapPalette::GitHubGreen;
                                 let mut brushes = Vec::with_capacity(5);
                                 for level in 0..=4u8 {
@@ -4203,20 +4261,37 @@ impl DcompEngine {
                                         None,
                                     )?);
                                 }
-                                for col in 0..cols {
+                                if grid.months {
+                                    let first = first_day + skipped as i64;
+                                    for (col, month) in dev_heatmap_month_labels(first, grid.cols) {
+                                        let name = telemetry::short_name(telemetry::month_name(month));
+                                        draw_text(
+                                            &name,
+                                            &fmt_dev_key,
+                                            D2D_RECT_F {
+                                                left: col_x(col),
+                                                top: body_t,
+                                                right: col_x(col) + 26.0,
+                                                bottom: body_t + 11.0,
+                                            },
+                                            &s_brush,
+                                        );
+                                    }
+                                }
+                                for col in 0..grid.cols {
                                     for row in 0..ROWS {
-                                        let idx = col * ROWS + row;
+                                        let idx = skipped + col * ROWS + row;
                                         let level =
                                             usize::from(cells.get(idx).copied().unwrap_or(0).min(4));
-                                        let x = inner_l + col as f32 * (cell_sz + gap);
-                                        let y = body_t + row as f32 * (cell_sz + gap);
+                                        let x = col_x(col);
+                                        let y = grid_t + row as f32 * (grid.cell_h + DEV_HEATMAP_GAP);
                                         dc.FillRoundedRectangle(
                                             &rounded(
                                                 D2D_RECT_F {
                                                     left: x,
                                                     top: y,
-                                                    right: x + cell_sz,
-                                                    bottom: y + cell_sz,
+                                                    right: x + grid.cell_w,
+                                                    bottom: y + grid.cell_h,
                                                 },
                                                 2.0,
                                             ),
@@ -4224,21 +4299,35 @@ impl DcompEngine {
                                         );
                                     }
                                 }
-                                // Clean Az / 5 swatches / Çok legend directly below the heatmap.
-                                let grid_h = cell_sz * ROWS as f32 + gap * (ROWS as f32 - 1.0);
-                                let ly = (body_t + grid_h + 8.0).min(content_b - 12.0);
-                                draw_text(
-                                    less_label,
-                                    &fmt_dev_key,
-                                    D2D_RECT_F {
-                                        left: inner_l,
-                                        top: ly - 1.0,
-                                        right: inner_l + 28.0,
-                                        bottom: ly + 12.0,
-                                    },
-                                    &s_brush,
-                                );
-                                let sw_x = inner_l + 26.0;
+                                // One bottom row: range caption left, Less / swatches / More right.
+                                let grid_h = (grid.cell_h + DEV_HEATMAP_GAP) * ROWS as f32
+                                    - DEV_HEATMAP_GAP;
+                                let ly = (grid_t + grid_h + 6.0).min(content_b - 12.0);
+                                let text_w = |text: &str| -> Result<f32> {
+                                    let wide: Vec<u16> = text.encode_utf16().collect();
+                                    let layout = self.dwrite_factory.CreateTextLayout(
+                                        &wide,
+                                        &fmt_dev_key,
+                                        inner_w,
+                                        13.0,
+                                    )?;
+                                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                                    layout.GetMetrics(&mut metrics)?;
+                                    Ok(metrics.widthIncludingTrailingWhitespace.ceil())
+                                };
+                                let row = |left: f32, width: f32| D2D_RECT_F {
+                                    left,
+                                    top: ly - 1.0,
+                                    right: left + width,
+                                    bottom: ly + 12.0,
+                                };
+                                let more_w = text_w(more_label)?;
+                                let more_l = inner_r - more_w;
+                                // Five 9 DIP swatches on an 11 DIP pitch.
+                                let sw_x = more_l - 4.0 - 53.0;
+                                let less_w = text_w(less_label)?;
+                                let less_l = sw_x - 4.0 - less_w;
+                                draw_text(less_label, &fmt_dev_key, row(less_l, less_w), &s_brush);
                                 for (lvl, brush) in brushes.iter().enumerate() {
                                     let sx = sw_x + lvl as f32 * 11.0;
                                     dc.FillRoundedRectangle(
@@ -4254,17 +4343,17 @@ impl DcompEngine {
                                         brush,
                                     );
                                 }
-                                draw_text(
-                                    more_label,
-                                    &fmt_dev_key,
-                                    D2D_RECT_F {
-                                        left: sw_x + 5.0 * 11.0 + 4.0,
-                                        top: ly - 1.0,
-                                        right: inner_r,
-                                        bottom: ly + 12.0,
-                                    },
-                                    &s_brush,
-                                );
+                                draw_text(more_label, &fmt_dev_key, row(more_l, more_w), &s_brush);
+                                // The caption names the whole range, so it needs every week.
+                                let summary_w = text_w(summary)?;
+                                if grid.cols == weeks && inner_l + summary_w + 8.0 <= less_l {
+                                    draw_text(
+                                        summary,
+                                        &fmt_dev_key,
+                                        row(inner_l, summary_w),
+                                        &s_brush,
+                                    );
+                                }
                             }
                             IslandDevBody::StatGrid {
                                 columns,

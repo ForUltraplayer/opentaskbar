@@ -1151,6 +1151,32 @@ fn brightness_slider_layout_keyboard_and_wheel_dispatch() {
 }
 
 #[test]
+fn slider_release_sends_only_a_sample_the_slider_does_not_show_yet() {
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 320.0,
+        blocks: vec![FlyoutBlock::BrightnessSlider {
+            slider_id: 100,
+            name: "Display".to_owned(),
+            badge: None,
+            value_text: "60%".to_owned(),
+            ratio: 0.6,
+            is_internal: false,
+            supported: true,
+            unavailable_hint: None,
+        }],
+    };
+    assert!(matches!(
+        super::release_sample(&spec, 100, 0.72),
+        Some(super::LiveEvent::Slider { id: 100, ratio }) if (ratio - 0.72).abs() < 1e-6
+    ));
+    assert!(super::release_sample(&spec, 100, 0.601).is_none());
+    assert!(super::release_sample(&spec, 7, 0.9).is_none());
+}
+
+#[test]
 fn flyout_width_keeps_requested_440_and_small_widths_within_work_area() {
     use super::resolve_flyout_width_px;
     // A 440 DIP request is honored when the work area is wide enough, at any DPI.

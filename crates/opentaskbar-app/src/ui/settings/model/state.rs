@@ -309,9 +309,9 @@ impl SettingsView {
         // `--settings-section <slug>` opens Settings straight on the requested section page.
         let cli_args: Vec<String> = std::env::args().skip(1).collect();
         let deep_link_widget = settings_widget_deep_link(cli_args.iter().cloned());
-        let deep_link_page =
-            opentaskbar_core::external_command::parse_settings_section_arg(cli_args.iter())
-                .map(settings_page_for_section);
+        let deep_link_section =
+            opentaskbar_core::external_command::parse_settings_section_arg(cli_args.iter());
+        let deep_link_page = deep_link_section.map(settings_page_for_section);
         let initial_page = if deep_link_widget.is_some() {
             SettingsPage::Widgets
         } else {
@@ -321,7 +321,14 @@ impl SettingsView {
         let mut view = Self {
             widget_list_view: false,
             widget_category: "All",
-            theme_nav_filter: ThemeNavFilter::All,
+            theme_nav_filter: if matches!(
+                deep_link_section,
+                Some(opentaskbar_core::external_command::SettingsSection::Animations)
+            ) {
+                ThemeNavFilter::Animations
+            } else {
+                ThemeNavFilter::All
+            },
             theme_surface_tab: ThemeSurfaceTab::Dock,
             theme_preview_bg: if is_dark {
                 ThemePreviewBg::Dark

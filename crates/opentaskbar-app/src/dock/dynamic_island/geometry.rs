@@ -1385,6 +1385,65 @@ pub fn island_pack7_detail_layout(
     }
 }
 
+/// Height of the month label row above the contributions grid, its spacing included.
+pub const DEV_HEATMAP_MONTHS_H: f32 = 14.0;
+/// Row spacing of the contributions grid; also the smallest column spacing.
+pub const DEV_HEATMAP_GAP: f32 = 2.0;
+
+/// Week grid of the contributions card: `cols` newest weeks of square-ish cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevHeatmapMetrics {
+    pub cols: usize,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub col_gap: f32,
+    pub months: bool,
+}
+
+/// Fits the grid to the card: the body height sets the cell size, as many weeks as fit are
+/// shown and the column spacing (then the cell width) takes up the rest of `inner_w`.
+pub fn dev_heatmap_metrics(inner_w: f32, body_h: f32, weeks: usize) -> DevHeatmapMetrics {
+    const ROWS: f32 = 7.0;
+    const CELL_MIN: f32 = 5.0;
+    const CELL_MAX: f32 = 11.0;
+    const GAP_MAX: f32 = 4.0;
+    const LEGEND_H: f32 = 20.0; // legend row and the space above it
+    let months = inner_w >= 220.0 && body_h >= 96.0;
+    let grid_h = body_h - LEGEND_H - if months { DEV_HEATMAP_MONTHS_H } else { 0.0 };
+    let cell_h = ((grid_h - DEV_HEATMAP_GAP * (ROWS - 1.0)) / ROWS)
+        .floor()
+        .clamp(CELL_MIN, CELL_MAX);
+    let fit = ((inner_w + DEV_HEATMAP_GAP) / (cell_h + DEV_HEATMAP_GAP)).floor() as usize;
+    let cols = weeks.min(fit).max(1);
+    let gaps = cols.saturating_sub(1).max(1) as f32;
+    let col_gap = ((inner_w - cols as f32 * cell_h) / gaps).clamp(DEV_HEATMAP_GAP, GAP_MAX);
+    let cell_w = ((inner_w - (cols - 1) as f32 * col_gap) / cols as f32).min(CELL_MAX);
+    DevHeatmapMetrics {
+        cols,
+        cell_w,
+        cell_h,
+        col_gap,
+        months,
+    }
+}
+
+/// `(column, month)` labels of a grid whose first cell is day `first_day`: a column is labelled
+/// when its month differs from the one before; the first only when its month starts there.
+pub fn dev_heatmap_month_labels(first_day: i64, cols: usize) -> Vec<(usize, u32)> {
+    let date = |col: usize| opentaskbar_core::civil_from_days(first_day + 7 * col as i64);
+    (0..cols)
+        .filter(|&col| {
+            let (_, month, day) = date(col);
+            if col == 0 {
+                day <= 7
+            } else {
+                month != date(col - 1).1
+            }
+        })
+        .map(|col| (col, date(col).1 as u32))
+        .collect()
+}
+
 /// Clean 8/12/16px-grid layout for Developer & Analytics unified expanded cards.
 pub fn island_dev_detail_layout(
     width_dips: f32,

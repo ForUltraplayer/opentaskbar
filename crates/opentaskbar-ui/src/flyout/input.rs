@@ -13,6 +13,52 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// Focus-loss close delay; long enough for a capture overlay to take over.
 const BLUR_CLOSE_DELAY_MS: u32 = 180;
 
+fn advance_slider(
+    values: &mut std::collections::HashMap<u32, f32>,
+    id: u32,
+    hot: bool,
+    elapsed_ms: f32,
+    ms: u32,
+) -> (bool, bool) {
+    let current = values.get(&id).copied().unwrap_or(0.0);
+    let next = hover_progress(hot, current, elapsed_ms, ms);
+    if next != current {
+        if next > 0.0 {
+            values.insert(id, next);
+        } else {
+            values.remove(&id);
+        }
+    }
+    (next != current, next != f32::from(hot))
+}
+
+fn animation_idle(opening_or_closing: bool, hover: bool) -> bool {
+    !opening_or_closing && !hover
+}
+
+#[test]
+fn hover_outlives_opening_and_redraws_both_endpoints() {
+    let mut values = std::collections::HashMap::new();
+    let (changed, pending) = advance_slider(&mut values, 1, true, 30.0, 120);
+    assert!(changed && !animation_idle(false, pending));
+    assert_eq!(
+        advance_slider(&mut values, 1, true, 90.0, 120),
+        (true, false)
+    );
+    assert_eq!(
+        advance_slider(&mut values, 1, true, 16.0, 120),
+        (false, false)
+    );
+    assert_eq!(values[&1], 1.0);
+    assert_eq!(
+        advance_slider(&mut values, 1, false, 120.0, 120),
+        (true, false)
+    );
+    assert!(values.is_empty());
+    assert!(animation_idle(false, false));
+    assert_eq!(advance_slider(&mut values, 1, true, 0.0, 0), (true, false));
+}
+
 thread_local! {
     static CAPTURE_WINDOW: Cell<(usize, bool)> = const { Cell::new((0, false)) };
 }
@@ -138,12 +184,8 @@ impl FlyoutState<'_> {
         slider_ratio_at((x - rect.left) as f32, width, self.slider_hit_radius_px())
     }
 
-    /// Steps animated hover intensities for every slider target one frame and returns whether
-    /// any value is still settling. Advancing here (not in `paint`) keeps the timer ownership
-    /// explicit; `paint` interpolates from the last committed value.
-    pub(crate) fn step_hover_animation(&mut self) -> bool {
-        let now = Instant::now();
-        let ms = if FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
+    fn step_hover_animation(&mut self, now: Instant, snap: bool) {
+        let ms = if !snap && FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
             opentaskbar_design::tokens::MotionTokens::HOVER_MS
         } else {
             0
@@ -162,20 +204,19 @@ impl FlyoutState<'_> {
         }
         self.hover_t.retain(|id, _| slider_ids.contains(id));
         let dragging = self.dragging_slider;
-        let mut settling = false;
+        let mut changed = false;
+        self.hover_anim = false;
         for id in slider_ids {
             let hot = self.hovered_id == Some(id) || dragging.is_some_and(|(sid, _, _)| sid == id);
-            let current = self.hover_t.get(&id).copied().unwrap_or(0.0);
-            let next = hover_progress(hot, current, elapsed_ms, ms);
-            let done = if hot { next >= 1.0 } else { next <= 0.0 };
-            if !done {
-                settling = true;
-                self.hover_t.insert(id, next);
-            } else {
-                self.hover_t.remove(&id);
+            let (redraw, pending) = advance_slider(&mut self.hover_t, id, hot, elapsed_ms, ms);
+            changed |= redraw;
+            self.hover_anim |= pending;
+        }
+        if changed {
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
         }
-        settling
     }
 
     /// Starts tracking a press on row `id` of drag group `group` at client `(x, y)`.
@@ -277,12 +318,17 @@ impl FlyoutState<'_> {
     /// reuses the flyout animation cadence and is stopped once everything is at rest, so an
     /// idle flyout does not render continuously.
     pub(crate) fn sync_hover_animation(&mut self) {
-        if !self.hover_anim && !self.closing {
-            self.hover_frame = Instant::now();
-            self.hover_anim = true;
-            unsafe {
-                SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None);
-            }
+        if self.closing || self.hover_anim {
+            return;
+        }
+        let now = Instant::now();
+        self.hover_frame = now;
+        self.step_hover_animation(now, false);
+        if self.hover_anim
+            && !self.animating
+            && unsafe { SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) } == 0
+        {
+            self.step_hover_animation(now, true);
         }
     }
 
@@ -711,9 +757,6 @@ impl FlyoutState<'_> {
         }
         if t >= 1.0 {
             self.animating = false;
-            unsafe {
-                KillTimer(self.hwnd, TIMER_ANIM);
-            }
             if self.closing {
                 self.done.store(true, Ordering::Release);
             }
@@ -951,6 +994,9 @@ impl FlyoutState<'_> {
                     ratio: Some(ratio),
                 });
             } else {
+                if let Some(last) = release_sample(&self.spec, id, ratio) {
+                    self.dispatch_live(last);
+                }
                 self.dispatch_live(LiveEvent::SliderEnd { id });
             }
             return;
@@ -1190,6 +1236,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as i16;
+            // A held slider owns the pointer: nothing scrolls or adjusts under it.
+            if state.dragging_slider.is_some() {
+                return 0;
+            }
             if (state.wheel_slider.is_some() || state.wheel_any_slider_step.is_some())
                 && state.on_live.is_some()
             {
@@ -1234,12 +1284,12 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if state.animating {
                 state.step_animation();
             }
-            if state.hover_anim && !state.step_hover_animation() {
-                state.hover_anim = false;
-                if !state.animating {
-                    unsafe {
-                        KillTimer(hwnd, TIMER_ANIM);
-                    }
+            if state.hover_anim {
+                state.step_hover_animation(Instant::now(), false);
+            }
+            if animation_idle(state.animating, state.hover_anim) {
+                unsafe {
+                    KillTimer(hwnd, TIMER_ANIM);
                 }
             }
             0

@@ -3,12 +3,64 @@ use super::*;
 #[test]
 fn three_dimensional_alt_tab_is_opt_in_and_round_trips() {
     assert!(!DockSettings::default().enable_3d_alt_tab);
+    assert_eq!(
+        DockSettings::default().alt_tab_style,
+        AltTabStyle::CoverFlow
+    );
     let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
     assert!(!settings.enable_3d_alt_tab);
+    assert_eq!(settings.alt_tab_style, AltTabStyle::CoverFlow);
     settings.enable_3d_alt_tab = true;
     let encoded = serde_json::to_string(&settings).unwrap();
     let restored: DockSettings = serde_json::from_str(&encoded).unwrap();
     assert!(restored.enable_3d_alt_tab);
+    assert_eq!(restored.alt_tab_style, AltTabStyle::CoverFlow);
+}
+
+#[test]
+fn alt_tab_style_round_trips_every_variant_and_capture_flags() {
+    assert_eq!(AltTabStyle::ALL.len(), 5);
+    for style in AltTabStyle::ALL {
+        let settings = DockSettings {
+            alt_tab_style: style,
+            ..DockSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: DockSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.alt_tab_style, style);
+        assert_eq!(
+            style.uses_live_capture(),
+            !matches!(style, AltTabStyle::IconStrip | AltTabStyle::RadialWheel)
+        );
+    }
+}
+
+#[test]
+fn retired_and_unknown_alt_tab_styles_load_as_cover_flow() {
+    for name in [
+        "FlipStack",
+        "Cascade",
+        "Carousel",
+        "Helix",
+        "Fan",
+        "Panorama",
+        "Tunnel",
+        "Rolodex",
+        "Cube",
+        "Sphere",
+        "Shuffle",
+        "Domino",
+        "CompactGrid",
+        "TitledGrid",
+        "VerticalList",
+        "IconGrid",
+        "Unknown",
+        "UnrecognizedFutureStyle",
+    ] {
+        let settings: DockSettings =
+            serde_json::from_str(&format!(r#"{{"AltTabStyle":"{name}"}}"#)).unwrap();
+        assert_eq!(settings.alt_tab_style, AltTabStyle::CoverFlow, "{name}");
+    }
 }
 
 fn temp_dir(name: &str) -> PathBuf {

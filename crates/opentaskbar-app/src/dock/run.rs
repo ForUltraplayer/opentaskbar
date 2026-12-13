@@ -1653,7 +1653,7 @@ pub fn run(mut settings: DockSettings) {
         if settings.current_desktop_only {
             initial_running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
-        let initial_slots = build_slots_for(&initial_pins, &initial_running, &[], &settings);
+        let initial_slots = build_slot_list(&initial_pins, &initial_running, None, &settings);
         let t_pins_ms = startup_t0.elapsed().as_millis();
 
         let target_monitors = resolve_dock_monitors(&all_monitors, &settings);

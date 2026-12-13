@@ -2650,12 +2650,29 @@ impl DockState {
     }
 }
 
+fn submit_dock_frame(due: bool, moving: bool, genie_active: bool) -> bool {
+    due || moving || !genie_active
+}
+
+#[test]
+fn genie_only_ticks_skip_the_dock_after_its_resting_frame() {
+    let mut due = true;
+    let frames = [true, false, false].map(|moving| {
+        let submit = submit_dock_frame(due, moving, true);
+        due = moving;
+        submit
+    });
+    assert_eq!(frames, [true, true, false]);
+    assert!(submit_dock_frame(true, false, true));
+}
+
 impl DockState {
     fn handle_dock_vsync(&mut self) {
         VSYNC_REPOST_PENDING.with(|pending| pending.set(false));
         self.tick_pending.store(false, Ordering::Release);
         if self.is_suspended() {
             self.set_animating(false);
+            self.dock_frame_due = false;
             self.last_frame = None;
             return;
         }
@@ -2663,7 +2680,9 @@ impl DockState {
         if self.genie.is_none() && !self.is_animating() && !self.has_pending_motion(now) {
             return;
         }
+        let due = std::mem::take(&mut self.dock_frame_due);
         let moving = self.step_animations(now);
+        self.dock_frame_due |= moving;
         let had_genie = self.genie.is_some();
         if had_genie {
             self.tick_genie();
@@ -2681,7 +2700,7 @@ impl DockState {
         if had_genie && !genie_active {
             self.evaluate_auto_hide();
         }
-        if moving || !genie_active {
+        if submit_dock_frame(due, moving, genie_active) {
             self.update_visuals();
             // Re-evaluate the input region after a frame so the headroom stops
             // blocking the app behind it as soon as animations settle.

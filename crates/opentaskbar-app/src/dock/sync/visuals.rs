@@ -28,7 +28,9 @@ impl DockState {
             for (idx, slot) in self.slots.iter_mut().enumerate() {
                 let running = !slot.windows.is_empty();
                 slot.open_started = None;
-                slot.close_started = None;
+                if !slot.is_exiting() {
+                    slot.close_started = None;
+                }
                 slot.scale = if merge_target == Some(idx) {
                     MERGE_TARGET_SCALE
                 } else {
@@ -114,15 +116,13 @@ impl DockState {
             self.scroll_offset = self
                 .scroll_target
                 .clamp(0.0, self.live_scroll_metrics().max_scroll);
+            self.dock_frame_due = false;
             self.last_frame = None;
             return false;
         }
         if self.drag.is_none() && self.stack_drag.is_none() && self.widget_drag.is_none() {
             let previous_count = self.slots.len();
-            self.slots.retain(|slot| {
-                !slot.is_exiting()
-                    || close_progress(slot.close_started, slot.close_duration, now) < 1.0
-            });
+            self.slots.retain(|slot| !slot.exit_finished(now));
             if self.slots.len() != previous_count {
                 self.rebuild_visual_tree();
                 self.sync_window_bounds();
@@ -205,6 +205,9 @@ impl DockState {
             .min(self.session_max_scale)
             .max(MERGE_TARGET_SCALE);
         for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if slot.exit_finished(now) {
+                continue;
+            }
             if let Some(started) = slot.open_started {
                 if open_progress(Some(started), slot.open_duration, now) < 1.0 {
                     moving = true;
@@ -213,9 +216,7 @@ impl DockState {
                 }
             }
             if slot.close_started.is_some() {
-                if slot.is_exiting()
-                    || close_progress(slot.close_started, slot.close_duration, now) < 1.0
-                {
+                if close_progress(slot.close_started, slot.close_duration, now) < 1.0 {
                     moving = true;
                 } else {
                     slot.close_started = None;

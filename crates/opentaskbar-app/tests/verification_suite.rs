@@ -1348,7 +1348,6 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/pages/mod.rs"),
         include_str!("../src/ui/settings/pages/about.rs"),
         include_str!("../src/ui/settings/pages/ai_auth.rs"),
-        include_str!("../src/ui/settings/pages/animations.rs"),
         include_str!("../src/ui/settings/pages/backup_ui.rs"),
         include_str!("../src/ui/settings/pages/displays.rs"),
         include_str!("../src/ui/settings/pages/dock.rs"),
@@ -1358,6 +1357,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/pages/search.rs"),
         include_str!("../src/ui/settings/pages/themes.rs"),
         include_str!("../src/ui/settings/pages/themes/accent.rs"),
+        include_str!("../src/ui/settings/pages/themes/animations.rs"),
         include_str!("../src/ui/settings/pages/themes/brush_picker.rs"),
         include_str!("../src/ui/settings/pages/themes/cards.rs"),
         include_str!("../src/ui/settings/pages/themes/page.rs"),
@@ -1439,7 +1439,7 @@ fn every_search_entry_maps_to_real_target_row() {
     // Animation rows bind through `animation_slider(("RowId", "slider-id"), ...)`
     // tuples and the `EVENT_CARDS` table, so their ids never appear as a
     // literal first argument of `setting_row`.
-    let animations_src = include_str!("../src/ui/settings/pages/animations.rs");
+    let animations_src = include_str!("../src/ui/settings/pages/themes/animations.rs");
     assert!(
         animations_src.contains("effect_row: \""),
         "animations.rs must keep the EVENT_CARDS row-id table"

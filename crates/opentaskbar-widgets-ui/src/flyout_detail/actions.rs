@@ -7,6 +7,7 @@
 use crate::*;
 use opentaskbar_platform::quick_network;
 use opentaskbar_ui::flyout::FlyoutButton;
+use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -43,11 +44,104 @@ fn play_volume_feedback() {
 
 #[cfg(test)]
 #[test]
+fn app_mixer_sliders_are_the_odd_ids_of_their_row_range() {
+    assert!(is_app_slider(101, 101..200) && is_app_slider(199, 101..200));
+    assert!(is_app_slider(121, 121..132) && is_app_slider(131, 121..132));
+    for id in [2, 4, 100, 122, 132, 133] {
+        assert!(!is_app_slider(id, 121..132), "{id}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn releasing_a_volume_slider_beeps_unless_the_output_is_muted() {
     // MB_OK = the "Default Beep" sound the Windows volume flyout plays.
     assert_eq!(volume_feedback_beep(false), Some(0));
     assert_eq!(volume_feedback_beep(true), None);
 }
+/// Slider ids of the Brightness flyout, one per session monitor slot.
+pub(crate) const BRIGHTNESS_SLIDERS: RangeInclusive<u32> = 100..=115;
+
+/// Odd ids in an app-mixer row range are its volume sliders (even ids mute).
+fn is_app_slider(id: u32, rows: Range<u32>) -> bool {
+    rows.contains(&id) && id % 2 == 1
+}
+
+/// State of one open Brightness flyout.
+#[derive(Default)]
+pub(crate) struct BrightnessSession {
+    /// Monitor id bound to slider `BRIGHTNESS_SLIDERS.start() + index`.
+    pub(crate) slots: Vec<String>,
+    /// Slider under the wheel and its unspent wheel delta.
+    wheel: (u32, i32),
+}
+
+impl BrightnessSession {
+    fn monitor(&self, slider_id: u32) -> Option<&str> {
+        let slot = slider_id.checked_sub(*BRIGHTNESS_SLIDERS.start())?;
+        self.slots.get(slot as usize).map(String::as_str)
+    }
+}
+
+impl WidgetRuntime {
+    /// Applies one Brightness flyout event. Releasing a slider keeps the flyout open.
+    pub(crate) fn brightness_flyout_event(
+        &mut self,
+        session: &mut BrightnessSession,
+        event: LiveEvent,
+        settings: &mut DockSettings,
+        is_dark: bool,
+        settings_changed: &mut bool,
+    ) -> LiveOutcome {
+        match event {
+            LiveEvent::Click(1) => {
+                settings.set_brightness_unison(!settings.brightness_unison());
+                self.tooltip_text = None;
+                *settings_changed = true;
+            }
+            LiveEvent::Click(2) => self.refresh_brightness_forced(),
+            LiveEvent::Click(3) => {
+                pins::launch("ms-settings:display".to_owned());
+                return LiveOutcome::Close;
+            }
+            LiveEvent::Slider { id, ratio } if BRIGHTNESS_SLIDERS.contains(&id) => {
+                if let Some(monitor) = session.monitor(id) {
+                    let level = (ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
+                    let _ = self.brightness.set_monitor_brightness(
+                        monitor,
+                        level,
+                        settings.brightness_unison(),
+                    );
+                    self.tooltip_text = None;
+                }
+            }
+            LiveEvent::SliderEnd { id } if BRIGHTNESS_SLIDERS.contains(&id) => {
+                return LiveOutcome::KeepOpen;
+            }
+            LiveEvent::Wheel { id, delta, .. } if BRIGHTNESS_SLIDERS.contains(&id) => {
+                if session.wheel.0 != id {
+                    session.wheel = (id, 0);
+                }
+                let detents = wheel_detents(&mut session.wheel.1, i32::from(delta));
+                if detents != 0
+                    && let Some(monitor) = session.monitor(id)
+                {
+                    let step = i32::try_from(settings.brightness_wheel_step()).unwrap_or(5);
+                    let _ = self.brightness.step_monitor_brightness(
+                        monitor,
+                        detents.saturating_mul(step).clamp(-100, 100) as i16,
+                        settings.brightness_unison(),
+                    );
+                    self.tooltip_text = None;
+                }
+            }
+            LiveEvent::Update => {}
+            _ => return LiveOutcome::Close,
+        }
+        LiveOutcome::Update(self.build_brightness_spec(settings, is_dark, &mut session.slots))
+    }
+}
+
 /// Flyout click ID of the first row in the Keyboard Layout widget flyout.
 const KEYBOARD_ROW_BASE: u32 = 100;
 
@@ -564,7 +658,7 @@ impl WidgetRuntime {
         }
         let border = BorderStyle::from_widget_settings(is_dark, settings);
         let mut options = flyout::FlyoutOptions::default().with_edge(edge);
-        if id == "brightness" {
+        if canonical_widget_id(id) == "brightness" && settings.brightness_wheel_enabled() {
             options =
                 options.with_wheel_any_slider(settings.brightness_wheel_step() as f32 / 100.0);
         }
@@ -2000,71 +2094,15 @@ impl WidgetRuntime {
                     self.brightness
                         .refresh_async(false, Some(self.brightness_live_notify_cb()));
                 }
-                let (init, mut monitor_ids) = self.build_brightness_spec(settings, is_dark);
-                show_live!("brightness", init, |ev| match ev {
-                    LiveEvent::Click(1) => {
-                        let next = !settings.brightness_unison();
-                        settings.set_brightness_unison(next);
-                        self.tooltip_text = None;
-                        settings_changed = true;
-                        let (spec, ids) = self.build_brightness_spec(settings, is_dark);
-                        monitor_ids = ids;
-                        LiveOutcome::Update(spec)
-                    }
-                    LiveEvent::Click(2) => {
-                        self.refresh_brightness_forced();
-                        let (spec, ids) = self.build_brightness_spec(settings, is_dark);
-                        monitor_ids = ids;
-                        LiveOutcome::Update(spec)
-                    }
-                    LiveEvent::Click(3) => {
-                        pins::launch("ms-settings:display".to_owned());
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Slider { id, ratio } if (100..=115).contains(&id) => {
-                        let idx = (id - 100) as usize;
-                        if let Some(mon_id) = monitor_ids.get(idx).cloned() {
-                            let level = (ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
-                            let _ = self.brightness.set_monitor_brightness(
-                                &mon_id,
-                                level,
-                                settings.brightness_unison(),
-                            );
-                            self.tooltip_text = None;
-                        }
-                        let (spec, ids) = self.build_brightness_spec(settings, is_dark);
-                        monitor_ids = ids;
-                        LiveOutcome::Update(spec)
-                    }
-                    LiveEvent::Wheel { id, step, delta } if (100..=115).contains(&id) => {
-                        let idx = (id - 100) as usize;
-                        if let Some(mon_id) = monitor_ids.get(idx).cloned() {
-                            let raw = step * 100.0 * f32::from(delta) / 120.0;
-                            let delta_pct = if raw.abs() < 1.0 && delta != 0 {
-                                delta.signum()
-                            } else {
-                                raw.round().clamp(-100.0, 100.0) as i16
-                            };
-                            if delta_pct != 0 {
-                                let _ = self.brightness.step_brightness(
-                                    Some(&mon_id),
-                                    delta_pct,
-                                    settings.brightness_unison(),
-                                );
-                                self.tooltip_text = None;
-                            }
-                        }
-                        let (spec, ids) = self.build_brightness_spec(settings, is_dark);
-                        monitor_ids = ids;
-                        LiveOutcome::Update(spec)
-                    }
-                    LiveEvent::Update => {
-                        let (spec, ids) = self.build_brightness_spec(settings, is_dark);
-                        monitor_ids = ids;
-                        LiveOutcome::Update(spec)
-                    }
-                    _ => LiveOutcome::Close,
-                });
+                let mut session = BrightnessSession::default();
+                let init = self.build_brightness_spec(settings, is_dark, &mut session.slots);
+                show_live!("brightness", init, |ev| self.brightness_flyout_event(
+                    &mut session,
+                    ev,
+                    settings,
+                    is_dark,
+                    &mut settings_changed,
+                ));
                 if let Ok(mut slot) = self.brightness_live_update.lock() {
                     *slot = None;
                 }
@@ -2115,9 +2153,12 @@ impl WidgetRuntime {
                         toggle_app_mute(((id - 100) / 2) as usize);
                         LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
                     }
-                    LiveEvent::Slider { id, ratio } if (101..200).contains(&id) && id % 2 == 1 => {
+                    LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
                         set_app_vol(((id - 101) / 2) as usize, ratio);
                         LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                    }
+                    LiveEvent::SliderEnd { id } if id == 4 || is_app_slider(id, 101..200) => {
+                        LiveOutcome::KeepOpen
                     }
                     // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
                     LiveEvent::Click(id @ 200..=399) => {
@@ -3028,9 +3069,12 @@ impl WidgetRuntime {
                         toggle_app_mute(((id - 120) / 2) as usize);
                         LiveOutcome::Update(build(self, settings))
                     }
-                    LiveEvent::Slider { id, ratio } if (121..132).contains(&id) && id % 2 == 1 => {
+                    LiveEvent::Slider { id, ratio } if is_app_slider(id, 121..132) => {
                         set_app_vol(((id - 121) / 2) as usize, ratio);
                         LiveOutcome::Update(build(self, settings))
+                    }
+                    LiveEvent::SliderEnd { id } if is_app_slider(id, 121..132) => {
+                        LiveOutcome::KeepOpen
                     }
                     LiveEvent::Update => {
                         telemetry::refresh_media_session(&self.media_session, false);

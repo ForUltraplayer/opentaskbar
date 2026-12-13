@@ -109,9 +109,14 @@ pub enum IslandDevBody {
         items: Vec<IslandDevListItem>,
         empty_message: Option<String>,
     },
-    /// GitHub Contributions heatmap (`dev_github_activity`): 7 rows x N cols, 2px gap, 2px radius.
+    /// GitHub Contributions heatmap (`dev_github_activity`): a full-width grid of 7 rows x N
+    /// week columns with month labels.
     Heatmap {
         cells: Vec<u8>,
+        /// Days since the Unix epoch of `cells[0]`.
+        first_day: i64,
+        /// Caption for the whole range, shown when every column fits.
+        summary: String,
         less_label: String,
         more_label: String,
     },

@@ -10,20 +10,7 @@ impl FlyoutState<'_> {
         let dpi = self.dpi;
         let sf = |v: f32| v * dpi;
         let s = |v: f32| (v * dpi).round() as i32;
-        let now = Instant::now();
-        let hover_ms = if FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
-            opentaskbar_design::tokens::MotionTokens::HOVER_MS
-        } else {
-            0
-        };
-        let hover_t = |id: u32, hot: bool| -> f32 {
-            let current = self.hover_t.get(&id).copied().unwrap_or(0.0);
-            let elapsed = now
-                .saturating_duration_since(self.hover_frame)
-                .as_secs_f32()
-                * 1000.0;
-            hover_progress(hot, current, elapsed, hover_ms)
-        };
+        let hover_t = |id: u32| self.hover_t.get(&id).copied().unwrap_or(0.0);
         let pad = s(FLYOUT_PAD_DIPS);
         let pad_f = pad as f32;
         let right_pad = pad;
@@ -58,7 +45,6 @@ impl FlyoutState<'_> {
         let hovered_id = self.hovered_id;
         let hover_pt = self.hover_pt;
         let row_drag = self.row_drag;
-        let dragging_slider = self.dragging_slider;
         let editing_state = &self.editing;
         let keyboard_index = self.keyboard_index;
         let targets = &self.targets;
@@ -942,9 +928,7 @@ impl FlyoutState<'_> {
                         } else {
                             '\u{E767}'
                         };
-                        let hot_slider = hovered_id == Some(*slider_id)
-                            || dragging_slider.is_some_and(|(sid, _, _)| sid == *slider_id);
-                        let slider_hot_t = hover_t(*slider_id, hot_slider);
+                        let slider_hot_t = hover_t(*slider_id);
 
                         if *compact {
                             let card_h = s(58.0);
@@ -1311,9 +1295,7 @@ impl FlyoutState<'_> {
                             );
                             let slider_l = pad_f + sf(36.0);
                             let slider_w = (pad_f + content_wf - sf(10.0) - slider_l).max(sf(40.0));
-                            let hot_slider = hovered_id == Some(*slider_id)
-                                || dragging_slider.is_some_and(|(sid, _, _)| sid == *slider_id);
-                            let slider_hot_t = hover_t(*slider_id, hot_slider);
+                            let slider_hot_t = hover_t(*slider_id);
                             draw_slider_track(
                                 d2d,
                                 slider_l,
@@ -3319,15 +3301,13 @@ impl FlyoutState<'_> {
                             muted_fg,
                             true,
                         );
-                        let hot = hovered_id == Some(*id)
-                            || dragging_slider.is_some_and(|(sid, _, seek)| sid == *id && seek);
                         draw_slider_track(
                             d2d,
                             pad_f,
                             content_wf,
                             yf + sf(29.0),
                             *ratio,
-                            hover_t(*id, hot),
+                            hover_t(*id),
                             dpi,
                             track_col,
                             accent,

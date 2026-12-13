@@ -361,6 +361,10 @@ const C3_NEW_KEYS: &[&str] = &[
     "CalendarFullDateFormat",
     "ClockDayAndShortDateFormat",
     "ClockDateLayoutDateFirst",
+    "Settings3dAltTab",
+    "SettingDescEnable3dAltTab",
+    "SettingsAltTabStyle",
+    "SettingDescAltTabStyle",
 ];
 
 #[test]
@@ -679,6 +683,23 @@ fn no_catalog_has_empty_values_or_lost_placeholders() {
                 placeholders(&i18n::tr(DEFAULT_LANGUAGE, &key)),
                 "{tag}/{key} lost or gained a placeholder",
             );
+        }
+    }
+}
+
+#[test]
+fn alt_tab_style_keys_are_translated_in_every_language() {
+    for style in opentaskbar_core::settings::AltTabStyle::ALL {
+        let key = style.locale_key();
+        let english = i18n::tr(DEFAULT_LANGUAGE, key);
+        assert_ne!(english, key, "en-US missing {key}");
+        for tag in LANGS {
+            if *tag == DEFAULT_LANGUAGE {
+                continue;
+            }
+            let value = i18n::tr(tag, key);
+            assert_ne!(value, key, "{tag} missing {key}");
+            assert_ne!(value, english, "{tag}/{key} must be translated");
         }
     }
 }

@@ -116,6 +116,10 @@ fn is_device_lost_error(error: &windows::core::Error) -> bool {
     )
 }
 
+fn verified_restore(hwnd: usize, dock: usize, foreground: usize) -> bool {
+    hwnd != 0 && hwnd != dock && hwnd == foreground
+}
+
 fn foreground_hwnd() -> usize {
     // SAFETY: GetForegroundWindow takes no input pointers.
     unsafe { GetForegroundWindow() as usize }
@@ -1659,7 +1663,7 @@ impl DockState {
     }
 
     fn record_restored_foreground(&mut self, hwnd: usize) {
-        if hwnd == 0 || hwnd == self.hwnd {
+        if !verified_restore(hwnd, self.hwnd, foreground_hwnd()) {
             return;
         }
         self.keyboard_target_hwnd = hwnd;
@@ -2566,9 +2570,6 @@ impl DockState {
                 if recycled.is_some() {
                     self.genie_overlay = recycled;
                 }
-                // Keep our remembered foreground synchronized so an immediate
-                // follow-up click sees this window as active even while
-                // `GetForegroundWindow` has not finished switching yet.
                 self.record_restored_foreground(window.hwnd);
             }
             Ok(StepOutcome::RestoreAbandoned) => {
@@ -2874,7 +2875,7 @@ fn step(
                     if !suppression.safe() {
                         genie_abort_log("restore", "suppression-unsafe", window);
                         super::tracker::activate_window(window.hwnd);
-                        return Ok(StepOutcome::RestoreComplete { recycled: None });
+                        return Ok(StepOutcome::RestoreAbandoned);
                     }
                     let first_frame = acquire_overlay(overlay_pool, &image.gpu, geometry.surface())
                         .and_then(|overlay| {
@@ -2896,7 +2897,7 @@ fn step(
                             drop(suppression);
                             genie_abort_log("restore", "first-frame-not-presented", window);
                             super::tracker::activate_window(window.hwnd);
-                            return Ok(StepOutcome::RestoreComplete { recycled: None });
+                            return Ok(StepOutcome::RestoreAbandoned);
                         }
                         Err(error) => {
                             drop(suppression);
@@ -2920,7 +2921,7 @@ fn step(
                     if now >= deadline {
                         genie_abort_log("restore", "thumbnail-capture-deadline", window);
                         super::tracker::activate_window(window.hwnd);
-                        return Ok(StepOutcome::RestoreComplete { recycled: None });
+                        return Ok(StepOutcome::RestoreAbandoned);
                     }
                     Ok(StepOutcome::Continue(Stage::CapturingRestore {
                         result,
@@ -2940,7 +2941,7 @@ fn step(
                 Ok(Ok(None)) | Err(TryRecvError::Disconnected) => {
                     genie_abort_log("restore", "no-snapshot", window);
                     super::tracker::activate_window(window.hwnd);
-                    Ok(StepOutcome::RestoreComplete { recycled: None })
+                    Ok(StepOutcome::RestoreAbandoned)
                 }
             }
         }
@@ -3129,12 +3130,13 @@ fn step(
                         // `activate_window` is called exactly once here; the
                         // CompletingRestore stage never restores it again.
                         super::tracker::activate_window(window.hwnd);
-                        let unminimized_at = (!window.minimized()).then_some(now);
+                        let started = Instant::now();
+                        let unminimized_at = (!window.minimized()).then(Instant::now);
                         return Ok(StepOutcome::Continue(Stage::CompletingRestore {
                             gpu: image.gpu,
                             overlay,
                             _suppression,
-                            started: now,
+                            started,
                             unminimized_at,
                             post_unminimize_frames: 0,
                         }));
@@ -3148,7 +3150,7 @@ fn step(
                         if window.live() && window.minimized() {
                             super::tracker::activate_window(window.hwnd);
                         }
-                        return Ok(StepOutcome::RestoreComplete { recycled });
+                        return Ok(StepOutcome::Abort { recycled });
                     }
                     Err(error) => {
                         log_error("presenting final restore frame", &error);
@@ -3160,7 +3162,7 @@ fn step(
                         if is_device_lost_error(&error) {
                             return Err(error);
                         }
-                        return Ok(StepOutcome::RestoreComplete { recycled: None });
+                        return Ok(StepOutcome::RestoreAbandoned);
                     }
                 }
             }
@@ -3223,7 +3225,7 @@ fn step(
                     _suppression,
                     started,
                     unminimized_at: if unminimized_seen {
-                        Some(unminimized_at.unwrap_or(now))
+                        Some(unminimized_at.unwrap_or_else(Instant::now))
                     } else {
                         None
                     },
@@ -3657,6 +3659,23 @@ mod tests {
                 .try_acquire(t0 + CAPTURE_STALE_LIMIT + Duration::from_millis(20))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn restore_requires_observed_focus_and_a_full_visible_hold() {
+        assert!(!verified_restore(2, 1, 0));
+        assert!(!verified_restore(2, 1, 3));
+        assert!(verified_restore(2, 1, 2));
+        assert!(matches!(
+            restore_handoff_decision(
+                true,
+                false,
+                1,
+                Duration::from_millis(34),
+                Duration::from_millis(4)
+            ),
+            RestoreHandoff::Continue { .. }
+        ));
     }
 
     #[test]

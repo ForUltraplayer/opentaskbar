@@ -44,6 +44,36 @@ pub(crate) fn make_brightness_hud_event(pct: u8, settings: &DockSettings) -> Hud
     }
 }
 
+fn morph_pose(morph: &mut Option<(Instant, bool)>, now: Instant) -> (f32, f32, f32) {
+    let Some((start, expanding)) = *morph else {
+        return (1.0, 1.0, 1.0);
+    };
+    let t = (now.saturating_duration_since(start).as_secs_f32() / MORPH_DURATION_SECS).min(1.0);
+    if t >= 1.0 {
+        *morph = None;
+        return (1.0, 1.0, 1.0);
+    }
+    let ease = cubic_ease_out(t);
+    if expanding {
+        let s = ease + 0.025 * (t * std::f32::consts::PI).sin() * (1.0 - t);
+        (0.88 + 0.12 * s, 0.38 + 0.62 * s, 0.55 + 0.45 * ease)
+    } else {
+        (1.10 - 0.10 * ease, 1.24 - 0.24 * ease, 0.72 + 0.28 * ease)
+    }
+}
+
+#[test]
+fn collapse_keeps_its_scale_until_settled() {
+    let now = Instant::now();
+    let mut morph = Some((now, false));
+    assert_eq!(morph_pose(&mut morph, now).1, 1.24);
+    assert_eq!(
+        morph_pose(&mut morph, now + std::time::Duration::from_secs(1)),
+        (1.0, 1.0, 1.0)
+    );
+    assert!(morph.is_none());
+}
+
 impl DynamicIslandWindow {
     /// Attaches the visuals of `presentation`: page viewport + detail card for Full, the
     /// overlay node for Overlay, chrome only for Minimal. The overlay surface is released as
@@ -838,14 +868,10 @@ impl DynamicIslandWindow {
         }
     }
 
-    pub(crate) fn apply_capsule_transform(&self, sx: f32, sy: f32, opacity: f32, anchor_top: bool) {
+    pub(crate) fn apply_capsule_transform(&self, sx: f32, sy: f32, opacity: f32, now: Instant) {
         let dpi = self.dpi();
         let tx = self.capsule_width() * dpi * (1.0 - sx) * 0.5;
-        let ty = if anchor_top {
-            0.0
-        } else {
-            self.height_dips() * dpi * (1.0 - sy) * 0.5
-        };
+        let ty = 0.0;
         let alpha = opacity.clamp(0.0, 1.0);
         self.chrome_node.set_transform(sx, sy, tx, ty);
         self.chrome_node.set_opacity(alpha);
@@ -873,8 +899,7 @@ impl DynamicIslandWindow {
                         ty,
                         alpha,
                     } => {
-                        let (shift_x, fade) =
-                            self.detail_transition_effect(std::time::Instant::now());
+                        let (shift_x, fade) = self.detail_transition_effect(now);
                         self.details_node.set_transform(sx, sy, tx + shift_x, ty);
                         self.details_node.set_opacity(alpha * fade);
                     }
@@ -922,7 +947,7 @@ impl DynamicIslandWindow {
             self.morph_anim = None;
             self.entrance = None;
             self.detail_transition = None;
-            self.apply_capsule_transform(1.0, 1.0, 1.0, true);
+            self.apply_capsule_transform(1.0, 1.0, 1.0, Instant::now());
         }
     }
 
@@ -955,23 +980,18 @@ impl DynamicIslandWindow {
         self.step_transition();
     }
 
-    pub(crate) fn step_detail_transition(&mut self) {
-        if self.detail_transition.is_none() {
-            return;
-        }
-        let done = self
-            .detail_transition
-            .is_some_and(|(start, _)| start.elapsed().as_secs_f32() >= SLIDE_DURATION_SECS);
-        if done {
-            self.detail_transition = None;
-        }
-        self.apply_capsule_transform(1.0, 1.0, 1.0, true);
-    }
-
     pub(crate) fn step_transition(&mut self) {
-        self.step_morph_animation();
-        self.step_entrance();
-        self.step_detail_transition();
+        let now = Instant::now();
+        if self.morph_anim.is_some() || self.detail_transition.is_some() {
+            if self.detail_transition.is_some_and(|(start, _)| {
+                now.saturating_duration_since(start).as_secs_f32() >= SLIDE_DURATION_SECS
+            }) {
+                self.detail_transition = None;
+            }
+            let (sx, sy, alpha) = morph_pose(&mut self.morph_anim, now);
+            self.apply_capsule_transform(sx, sy, alpha, now);
+        }
+        self.step_entrance(now);
         if self.morph_anim.is_none() && self.entrance.is_none() && self.detail_transition.is_none()
         {
             unsafe {
@@ -979,29 +999,6 @@ impl DynamicIslandWindow {
             }
         }
         self.dcomp.commit_if_dirty();
-    }
-
-    pub(crate) fn step_morph_animation(&mut self) {
-        let Some((start, expanding)) = self.morph_anim else {
-            return;
-        };
-        let t = (start.elapsed().as_secs_f32() / MORPH_DURATION_SECS).clamp(0.0, 1.0);
-        let done = t >= 1.0;
-        let (sx, sy, alpha) = if done {
-            (1.0, 1.0, 1.0)
-        } else {
-            let ease = 1.0 - (1.0 - t).powi(3);
-            if expanding {
-                let s = ease + 0.025 * (t * std::f32::consts::PI).sin() * (1.0 - t);
-                (0.88 + 0.12 * s, 0.38 + 0.62 * s, 0.55 + 0.45 * ease)
-            } else {
-                (1.10 - 0.10 * ease, 1.24 - 0.24 * ease, 0.72 + 0.28 * ease)
-            }
-        };
-        self.apply_capsule_transform(sx, sy, alpha, true);
-        if done {
-            self.morph_anim = None;
-        }
     }
 
     /// Overlay buttons under the pointer.

@@ -224,6 +224,28 @@ impl EntityInputHandler for SettingsView {
     }
 }
 
+fn page_motion(generation: u64, reduced: bool) -> Option<u32> {
+    let ms = settings_transition_ms(reduced);
+    (generation > 0 && ms > 0).then_some(ms)
+}
+
+#[test]
+fn gallery_navigation_uses_the_standard_page_motion() {
+    let mut from = SettingsPage::Dock;
+    for to in [
+        SettingsPage::Widgets,
+        SettingsPage::Themes,
+        SettingsPage::Dock,
+    ] {
+        let direction = settings_page_slide_direction(from, to);
+        assert_eq!(settings_transition_offset(direction, 0.0).abs(), 6.0);
+        assert!(page_motion(1, false).is_some());
+        assert!(page_motion(1, true).is_none());
+        from = to;
+    }
+    assert!(page_motion(0, false).is_none());
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_dark = self.resolve_is_dark();
@@ -251,7 +273,6 @@ impl Render for SettingsView {
             self.ensure_theme_packs_cache(is_dark);
         }
         self.sync_widget_previews(gallery, is_dark, window);
-        let motion_enabled = !dedicated_gallery && !self.settings_motion_reduced();
         let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
@@ -477,6 +498,16 @@ impl Render for SettingsView {
             .into_any_element();
             (items, vec![general, make_nav(SettingsPage::AiAccounts, cx)])
         } else if theme_gallery {
+            let all_packs = theme_packs::discover(&Self::themes_root());
+            let built_in_count = all_packs
+                .iter()
+                .filter(|pack| theme_packs::is_built_in(&pack.id))
+                .count()
+                + 1;
+            let custom_count = all_packs
+                .iter()
+                .filter(|pack| !theme_packs::is_built_in(&pack.id))
+                .count();
             let rail = UiTheme {
                 surface_muted: t.accent_soft,
                 text_primary: t.accent,
@@ -522,6 +553,7 @@ impl Render for SettingsView {
                                   glyph: &'static str,
                                   label: String,
                                   filter: ThemeNavFilter,
+                                  count: Option<usize>,
                                   cx: &mut Context<Self>|
              -> AnyElement {
                 sidebar_nav_item(
@@ -530,7 +562,7 @@ impl Render for SettingsView {
                     glyph,
                     label,
                     SidebarNavState {
-                        count_badge: None,
+                        count_badge: count.map(|n| n.to_string()),
                         active: self.theme_nav_filter == filter,
                         icon_only: icon_rail,
                     },
@@ -550,6 +582,7 @@ impl Render for SettingsView {
                 "\u{E80A}",
                 loc::t("WidgetCategoryAll"),
                 ThemeNavFilter::All,
+                None,
                 cx,
             ));
             if !icon_rail {
@@ -569,6 +602,7 @@ impl Render for SettingsView {
                 "\u{E81E}",
                 loc::t("ThemeBuiltInBadge"),
                 ThemeNavFilter::BuiltIn,
+                Some(built_in_count),
                 cx,
             ));
             items.push(make_theme_nav(
@@ -576,6 +610,7 @@ impl Render for SettingsView {
                 "\u{E70F}",
                 loc::t("ThemeCustomBadge"),
                 ThemeNavFilter::Custom,
+                Some(custom_count),
                 cx,
             ));
             if !icon_rail {
@@ -595,6 +630,7 @@ impl Render for SettingsView {
                 "\u{EB42}",
                 loc::t("SectionTheme"),
                 ThemeNavFilter::Glass,
+                None,
                 cx,
             ));
             items.push(make_theme_nav(
@@ -602,6 +638,7 @@ impl Render for SettingsView {
                 "\u{E7F4}",
                 loc::t("SectionSurfaces"),
                 ThemeNavFilter::Surfaces,
+                None,
                 cx,
             ));
             items.push(make_theme_nav(
@@ -609,6 +646,15 @@ impl Render for SettingsView {
                 "\u{E8D3}",
                 loc::t("SectionDisplayCare"),
                 ThemeNavFilter::TypographyOled,
+                None,
+                cx,
+            ));
+            items.push(make_theme_nav(
+                "nav-theme-animations",
+                "\u{E945}",
+                loc::t("Animations"),
+                ThemeNavFilter::Animations,
+                None,
                 cx,
             ));
             let bottom = vec![
@@ -678,7 +724,6 @@ impl Render for SettingsView {
         } else {
             match self.page {
                 SettingsPage::Dock => self.render_dock(&t, cx),
-                SettingsPage::Animations => self.render_animations(&t, cx),
                 SettingsPage::Widgets => {
                     if !self.custom_widget_errors.is_empty() {
                         prune_stale_custom_widget_errors(
@@ -795,8 +840,9 @@ impl Render for SettingsView {
         page_content = page_content.children(content_blocks);
         // Fade/slide only on an actual navigation. The generation key makes rapid page
         // clicks restart from the new page's direction instead of stacking transitions.
-        let page_content = if motion_enabled && page_transition_generation > 0 {
-            let ms = settings_transition_ms(false);
+        let page_content = if let Some(ms) =
+            page_motion(page_transition_generation, self.settings_motion_reduced())
+        {
             page_content
                 .with_animation(
                     SharedString::from(format!(

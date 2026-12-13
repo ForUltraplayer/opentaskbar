@@ -2048,6 +2048,43 @@ fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_
 }
 
 #[test]
+fn contributions_grid_fills_the_card_width() {
+    let grid_w = |m: DevHeatmapMetrics| m.cols as f32 * m.cell_w + (m.cols - 1) as f32 * m.col_gap;
+    let card = dev_heatmap_metrics(380.0, 118.0, 28);
+    assert_eq!((card.cols, card.cell_w, card.cell_h), (28, 10.0, 10.0));
+    assert!(card.months);
+    assert_eq!(dev_heatmap_metrics(240.0, 118.0, 28).cols, 20);
+    // Below 220 DIP the month row goes away, so the cells can grow.
+    assert_eq!(dev_heatmap_metrics(150.0, 118.0, 28).cols, 11);
+    // A short body drops the month row and keeps the spacing bounded.
+    let short = dev_heatmap_metrics(380.0, 78.0, 28);
+    assert!(!short.months && short.cell_h < card.cell_h && short.col_gap <= 4.0);
+    for body_h in [60.0, 78.0, 118.0] {
+        for width in (120..=380).step_by(20) {
+            let m = dev_heatmap_metrics(width as f32, body_h, 28);
+            assert!(
+                (grid_w(m) - width as f32).abs() < 0.05,
+                "{width} x {body_h}: {m:?}"
+            );
+        }
+    }
+    // A short history is never stretched into wide blocks.
+    let sparse = dev_heatmap_metrics(380.0, 118.0, 3);
+    assert_eq!((sparse.cols, sparse.cell_w), (3, 11.0));
+}
+
+#[test]
+fn contributions_months_label_the_first_column_of_each_month() {
+    // 20_454 is 2026-01-01, so weekly columns change month at Feb 5, Mar 5 and Apr 2.
+    assert_eq!(
+        dev_heatmap_month_labels(20_454, 14),
+        [(0, 1), (5, 2), (9, 3), (13, 4)]
+    );
+    // Starting mid-month leaves the first column unlabelled.
+    assert_eq!(dev_heatmap_month_labels(20_468, 4), [(3, 2)]);
+}
+
+#[test]
 fn live_mesh_follows_media_motion_visibility_and_pause_settings() {
     use crate::widgets::media_ambient::{AmbientRenderMode, ambient_blob_positions};
     use crate::widgets::{LiveAmbient, LivePlatform, live_brand_palette};

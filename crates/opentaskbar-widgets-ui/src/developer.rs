@@ -1481,7 +1481,8 @@ pub fn island_dev_detail_from_data(
         Data::GitHubActivity {
             year,
             streak,
-            flyout_cells,
+            island_cells,
+            island_start_day,
             ..
         } => IslandDevDetail {
             icon: IslandDevIcon::GitHub,
@@ -1493,7 +1494,9 @@ pub fn island_dev_detail_from_data(
             ),
             meta_positive: false,
             body: IslandDevBody::Heatmap {
-                cells: flyout_cells.clone(),
+                cells: island_cells.clone(),
+                first_day: *island_start_day,
+                summary: loc::t_fmt("DeveloperHeatmapRange", &["6"]),
                 less_label: loc::t("DeveloperHeatmapLess"),
                 more_label: loc::t("DeveloperHeatmapMore"),
             },
@@ -1745,7 +1748,9 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opentaskbar_widgets::telemetry::{GitHubItem, HEATMAP_FLYOUT_DAYS, StarredRepo};
+    use opentaskbar_widgets::telemetry::{
+        GitHubItem, HEATMAP_FLYOUT_DAYS, HEATMAP_ISLAND_DAYS, StarredRepo,
+    };
 
     fn activity(today: u64) -> Data {
         Data::GitHubActivity {
@@ -1757,6 +1762,8 @@ mod tests {
             streak: 14,
             dock_cells: [1; HEATMAP_DOCK_DAYS],
             flyout_cells: vec![u8::from(today > 0); HEATMAP_FLYOUT_DAYS],
+            island_cells: vec![u8::from(today > 0); HEATMAP_ISLAND_DAYS],
+            island_start_day: 20_000,
         }
     }
 
@@ -2092,6 +2099,8 @@ mod tests {
             streak: 14,
             dock_cells: [1; HEATMAP_DOCK_DAYS],
             flyout_cells: vec![2; HEATMAP_FLYOUT_DAYS],
+            island_cells: vec![2; HEATMAP_ISLAND_DAYS],
+            island_start_day: 20_000,
         };
         let mut gh_blocks = Vec::new();
         build_flyout_blocks(&gh, DeveloperFlyoutState::default(), &mut gh_blocks);
@@ -2196,8 +2205,9 @@ mod tests {
         let act_detail = island_dev_detail_from_data(Widget::GitHubActivity, Some(&gh_act), None);
         assert!(matches!(
             act_detail.body,
-            IslandDevBody::Heatmap { ref cells, ref less_label, ref more_label }
-                if cells.len() == HEATMAP_FLYOUT_DAYS && !less_label.is_empty() && !more_label.is_empty()
+            IslandDevBody::Heatmap { ref cells, ref summary, ref less_label, ref more_label, .. }
+                if cells.len() == HEATMAP_ISLAND_DAYS && !summary.is_empty()
+                    && !less_label.is_empty() && !more_label.is_empty()
         ));
 
         // GitHub Stars (count + positive delta + full area/line chart)

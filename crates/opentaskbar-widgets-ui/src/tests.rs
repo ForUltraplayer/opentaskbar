@@ -3179,16 +3179,27 @@ fn brightness_chip_widths_tooltips_flyout_and_wheel_work_deterministically() {
     assert_eq!(snap.monitors[0].level, 65);
     assert_eq!(snap.monitors[1].level, 80);
 
-    // Flyout spec has 320 DIP width, Link all + Refresh header, 3 monitor cards, and Settings footer
-    let (flyout_spec, ids) = runtime.build_brightness_spec(&settings, true);
+    // Flyout: 320 DIP, one hero, 3 monitor cards and the tools below them. No step buttons.
+    let mut session = BrightnessSession::default();
+    let flyout_spec = runtime.build_brightness_spec(&settings, true, &mut session.slots);
     assert_eq!(flyout_spec.width_dips, 320.0);
-    assert_eq!(ids.len(), 3);
-    let sliders: Vec<_> = flyout_spec
+    assert_eq!(flyout_spec.title, "");
+    assert!(matches!(
+        &flyout_spec.blocks[0],
+        FlyoutBlock::HeroHeader { right_value: Some(value), .. }
+            if *value == format_percent(65)
+    ));
+    assert_eq!(slider_ids(&flyout_spec), [100, 101, 102]);
+    let tools: Vec<u32> = flyout_spec
         .blocks
         .iter()
-        .filter(|b| matches!(b, FlyoutBlock::BrightnessSlider { .. }))
+        .filter_map(|block| match block {
+            FlyoutBlock::ButtonBar(buttons) => Some(buttons.iter().map(|b| b.id)),
+            _ => None,
+        })
+        .flatten()
         .collect();
-    assert_eq!(sliders.len(), 3);
+    assert_eq!(tools, [1, 2, 3]);
     assert!(WidgetRuntime::flyout_settings_changed("brightness", true));
     assert!(!WidgetRuntime::flyout_settings_changed("brightness", false));
 
@@ -3200,6 +3211,135 @@ fn brightness_chip_widths_tooltips_flyout_and_wheel_work_deterministically() {
     assert_eq!(island.actions[2].id, "toggle_link");
     assert!(runtime.handle_island_detail_action("brightness", "bright_up", &settings));
     assert_eq!(runtime.brightness_snapshot().monitors[0].level, 70);
+}
+
+fn slider_ids(spec: &FlyoutSpec) -> Vec<u32> {
+    spec.blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::BrightnessSlider { slider_id, .. } => Some(*slider_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn brightness_flyout_gestures_stay_open_and_bound_to_their_monitor() {
+    use opentaskbar_platform::brightness::{
+        BrightnessController, BrightnessSource, MockBrightnessBackend, MonitorBrightness,
+    };
+    use opentaskbar_ui::flyout::{LiveEvent, LiveOutcome};
+
+    let monitor = |n: u8, level: u8, is_primary: bool| MonitorBrightness {
+        id: format!("monitor-{n}"),
+        name: "Twin Display".to_owned(),
+        device_name: format!(r"\\.\DISPLAY{n}"),
+        is_primary,
+        is_internal: false,
+        level,
+        min_raw: 0,
+        max_raw: 100,
+        source: BrightnessSource::ExternalDdcCi,
+    };
+    let backend = Arc::new(MockBrightnessBackend::new(vec![
+        monitor(1, 60, true),
+        monitor(2, 80, false),
+    ]));
+    let mut settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::with_settings(&settings);
+    runtime.brightness = Arc::new(BrightnessController::with_backend(
+        backend.clone(),
+        Duration::ZERO,
+    ));
+    let rescan = |runtime: &WidgetRuntime| {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_cb = Arc::clone(&done);
+        runtime.brightness.refresh_async(
+            true,
+            Some(Arc::new(move || done_cb.store(true, Ordering::Release))),
+        );
+        let start = Instant::now();
+        while !done.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(done.load(Ordering::Acquire), "mock scan finished");
+    };
+    rescan(&runtime);
+
+    let mut session = BrightnessSession::default();
+    runtime.build_brightness_spec(&settings, true, &mut session.slots);
+    let mut changed = false;
+    let mut send = |runtime: &mut WidgetRuntime, event| {
+        runtime.brightness_flyout_event(&mut session, event, &mut settings, true, &mut changed)
+    };
+    let levels = |runtime: &WidgetRuntime| {
+        let mut levels: Vec<(String, u8)> = runtime
+            .brightness_snapshot()
+            .monitors
+            .into_iter()
+            .map(|m| (m.id, m.level))
+            .collect();
+        levels.sort();
+        levels
+    };
+    let expect = |a: u8, b: u8| vec![("monitor-1".to_owned(), a), ("monitor-2".to_owned(), b)];
+
+    // Drag and release: only the captured monitor moves, and the flyout stays open.
+    send(
+        &mut runtime,
+        LiveEvent::Slider {
+            id: 101,
+            ratio: 0.9,
+        },
+    );
+    assert!(matches!(
+        send(&mut runtime, LiveEvent::SliderEnd { id: 101 }),
+        LiveOutcome::KeepOpen
+    ));
+    assert_eq!(levels(&runtime), expect(60, 90));
+
+    // Four quarter detents make one step; halves on two different sliders make none.
+    let wheel = |id, delta| LiveEvent::Wheel {
+        id,
+        step: 0.05,
+        delta,
+    };
+    for _ in 0..4 {
+        send(&mut runtime, wheel(100, 30));
+    }
+    assert_eq!(levels(&runtime), expect(65, 90));
+    send(&mut runtime, wheel(100, 60));
+    send(&mut runtime, wheel(101, 60));
+    assert_eq!(levels(&runtime), expect(65, 90));
+
+    // A rescan that swaps the display order keeps every slider on its monitor.
+    backend.set_monitors(vec![monitor(2, 90, true), monitor(1, 65, false)]);
+    rescan(&runtime);
+    let LiveOutcome::Update(spec) = send(&mut runtime, LiveEvent::Update) else {
+        panic!("rescan must redraw");
+    };
+    assert_eq!(slider_ids(&spec), [101, 100]);
+    send(
+        &mut runtime,
+        LiveEvent::Slider {
+            id: 101,
+            ratio: 0.4,
+        },
+    );
+    assert_eq!(levels(&runtime), expect(65, 40));
+
+    // A slider whose monitor is gone writes nothing, not even to the primary.
+    backend.set_monitors(vec![monitor(1, 65, true)]);
+    rescan(&runtime);
+    send(
+        &mut runtime,
+        LiveEvent::Slider {
+            id: 101,
+            ratio: 0.1,
+        },
+    );
+    send(&mut runtime, wheel(101, -120));
+    assert_eq!(levels(&runtime), [("monitor-1".to_owned(), 65)]);
 }
 
 #[test]

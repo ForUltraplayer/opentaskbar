@@ -8,7 +8,11 @@ use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use opentaskbar_core::{log, settings::DockSettings, wide};
+use opentaskbar_core::{
+    log,
+    settings::{AltTabStyle, DockSettings},
+    wide,
+};
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows::core::{Error, Result};
 use windows_sys::Win32::{
@@ -18,7 +22,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-use layout::{Move, Spring, select};
+use layout::{Move, Spring, select_for_style};
 use scene::Scene;
 
 const CLASS: &str = "OpenTaskbarAltTab3D";
@@ -31,6 +35,7 @@ thread_local! {
     static KEYBOARD: Cell<HHOOK> = const { Cell::new(null_mut()) };
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static MOTION: Cell<bool> = const { Cell::new(false) };
+    static STYLE: Cell<AltTabStyle> = const { Cell::new(AltTabStyle::CoverFlow) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
@@ -48,6 +53,7 @@ pub(super) fn sync_enabled(settings: &DockSettings) -> Lifetime {
 }
 
 pub(super) fn apply_settings(settings: &DockSettings) {
+    STYLE.set(settings.alt_tab_style);
     if !settings.enable_3d_alt_tab {
         disable();
         return;
@@ -140,7 +146,12 @@ fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) ->
     }
     match key {
         VK_TAB => Some(if shift { VK_LEFT } else { VK_RIGHT }),
-        VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_ESCAPE if active => Some(key),
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_ESCAPE | VK_RETURN
+        | VK_SPACE
+            if active =>
+        {
+            Some(key)
+        }
         _ => None,
     }
 }
@@ -162,11 +173,16 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 if let Some(action) = navigation(key, active, event.flags, down(VK_SHIFT), blocked)
                 {
                     let cancel = action == VK_ESCAPE;
-                    if post(
-                        if cancel { FINISH } else { NAVIGATE },
-                        usize::from(if cancel { 0 } else { action }),
-                    ) {
-                        ACTIVE.set(!cancel);
+                    let confirm = matches!(action, VK_RETURN | VK_SPACE);
+                    let (cmd, param, stay_active) = if cancel {
+                        (FINISH, 0, false)
+                    } else if confirm {
+                        (FINISH, 1, false)
+                    } else {
+                        (NAVIGATE, usize::from(action), true)
+                    };
+                    if post(cmd, param) {
+                        ACTIVE.set(stay_active);
                         return 1;
                     }
                 } else if active
@@ -205,6 +221,7 @@ unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
 
 struct Session {
     hwnd: HWND,
+    style: AltTabStyle,
     windows: Vec<RunningWindow>,
     selected: usize,
     scene: Option<Scene>,
@@ -227,14 +244,16 @@ impl Drop for Session {
 
 impl Session {
     fn start(hwnd: HWND, step: Move) -> Result<Option<Self>> {
+        let style = STYLE.get();
         let windows = tracker::enumerate_windows();
         let current = windows.iter().position(|w| w.is_foreground);
-        let Some(selected) = select(windows.len(), current, step) else {
+        let Some(selected) = select_for_style(style, windows.len(), current, step, 1) else {
             return Ok(None);
         };
         let now = Instant::now();
         let session = Self {
             hwnd,
+            style,
             windows,
             selected,
             scene: None,
@@ -286,6 +305,7 @@ impl Session {
                 width as f32,
                 height as f32,
                 &self.windows,
+                self.style,
             )?;
             scene.focus(self.selected, &self.windows[self.selected])?;
             scene.arrange(self.selected, 0.0)?;
@@ -300,7 +320,14 @@ impl Session {
     }
 
     fn navigate(&mut self, step: Move) -> Result<()> {
-        let Some(next) = select(self.windows.len(), Some(self.selected), step) else {
+        let grid_cols = self.scene.as_ref().map_or(1, |s| s.layout.grid_cols);
+        let Some(next) = select_for_style(
+            self.style,
+            self.windows.len(),
+            Some(self.selected),
+            step,
+            grid_cols,
+        ) else {
             return Ok(());
         };
         if next == self.selected {
@@ -320,6 +347,37 @@ impl Session {
         Ok(())
     }
 
+    fn hover_radial(&mut self, x: f32, y: f32) -> Result<()> {
+        if self.style != AltTabStyle::RadialWheel {
+            return Ok(());
+        }
+        let Some(scene) = &mut self.scene else {
+            return Ok(());
+        };
+        let Some(next) = scene
+            .layout
+            .radial_slice_at(self.windows.len(), self.selected, x, y)
+        else {
+            return Ok(());
+        };
+        if next == self.selected {
+            return Ok(());
+        }
+        let prev = self.selected;
+        let (_, slices) = scene.layout.radial_window(self.windows.len(), next);
+        self.selected = next;
+        if MOTION.get() && slices > 1 {
+            let n = slices as isize;
+            let raw = (next as isize - prev as isize).rem_euclid(n);
+            let delta = if raw > n / 2 { raw - n } else { raw };
+            self.spring.shift_by(delta as f32);
+        }
+        self.last = Instant::now();
+        scene.focus(next, &self.windows[next])?;
+        scene.arrange(next, self.spring.offset)?;
+        self.timer(16)
+    }
+
     fn tick(&mut self) -> Result<()> {
         if self.scene.is_none() {
             self.show()?;
@@ -332,25 +390,26 @@ impl Session {
                 self.spring.tick(dt);
                 scene.arrange(self.selected, self.spring.offset)?;
             }
-            if now >= self.next_capture {
+            if self.style.uses_live_capture() && now >= self.next_capture {
                 scene.refresh(&self.windows, self.selected)?;
                 self.next_capture = now + Duration::from_millis(60);
             }
         }
-        self.timer(if self.spring.offset == 0.0 { 66 } else { 16 })
+        let idle_ms = if self.style.uses_live_capture() {
+            66
+        } else {
+            100
+        };
+        self.timer(if self.spring.offset == 0.0 {
+            idle_ms
+        } else {
+            16
+        })
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<usize> {
         let scene = self.scene.as_ref()?;
-        let l = scene.layout;
-        l.icon_at(self.windows.len(), x, y).or_else(|| {
-            scene
-                .stack
-                .iter()
-                .rev()
-                .find(|(_, pose)| pose.contains(l, x, y))
-                .map(|p| p.0)
-        })
+        scene.hit(self.windows.len(), self.selected, x, y)
     }
 }
 
@@ -364,6 +423,8 @@ fn handle(
     if msg == NAVIGATE {
         let step = match w as u16 {
             VK_LEFT => Move::Previous,
+            VK_UP => Move::Up,
+            VK_DOWN => Move::Down,
             VK_HOME => Move::Home,
             VK_END => Move::End,
             _ => Move::Next,
@@ -379,6 +440,10 @@ fn handle(
         return Ok(None);
     }
     let Some(session) = slot else { return Ok(None) };
+    if msg == WM_MOUSEMOVE {
+        session.hover_radial(f32::from(l as i16), f32::from((l >> 16) as i16))?;
+        return Ok(None);
+    }
     let target = match msg {
         FINISH => (w == 1).then_some(session.selected),
         WM_LBUTTONUP => {
@@ -413,13 +478,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     if hwnd == TARGET.get()
         && matches!(
             msg,
-            NAVIGATE | FINISH | WM_TIMER | WM_CLOSE | WM_DISPLAYCHANGE | WM_LBUTTONUP
+            NAVIGATE
+                | FINISH
+                | WM_TIMER
+                | WM_CLOSE
+                | WM_DISPLAYCHANGE
+                | WM_LBUTTONUP
+                | WM_MOUSEMOVE
         )
     {
         let result = SESSION.with(|state| {
             // COM calls may pump messages. Never borrow or destroy a scene reentrantly.
             let Ok(mut slot) = state.try_borrow_mut() else {
-                if msg != WM_TIMER {
+                if msg != WM_TIMER && msg != WM_MOUSEMOVE {
                     // SAFETY: these private commands contain only scalar values.
                     unsafe {
                         PostMessageW(hwnd, msg, w, l);
@@ -467,14 +538,16 @@ mod tests {
             navigation(VK_TAB, false, LLKHF_ALTDOWN, true, false),
             Some(VK_LEFT)
         );
-        for key in [VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_HOME, VK_END] {
+        for key in [
+            VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_RETURN, VK_SPACE,
+        ] {
             assert_eq!(navigation(key, false, LLKHF_ALTDOWN, false, false), None);
             assert_eq!(
                 navigation(key, true, LLKHF_ALTDOWN, false, false),
                 Some(key)
             );
         }
-        for key in [VK_TAB, VK_F4, VK_DELETE, VK_MENU, VK_ESCAPE] {
+        for key in [VK_TAB, VK_F4, VK_DELETE, VK_MENU, VK_ESCAPE, VK_RETURN] {
             assert_eq!(navigation(key, true, LLKHF_ALTDOWN, false, true), None);
             assert_eq!(navigation(key, true, 0, false, false), None);
         }

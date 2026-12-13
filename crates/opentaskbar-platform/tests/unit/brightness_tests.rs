@@ -534,6 +534,33 @@ fn controller_optimistic_updates_and_write_coalescing() {
 }
 
 #[test]
+fn stepping_a_missing_monitor_id_writes_nothing() {
+    let backend = Arc::new(MockBrightnessBackend::new(vec![mon(
+        "monitor-1",
+        "Display",
+        r"\\.\DISPLAY1",
+        true,
+        false,
+        50,
+        BrightnessSource::ExternalDdcCi,
+    )]));
+    let controller = BrightnessController::with_backend(backend, Duration::ZERO);
+    controller.refresh_async(true, None);
+    assert!(wait_until(Duration::from_secs(2), || controller
+        .snapshot()
+        .initialized));
+
+    assert_eq!(controller.step_monitor_brightness("gone", 10, false), None);
+    assert_eq!(controller.snapshot().monitors[0].level, 50);
+    assert_eq!(
+        controller.step_monitor_brightness("monitor-1", 10, false),
+        Some(60)
+    );
+    // Untargeted chip and island steps keep their fallback.
+    assert_eq!(controller.step_brightness(Some("gone"), 5, false), Some(65));
+}
+
+#[test]
 fn controller_echo_suppression_preserves_optimistic_level_until_forced_refresh() {
     let backend = Arc::new(MockBrightnessBackend::new(vec![mon(
         r"\\.\display1",
