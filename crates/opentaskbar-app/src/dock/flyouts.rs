@@ -2157,12 +2157,12 @@ impl DockState {
     /// Opens a widget flyout anchored on the dock item `rc`, opening away from
     /// the dock edge. Catalog widgets show their maximized Dynamic Island card
     /// 1:1 (`ui::flyout::island_card`); the system families listed in
-    /// `keeps_dock_flyout` keep the dock flyout, and World Clock has none.
+    /// `keeps_dock_flyout` keep the dock flyout, and World Clock and Currency have none.
     pub(crate) fn open_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
         if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
             return false;
         }
-        if crate::widgets::registry::canonical_widget_id(id) == "worldclock" {
+        if crate::widgets::registry::widget_opens_no_dock_popup(id) {
             crate::ui::flyout::set_next_hover_anchor(None);
             return false;
         }
@@ -3009,7 +3009,8 @@ impl ChipPaint<'_> {
         }
         let surface = if let Some(settings) = self.vertical_settings {
             engine.create_vertical_widget_chip_surface(
-                wv.id,
+                // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
+                widgets::canonical_widget_id(wv.id),
                 spec,
                 settings,
                 width,

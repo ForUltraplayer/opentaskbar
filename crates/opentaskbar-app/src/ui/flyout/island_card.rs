@@ -110,7 +110,7 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
 #[must_use]
 pub fn opens_island_card(widget_id: &str) -> bool {
     let canonical = registry::canonical_widget_id(widget_id);
-    if keeps_dock_flyout(canonical) || canonical == "worldclock" {
+    if keeps_dock_flyout(canonical) || registry::widget_opens_no_dock_popup(canonical) {
         return false;
     }
     registry::BUILTINS
@@ -1993,6 +1993,31 @@ mod tests {
     }
 
     #[test]
+    fn currency_chips_open_no_popup_at_all() {
+        for id in [
+            "currency",
+            "Currency",
+            "currency:EUR-TRY",
+            "currency:usd-jpy",
+        ] {
+            assert!(!opens_island_card(id), "{id} must not open the island card");
+            assert!(!keeps_dock_flyout(id), "{id} must not open a dock flyout");
+            assert!(
+                registry::widget_opens_no_dock_popup(id),
+                "{id} has no popup"
+            );
+            assert!(!registry::widget_has_flyout(id), "{id} has no flyout");
+            assert!(
+                !registry::widget_has_hover_flyout(id),
+                "{id} has no hover flyout"
+            );
+        }
+        // Only Currency changed: its Finance neighbours keep their card.
+        assert!(opens_island_card("crypto"));
+        assert!(opens_island_card("stockmarket"));
+    }
+
+    #[test]
     fn world_clock_opens_no_popup_at_all() {
         assert!(!opens_island_card("worldclock"));
         assert!(!registry::widget_has_flyout("worldclock"));
@@ -2011,7 +2036,6 @@ mod tests {
             "markets",
             "stockmarket",
             "crypto",
-            "currency",
             "gitstatus",
             "githubactivity",
             "email",
@@ -2040,7 +2064,7 @@ mod tests {
             let id = catalog.id;
             assert_eq!(
                 opens_island_card(id),
-                !keeps_dock_flyout(id) && id != "worldclock",
+                !keeps_dock_flyout(id) && !registry::widget_opens_no_dock_popup(id),
                 "dispatch mismatch for {id}"
             );
         }

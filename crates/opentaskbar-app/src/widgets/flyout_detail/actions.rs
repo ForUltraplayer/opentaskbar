@@ -2248,33 +2248,6 @@ impl WidgetRuntime {
                         Some(Instant::now() + std::time::Duration::from_secs(30 * 60));
                 }
             }
-            "currency" => {
-                let init = Self::currency_spec(
-                    &currency_flyout_display_from_shared(&self.currency, settings),
-                    is_dark,
-                );
-                let cache = Arc::clone(&self.currency);
-                show_live!("currency", init, |event| match event {
-                    LiveEvent::Click(1) => {
-                        telemetry::refresh_currency(
-                            &cache,
-                            &settings.currency_base(),
-                            &settings.currency_quote(),
-                            settings.currency_refresh_minutes(),
-                            true,
-                        );
-                        LiveOutcome::Update(Self::currency_spec(
-                            &currency_flyout_display_from_shared(&cache, settings),
-                            is_dark,
-                        ))
-                    }
-                    LiveEvent::Update => LiveOutcome::Update(Self::currency_spec(
-                        &currency_flyout_display_from_shared(&cache, settings),
-                        is_dark,
-                    )),
-                    _ => LiveOutcome::Close,
-                });
-            }
             "crypto" => {
                 let init = Self::crypto_spec(
                     &crypto_flyout_display_from_shared(&self.crypto, settings),

@@ -723,6 +723,11 @@ impl WidgetRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             telemetry::clear_currency_cache(&mut cache);
+            drop(cache);
+            self.currency_pairs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain_ids(&[]);
         }
         if released & REL_CRYPTO != 0 {
             let mut cache = self
@@ -1354,13 +1359,7 @@ impl WidgetRuntime {
             telemetry::refresh_twitch(&self.twitch, &twitch_channels(settings), false);
         }
         if settings.is_widget_enabled("currency") {
-            telemetry::refresh_currency(
-                &self.currency,
-                &settings.currency_base(),
-                &settings.currency_quote(),
-                settings.currency_refresh_minutes(),
-                false,
-            );
+            self.refresh_currency_pairs(settings, false);
         }
         if settings.is_widget_enabled("crypto") {
             let force = self.take_day_change_request();

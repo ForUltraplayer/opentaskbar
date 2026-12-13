@@ -781,6 +781,100 @@ impl DockSettings {
         self.set_extra_bool("CurrencyShowChange", enabled);
     }
 
+    /// Additional currency pairs, each shown as its own dock chip next to the primary one.
+    ///
+    /// The primary pair stays in `CurrencyBase`/`CurrencyQuote`, so a settings file from
+    /// before multi-pair support opens as exactly one currency widget, and older builds keep
+    /// reading the same primary pair. Entries equal to the primary pair, self-pairs and
+    /// duplicates are dropped; at most [`MAX_CURRENCY_PAIRS`] pairs exist in total.
+    pub fn currency_extra_pairs(&self) -> Vec<(String, String)> {
+        let primary = (self.currency_base(), self.currency_quote());
+        let mut out: Vec<(String, String)> = Vec::new();
+        for entry in self.extra_string_list("CurrencyExtraPairs") {
+            let Some(pair) = parse_currency_pair_token(&entry) else {
+                continue;
+            };
+            if pair != primary && !out.contains(&pair) {
+                out.push(pair);
+            }
+            if out.len() + 1 >= MAX_CURRENCY_PAIRS {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Stores the additional pairs exactly as [`Self::currency_extra_pairs`] reads them, so a
+    /// dropped entry (primary pair, self-pair, duplicate) cannot reappear later, e.g. after
+    /// the primary pair changes.
+    pub fn set_currency_extra_pairs(&mut self, pairs: &[(String, String)]) {
+        let primary = (self.currency_base(), self.currency_quote());
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (base, quote) in pairs {
+            let (Some(base), Some(quote)) = (
+                normalized_currency_code(base),
+                normalized_currency_code(quote),
+            ) else {
+                continue;
+            };
+            let pair = (base, quote);
+            if pair.0 != pair.1 && pair != primary && !kept.contains(&pair) {
+                kept.push(pair);
+            }
+        }
+        let tokens = kept
+            .into_iter()
+            .take(MAX_CURRENCY_PAIRS - 1)
+            .map(|(base, quote)| format!("{base}-{quote}"))
+            .collect();
+        self.set_extra_string_list("CurrencyExtraPairs", tokens);
+    }
+
+    /// Removes the additional pair behind a `currency:<BASE>-<QUOTE>` chip. Returns `false`
+    /// for any other ID (including the primary `currency` chip, which the widget toggle owns).
+    pub fn remove_currency_instance(&mut self, id: &str) -> bool {
+        let Some(pair) = parse_currency_instance_id(id) else {
+            return false;
+        };
+        let mut pairs = self.currency_extra_pairs();
+        let before = pairs.len();
+        pairs.retain(|existing| *existing != pair);
+        if pairs.len() == before {
+            return false;
+        }
+        self.set_currency_extra_pairs(&pairs);
+        true
+    }
+
+    /// Every configured pair, primary first.
+    pub fn currency_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = vec![(self.currency_base(), self.currency_quote())];
+        pairs.extend(self.currency_extra_pairs());
+        pairs
+    }
+
+    /// Dock widget IDs of the configured currency instances: the primary pair keeps the
+    /// catalog ID `currency`, additional pairs use [`currency_instance_id`].
+    pub fn currency_instance_ids(&self) -> Vec<String> {
+        std::iter::once("currency".to_owned())
+            .chain(
+                self.currency_extra_pairs()
+                    .iter()
+                    .map(|(base, quote)| currency_instance_id(base, quote)),
+            )
+            .collect()
+    }
+
+    /// The pair a currency dock chip shows: the primary pair for the catalog ID, the pair
+    /// encoded in an instance ID otherwise.
+    pub fn currency_pair_for_widget(&self, id: &str) -> Option<(String, String)> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("currency") {
+            return Some((self.currency_base(), self.currency_quote()));
+        }
+        parse_currency_instance_id(id)
+    }
+
     fn currency_code(&self, key: &str, default: &str) -> String {
         self.extra_str(key).map_or_else(
             || default.to_owned(),
@@ -1449,6 +1543,41 @@ fn normalized_currency_code(value: &str) -> Option<String> {
     let code = value.trim();
     (code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
         .then(|| code.to_ascii_uppercase())
+}
+
+/// Upper bound of currency pairs (primary included), and so of currency dock chips.
+pub const MAX_CURRENCY_PAIRS: usize = 6;
+
+const CURRENCY_INSTANCE_PREFIX: &str = "currency:";
+
+/// Dock widget ID of an additional currency pair, e.g. `currency:EUR-TRY`.
+///
+/// These IDs exist only at runtime and in `DockItemOrder` tokens; the enabled/installed
+/// widget lists keep the single catalog ID `Currency`, so validation is unchanged.
+pub fn currency_instance_id(base: &str, quote: &str) -> String {
+    format!(
+        "{CURRENCY_INSTANCE_PREFIX}{}-{}",
+        base.trim().to_ascii_uppercase(),
+        quote.trim().to_ascii_uppercase()
+    )
+}
+
+/// Parses `currency:<BASE>-<QUOTE>` (prefix ASCII case-insensitive) into an upper-case pair.
+pub fn parse_currency_instance_id(id: &str) -> Option<(String, String)> {
+    let id = id.trim();
+    let rest = id
+        .get(..CURRENCY_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(CURRENCY_INSTANCE_PREFIX))
+        .and_then(|_| id.get(CURRENCY_INSTANCE_PREFIX.len()..))?;
+    parse_currency_pair_token(rest)
+}
+
+/// Parses a persisted `BASE-QUOTE` token.
+fn parse_currency_pair_token(token: &str) -> Option<(String, String)> {
+    let (base, quote) = token.trim().split_once('-')?;
+    let base = normalized_currency_code(base)?;
+    let quote = normalized_currency_code(quote)?;
+    (base != quote).then_some((base, quote))
 }
 
 fn normalized_crypto_symbol(value: &str) -> Option<String> {

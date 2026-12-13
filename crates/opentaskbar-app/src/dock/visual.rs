@@ -980,10 +980,12 @@ impl DockState {
                 })
                 .collect();
         let ids: Vec<&'static str> = active.iter().map(|wd| wd.id).collect();
-        layout::apply_widget_order(&ids, &self.settings.widget_order)
+        let ordered = layout::apply_widget_order(&ids, &self.settings.widget_order)
             .into_iter()
             .filter_map(|id| active.iter().find(|wd| wd.id == id).copied())
-            .collect()
+            .collect();
+        // One chip per configured currency pair, right after the primary Currency chip.
+        widgets::registry::expand_widget_instances(ordered, &self.settings)
     }
 
     /// Live chip width: settings-driven dynamic width times the density override,

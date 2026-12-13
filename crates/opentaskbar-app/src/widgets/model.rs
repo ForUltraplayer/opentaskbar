@@ -315,6 +315,8 @@ pub struct WidgetRuntime {
     pub(crate) weather_fail_count: u32,
     pub(crate) weather_retry_at: Option<Instant>,
     pub(crate) currency: Arc<Mutex<telemetry::CurrencyCache>>,
+    /// Caches of the additional currency pairs (`currency:<BASE>-<QUOTE>` dock chips).
+    pub(crate) currency_pairs: Arc<Mutex<telemetry::CurrencyPairCaches>>,
     pub(crate) crypto: Arc<Mutex<telemetry::CryptoCache>>,
     pub(crate) converter_amount: f64,
     pub(crate) converter_base: usize,
@@ -582,6 +584,7 @@ impl WidgetRuntime {
             weather_fail_count: 0,
             weather_retry_at: None,
             currency: Arc::new(Mutex::new(telemetry::CurrencyCache::default())),
+            currency_pairs: Arc::new(Mutex::new(telemetry::CurrencyPairCaches::default())),
             crypto: Arc::new(Mutex::new(telemetry::CryptoCache::default())),
             converter_amount: 100.0,
             converter_base: 0,

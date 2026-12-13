@@ -670,7 +670,8 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetCurrency",
         "Finance",
         208.0,
-        true,
+        // No dock popup: clicks expand only the Dynamic Island card (see `widget_opens_no_dock_popup`).
+        false,
         true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
@@ -934,6 +935,10 @@ pub fn canonical_widget_id(id: &str) -> &str {
     if super::email::email_page_account_index(id).is_some() {
         return "email";
     }
+    // Additional currency pairs (`currency:EUR-TRY`) are instances of the `currency` widget.
+    if opentaskbar_core::settings::parse_currency_instance_id(id).is_some() {
+        return "currency";
+    }
     // Fast path: exact case-insensitive match against built-in IDs (covers 99% of hot-path calls).
     if let Some(w) = BUILTINS.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
         return w.id;
@@ -1041,6 +1046,58 @@ pub fn widget_has_flyout(id: &str) -> bool {
     // Custom widgets always expose a flyout (see `custom_widgets::descriptor_for`), even
     // before the first folder scan has produced a descriptor.
     super::custom_widgets::is_custom(id) || descriptor_for(id).is_some_and(|w| w.has_flyout)
+}
+
+/// Widgets whose dock click opens no popup at all (neither the island card nor a dock
+/// flyout). Their click outcome still expands the Dynamic Island inline card.
+pub fn widget_opens_no_dock_popup(id: &str) -> bool {
+    matches!(canonical_widget_id(id), "worldclock" | "currency")
+}
+
+/// Descriptor of every additional currency pair's dock chip, interned so the dock can keep
+/// using `&'static WidgetDescriptor` like for built-in widgets. Bounded by the number of
+/// distinct pairs ever configured in this process (at most 30 × 29 ECB pairs).
+fn currency_instance_descriptor(id: &str) -> Option<&'static WidgetDescriptor> {
+    static INTERNED: LazyLock<std::sync::Mutex<Vec<&'static WidgetDescriptor>>> =
+        LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+    let mut interned = INTERNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = interned.iter().find(|w| w.id.eq_ignore_ascii_case(id)) {
+        return Some(found);
+    }
+    let base = BUILTINS.iter().find(|w| w.id == "currency")?;
+    let descriptor: &'static WidgetDescriptor = Box::leak(Box::new(WidgetDescriptor {
+        id: Box::leak(id.to_owned().into_boxed_str()),
+        catalog: false,
+        ..*base
+    }));
+    interned.push(descriptor);
+    drop(interned);
+    Some(descriptor)
+}
+
+/// Expands the `currency` dock widget into one chip per configured pair: the primary pair
+/// keeps the catalog descriptor and each additional pair follows it as
+/// `currency:<BASE>-<QUOTE>`. Every other widget passes through unchanged.
+pub fn expand_widget_instances(
+    widgets: Vec<&'static WidgetDescriptor>,
+    settings: &DockSettings,
+) -> Vec<&'static WidgetDescriptor> {
+    let mut out = Vec::with_capacity(widgets.len());
+    for widget in widgets {
+        out.push(widget);
+        if widget.id == "currency" {
+            out.extend(
+                settings
+                    .currency_instance_ids()
+                    .iter()
+                    .skip(1)
+                    .filter_map(|id| currency_instance_descriptor(id)),
+            );
+        }
+    }
+    out
 }
 
 /// True when hovering the dock chip may automatically open a popup flyout.

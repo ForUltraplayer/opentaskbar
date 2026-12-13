@@ -1514,6 +1514,14 @@ impl DockState {
             .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
         {
             self.widget_runtime.hover.suppress(wid, Instant::now());
+            // An additional currency chip (`currency:EUR-TRY`) is an instance of the
+            // Currency widget: placement, settings and the menu label belong to `currency`,
+            // so no runtime-only instance ID is ever written to the island placements.
+            let owner: &'static str = if widgets::is_currency_widget_id(wid) {
+                "currency"
+            } else {
+                wid
+            };
             let reset_label = loc::t("Reset");
             let sound_label = loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]);
             let display_label = loc::t("DisplayOpenSettings");
@@ -1540,7 +1548,7 @@ impl DockState {
             let action = win32::show_widget_context_menu(
                 self.hwnd,
                 self.is_dark,
-                wid,
+                owner,
                 secondary_label,
                 &self.all_monitors,
                 None,
@@ -1559,9 +1567,9 @@ impl DockState {
                     // One canonical key per widget: drop legacy spellings first.
                     self.settings
                         .dynamic_island_placements
-                        .retain(|k, _| !opentaskbar_core::dynamic_island::same_widget_id(k, wid));
+                        .retain(|k, _| !opentaskbar_core::dynamic_island::same_widget_id(k, owner));
                     self.settings.dynamic_island_placements.insert(
-                        settings::canonical_widget_setting_id(wid),
+                        settings::canonical_widget_setting_id(owner),
                         opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned(),
                     );
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -1581,11 +1589,11 @@ impl DockState {
                     if let Some(mon) = self.all_monitors.get(idx) {
                         let device = mon.settings_id().to_owned();
                         self.settings.dynamic_island_placements.retain(|k, _| {
-                            !opentaskbar_core::dynamic_island::same_widget_id(k, wid)
+                            !opentaskbar_core::dynamic_island::same_widget_id(k, owner)
                         });
                         self.settings
                             .dynamic_island_placements
-                            .insert(settings::canonical_widget_setting_id(wid), device);
+                            .insert(settings::canonical_widget_setting_id(owner), device);
                         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                             opentaskbar_core::log::error(format!(
                                 "Could not place widget {wid} on display: {error}"
@@ -1604,7 +1612,7 @@ impl DockState {
                 WidgetContextAction::MoveToTaskbar => {
                     self.settings
                         .dynamic_island_placements
-                        .retain(|k, _| !opentaskbar_core::dynamic_island::same_widget_id(k, wid));
+                        .retain(|k, _| !opentaskbar_core::dynamic_island::same_widget_id(k, owner));
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                         opentaskbar_core::log::error(format!(
                             "Could not move widget {wid} to the taskbar: {error}"
@@ -1631,7 +1639,10 @@ impl DockState {
                     }
                 }
                 WidgetContextAction::Remove => {
-                    self.settings.set_widget_enabled(wid, false);
+                    // Removing an additional currency chip drops only its pair.
+                    if !self.settings.remove_currency_instance(wid) {
+                        self.settings.set_widget_enabled(wid, false);
+                    }
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                         opentaskbar_core::log::error(format!(
                             "Could not remove widget {wid}: {error}"
@@ -1666,7 +1677,7 @@ impl DockState {
                         }
                     }
                 }
-                WidgetContextAction::OpenSettings => spawn_settings_for_widget(wid),
+                WidgetContextAction::OpenSettings => spawn_settings_for_widget(owner),
                 WidgetContextAction::Dock(act) => self.execute_context_action(act),
                 WidgetContextAction::ToggleIslandDetails
                 | WidgetContextAction::ToggleIslandPin
