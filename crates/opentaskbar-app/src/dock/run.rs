@@ -85,6 +85,64 @@ pub(crate) const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 0x2A;
 pub(crate) const WM_APP_EXTERNAL_FOREGROUND: u32 = WM_APP + 0x2C;
 /// An external Command Palette / CLI invocation delivered a validated command via `WM_COPYDATA`.
 pub(crate) const WM_APP_EXTERNAL_COMMAND: u32 = WM_APP + 0x2D;
+/// Auxiliary surfaces (hover preview, window picker, groups widget) route
+/// window activate/toggle/close through the dock UI thread so Genie runs.
+pub(crate) const WM_APP_GENIE_WINDOW_ACTION: u32 = WM_APP + 0x31;
+/// Global `EVENT_SYSTEM_MINIMIZESTART` (`lparam = 0`) / `EVENT_SYSTEM_MINIMIZEEND`
+/// (`lparam = 1`) notification for external minimize/restore snapshot capture.
+pub(crate) const WM_APP_EXTERNAL_MINIMIZE: u32 = WM_APP + 0x32;
+
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GenieWindowAction {
+    Activate { hwnd: usize, pid: u32 },
+    ActivateOrToggle { hwnd: usize, pid: u32 },
+    Close { hwnd: usize, pid: u32 },
+}
+
+const MAX_PENDING_GENIE_ACTIONS: usize = 16;
+
+static PENDING_GENIE_ACTIONS: Mutex<std::collections::VecDeque<GenieWindowAction>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// Routes a window activate/toggle/close request to a live dock HWND so Genie
+/// handles the transition on the dock UI thread. Returns `false` if no dock
+/// window is currently registered (caller should fall back to `tracker`).
+pub(crate) fn post_genie_window_action(
+    target_dock_hwnd: Option<usize>,
+    action: GenieWindowAction,
+) -> bool {
+    let dock_hwnd = target_dock_hwnd.filter(|&h| h != 0).or_else(|| {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard).into_iter().next()
+    });
+    let Some(dock_hwnd) = dock_hwnd else {
+        return false;
+    };
+    {
+        let mut queue = PENDING_GENIE_ACTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if queue.len() >= MAX_PENDING_GENIE_ACTIONS {
+            queue.pop_front();
+        }
+        queue.push_back(action);
+    }
+    // SAFETY: posting a private notification message to a live dock HWND.
+    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0) != 0 }
+}
+
+/// Drains queued Genie window actions on the dock UI thread in FIFO order.
+pub(crate) fn drain_genie_window_actions() -> Vec<GenieWindowAction> {
+    let mut queue = PENDING_GENIE_ACTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    queue.drain(..).collect()
+}
 
 const MAX_PENDING_EXTERNAL_COMMANDS: usize = 16;
 
@@ -1267,6 +1325,61 @@ pub(crate) fn post_external_foreground_changed() {
         }
     }
 }
+pub unsafe extern "system" fn external_minimize_hook(
+    _hook: HANDLE,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _id_event_thread: u32,
+    _time_ms: u32,
+) {
+    if id_object != OBJID_WINDOW || id_child != 0 || hwnd.is_null() {
+        return;
+    }
+    let is_end = match event {
+        EVENT_SYSTEM_MINIMIZESTART => {
+            if !crate::dock::genie::is_genie_globally_enabled() {
+                return;
+            }
+            0isize
+        }
+        EVENT_SYSTEM_MINIMIZEEND => 1isize,
+        _ => return,
+    };
+    DOCK_HWNDS.with(|list| {
+        if let Some(&dock_hwnd) = list.borrow().first()
+            && dock_hwnd != 0
+        {
+            // SAFETY: posting a lightweight notification to the primary dock HWND.
+            unsafe {
+                let _ = PostMessageW(
+                    dock_hwnd as HWND,
+                    WM_APP_EXTERNAL_MINIMIZE,
+                    hwnd as usize,
+                    is_end,
+                );
+            }
+        }
+    });
+}
+
+pub fn install_minimize_watch_hook() -> HANDLE {
+    // SAFETY: out-of-context WinEvent hook delivered on this UI thread; callback
+    // only posts a private message to the primary dock HWND.
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            std::ptr::null_mut(),
+            Some(external_minimize_hook),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    }
+}
+
 pub fn install_notification_alert_hook() -> HANDLE {
     unsafe {
         SetWinEventHook(
@@ -1905,6 +2018,7 @@ pub fn run(mut settings: DockSettings) {
         set_tray_keyboard_gate(&settings);
         sync_keyboard_hook(keyboard_hook_required_for(&settings));
         let alert_hook = install_notification_alert_hook();
+        let minimize_hook = install_minimize_watch_hook();
 
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         loop {
@@ -1941,6 +2055,12 @@ pub fn run(mut settings: DockSettings) {
         if !alert_hook.is_null() {
             unsafe {
                 let _ = UnhookWinEvent(alert_hook);
+            }
+        }
+        if !minimize_hook.is_null() {
+            // SAFETY: `minimize_hook` came from `install_minimize_watch_hook`.
+            unsafe {
+                let _ = UnhookWinEvent(minimize_hook);
             }
         }
         HOTKEYS_SUSPENDED.set(false);

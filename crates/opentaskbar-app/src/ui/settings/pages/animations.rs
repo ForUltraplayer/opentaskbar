@@ -581,32 +581,41 @@ impl SettingsView {
                     ),
                     SettingRowLayout::Inline,
                 ),
-                disabled_hint(
-                    SharedString::from("hint-animations-1"),
-                    t,
-                    !enabled,
-                    loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
-                    self.setting_row(
-                        Some("AnimGenieEffect"),
+                {
+                    let os_animations = win32::client_area_animations_enabled();
+                    let genie_disabled = !enabled || !os_animations;
+                    let genie_reason = if !enabled {
+                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")])
+                    } else {
+                        loc::t("DisabledReasonWindowsAnimationsOff")
+                    };
+                    disabled_hint(
+                        SharedString::from("hint-animations-1"),
                         t,
-                        Some("\u{E945}"),
-                        loc::t("AnimGenieEffect"),
-                        None,
-                        self.bool_switch(
-                            "sw-anim-genie",
+                        genie_disabled,
+                        genie_reason,
+                        self.setting_row(
+                            Some("AnimGenieEffect"),
                             t,
-                            BoolSwitchBinding::Field {
-                                checked: self.settings.genie_effect,
-                                field: |s| &mut s.genie_effect,
-                            },
-                            cx,
+                            Some("\u{E945}"),
+                            loc::t("AnimGenieEffect"),
+                            None,
+                            self.bool_switch(
+                                "sw-anim-genie",
+                                t,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.genie_effect,
+                                    field: |s| &mut s.genie_effect,
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
                         ),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.disabled_hint_state(),
-                    cx,
-                )
-                .into_any_element(),
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element()
+                },
                 {
                     let max_hz = win32::max_connected_refresh_hz().max(15);
                     let max_step = (max_hz - 15 + 1) as usize;

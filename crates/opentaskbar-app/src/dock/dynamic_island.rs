@@ -97,6 +97,7 @@ thread_local! {
 
 mod atmosphere;
 mod builtin_atmosphere;
+mod detail_model;
 mod geometry;
 mod input;
 mod model;
@@ -106,6 +107,7 @@ mod tooltip;
 
 pub use self::atmosphere::*;
 pub use self::builtin_atmosphere::*;
+pub(crate) use self::detail_model::*;
 pub use self::geometry::*;
 pub use self::input::*;
 pub use self::model::*;

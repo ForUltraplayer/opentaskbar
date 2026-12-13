@@ -758,17 +758,6 @@ pub fn displayed_position_secs_f64(
     }
 }
 
-/// Integer-second position used by clock labels (`m:ss` / `h:mm:ss`).
-pub fn displayed_position(
-    timeline: &MediaTimeline,
-    snap: &MediaSessionSnapshot,
-    now_secs: f64,
-) -> u64 {
-    displayed_position_secs_f64(timeline, snap, now_secs)
-        .floor()
-        .max(0.0) as u64
-}
-
 /// Pointer-owned seek position while the user drags the media timeline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MediaDrag {
@@ -842,15 +831,6 @@ pub fn displayed_position_with_drag(
 // ---------------------------------------------------------------------------
 // Flyout / cover / volume helpers.
 // ---------------------------------------------------------------------------
-
-/// Pure AUMID scoring used by the media flyout matcher (2 = AUMID, 1 = executable, 0 = none).
-pub fn aumid_match_score(
-    process_name: &str,
-    app_user_model_id: Option<&str>,
-    source_id: &str,
-) -> u8 {
-    opentaskbar_platform::core_audio::match_score(process_name, app_user_model_id, source_id, None)
-}
 
 /// Resolves the SMTC `SourceAppUserModelId` to a real WASAPI app session (reference
 /// `AppAudioSessionMatcher.Select`). Returns the display name of the best AUMID/executable match.
@@ -982,6 +962,25 @@ pub fn island_progress_ratio(position_secs: f64, duration_secs: f64) -> Option<f
         return None;
     }
     Some(progress_ratio(position_secs.max(0.0), duration_secs))
+}
+
+/// Ratio → thumb centre x (DIP, relative to the bar). The thumb travels `radius..width - radius`,
+/// the exact inverse of [`island_slider_ratio_at`], so a click lands where the thumb is drawn.
+pub fn island_slider_thumb_x(ratio: f32, width: f32, radius: f32) -> f32 {
+    let width = if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    };
+    if width <= radius * 2.0 {
+        return width * 0.5;
+    }
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    radius + ratio * (width - radius * 2.0)
 }
 
 /// Pointer x (DIP, relative to the bar) → ratio using the thumb inset, matching the painter.

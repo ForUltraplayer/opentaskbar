@@ -23,7 +23,6 @@ pub const SIDEBAR_BREAKPOINT: f32 = 900.0;
 pub const SETTINGS_COMPACT_CONTENT_BREAKPOINT: f32 = 720.0;
 pub const SIDEBAR_WIDTH: f32 = 244.0;
 pub const SIDEBAR_ICON_RAIL_WIDTH: f32 = 56.0;
-pub const WIDGET_COLUMNS_BREAKPOINT: f32 = 520.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsLayoutMode {
@@ -368,7 +367,6 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("media", "\u{E8D6}"),
     ("audio", "\u{E995}"),
     ("brightness", "\u{E706}"),
-    ("privacy", "\u{E720}"),
     ("quicksettings", "\u{E9E9}"),
     ("keyboard", "\u{E765}"),
     ("focus", "\u{E7C8}"),
@@ -395,14 +393,11 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("social_x", "\u{E8BD}"),
     ("stickynotes", "\u{E70F}"),
     ("markets", "\u{EB05}"),
-    ("uptime", "\u{E95E}"),
-    ("colorpicker", "\u{EF3C}"),
     ("calendar", "\u{E787}"),
     ("kick", "\u{E93E}"),
 ];
 pub const AI_USAGE_GLYPH: &str = "\u{E99A}";
 pub const DEVELOPER_WIDGET_GLYPH: &str = "\u{E943}";
-pub const FINANCE_WIDGET_GLYPH: &str = "\u{E8C7}";
 pub const FALLBACK_WIDGET_GLYPH: &str = "\u{F246}";
 
 /// Maps every Settings row ID to its localized description key so no setting row
@@ -472,7 +467,6 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "PrayerCountryLabel" => "SettingDescWeatherCountry",
         "PrayerCityLabel" => "SettingDescWeatherCity",
         "PrayerMethodLabel" => "WidgetPrayerDescription",
-        "PrivacyGuardCompactMode" => "PrivacyGuardCompactModeDescription",
         "PrayerReminders" => "PrayerRemindersDesc",
         "PrayerReminderAtTime" => "PrayerRemindersDesc",
         "SocialYoutubeChannelLabel" => "SettingDescSocialYoutubeChannel",
@@ -547,9 +541,6 @@ pub fn widget_glyph(id: &str) -> &'static str {
     if widgets::telemetry::DeveloperWidget::from_id(id).is_some() {
         return DEVELOPER_WIDGET_GLYPH;
     }
-    if widgets::telemetry::FinanceWidget::from_id(id).is_some() {
-        return FINANCE_WIDGET_GLYPH;
-    }
     WIDGET_GLYPHS
         .iter()
         .find(|(key, _)| *key == id)
@@ -611,19 +602,6 @@ pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<g
     let w = WIN_W.min((work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w)));
     let h = WIN_H.min((work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h)));
     size(px(w.floor()), px(h.floor()))
-}
-
-pub fn extra_number(settings: &DockSettings, key: &str, fallback: i32) -> i32 {
-    settings
-        .extra
-        .get(key)
-        .and_then(Value::as_i64)
-        .map(|v| v as i32)
-        .unwrap_or(fallback)
-}
-
-pub fn set_extra_number(settings: &mut DockSettings, key: &str, value: i32) {
-    settings.extra.insert(key.to_owned(), json!(value));
 }
 
 /// Looks up a localized label and uses the supplied fallback if the key is missing.
@@ -1056,7 +1034,6 @@ pub struct SettingsView {
     pub update_status: String,
     pub update_release: Option<update::Release>,
     pub(crate) widget_panel: Option<WidgetPanel>,
-    pub flyout_preview: bool,
     // Settings features
     pub backup_status: String,
     pub backup_preview: Option<BackupPreview>,

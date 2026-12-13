@@ -84,6 +84,32 @@ fn local_widget_store_publishes_only_after_persistent_write() {
 }
 
 #[test]
+fn quick_notes_chip_reads_the_saved_count_and_latest_title() {
+    use crate::widgets::{WidgetChipSpec, WidgetRuntime, island_productivity::ProductivityChip};
+    let path = temp_store_path();
+    let mut store = LocalWidgetStore::at(path.clone());
+    store.ensure_loaded();
+    store
+        .transact(|data| {
+            data.add_note("First".into(), "Body".into(), 1)?;
+            data.add_note("Second".into(), "Body".into(), 2)?;
+            Ok(())
+        })
+        .expect("save notes");
+    let runtime = WidgetRuntime {
+        local_widget_store: std::sync::Mutex::new(store),
+        ..Default::default()
+    };
+    assert!(matches!(
+        runtime.chip_spec("quicknotes", &opentaskbar_core::settings::DockSettings::default(), true),
+        WidgetChipSpec::IslandProductivity(ProductivityChip::Notes {latest, count: 2}) if latest == "Second"
+    ));
+    drop(fs::remove_dir_all(
+        path.parent().expect("temporary directory"),
+    ));
+}
+
+#[test]
 fn local_widget_store_transact_preserves_external_writes_after_load() {
     // The store holds an in-memory snapshot; a record another writer persists
     // after that snapshot must survive this store's next transaction instead

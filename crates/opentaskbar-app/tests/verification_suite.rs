@@ -1338,7 +1338,6 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../src/ui/settings/widget_cards/card.rs"),
         include_str!("../src/ui/settings/widget_cards/developer_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/drawer.rs"),
-        include_str!("../src/ui/settings/widget_cards/finance_drawer.rs"),
         include_str!("../src/ui/settings/widget_cards/helpers.rs"),
         include_str!("../src/ui/settings/widget_cards/preview.rs"),
         include_str!("../src/ui/settings/widget_cards/git_status.rs"),
@@ -1493,16 +1492,6 @@ fn every_search_entry_maps_to_real_target_row() {
         "developer_drawer.rs must continue marking dynamic setting rows"
     );
     for id in testing::developer_setting_target_ids() {
-        rendered_targets.insert(id.to_owned());
-    }
-    // Finance widget drawers bind their secret and config rows dynamically with `setting_row(Some(key), ..)`.
-    let finance_drawer_src = include_str!("../src/ui/settings/widget_cards/finance_drawer.rs");
-    assert!(
-        finance_drawer_src.contains("self.setting_row(")
-            && finance_drawer_src.contains("Some(key),"),
-        "finance_drawer.rs must continue marking dynamic setting rows"
-    );
-    for id in testing::finance_setting_target_ids() {
         rendered_targets.insert(id.to_owned());
     }
 

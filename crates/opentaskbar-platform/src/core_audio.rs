@@ -46,7 +46,6 @@ use windows_sys::Win32::System::Threading::{
 pub type AudioDevice = (String, String);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum AudioEventKind {
     DefaultDeviceChanged,
     DeviceAdded,
@@ -57,11 +56,12 @@ pub enum AudioEventKind {
 #[derive(Clone, Debug)]
 pub struct AudioEvent {
     pub kind: AudioEventKind,
-    #[allow(dead_code)]
     pub device_id: String,
 }
 
 static EVENTS: Mutex<VecDeque<AudioEvent>> = Mutex::new(VecDeque::new());
+
+#[cfg(test)]
 const EVENT_CAP: usize = 128;
 
 /// Process-wide device generation. Every endpoint callback bumps it so consumers

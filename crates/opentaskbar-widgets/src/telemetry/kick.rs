@@ -287,6 +287,7 @@ pub fn refresh_kick_with_notify<N>(
     );
 }
 
+#[cfg(test)]
 pub(crate) fn refresh_kick_with_spawner<S>(
     cache: &Arc<Mutex<KickCache>>,
     channels: &[String],

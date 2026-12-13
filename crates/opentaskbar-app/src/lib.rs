@@ -193,10 +193,6 @@ pub mod testing {
     pub fn widget_lazy_subsystems_allocated(runtime: &WidgetRuntime) -> usize {
         runtime.lazy_subsystems_allocated()
     }
-
-    pub fn finance_setting_target_ids() -> Vec<&'static str> {
-        crate::ui::settings::finance_setting_target_ids()
-    }
 }
 
 #[cfg(windows)]

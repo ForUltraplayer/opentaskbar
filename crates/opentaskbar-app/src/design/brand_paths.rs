@@ -194,6 +194,14 @@ pub fn crypto_brand_path(symbol: &str) -> Option<&'static str> {
         "DOGE" => Some(
             "F0 M6 4H12.8C17.4 4 20.5 7.2 20.5 12C20.5 16.8 17.4 20 12.8 20H6V13.5H4V10.5H6V4Z M9.2 7V10.5H13.5V13.5H9.2V17H12.6C15.5 17 17.2 15.1 17.2 12C17.2 8.9 15.5 7 12.6 7H9.2Z",
         ),
+        // BNB (diamond cluster)
+        "BNB" => Some(
+            "F1 M12 9.4L14.6 12L12 14.6L9.4 12Z M12 4.2L16.7 8.9L15 10.6L12 7.6L9 10.6L7.3 8.9Z M12 19.8L16.7 15.1L15 13.4L12 16.4L9 13.4L7.3 15.1Z M4.2 12L5.9 10.3L7.6 12L5.9 13.7Z M19.8 12L18.1 10.3L16.4 12L18.1 13.7Z",
+        ),
+        // Avalanche (A-peak + triangle)
+        "AVAX" => Some(
+            "F1 M11.3 5.5C11.6 4.9 12.4 4.9 12.7 5.5L15 9.6L10.2 18H6C5.3 18 4.9 17.3 5.2 16.7Z M15.8 12.3C16.1 11.7 16.9 11.7 17.2 12.3L19.4 16.7C19.7 17.3 19.3 18 18.6 18H14.3C13.6 18 13.2 17.3 13.5 16.7Z",
+        ),
         _ => None,
     }
 }
@@ -208,6 +216,48 @@ pub fn crypto_brand_color(symbol: &str) -> Option<Rgb> {
         "XRP" => Some((0x00, 0xaa, 0xe4)),
         "ADA" => Some((0x3b, 0x82, 0xf6)),
         "DOGE" => Some((0xe1, 0xb3, 0x3b)),
+        "BNB" => Some((0xf3, 0xba, 0x2f)),
+        "AVAX" => Some((0xe8, 0x41, 0x42)),
+        _ => None,
+    }
+}
+
+/// Vector silhouette (24x24 viewBox) for fiat currencies and gold (`USD`, `EUR`, `GBP`, `TRY`, `JPY`, `XAU`).
+#[must_use]
+pub fn currency_brand_path(code: &str) -> Option<&'static str> {
+    let base = code.split('/').next().unwrap_or(code).trim();
+    match base.to_ascii_uppercase().as_str() {
+        "USD" | "CAD" | "AUD" => Some(
+            "F1 M11 3H13V5.2C15.1 5.5 16.7 6.8 17 8.8H14.6C14.3 7.7 13.4 7.1 12.1 7.1C10.6 7.1 9.6 7.8 9.6 8.9C9.6 9.9 10.4 10.5 12.3 10.9C15.2 11.6 17.2 12.6 17.2 15.1C17.2 17.3 15.5 18.7 13 19V21H11V19C8.6 18.6 7 17.2 6.8 15H9.2C9.4 16.3 10.5 17.1 12.1 17.1C13.7 17.1 14.8 16.4 14.8 15.2C14.8 14.1 14 13.5 11.9 13C9.2 12.3 7.2 11.4 7.2 9C7.2 6.9 8.8 5.5 11 5.2V3Z",
+        ),
+        "EUR" => Some(
+            "F1 M17.2 7.4C15.9 6.3 14.3 5.7 12.6 5.7C9.7 5.7 7.5 7.4 6.9 10H14.8V11.8H6.7C6.65 12.1 6.65 12.4 6.7 12.7H13.6V14.5H7.1C7.8 16.9 9.9 18.3 12.6 18.3C14.3 18.3 15.9 17.7 17.2 16.6V19.1C15.8 19.9 14.3 20.4 12.4 20.4C8.4 20.4 5.5 18 4.8 14.5H3V12.7H4.5C4.45 12.4 4.45 12.1 4.5 11.8H3V10H4.7C5.4 6.2 8.4 3.6 12.5 3.6C14.3 3.6 15.9 4.1 17.2 4.9V7.4Z",
+        ),
+        "GBP" => Some(
+            "F1 M16.8 17.8V20H6.2V18.1C7.4 17.1 8 15.8 8 14.2V13H6V11.1H8V9.2C8 6 10.2 3.8 13.3 3.8C15.3 3.8 16.8 4.6 17.7 5.8L15.9 7.3C15.2 6.4 14.3 5.9 13.3 5.9C11.5 5.9 10.4 7.2 10.4 9.2V11.1H14.8V13H10.4V14.2C10.4 15.6 10 16.8 9.2 17.8H16.8Z",
+        ),
+        "TRY" => Some(
+            "F1 M9.5 4H12V7.2L16.5 5.8V7.8L12 9.2V10.8L16.5 9.4V11.4L12 12.8V17.4C14.8 17 16.8 14.9 17.2 12H19.6C19.1 16.6 15.5 19.8 10.5 20H9.5V13.6L6.5 14.5V12.5L9.5 11.6V10L6.5 10.9V8.9L9.5 8V4Z",
+        ),
+        "JPY" | "CNY" => Some(
+            "F1 M5.5 4H8.3L12 10.2L15.7 4H18.5L13.5 11.8H17V13.6H13.2V15.4H17V17.2H13.2V20H10.8V17.2H7V15.4H10.8V13.6H7V11.8H10.5L5.5 4Z",
+        ),
+        "XAU" | "GOLD" => Some("F1 M6.5 9H17.5L20 17H4L6.5 9Z M8.5 6H15.5L16.8 8.2H7.2L8.5 6Z"),
+        _ => None,
+    }
+}
+
+/// Brand medallion color for fiat currencies and gold.
+#[must_use]
+pub fn currency_brand_color(code: &str) -> Option<Rgb> {
+    let base = code.split('/').next().unwrap_or(code).trim();
+    match base.to_ascii_uppercase().as_str() {
+        "USD" | "CAD" | "AUD" => Some((0x1f, 0x9d, 0x55)),
+        "EUR" => Some((0x2e, 0x5b, 0xd8)),
+        "GBP" => Some((0x6d, 0x28, 0xd9)),
+        "TRY" => Some((0xdc, 0x26, 0x26)),
+        "JPY" | "CNY" => Some((0xe1, 0x1d, 0x48)),
+        "XAU" | "GOLD" => Some((0xd9, 0xa5, 0x20)),
         _ => None,
     }
 }

@@ -275,29 +275,12 @@ impl TypeRole {
 pub struct MotionTokens;
 
 impl MotionTokens {
-    pub const PRESS_MS: u32 = 80;
     pub const HOVER_MS: u32 = 120;
-    pub const TOGGLE_MS: u32 = 150;
-    pub const MENU_MS: u32 = 120;
-    pub const DROPDOWN_MS: u32 = 160;
-    pub const FLYOUT_OPEN_MS: u32 = 175;
-    pub const FLYOUT_CLOSE_MS: u32 = 95;
     pub const DIALOG_MS: u32 = 220;
 
     pub const fn resolve_ms(base_ms: u32, reduced_motion: bool) -> u32 {
         if reduced_motion { 0 } else { base_ms }
     }
-}
-
-/// Ergonomic interaction deadlines (milliseconds). Independent of reduced-motion animation policy.
-pub struct InteractionTimings;
-
-impl InteractionTimings {
-    pub const HOVER_INTENT_MS: u32 = 350;
-    pub const REVEAL_GUARD_MS: u32 = 200;
-    pub const AUTO_HIDE_DELAY_MS: u32 = 400;
-    pub const SUBMENU_GRACE_MS: u32 = 200;
-    pub const FLYOUT_LEAVE_GRACE_MS: u32 = 240;
 }
 
 /// Clamps an opacity into `0.0..=1.0`; non-finite values mean "no surface".
@@ -476,6 +459,7 @@ impl Gradient {
         }
     }
 
+    #[cfg(test)]
     /// Gradient from stops and a reference/`WidgetPack.Convert` theme angle.
     pub fn angled(stops: Vec<GradientStop>, angle_deg: f64) -> Self {
         let (start, end) = gradient_endpoints(angle_deg);
@@ -496,11 +480,13 @@ pub fn gradient_endpoints(angle_deg: f64) -> ((f64, f64), (f64, f64)) {
     )
 }
 
+#[cfg(test)]
 /// GPUI brush picker (`0° = left→right`, `90° = top→bottom`) → theme angle.
 pub fn picker_to_theme_angle(angle_deg: f64) -> f64 {
     (angle_deg + 90.0).rem_euclid(360.0)
 }
 
+#[cfg(test)]
 /// Theme angle → GPUI brush picker angle.
 pub fn theme_to_picker_angle(angle_deg: f64) -> f64 {
     (angle_deg - 90.0).rem_euclid(360.0)
@@ -647,6 +633,7 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
+    #[cfg(test)]
     /// Best-effort key-based inference used when a theme pack is loaded without a
     /// resource tree (Rust has no `Application.Current.Resources[key]`).
     pub fn for_key(key: &str) -> Self {
@@ -903,6 +890,7 @@ pub const fn editor_token_count() -> usize {
 
 pub type TokenMap = BTreeMap<String, TokenValue>;
 
+#[cfg(test)]
 /// Resolves a token from a layered map: base palette, then Windows accent, then theme pack.
 pub fn resolve_layered<'a>(layers: &[&'a TokenMap], key: &str) -> Option<&'a TokenValue> {
     layers.iter().rev().find_map(|layer| layer.get(key))

@@ -13,7 +13,7 @@ pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         if self.settings != next {
-            self.cancel_genie(!next.genie_effect || !next.animations_enabled || next.focus_mode);
+            self.cancel_genie(true);
         }
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
@@ -109,10 +109,6 @@ impl DockState {
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);
-        // Not forced: a reload (including rapid slider drags) must respect the
-        // 10-minute finance TTL. A changed provider fingerprint still polls
-        // immediately, and manual refresh keeps its own forced path.
-        crate::widgets::finance::poll(&next, false);
         crate::widgets::calendar::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();

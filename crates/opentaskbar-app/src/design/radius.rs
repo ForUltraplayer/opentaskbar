@@ -165,10 +165,6 @@ impl RadiusManager {
         }
     }
 
-    pub fn set_base(&mut self, base: i32) {
-        self.base = base.clamp(0, 48);
-    }
-
     pub fn base(&self) -> i32 {
         self.base
     }

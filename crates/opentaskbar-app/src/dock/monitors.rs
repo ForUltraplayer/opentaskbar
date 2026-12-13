@@ -437,11 +437,6 @@ pub fn start_button_anchor_for_dock(flyout_hwnd: usize, dock_hwnd: usize) -> (i3
     }
 }
 
-/// Back-compatible per-monitor Start lookup used by `on_opened`.
-pub fn start_button_anchor_for(hwnd: usize) -> (i32, i32, i32, i32) {
-    shell_button_anchor_for(hwnd, FlyoutKind::Start)
-}
-
 /// Drops every anchor published by `destroyed`, so a dock that was destroyed
 /// (monitor hot-unplug, settings reload) cannot keep supplying a stale Start
 /// rect to a later `on_opened` selection.

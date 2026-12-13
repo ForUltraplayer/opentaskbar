@@ -306,9 +306,6 @@ pub fn level_color(p: &Palette, ratio: f32) -> Rgb {
     }
 }
 
-/// Pill thickness the widget chips are designed for.
-pub const WIDGET_REFERENCE_PILL_DIPS: f32 = crate::dock::layout::SMALL_DOCK_SHELF_DIPS;
-
 /// Uniform zoom applied to widget chips on docks thinner than the standard one:
 /// chips are laid out at standard size, then drawn, spaced and hit-tested at
 /// this scale.

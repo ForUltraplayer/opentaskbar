@@ -216,12 +216,6 @@ fn record_set_failure(error: &'static str) {
     }
 }
 
-/// Error key for the last completed asynchronous `set()` request, if it failed.
-/// The failure stays visible until `take_last_set_failure()` consumes it.
-pub fn last_set_failure() -> Option<&'static str> {
-    *LAST_SET_FAILURE.lock().ok()?
-}
-
 /// Consumes the last asynchronous set failure (error key suitable for i18n).
 pub fn take_last_set_failure() -> Option<&'static str> {
     LAST_SET_FAILURE.lock().ok()?.take()

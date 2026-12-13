@@ -443,6 +443,7 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("input/pointer.rs"),
         include_str!("tooltip.rs"),
         include_str!("model.rs"),
+        include_str!("detail_model.rs"),
         include_str!("render.rs"),
         include_str!("strip.rs"),
         include_str!("../dynamic_island.rs"),
@@ -503,6 +504,11 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "weather",
         "audio",
         "keyboard",
+        "screenshot",
+        "battery",
+        "storage",
+        "bluetoothbattery",
+        "btbattery",
         // Legacy PascalCase spellings resolve to the same widget.
         "SystemStats",
         "QuickSettings",
@@ -513,11 +519,9 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         assert!(has_real_widget_flyout(id), "{id} must open its flyout");
     }
     for id in [
-        "screenshot",
+        "worldclock",
         "media",
         "Media",
-        "bluetoothbattery",
-        "btbattery",
         "aiusage_claude",
         "AiUsageClaude",
     ] {
@@ -2031,36 +2035,6 @@ fn developer_atmosphere_activity_state_controls_strength() {
 }
 
 #[test]
-fn finance_widgets_participate_in_dynamic_island_order_and_details() {
-    let mut settings = DockSettings::default();
-    let mut runtime = crate::widgets::WidgetRuntime::with_settings(&settings);
-    for id in [
-        "fin_total_revenue",
-        "fin_stripe",
-        "fin_polar",
-        "fin_lemon_squeezy",
-        "fin_paddle",
-        "fin_gumroad",
-        "fin_dodo",
-        "fin_shopify",
-    ] {
-        assert!(
-            !DEFAULT_WIDGET_ORDER.contains(&id),
-            "{id} should be retired from Dynamic Island default order"
-        );
-        assert!(width_for_page(id, false) >= 120.0);
-        assert!(width_for_page(id, true) >= 540.0);
-        let detail = runtime.island_detail_spec(id, &settings);
-        assert_eq!(detail.widget_id, id);
-        assert!(
-            !detail.actions.is_empty(),
-            "{id} should expose island actions"
-        );
-        settings.set_widget_enabled(id, true);
-    }
-}
-
-#[test]
 fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_specs() {
     let settings = DockSettings::default();
     let mut runtime = crate::widgets::WidgetRuntime::with_settings(&settings);
@@ -2130,101 +2104,63 @@ fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_
     assert!(layout.panel.3 - layout.panel.1 > 140.0);
 }
 
-mod finance_tests {
-    use super::*;
-    use crate::design::tokens::Rgba;
-    use crate::widgets::telemetry::FinanceWidget;
-
-    fn color((r, g, b): Rgb) -> Rgba {
-        Rgba::from_rgb(r, g, b)
-    }
-
-    #[test]
-    fn finance_palettes_distinguish_brands_and_momentum_with_aa_ink() {
-        let moods = [
-            FinanceMomentum::Growing,
-            FinanceMomentum::Steady,
-            FinanceMomentum::Declining,
-            FinanceMomentum::Setup,
-        ];
-        for dark in [false, true] {
-            let ink = color(SurfaceAtmosphere::ink(dark));
-            let mut palettes = Vec::new();
-            for brand in FinanceWidget::ALL {
-                for mood in moods {
-                    let scene = SurfaceAtmosphere::Finance { brand, mood };
-                    let palette = scene.palette(dark);
-                    assert!(
-                        !palettes.contains(&palette),
-                        "{scene:?} has a duplicate palette"
-                    );
-                    assert_ne!(palette, scene.palette(!dark));
-                    palettes.push(palette);
-                    for stop in palette.colors {
-                        let stop = color(stop);
-                        assert!(
-                            ink.contrast_ratio(stop) >= 4.5,
-                            "{scene:?}, dark={dark}, stop={stop:?}"
-                        );
-                        for backdrop in [(0, 0, 0), (255, 255, 255)] {
-                            let base = color(SurfaceAtmosphere::glass_base(dark))
-                                .with_alpha(
-                                    (SurfaceAtmosphere::GLASS_BASE_ALPHA * 255.0).round() as u8
-                                )
-                                .composite_over(color(backdrop));
-                            for alpha in [0, 64, 128, 192, 255] {
-                                let header = stop.with_alpha(alpha).composite_over(base);
-                                let badge =
-                                    color(palette.accent).with_alpha(26).composite_over(header);
-                                assert!(
-                                    ink.contrast_ratio(badge) >= 4.5,
-                                    "{scene:?}, dark={dark}, badge={badge:?}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+#[test]
+fn live_mesh_follows_media_motion_visibility_and_pause_settings() {
+    use crate::widgets::media_ambient::{AmbientRenderMode, ambient_blob_positions};
+    use crate::widgets::{LiveAmbient, LivePlatform, live_brand_palette};
+    let mut settings = DockSettings::default();
+    let mut source = LiveAmbient {
+        palette: live_brand_palette(LivePlatform::YouTube),
+        playing: true,
+    };
+    let animated = live_ambient_mode(Some(source), &settings, true, true);
+    let AmbientRenderMode::Animated { cycle_secs, .. } = animated else {
+        panic!("active live widget should animate");
+    };
+    assert_ne!(
+        ambient_blob_positions(0.0, cycle_secs),
+        ambient_blob_positions(cycle_secs / 4.0, cycle_secs)
+    );
+    assert!(!live_ambient_mode(Some(source), &settings, false, true).is_active());
+    assert!(!live_ambient_mode(Some(source), &settings, true, false).is_animated());
+    source.playing = false;
+    assert!(matches!(
+        live_ambient_mode(Some(source), &settings, true, true),
+        AmbientRenderMode::Static { .. }
+    ));
+    settings.set_media_pause_animation_when_idle(false);
+    assert_eq!(
+        live_ambient_mode(Some(source), &settings, true, true),
+        animated
+    );
+    assert!(!live_ambient_mode(None, &settings, true, true).is_active());
+    settings.set_media_adaptive_background_enabled(false);
+    assert!(!live_ambient_mode(Some(source), &settings, true, true).is_active());
 }
 
 #[test]
-fn privacy_atmosphere_is_static_and_meets_wcag_aa_in_both_themes() {
-    use crate::widgets::{media_ambient::wcag_contrast_ratio, telemetry::PrivacyMood};
-    let over = |(r, g, b): crate::design::Rgb, (br, bg, bb): crate::design::Rgb, alpha: f32| {
-        let channel =
-            |fg: u8, bg: u8| (f32::from(fg) * alpha + f32::from(bg) * (1.0 - alpha)).round() as u8;
-        (channel(r, br), channel(g, bg), channel(b, bb))
-    };
-    for mood in [
-        PrivacyMood::Muted,
-        PrivacyMood::LiveActive,
-        PrivacyMood::ReadyStandby,
+fn live_pill_and_card_text_pass_aa_over_artwork_and_brand_stops() {
+    use crate::widgets::media_ambient::{composite_over, wcag_contrast_ratio};
+    use crate::widgets::{LivePlatform, live_brand_palette, live_scrim, live_wash};
+    for (platform, brand) in [
+        (LivePlatform::Twitch, (0x91, 0x46, 0xff)),
+        (LivePlatform::Kick, (0x53, 0xfc, 0x18)),
+        (LivePlatform::YouTube, (0xff, 0, 0x33)),
     ] {
-        // Zero idle timer burn: Privacy scenes are static single-draw cached surfaces.
-        assert!(!AtmosphereScene::Privacy { mood }.is_animated());
-
+        let colors = live_brand_palette(platform).colors;
+        assert_eq!(colors[0], brand);
+        assert_ne!(colors[0], colors[1]);
         for dark in [false, true] {
-            let ink = SurfaceAtmosphere::ink(dark);
-            let sky = SurfaceAtmosphere::Privacy(mood).palette(dark);
-            // Every raw gradient stop meets WCAG AA >= 4.5 against surface ink.
-            for stop in sky.colors {
-                assert!(
-                    wcag_contrast_ratio(ink, stop) >= 4.5,
-                    "raw Privacy({mood:?}) dark={dark} stop={stop:?} failed AA"
-                );
-            }
-            // Every composited glass wash over black/white wallpapers meets WCAG AA >= 4.5.
-            let base = SurfaceAtmosphere::glass_base(dark);
-            for wallpaper in [(0, 0, 0), (255, 255, 255)] {
-                let surface = over(base, wallpaper, SurfaceAtmosphere::GLASS_BASE_ALPHA);
-                for stop in sky.colors {
-                    for alpha in [0.0, 0.24, 0.34, 0.38, 0.42, 0.48] {
-                        let painted = over(stop, surface, alpha);
+            let wash = live_wash(platform, true, dark);
+            let (veil, alpha) = live_scrim(dark);
+            for stop in colors.into_iter().chain([(0, 0, 0), (255, 255, 255)]) {
+                let surface = composite_over(veil, alpha, stop);
+                let badge = composite_over(wash.ink, 0.09, surface);
+                for ink in [wash.ink, wash.muted] {
+                    for bg in [surface, badge] {
                         assert!(
-                            wcag_contrast_ratio(ink, painted) >= 4.5,
-                            "composited Privacy({mood:?}) dark={dark} alpha={alpha} painted={painted:?} failed AA"
+                            wcag_contrast_ratio(ink, bg) >= 4.5,
+                            "{platform:?} {ink:?} on {bg:?}"
                         );
                     }
                 }
@@ -2593,4 +2529,241 @@ mod productivity {
             &settings
         ));
     }
+}
+
+#[test]
+fn signed_out_email_layout_survives_narrow_cards() {
+    use crate::dock::dcomp::{IslandEmailDetail, IslandPack7Detail};
+    let detail = IslandPack7Detail::Email(IslandEmailDetail {
+        provider: crate::widgets::telemetry::EmailProvider::Outlook,
+        provider_name: "Outlook".to_owned(),
+        address: String::new(),
+        unread_count: None,
+        signed_out: true,
+        setup_title: "Not connected".to_owned(),
+        setup_message: "Connect an account".to_owned(),
+        setup_button: "Set up the account connection".to_owned(),
+        rows: Vec::new(),
+        folder_label: String::new(),
+        open_inbox_label: String::new(),
+        refresh_label: String::new(),
+    });
+    for width in [
+        200.0, 217.9, 218.0, 190.0, 160.0, 120.0, 40.0, 0.0, 300.0, 430.0,
+    ] {
+        let layout = island_pack7_detail_layout(
+            width,
+            MEDIA_EXPANDED_HEADER_DIPS,
+            EXPANDED_HEIGHT_DIPS,
+            DETAILS_BOTTOM_WITH_DOTS_DIPS,
+            &detail,
+        );
+        let button = layout.buttons[0];
+        assert!(
+            button.2 > button.0 && button.3 > button.1,
+            "{width}: {button:?}"
+        );
+        assert!(
+            button.0 >= layout.panel.0 && button.2 <= layout.panel.2,
+            "{width}: {button:?} leaves {:?}",
+            layout.panel
+        );
+    }
+}
+
+#[test]
+fn converter_result_stays_inside_the_card_at_every_width() {
+    for width in [180.0, 200.0, 240.0, 284.0, 420.0, 760.0] {
+        // Dock card: amount and unit only. Island card: plus the full-flyout button.
+        for buttons in [2, 3] {
+            let mut layout = island_quote_layout(width, 300.0, 16.0, 2, buttons, 0.0);
+            if buttons == 2 {
+                layout_converter_row(&mut layout);
+            }
+            let (viewport, _) = layout.quote_viewport.expect("quote viewport");
+            let result = converter_result_rect(&layout).expect("room for the result");
+            assert!(result.2 - result.0 >= 24.0, "{width}/{buttons}: {result:?}");
+            assert!(result.0 >= layout.buttons[1].2 && result.2 <= viewport.2);
+            assert!(layout.buttons[0].2 < layout.buttons[1].0);
+        }
+    }
+    // Two half-width buttons leave no room: no rect rather than a negative one.
+    let plain = island_quote_layout(240.0, 300.0, 16.0, 2, 2, 0.0);
+    assert_eq!(converter_result_rect(&plain), None);
+}
+
+#[test]
+fn island_media_clicks_hit_the_button_that_is_drawn() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    };
+    let commands = [
+        VK_MEDIA_PREV_TRACK,
+        VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_NEXT_TRACK,
+    ];
+    for (width, height) in [(200.0, 30.0), (240.0, 38.0), (360.0, 44.0)] {
+        let spans = island_media_button_spans(width, height);
+        for (zone, (span, command)) in spans.into_iter().zip(commands).enumerate() {
+            assert!(span.0 < span.1 && span.1 <= width);
+            for x in [span.0 + 0.5, (span.0 + span.1) * 0.5, span.1 - 0.5] {
+                assert_eq!(
+                    chip_sub_zone("media", x, width, height),
+                    Some(zone as u8),
+                    "x={x} of {width}"
+                );
+                assert_eq!(
+                    island_media_chip_command(x, width, height, true),
+                    Some(command)
+                );
+            }
+        }
+        // Artwork and title expand the page instead of sending a media key.
+        assert_eq!(
+            island_media_chip_command(spans[0].0 - 1.0, width, height, true),
+            None
+        );
+        assert_eq!(island_media_chip_command(10.0, width, height, false), None);
+    }
+}
+
+fn detail_inputs(settings: &DockSettings, day: Option<(i32, u32, u32)>) -> DetailInputs<'_> {
+    DetailInputs {
+        settings,
+        is_dark: true,
+        width_dips: FIXED_WIDTH_DIPS,
+        height_dips: 320.0,
+        header_height_dips: MEDIA_EXPANDED_HEADER_DIPS,
+        bottom_inset: 16.0,
+        scroll_offset: 0.0,
+        notch_stats: false,
+        allow_open_full: false,
+        copied_clip: None,
+        media_scrub_ratio: None,
+        hovered_media_bar: false,
+        clock: ClockDetailInputs {
+            selected_day: day,
+            note_draft: "",
+            note_input_focused: false,
+            hovered_day: None,
+            hovered_drawer_target: None,
+        },
+    }
+}
+
+#[test]
+fn weather_cache_key_follows_the_forecast() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    {
+        let mut cache = runtime.weather.lock().expect("weather cache");
+        cache.temp_c = "20".to_owned();
+        cache.temp_c_val = Some(20.0);
+        cache.forecast_days = ["Mon", "Tue", "Wed"]
+            .map(|day| (day.to_owned(), "Clear".to_owned(), "25/15".to_owned()))
+            .to_vec();
+        cache.forecast_hi_lo_c = vec![(Some(25.0), Some(15.0)); 3];
+    }
+    let mut model = build_detail_model(&mut runtime, "weather", &detail_inputs(&settings, None));
+    let key = |model: &DetailModel| model.cache_key("weather", 1.0, true, false, None, None, None);
+    let mut seen = vec![key(&model)];
+    assert_eq!(seen[0], key(&model));
+    type Change = fn(&mut crate::dock::dcomp::IslandWeatherForecastRow);
+    let changes: [Change; 6] = [
+        |row| row.day.push('!'),
+        |row| row.kind = crate::widgets::WeatherKind::Snow,
+        |row| row.low_text.push('1'),
+        |row| row.high_text.push('1'),
+        |row| row.bar_start += 0.1,
+        |row| row.bar_end += 0.1,
+    ];
+    for change in changes {
+        let weather = model.weather.as_mut().expect("weather detail");
+        change(weather.forecast.last_mut().expect("forecast row"));
+        let next = key(&model);
+        assert!(!seen.contains(&next), "stale key {next}");
+        seen.push(next);
+    }
+}
+
+#[test]
+fn day_drawer_shows_the_newest_notes_and_says_when_more_exist() {
+    let path = std::env::temp_dir().join(format!(
+        "opentaskbar-day-drawer-{}.json",
+        std::process::id()
+    ));
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    runtime.reminders = widgets::reminders::ReminderService::with_path(path.clone());
+    let day = (2026, 12, 12);
+    for index in 1..=3 {
+        runtime
+            .reminders
+            .add_note(day, &format!("note {index}"))
+            .expect("save notes")
+            .expect("valid note");
+    }
+    let drawer = |runtime: &mut WidgetRuntime| {
+        let model = build_detail_model(runtime, "clock", &detail_inputs(&settings, Some(day)));
+        let clock = model.clock.expect("clock detail");
+        let texts: Vec<_> = clock
+            .selected_day_notes
+            .iter()
+            .map(|note| note.text.clone())
+            .collect();
+        (clock.selected_day_heading, texts)
+    };
+    let (heading, texts) = drawer(&mut runtime);
+    assert_eq!(texts, ["note 3", "note 2", "note 1"]);
+    assert!(!heading.contains("3/"));
+
+    runtime
+        .reminders
+        .add_note(day, "note 4")
+        .expect("save notes")
+        .expect("valid note");
+    let (heading, texts) = drawer(&mut runtime);
+    assert_eq!(texts, ["note 4", "note 3", "note 2"]);
+    assert!(heading.ends_with("3/4"), "{heading}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn dock_markets_card_uses_the_markets_cache_while_the_island_lists_stocks() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    let inputs = detail_inputs(&settings, None);
+    let dock = build_dock_detail_model(&mut runtime, "markets", &inputs);
+    let island = build_detail_model(&mut runtime, "markets", &inputs);
+    let tickers = |model: &DetailModel| -> Vec<String> {
+        let rows = model.quotes.as_ref().expect("quote list");
+        rows.iter().map(|row| row.ticker.clone()).collect()
+    };
+    assert!(tickers(&dock).iter().any(|ticker| ticker == "BTC"));
+    assert!(tickers(&island).iter().all(|ticker| ticker != "BTC"));
+}
+
+#[test]
+fn dock_card_backdrop_matches_the_page_and_respects_reduced_motion() {
+    use crate::widgets::media_ambient::AmbientRenderMode;
+    if win32::forced_colors_enabled() {
+        return;
+    }
+    let mut settings = DockSettings {
+        animations_enabled: true,
+        focus_mode: false,
+        ..DockSettings::default()
+    };
+    let mut runtime = WidgetRuntime::default();
+    let moving = card_backdrop(&mut runtime, "clock", &settings, true, true);
+    assert!(moving.palette.is_some());
+    assert!(matches!(moving.scene, Some(AtmosphereScene::Clock { .. })));
+    assert!(matches!(moving.mode, AmbientRenderMode::Animated { .. }));
+    for (animations, os_animations) in [(true, false), (false, true)] {
+        settings.animations_enabled = animations;
+        let still = card_backdrop(&mut runtime, "clock", &settings, true, os_animations);
+        assert!(matches!(still.mode, AmbientRenderMode::Static { .. }));
+    }
+    let plain = card_backdrop(&mut runtime, "gitstatus", &settings, true, true);
+    assert!(plain.palette.is_none() && plain.scene.is_none());
 }

@@ -40,12 +40,7 @@ impl FlyoutState<'_> {
                     | SurfaceAtmosphere::Caffeine(_)
                     | SurfaceAtmosphere::Market(_)
                     | SurfaceAtmosphere::Calendar(_)
-                    | SurfaceAtmosphere::Privacy(_)
             )
-        );
-        let finance = matches!(
-            self.spec.atmosphere,
-            Some(SurfaceAtmosphere::Finance { .. })
         );
         let analytics_header =
             matches!(self.spec.atmosphere, Some(SurfaceAtmosphere::Analytics(_)));
@@ -117,8 +112,6 @@ impl FlyoutState<'_> {
         };
         let card_bg = if let Some((_, base)) = system_colors {
             d2d_rgba(base, 1.0)
-        } else if finance {
-            d2d_rgba(SurfaceAtmosphere::glass_base(is_dark), 0.74)
         } else if border.glass_mode {
             if themed {
                 d2d_rgba(pal.elevated, if is_dark { 0.42 } else { 0.62 })
@@ -190,19 +183,13 @@ impl FlyoutState<'_> {
         let header_subtitle_fg =
             builtin_header.map(|_| d2d_rgba(SurfaceAtmosphere::builtin_subtitle_ink(is_dark), 1.0));
         // Preserve theme-pack text pairs on calendar cells, tiles and forecast rows.
-        // The bespoke Uptime / ColorSwatch washes ride the header like Prayer: their
-        // hero and row text uses the atmosphere ink for AA contrast in both themes.
         let ink = if matches!(
             spec.atmosphere,
             Some(
                 SurfaceAtmosphere::Prayer(_)
-                    | SurfaceAtmosphere::Finance { .. }
                     | SurfaceAtmosphere::Analytics(_)
-                    | SurfaceAtmosphere::Uptime(_)
-                    | SurfaceAtmosphere::ColorSwatch { .. }
                     | SurfaceAtmosphere::MediaCover { .. }
-                    | SurfaceAtmosphere::Calendar(_)
-                    | SurfaceAtmosphere::Privacy(_),
+                    | SurfaceAtmosphere::Calendar(_),
             )
         ) || (surface_atmosphere && !themed)
         {
@@ -538,34 +525,7 @@ impl FlyoutState<'_> {
                                 false,
                             );
                         }
-                        if let Some(rv) = right_value
-                            && finance
-                        {
-                            let right = pad_f + content_wf;
-                            let left = value_l + sf(6.0);
-                            let rim = system_ink
-                                .or_else(|| atmosphere.map(|(_, sky)| sky.accent))
-                                .unwrap_or(*glyph_color);
-                            d2d.fill_rrect_bordered(
-                                left,
-                                yf,
-                                right,
-                                yf + sf(20.0),
-                                sf(10.0),
-                                d2d_rgba(rim, 0.10),
-                                d2d_rgba(rim, 0.35),
-                                1.0,
-                            );
-                            d2d.draw_text(
-                                rv,
-                                d2d_rect(left + sf(6.0), yf, right - sf(6.0), yf + sf(20.0)),
-                                sf(10.5),
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                TextAlign::Center,
-                                hero_fg,
-                                false,
-                            );
-                        } else if let Some(rv) = right_value {
+                        if let Some(rv) = right_value {
                             d2d.draw_text(
                                 rv,
                                 d2d_rect(value_l, yf, pad_f + content_wf, yf + well),
@@ -1451,11 +1411,7 @@ impl FlyoutState<'_> {
                             let row = (i / cols) as i32;
                             let l = (pad + col * (tw + gap)) as f32;
                             let t = (y + row * (tile_h + gap)) as f32;
-                            let twf = if finance && cols == 2 && i == 2 && tiles.len() == 3 {
-                                content_wf
-                            } else {
-                                tw as f32
-                            };
+                            let twf = tw as f32;
                             d2d.fill_rrect_bordered(
                                 l,
                                 t,

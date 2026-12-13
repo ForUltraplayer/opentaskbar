@@ -375,6 +375,7 @@ impl WirelessBatteryAggregator {
         serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(raw)).ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn ensure_loaded(&mut self, now: Instant) {
         self.ensure_loaded_at(now, wall_clock_secs());
     }
@@ -493,6 +494,7 @@ impl WirelessBatteryAggregator {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn save(&self, now: Instant) {
         self.save_at(now, wall_clock_secs());
     }

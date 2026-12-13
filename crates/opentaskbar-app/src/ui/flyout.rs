@@ -106,12 +106,14 @@ pub(crate) fn dismiss_active_flyout() {
 }
 
 mod input;
+mod island_card;
 mod layout;
 mod model;
 mod render;
 mod spec;
 
 pub use self::input::*;
+pub use self::island_card::*;
 pub use self::layout::*;
 pub(crate) use self::layout::{paragraph_height_px, text_area_height_px};
 pub use self::model::*;

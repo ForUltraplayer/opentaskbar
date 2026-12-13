@@ -251,16 +251,65 @@ impl WidgetRuntime {
         }
     }
 
-    /// Builds the exact reference 1-to-1 `WidgetChipSpec` rendered onto the dock pill.
-    /// Dynamic Island compact (minimized) pill spec: uses clean monochrome vector
-    /// marks and pure tabular data for Developer & Analytics widgets, and delegates
-    /// all other widgets to [`Self::chip_spec`].
+    fn gitstatus_dev_pill(&self) -> WidgetChipSpec {
+        let display = git_status_display_from_shared(&self.git_status);
+        let primary = display
+            .branch
+            .clone()
+            .or_else(|| display.repository_name.clone())
+            .unwrap_or_else(|| loc::t("WidgetGitStatus"));
+        let secondary = display.changed_files.map(|changed| {
+            if changed == 0 {
+                loc::t("GitStatusClean")
+            } else {
+                loc::t_fmt("GitStatusChangedFiles", &[&changed.to_string()])
+            }
+        });
+        WidgetChipSpec::IslandDevPill {
+            icon: IslandDevIcon::GitBranch,
+            primary,
+            secondary,
+            secondary_positive: false,
+            primary_mono: true,
+            progress: None,
+            heatmap_strip: None,
+        }
+    }
+
+    fn githubactivity_dev_pill(&self) -> WidgetChipSpec {
+        let display = github_activity_display_from_shared(&self.github_activity);
+        let primary = display
+            .open_pull_requests
+            .map(|count| format::compact_count(u64::from(count)))
+            .or_else(|| {
+                display
+                    .repository
+                    .as_deref()
+                    .and_then(|repo| repo.rsplit('/').next())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "—".to_owned());
+        WidgetChipSpec::IslandDevPill {
+            icon: IslandDevIcon::PullRequest,
+            primary,
+            secondary: None,
+            secondary_positive: false,
+            primary_mono: false,
+            progress: None,
+            heatmap_strip: None,
+        }
+    }
+
+    /// Resolve instance-specific productivity pages before falling back to generic Dock chips.
     pub fn island_chip_spec(
         &self,
         id: &str,
         settings: &DockSettings,
         is_dark: bool,
     ) -> WidgetChipSpec {
+        if let Some(chip) = self.productivity_chip(id, settings) {
+            return WidgetChipSpec::IslandProductivity(chip);
+        }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::island_chip(widget, settings);
         }
@@ -293,56 +342,60 @@ impl WidgetRuntime {
             };
         }
         match canonical {
-            "gitstatus" => {
-                let display = git_status_display_from_shared(&self.git_status);
-                let primary = display
-                    .branch
-                    .clone()
-                    .or_else(|| display.repository_name.clone())
-                    .unwrap_or_else(|| loc::t("WidgetGitStatus"));
-                let secondary = display.changed_files.map(|changed| {
-                    if changed == 0 {
-                        loc::t("GitStatusClean")
-                    } else {
-                        loc::t_fmt("GitStatusChangedFiles", &[&changed.to_string()])
-                    }
-                });
-                WidgetChipSpec::IslandDevPill {
-                    icon: IslandDevIcon::GitBranch,
-                    primary,
-                    secondary,
-                    secondary_positive: false,
-                    primary_mono: true,
-                    progress: None,
-                    heatmap_strip: None,
-                }
-            }
-            "githubactivity" => {
-                let display = github_activity_display_from_shared(&self.github_activity);
-                let primary = display
-                    .open_pull_requests
-                    .map(|count| format::compact_count(u64::from(count)))
-                    .or_else(|| {
-                        display
-                            .repository
-                            .as_deref()
-                            .and_then(|repo| repo.rsplit('/').next())
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| "—".to_owned());
-                WidgetChipSpec::IslandDevPill {
-                    icon: IslandDevIcon::PullRequest,
-                    primary,
-                    secondary: None,
-                    secondary_positive: false,
-                    primary_mono: false,
-                    progress: None,
-                    heatmap_strip: None,
-                }
-            }
+            "gitstatus" => self.gitstatus_dev_pill(),
+            "githubactivity" => self.githubactivity_dev_pill(),
             "crypto" => self.crypto_chip(settings, true),
             "markets" => self.chip_spec("stockmarket", settings, is_dark),
             _ => self.chip_spec(id, settings, is_dark),
+        }
+    }
+
+    pub(super) fn youtube_chip(
+        &self,
+        configured: bool,
+        channel_id: &str,
+        is_dark: bool,
+    ) -> WidgetChipSpec {
+        let snap = self
+            .social
+            .lock()
+            .ok()
+            .map(|g| g.youtube.clone())
+            .unwrap_or_default();
+        let (playback, ambient) = if configured && snap.data.is_some() {
+            let media = self.media_snapshot();
+            let detail = youtube_live_detail(configured, channel_id, &snap, &media);
+            let ambient = detail.active.then(|| LiveAmbient {
+                playing: media.playing,
+                palette: self
+                    .media_palette
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .resolve(detail.thumbnail_revision, detail.thumbnail.as_deref())
+                    .unwrap_or_else(|| live_brand_palette(detail.platform)),
+            });
+            (video_playback_pill(&detail), ambient)
+        } else {
+            (None, None)
+        };
+        let (label, value_text) = if let Some(stats) = snap.data {
+            let count = if stats.hidden_subscriber_count {
+                "—".to_owned()
+            } else {
+                telemetry::format_social_compact_count(stats.subscriber_count)
+            };
+            (stats.title, count)
+        } else {
+            (loc::t("WidgetSocialYouTube"), "—".to_owned())
+        };
+        WidgetChipSpec::Social {
+            widget_id: telemetry::SOCIAL_YOUTUBE_ID,
+            brand_color: ai_provider_color_for_theme(telemetry::SOCIAL_YOUTUBE_ID, is_dark),
+            label,
+            value_text,
+            configured,
+            playback,
+            ambient,
         }
     }
 
@@ -353,9 +406,6 @@ impl WidgetRuntime {
         }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::chip(widget, settings, is_dark);
-        }
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return super::finance::chip(widget, settings, is_dark);
         }
         if custom_widgets::is_custom(id) {
             let pal = design::active_palette(is_dark);
@@ -685,32 +735,8 @@ impl WidgetRuntime {
                     status: loc::t(display.status_key),
                 }
             }
-            "gitstatus" => {
-                let display = git_status_display_from_shared(&self.git_status);
-                let (top, bottom) = git_status_chip_text(&display, settings);
-                WidgetChipSpec::Simple {
-                    icon: crate::design::icons::lucide("IconTerminal")
-                        .map_or(WidgetIcon::Glyph(0xE756), |path| {
-                            WidgetIcon::PathData(path.to_owned())
-                        }),
-                    icon_color: pal.widget_accent,
-                    top,
-                    bottom,
-                }
-            }
-            "githubactivity" => {
-                let display = github_activity_display_from_shared(&self.github_activity);
-                let (top, bottom) = github_activity_chip_text(&display);
-                WidgetChipSpec::Simple {
-                    icon: crate::design::icons::lucide("IconGitHub")
-                        .map_or(WidgetIcon::Glyph(0xE77B), |path| {
-                            WidgetIcon::PathData(path.to_owned())
-                        }),
-                    icon_color: pal.widget_accent,
-                    top,
-                    bottom,
-                }
-            }
+            "gitstatus" => self.gitstatus_dev_pill(),
+            "githubactivity" => self.githubactivity_dev_pill(),
             "email" => {
                 let display = email_activity_display_from_shared(&self.email_activity);
                 let account = email::email_account_for_page(&display, raw_id);
@@ -1098,57 +1124,7 @@ impl WidgetRuntime {
                     show_percent: settings.brightness_show_percent(),
                 }
             }
-            "privacy" => {
-                let snap = &self.privacy;
-                let (primary_label, secondary_label) = match snap.mood {
-                    telemetry::PrivacyMood::Muted => (
-                        loc::t("PrivacyGuardStatusMuted"),
-                        loc::t("PrivacyGuardChipSafe"),
-                    ),
-                    telemetry::PrivacyMood::LiveActive => {
-                        let count = snap.active_count().max(1);
-                        let primary = if snap.cam_active_count > 0 && snap.mic_active_count == 0 {
-                            loc::t("PrivacyGuardChipCamLive")
-                        } else {
-                            loc::t("PrivacyGuardChipOnAir")
-                        };
-                        let secondary = if count == 1 {
-                            snap.active_apps.first().map_or_else(
-                                || loc::t_fmt("PrivacyGuardAppsCount", &[&count.to_string()]),
-                                |app| app.name.clone(),
-                            )
-                        } else {
-                            loc::t_fmt("PrivacyGuardAppsCount", &[&count.to_string()])
-                        };
-                        (primary, secondary)
-                    }
-                    telemetry::PrivacyMood::ReadyStandby => {
-                        if !snap.mic_present {
-                            (
-                                loc::t("PrivacyGuardNoMic"),
-                                loc::t("PrivacyGuardChipCamOff"),
-                            )
-                        } else {
-                            (
-                                loc::t("PrivacyGuardChipReady"),
-                                loc::t("PrivacyGuardStatusIdle"),
-                            )
-                        }
-                    }
-                };
-                WidgetChipSpec::Privacy {
-                    mood: snap.mood,
-                    mic_present: snap.mic_present,
-                    mic_muted: snap.mic_muted,
-                    mic_volume: snap.mic_volume,
-                    mic_active_count: snap.mic_active_count,
-                    cam_active_count: snap.cam_active_count,
-                    primary_label,
-                    secondary_label,
-                }
-            }
             "quicksettings" => {
-                // reference QuickSettingsWidget.xaml: Wi-Fi, Bluetooth, Night Light — real radio states.
                 let (wifi, bt) = if self.radio_loading {
                     (false, false)
                 } else {
@@ -1163,26 +1139,35 @@ impl WidgetRuntime {
                 }
             }
             "quicknotes" => {
-                let summary = self.local_widget_store.lock().map_or_else(
-                    |_| ("!".to_owned(), loc::t("LocalWidgetDataError"), true),
-                    |store| {
-                        local_widgets::local_widget_chip_text(
-                            &store,
-                            id,
-                            setting_bool(settings, "QuickNotesShowTitle", true),
-                        )
-                    },
-                );
-                WidgetChipSpec::Simple {
-                    icon: WidgetIcon::Glyph(0xE70B),
-                    icon_color: if summary.2 {
-                        pal.danger
-                    } else {
-                        pal.widget_accent
-                    },
-                    top: summary.0,
-                    bottom: summary.1,
-                }
+                let show_title = setting_bool(settings, "QuickNotesShowTitle", true);
+                let store = self.local_widget_store.lock().ok();
+                let notes = store
+                    .as_ref()
+                    .and_then(|s| s.data())
+                    .map(|data| data.notes())
+                    .unwrap_or_default();
+                let latest = if show_title {
+                    notes
+                        .iter()
+                        .max_by_key(|note| (note.pinned, note.updated_at_unix_ms, note.id))
+                        .and_then(|note| {
+                            let title = note.title.trim();
+                            if title.is_empty() {
+                                note.body.trim().lines().next()
+                            } else {
+                                Some(title)
+                            }
+                        })
+                        .map(|title| title.chars().take(48).collect())
+                } else {
+                    None
+                };
+                let count = notes.len();
+                drop(store);
+                WidgetChipSpec::IslandProductivity(island_productivity::ProductivityChip::Notes {
+                    latest: latest.unwrap_or_else(|| loc::t("WidgetQuickNotes")),
+                    count,
+                })
             }
             "todo" => {
                 let (active_task, remaining_count) = self.local_widget_store.lock().map_or_else(
@@ -1196,9 +1181,7 @@ impl WidgetRuntime {
                             tasks.iter().filter(|task| !task.completed).collect();
                         let title = remaining
                             .first()
-                            .map(|task| task.title.clone())
-                            .or_else(|| tasks.first().map(|task| task.title.clone()))
-                            .unwrap_or_else(|| loc::t("TodoAllClear"));
+                            .map_or_else(|| loc::t("TodoAllClear"), |task| task.title.clone());
                         (title, remaining.len())
                     },
                 );
@@ -1253,24 +1236,14 @@ impl WidgetRuntime {
                 }
             }
             "clipboardhistory" => {
-                let summary = self.local_widget_store.lock().map_or_else(
-                    |_| ("!".to_owned(), loc::t("LocalWidgetDataError"), true),
-                    |store| {
-                        local_widgets::clipboard_history_chip_text(
-                            &store,
-                            settings.clipboard_history_enabled(),
-                        )
-                    },
-                );
-                WidgetChipSpec::Simple {
-                    icon: WidgetIcon::Glyph(0xE8C8),
-                    icon_color: if summary.2 {
-                        pal.danger
-                    } else {
-                        pal.widget_accent
-                    },
-                    top: summary.0,
-                    bottom: summary.1,
+                if let Some(chip) = self.productivity_chip(id, settings) {
+                    WidgetChipSpec::IslandProductivity(chip)
+                } else {
+                    WidgetChipSpec::IslandProductivity(
+                        island_productivity::ProductivityChip::Clipboard {
+                            latest: loc::t("DetailClipboardNoHistory"),
+                        },
+                    )
                 }
             }
             "keyboard" => {
@@ -1349,51 +1322,21 @@ impl WidgetRuntime {
                     live,
                 }
             }
-            "screenshot" => WidgetChipSpec::Screenshot {
-                region_label: loc::t("ScreenshotModeRegion"),
-                window_label: loc::t("ScreenshotModeWindow"),
-                fullscreen_label: loc::t("ScreenshotModeFullscreen"),
-            },
+            "screenshot" => {
+                let [region_label, window_label, fullscreen_label] =
+                    widget_screenshot::CHIP_MODES.map(|(key, _)| loc::t(key));
+                WidgetChipSpec::Screenshot {
+                    region_label,
+                    window_label,
+                    fullscreen_label,
+                }
+            }
             "social_youtube" => {
                 let configured = telemetry::social_is_configured(
                     telemetry::SOCIAL_YOUTUBE_ID,
                     &settings.youtube_channel_id,
                 );
-                let snap = self
-                    .social
-                    .lock()
-                    .ok()
-                    .map(|g| g.youtube.clone())
-                    .unwrap_or_default();
-                let playback = if configured && snap.data.is_some() {
-                    let detail = youtube_live_detail(
-                        configured,
-                        &settings.youtube_channel_id,
-                        &snap,
-                        &self.media_snapshot(),
-                    );
-                    video_playback_pill(&detail)
-                } else {
-                    None
-                };
-                let (label, value_text) = if let Some(stats) = snap.data {
-                    let count = if stats.hidden_subscriber_count {
-                        "—".to_owned()
-                    } else {
-                        telemetry::format_social_compact_count(stats.subscriber_count)
-                    };
-                    (stats.title, count)
-                } else {
-                    (loc::t("WidgetSocialYouTube"), "—".to_owned())
-                };
-                WidgetChipSpec::Social {
-                    widget_id: telemetry::SOCIAL_YOUTUBE_ID,
-                    brand_color: ai_provider_color_for_theme(telemetry::SOCIAL_YOUTUBE_ID, is_dark),
-                    label,
-                    value_text,
-                    configured,
-                    playback,
-                }
+                self.youtube_chip(configured, &settings.youtube_channel_id, is_dark)
             }
             "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
                 let platform = telemetry::SocialFollowerPlatform::from_widget_id(id)
@@ -1456,49 +1399,6 @@ impl WidgetRuntime {
                         .has_following()
                         .then(|| loc::t("SocialFollowingShort")),
                     configured,
-                }
-            }
-            "uptime" => {
-                // Status icon + healthy ratio + average latency (`3/3 · 42 ms`).
-                let snapshot = self
-                    .uptime
-                    .lock()
-                    .map(|g| g.snapshot.clone())
-                    .unwrap_or_default();
-                let mood = snapshot.mood();
-                let glyph = match mood {
-                    telemetry::UptimeMood::AllUp => uptime::UPTIME_GLYPH_ALL_UP,
-                    telemetry::UptimeMood::Degraded => uptime::UPTIME_GLYPH_DEGRADED,
-                    telemetry::UptimeMood::Down => uptime::UPTIME_GLYPH_DOWN,
-                    telemetry::UptimeMood::Idle => uptime::UPTIME_GLYPH_IDLE,
-                };
-                WidgetChipSpec::Simple {
-                    icon: widget_icons::resolve_widget_icon(id, settings, WidgetIcon::Glyph(glyph)),
-                    icon_color: mood.status_color(is_dark),
-                    top: uptime::uptime_chip_ratio(&snapshot),
-                    bottom: uptime::uptime_chip_latency(&snapshot),
-                }
-            }
-            "colorpicker" => {
-                // Eyedropper glyph tinted to the last picked color + `#HEX` value.
-                let colors = self
-                    .colorpicker
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let (top, bottom) = colorpicker::colorpicker_chip_lines(&colors);
-                let icon_color = colorpicker::active_color(&colors).map_or(pal.accent, |rgb| {
-                    colorpicker::swatch_chip_color(rgb, is_dark)
-                });
-                WidgetChipSpec::Simple {
-                    icon: widget_icons::resolve_widget_icon(
-                        id,
-                        settings,
-                        WidgetIcon::Glyph(colorpicker::EYEDROPPER_GLYPH),
-                    ),
-                    icon_color,
-                    top,
-                    bottom,
                 }
             }
             "stacks" => WidgetChipSpec::Simple {
@@ -1622,9 +1522,6 @@ impl WidgetRuntime {
             };
             return format!("{} · {status}", analytics.name);
         }
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return super::finance::tooltip(widget, settings);
-        }
         if let Some(ai) = telemetry::ai_provider_meta(id) {
             let status = if telemetry::ai_provider_detected(ai.id) {
                 loc::t("AiUsageAccountConnected")
@@ -1686,12 +1583,9 @@ impl WidgetRuntime {
                 Some(5) => loc::t("QuickSettingsPanel"),
                 _ => loc::t("WidgetQuickSettings").to_owned(),
             },
-            "screenshot" => match sub {
-                Some(0) => loc::t("ScreenshotInstantTitle"),
-                Some(1) => loc::t("ScreenshotRecordTitle"),
-                Some(2) => loc::t("ScreenshotSnipTitle"),
-                _ => loc::t("WidgetScreenshot"),
-            },
+            "screenshot" => sub
+                .and_then(|zone| widget_screenshot::CHIP_MODES.get(usize::from(zone)))
+                .map_or_else(|| loc::t("WidgetScreenshot"), |(label, _)| loc::t(label)),
             "quicknotes" | "todo" | "filedrop" => self.local_widget_store.lock().map_or_else(
                 |_| loc::t("LocalWidgetDataError"),
                 |store| {
@@ -1745,29 +1639,6 @@ impl WidgetRuntime {
                             base
                         }
                     }
-                }
-            }
-            "privacy" => {
-                let snap = &self.privacy;
-                let state = match snap.mood {
-                    telemetry::PrivacyMood::Muted => loc::t("PrivacyGuardHeroMuted"),
-                    telemetry::PrivacyMood::LiveActive => loc::t("PrivacyGuardHeroOnAir"),
-                    telemetry::PrivacyMood::ReadyStandby if !snap.mic_present => {
-                        loc::t("PrivacyGuardNoMic")
-                    }
-                    telemetry::PrivacyMood::ReadyStandby => loc::t("PrivacyGuardHeroStandby"),
-                };
-                if snap.active_apps.is_empty() {
-                    format!("{} · {state}", loc::t("WidgetPrivacy"))
-                } else {
-                    let names = snap
-                        .active_apps
-                        .iter()
-                        .take(3)
-                        .map(|app| app.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("{} · {state} · {names}", loc::t("WidgetPrivacy"))
                 }
             }
             "weather" => {
@@ -1877,53 +1748,13 @@ impl WidgetRuntime {
                     &[&format!("{:.0}", day * 100.0), &left.to_string()],
                 )
             }
-            "stopwatch" => {
-                if sub == Some(1) {
-                    if self.stopwatch_running {
-                        loc::t("TimedWidgetPause")
-                    } else {
-                        loc::t("TimedWidgetStart")
-                    }
-                    .to_owned()
-                } else {
-                    format!(
-                        "{} · {}",
-                        loc::t("WidgetStopwatch"),
-                        format_mm_secs(self.stopwatch_secs)
-                    )
-                }
-            }
-            "countdown" => {
-                if sub == Some(1) {
-                    if self.countdown_running {
-                        loc::t("TimedWidgetPause")
-                    } else {
-                        loc::t("TimedWidgetStart")
-                    }
-                    .to_owned()
-                } else {
-                    format!(
-                        "{} · {}",
-                        loc::t("WidgetCountdown"),
-                        format_mm_secs(self.countdown_remaining_secs)
-                    )
-                }
-            }
-            "focus" => {
-                if sub == Some(1) {
-                    if self.focus_running {
-                        loc::t("TimedWidgetPause")
-                    } else {
-                        loc::t("TimedWidgetStart")
-                    }
-                    .to_owned()
-                } else {
-                    format!(
-                        "{} · {}",
-                        loc::t("WidgetFocus"),
-                        format_mm_secs(self.focus_remaining_secs)
-                    )
-                }
+            "stopwatch" | "countdown" | "focus" => {
+                let (label, seconds) = match id {
+                    "stopwatch" => ("WidgetStopwatch", self.stopwatch_secs),
+                    "countdown" => ("WidgetCountdown", self.countdown_remaining_secs),
+                    _ => ("WidgetFocus", self.focus_remaining_secs),
+                };
+                format!("{} · {}", loc::t(label), format_mm_secs(seconds))
             }
             "awake" => {
                 let snapshot = self.awake.snapshot(settings, Instant::now());
@@ -1947,35 +1778,6 @@ impl WidgetRuntime {
                 network_speed_text(self.net.rx_bps),
                 network_speed_text(self.net.tx_bps)
             ),
-            "uptime" => {
-                let snapshot = self
-                    .uptime
-                    .lock()
-                    .map(|g| g.snapshot.clone())
-                    .unwrap_or_default();
-                format!(
-                    "{} · {}",
-                    uptime::uptime_chip_ratio(&snapshot),
-                    uptime::uptime_chip_latency(&snapshot)
-                )
-            }
-            "colorpicker" => {
-                let colors = self
-                    .colorpicker
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                colorpicker::active_color(&colors).map_or_else(
-                    || loc::t("WidgetColorPicker").to_owned(),
-                    |rgb| {
-                        format!(
-                            "{} · {}",
-                            color_math::format_color_hex(rgb),
-                            color_math::format_color_rgb(rgb)
-                        )
-                    },
-                )
-            }
             "battery" => {
                 let b = sample_battery();
                 if !b.has_battery {
@@ -2357,8 +2159,25 @@ impl WidgetRuntime {
         }
     }
 
-    /// Left-click dispatch: inline transport/toggle sub-buttons execute directly; clicking
-    /// any flyout-enabled widget body opens its flyout so every flyout is reachable in Click mode.
+    pub(crate) fn handle_awake_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        settings: &DockSettings,
+    ) -> DirectClickOutcome {
+        if awake::chip_switch_bounds(width, height)
+            .is_some_and(|(l, t, r, b)| (l..r).contains(&x) && (t..b).contains(&y))
+        {
+            self.awake.toggle(settings, Instant::now());
+            DirectClickOutcome::Handled
+        } else {
+            DirectClickOutcome::OpenFlyout
+        }
+    }
+
+    /// Inline controls execute directly. A flyout-enabled chip body opens its card.
     pub fn handle_direct_click(
         &mut self,
         id: &str,
@@ -2389,7 +2208,6 @@ impl WidgetRuntime {
         if telemetry::ai_provider_meta(id).is_some()
             || telemetry::analytics_provider_meta(id).is_some()
             || telemetry::DeveloperWidget::from_id(id).is_some()
-            || telemetry::FinanceWidget::from_id(id).is_some()
         {
             return DirectClickOutcome::OpenFlyout;
         }
@@ -2447,64 +2265,28 @@ impl WidgetRuntime {
                     _ => DirectClickOutcome::OpenFlyout,
                 }
             }
-            "stopwatch" => {
-                if rel_x_dips >= width_dips - 36.0 {
-                    self.tick_timers(settings);
-                    self.stopwatch_running = !self.stopwatch_running;
-                    DirectClickOutcome::Handled
-                } else {
-                    DirectClickOutcome::OpenFlyout
-                }
-            }
-            "countdown" => {
-                if rel_x_dips >= width_dips - 36.0 {
-                    self.tick_timers(settings);
-                    if self.countdown_remaining_secs == 0 {
-                        self.countdown_remaining_secs = self.countdown_total_secs;
-                    }
-                    self.countdown_running = !self.countdown_running;
-                    DirectClickOutcome::Handled
-                } else {
-                    DirectClickOutcome::OpenFlyout
-                }
-            }
-            "focus" => {
-                if rel_x_dips >= width_dips - 36.0 {
-                    self.tick_timers(settings);
-                    self.focus.with_mut(|s| s.toggle());
-                    self.sync_focus_mirrors();
-                    DirectClickOutcome::Handled
-                } else {
-                    DirectClickOutcome::OpenFlyout
-                }
-            }
-            "battery" => {
-                // Exact reference BatteryWidget.OpenPowerSettingsAction (no flyout).
-                launch("ms-settings:batterysaver");
-                DirectClickOutcome::Handled
-            }
-            "bluetoothbattery" => {
-                launch("ms-settings:bluetooth");
-                DirectClickOutcome::Handled
-            }
             "screenshot" => {
-                let action_id =
-                    match widget_screenshot::screenshot_chip_zone(rel_x_dips, width_dips) {
-                        0 => widget_screenshot::SCREENSHOT_ACTION_SNIP,
-                        1 => widget_screenshot::SCREENSHOT_ACTION_WINDOW,
-                        _ => widget_screenshot::SCREENSHOT_ACTION_INSTANT,
-                    };
-                if widget_screenshot::handle_screenshot_flyout_action(action_id) {
+                if widget_screenshot::capture_chip_zone(
+                    rel_x_dips,
+                    width_dips,
+                    widget_screenshot::handle_screenshot_flyout_action,
+                ) {
                     DirectClickOutcome::Handled
                 } else {
                     DirectClickOutcome::Failed
                 }
             }
-            "clock"
+            // The compact Island dispatch supplies only an x coordinate. Dock clicks use the full rectangle.
+            "awake" => self.handle_awake_click(rel_x_dips, 20.0, width_dips, 40.0, settings),
+            "battery"
+            | "bluetoothbattery"
+            | "stopwatch"
+            | "countdown"
+            | "focus"
+            | "clock"
             | "worldclock"
             | "audio"
             | "brightness"
-            | "privacy"
             | "weather"
             | "currency"
             | "crypto"
@@ -2524,7 +2306,6 @@ impl WidgetRuntime {
             | "quicknotes"
             | "filedrop"
             | "prayer"
-            | "awake"
             | "gitstatus"
             | "githubactivity"
             | "email"
@@ -2533,8 +2314,6 @@ impl WidgetRuntime {
             | "social_kick"
             | "social_instagram"
             | "social_x"
-            | "uptime"
-            | "colorpicker"
             | "calendar"
             | "kick"
             | "twitch"
@@ -2559,10 +2338,6 @@ impl WidgetRuntime {
             super::developer::request_refresh(widget);
             return true;
         }
-        if telemetry::FinanceWidget::from_id(id).is_some() {
-            super::finance::poll(settings, true);
-            return true;
-        }
         match id {
             "audio" => {
                 toggle_audio_mute();
@@ -2572,10 +2347,6 @@ impl WidgetRuntime {
             }
             "brightness" => {
                 self.refresh_brightness_forced();
-                true
-            }
-            "privacy" => {
-                self.toggle_privacy_mic_mute();
                 true
             }
             "media" => {
@@ -2744,19 +2515,6 @@ impl WidgetRuntime {
                 self.tooltip_text = None;
                 true
             }
-            "uptime" => {
-                // Forced sweep: bypasses the one-minute cadence gate.
-                let urls = telemetry::sanitize_uptime_urls(&settings.uptime_urls);
-                telemetry::poll_uptime(&self.uptime, &urls, true);
-                true
-            }
-            "colorpicker" => {
-                // Launch the interactive crosshair + magnifying loupe picker.
-                let shared = std::sync::Arc::clone(&*self.colorpicker);
-                let _: bool = colorpicker::start_interactive_pick(shared);
-                self.tooltip_text = None;
-                true
-            }
             "calendar" => {
                 super::calendar::force_refresh(settings);
                 true
@@ -2893,12 +2651,11 @@ mod chip_behavior_tests {
     }
 
     #[test]
-    fn media_and_bluetooth_are_flyout_free_while_dayprogress_opens_flyout() {
+    fn media_is_flyout_free_while_bluetooth_and_dayprogress_open_flyouts() {
         let mut runtime = WidgetRuntime::default();
         let mut settings = DockSettings::default();
-        // Media and Bluetooth are deliberately flyout-free.
         assert!(!widget_has_flyout("media"));
-        assert!(!widget_has_flyout("bluetoothbattery"));
+        assert!(widget_has_flyout("bluetoothbattery"));
         assert!(widget_has_flyout("dayprogress"));
 
         // Media body clicks are handled in place (no flyout); transport controls execute directly.
@@ -2923,9 +2680,9 @@ mod chip_behavior_tests {
                 &mut settings,
                 |uri| launched.borrow_mut().push(uri.to_owned()),
             ),
-            DirectClickOutcome::Handled
+            DirectClickOutcome::OpenFlyout
         );
-        assert_eq!(*launched.borrow(), vec!["ms-settings:bluetooth".to_owned()]);
+        assert!(launched.borrow().is_empty());
         // The Claude chip opens its usage flyout unless "open Claude" is on.
         launched.borrow_mut().clear();
         let mut click_claude = |settings: &mut DockSettings| {

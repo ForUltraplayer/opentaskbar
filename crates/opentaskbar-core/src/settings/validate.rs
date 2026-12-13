@@ -179,66 +179,7 @@ pub fn is_valid_shopify_store_domain(domain: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
-/// Maximum monitored Site Uptime endpoints (`SiteUptimeWidget.MaxEndpoints`).
-pub const UPTIME_MAX_URLS: usize = 8;
-
-/// `true` for a valid `http://` or `https://` uptime endpoint: non-empty dotted
-/// host, optional explicit port, no userinfo credentials, no whitespace.
-pub fn is_valid_uptime_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.len() > 512 {
-        return false;
-    }
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or_default();
-    if rest.is_empty() {
-        return false;
-    }
-    let authority = rest.split('/').next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse::<u16>().is_ok()),
-        None => (authority, true),
-    };
-    port && !host.is_empty()
-        && host.contains('.')
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && !trimmed.chars().any(char::is_whitespace)
-}
-
 impl DockSettings {
-    /// Trims, validates, de-duplicates (case-insensitively) and caps the monitored
-    /// uptime URL list, mirroring the reference behaviour where an invalid import
-    /// value never rejects the whole settings file.
-    pub fn normalize_uptime_urls(&mut self) {
-        let mut urls: Vec<String> = Vec::with_capacity(self.uptime_urls.len().min(UPTIME_MAX_URLS));
-        for url in &self.uptime_urls {
-            let trimmed = url.trim();
-            if is_valid_uptime_url(trimmed)
-                && !urls.iter().any(|kept| kept.eq_ignore_ascii_case(trimmed))
-            {
-                urls.push(trimmed.to_owned());
-            }
-            if urls.len() == UPTIME_MAX_URLS {
-                break;
-            }
-        }
-        self.uptime_urls = urls;
-    }
-
-    /// Normalizes an imported Shopify store domain (scheme/trailing slash/case)
-    /// so a pasted `https://shop.myshopify.com/` value loads instead of
-    /// rejecting the whole settings file, mirroring the prayer/uptime fields.
-    pub fn normalize_shopify_domain(&mut self) {
-        let normalized = normalize_shopify_store_domain(&self.shopify_store_domain);
-        self.shopify_store_domain = normalized;
-    }
-
     /// Normalizes imported prayer fields: upper-cased two-letter ISO country, trimmed
     /// city, unknown calculation method reset to auto, unknown lead reset to zero.
     /// Matches the reference behaviour where an invalid import value never rejects the
@@ -801,17 +742,6 @@ impl DockSettings {
         }
         if self.social_x_handle.len() > 128 {
             errors.push("SocialXHandleTooLong");
-        }
-        if !is_finite(self.finance_monthly_goal_usd)
-            || !(FINANCE_MONTHLY_GOAL_MIN_USD..=FINANCE_MONTHLY_GOAL_MAX_USD)
-                .contains(&self.finance_monthly_goal_usd)
-        {
-            errors.push("FinanceMonthlyGoalOutOfRange");
-        }
-        if !self.shopify_store_domain.trim().is_empty()
-            && !is_valid_shopify_store_domain(&self.shopify_store_domain)
-        {
-            errors.push("ShopifyStoreDomainInvalid");
         }
         if !(15..=300).contains(&self.wireless_battery_poll_seconds) {
             errors.push("WirelessPollOutOfRange");

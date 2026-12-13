@@ -1924,17 +1924,6 @@ pub fn close_progress(started: Option<Instant>, duration: Duration, now: Instant
     })
 }
 
-/// A close animation still needs VSYNC frames while in progress, or once more
-/// after a `remove_on_next_frame` request so the slot can be dropped cleanly.
-pub fn close_needs_tick(
-    started: Option<Instant>,
-    duration: Duration,
-    now: Instant,
-    remove_on_next_frame: bool,
-) -> bool {
-    started.is_some() && (remove_on_next_frame || close_progress(started, duration, now) < 1.0)
-}
-
 pub fn last_window_closed(slot: &DockSlot, is_visible: impl Fn(usize) -> bool) -> bool {
     !slot.windows.is_empty() && slot.windows.iter().all(|window| !is_visible(window.hwnd))
 }
@@ -2220,39 +2209,6 @@ pub fn extra_flag(settings: &DockSettings, key: &str, default: bool) -> bool {
         .and_then(|value| value.as_i64())
         .map(|value| value != 0)
         .unwrap_or(default)
-}
-
-/// Native commands use small ids (`1`, `2`, ...) that collide with dock rows;
-/// remap them before adding them to our context menu and keep the original id
-/// for `menu::invoke_native_app_command`.
-pub fn remap_native_app_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)>, Vec<MenuEntry>) {
-    let mut commands = Vec::new();
-    let mut items = Vec::new();
-    for (offset, entry) in entries.into_iter().enumerate() {
-        let remapped = NATIVE_APP_MENU_ID_BASE + offset as u32;
-        match entry {
-            MenuEntry::Item {
-                id,
-                icon,
-                image,
-                label,
-                shortcut,
-                destructive,
-            } => {
-                commands.push((remapped, id));
-                items.push(MenuEntry::Item {
-                    id: remapped,
-                    icon,
-                    image,
-                    label,
-                    shortcut,
-                    destructive,
-                });
-            }
-            other => items.push(other),
-        }
-    }
-    (commands, items)
 }
 
 #[cfg(test)]

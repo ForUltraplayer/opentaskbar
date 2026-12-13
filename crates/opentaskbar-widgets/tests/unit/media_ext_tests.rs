@@ -1004,3 +1004,21 @@ fn timeline_clamps_rate_guards_pause_resume_jump_and_resets_seek_hold_on_track_c
     assert!(!coalescer.in_flight());
     assert_eq!(coalescer.complete(start), None);
 }
+
+#[test]
+fn slider_paint_and_hit_test_round_trip_over_the_same_range() {
+    for (width, radius) in [(200.0, 5.5), (284.0, 5.5), (284.0, 6.5), (24.0, 5.5)] {
+        for ratio in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let x = island_slider_thumb_x(ratio, width, radius);
+            assert!(x >= radius && x <= width - radius, "thumb leaves the bar");
+            let back = island_slider_ratio_at(x, width, radius);
+            assert!(
+                (back - ratio).abs() < 1e-4,
+                "{ratio} -> {x} -> {back} at {width}"
+            );
+        }
+    }
+    // Degenerate bars keep the thumb centred instead of producing NaN.
+    assert!((island_slider_thumb_x(0.7, 8.0, 5.5) - 4.0).abs() < 1e-6);
+    assert!(island_slider_thumb_x(f32::NAN, f32::NAN, 5.5).is_finite());
+}

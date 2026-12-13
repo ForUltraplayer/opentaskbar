@@ -838,6 +838,7 @@ pub(crate) fn smtc_poll_interval_secs(empty_poll_streak: u32) -> u64 {
 /// Effective SMTC poll cadence: 1 s while a live session is active without event push (or for
 /// LibreWolf UIA fallback), 3 s low-cost safety fallback while WinRT SMTC event subscriptions
 /// are active, and exponential backoff (`3 s -> 10 s -> 30 s`) when idle.
+#[cfg(test)]
 pub(crate) fn effective_smtc_poll_interval(has_session: bool, empty_poll_streak: u32) -> Duration {
     effective_smtc_poll_interval_with_events(has_session, empty_poll_streak, false, false)
 }
@@ -1587,13 +1588,6 @@ pub fn read_smtc_thumbnail(
     let mut bytes = vec![0; size as usize];
     reader.ReadBytes(&mut bytes).ok()?;
     Some(bytes)
-}
-
-pub fn query_smtc_session(
-    session: &SmtcSession,
-    previous: &MediaSessionSnapshot,
-) -> Option<MediaSessionSnapshot> {
-    query_smtc_session_with_props(session, None, previous)
 }
 
 fn query_smtc_session_with_props(

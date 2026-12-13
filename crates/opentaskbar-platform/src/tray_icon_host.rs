@@ -683,39 +683,6 @@ pub fn reconcile(icons: &[String]) {
     }
 }
 
-/// Adds (or refreshes) a single pinned executable.
-pub fn add_icon(path: &str) {
-    let mut desired = desired_paths();
-    if desired
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(path))
-    {
-        return;
-    }
-    desired.push(path.to_owned());
-    set_desired(&desired);
-    post_to_host(RECONCILE_MESSAGE);
-}
-
-/// Removes a single pinned executable from the hosted set.
-pub fn remove_icon(path: &str) {
-    let mut desired = desired_paths();
-    desired.retain(|existing| !existing.eq_ignore_ascii_case(path));
-    set_desired(&desired);
-    post_to_host(RECONCILE_MESSAGE);
-}
-
-/// Forces a refresh of one icon's tooltip/icon on the host thread.
-pub fn update_icon(path: &str) {
-    let desired = desired_paths();
-    if desired
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(path))
-    {
-        post_to_host(RECONCILE_MESSAGE);
-    }
-}
-
 pub fn stop() {
     HOST_STOP.store(true, Ordering::Release);
     if let Ok(mut paths) = DESIRED.get_or_init(|| Mutex::new(Vec::new())).lock() {

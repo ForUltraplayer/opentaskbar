@@ -813,17 +813,6 @@ pub fn has_dpapi_secret(secret_key: &str) -> bool {
     present
 }
 
-/// DPAPI-backed API keys are supported by these providers (`AiSecretStore.cs` parity).
-pub fn ai_api_key_providers() -> &'static [(&'static str, &'static str)] {
-    &[
-        ("aiusage_deepseek", "api-key:deepseek"),
-        ("aiusage_ollama", "api-key:ollama"),
-        ("aiusage_kimi", "api-key:kimi"),
-        ("aiusage_openrouter", "api-key:openrouter"),
-        ("aiusage_opencode", "api-key:opencode"),
-    ]
-}
-
 pub fn canonical_ai_provider_id(provider_id: &str) -> Option<&'static str> {
     match provider_id.trim().to_ascii_lowercase().as_str() {
         "aiusage_claude" | "claude" => Some("aiusage_claude"),
@@ -1316,6 +1305,7 @@ pub(crate) fn read_active_claude_token(
 }
 
 /// Reads Claude Code's current access token. Claude Code owns renewal of this file.
+#[cfg(test)]
 pub(crate) fn read_claude_cli_token(home: &Path, now_ms: i64) -> Option<(String, Option<String>)> {
     read_claude_token_in(&home.join(".claude"), now_ms)
 }

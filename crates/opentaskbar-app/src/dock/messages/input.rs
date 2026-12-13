@@ -403,9 +403,6 @@ impl DockState {
                     "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
                         rel_x, w,
                     )),
-                    "focus" | "stopwatch" | "countdown" => {
-                        Some(if rel_x >= w - 36.0 { 1 } else { 0 })
-                    }
                     "bluetoothbattery" => crate::widgets::bluetooth_tile_at(
                         rel_x,
                         w,
@@ -1192,14 +1189,24 @@ impl DockState {
                     self.hide_tooltip_for_flyout();
                     self.flyout_focus_return = 0;
                 }
-                let rel_x = layout::widget_direct_click_x(
-                    wid,
-                    rel_x,
-                    layout::is_vertical(effective_edge(&self.settings)),
-                );
-                let outcome =
+                let vertical = layout::is_vertical(effective_edge(&self.settings));
+                let outcome = if wid == "awake" {
+                    if vertical {
+                        widgets::DirectClickOutcome::OpenFlyout
+                    } else {
+                        self.widget_runtime.handle_awake_click(
+                            rel_x,
+                            (my - rc.1) / fit,
+                            width,
+                            (rc.3 - rc.1) / fit,
+                            &self.settings,
+                        )
+                    }
+                } else {
+                    let rel_x = layout::widget_direct_click_x(wid, rel_x, vertical);
                     self.widget_runtime
-                        .handle_direct_click(wid, rel_x, width, &mut self.settings);
+                        .handle_direct_click(wid, rel_x, width, &mut self.settings)
+                };
                 match outcome {
                     widgets::DirectClickOutcome::SettingsChanged => {
                         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -1775,8 +1782,9 @@ impl DockState {
             && let Some(slot) = self.slots.get(idx)
             && !slot.windows.is_empty()
         {
-            let hwnds = slot.hwnds();
-            tracker::cycle_windows(&hwnds, delta < 0);
+            let identities: Vec<(usize, u32)> =
+                slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
+            let _ = self.cycle_dock_windows_with_genie(idx, &identities, delta < 0);
         }
     }
 

@@ -180,6 +180,8 @@ const APP_MENU_CLOSE: u32 = 2005;
 const APP_MENU_TERMINATE: u32 = 2006;
 const APP_MENU_CREATE_GROUP: u32 = 2007;
 const APP_MENU_RENAME_GROUP: u32 = 2008;
+const APP_MENU_MINIMIZE: u32 = 2009;
+const APP_MENU_RESTORE: u32 = 2010;
 const JUMPLIST_ID_BASE: u32 = 2300;
 const JUMPLIST_ID_MAX: u32 = 2399;
 /// The clicked app's own `GetMenu` / `GetSystemMenu` commands are remapped into
@@ -1052,6 +1054,8 @@ pub enum AppContextAction {
     ToggleGroup(usize),
     CreateGroup,
     RenameGroup,
+    Minimize,
+    Restore,
     Close,
     Terminate,
     /// Invoke a command from the clicked application's own menu on its window.
@@ -2900,6 +2904,7 @@ pub(crate) fn build_app_context_menu_sections(
     native_entries: Vec<MenuEntry>,
     pinned: bool,
     running: bool,
+    minimized: bool,
     is_group: bool,
 ) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
     let mut top = Vec::new();
@@ -2958,6 +2963,19 @@ pub(crate) fn build_app_context_menu_sections(
         ));
     }
     if running {
+        if minimized {
+            bottom.push(MenuEntry::item(
+                APP_MENU_RESTORE,
+                MenuIcon::Play,
+                loc::t("Restore"),
+            ));
+        } else {
+            bottom.push(MenuEntry::item(
+                APP_MENU_MINIMIZE,
+                MenuIcon::ChevronLeft,
+                loc::t("Minimize"),
+            ));
+        }
         bottom.push(MenuEntry::item(
             APP_MENU_CLOSE,
             MenuIcon::Close,
@@ -3092,8 +3110,18 @@ pub fn show_app_context_menu(
         Vec::new()
     };
 
-    let (top_entries, bottom_entries) =
-        build_app_context_menu_sections(jump_entries, native_entries, pinned, running, is_group);
+    let minimized = app_window.is_some_and(|w| {
+        // SAFETY: `IsIconic` safely inspects any HWND value.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(w as HWND) != 0 }
+    });
+    let (top_entries, bottom_entries) = build_app_context_menu_sections(
+        jump_entries,
+        native_entries,
+        pinned,
+        running,
+        minimized,
+        is_group,
+    );
 
     let icon_loader: Option<menu::MenuIconLoader> = if pending_jump_icons.is_empty() {
         None
@@ -3157,6 +3185,8 @@ pub fn show_app_context_menu(
         APP_MENU_TOGGLE_PIN => AppContextAction::TogglePin,
         APP_MENU_CREATE_GROUP => AppContextAction::CreateGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
+        APP_MENU_MINIMIZE => AppContextAction::Minimize,
+        APP_MENU_RESTORE => AppContextAction::Restore,
         APP_MENU_CLOSE => AppContextAction::Close,
         APP_MENU_TERMINATE => AppContextAction::Terminate,
         id if (JUMPLIST_ID_BASE..=JUMPLIST_ID_MAX).contains(&id) => {

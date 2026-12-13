@@ -3,8 +3,16 @@
 // Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::checked_conversions)]
 use crate::dock::dynamic_island::*;
+use crate::platform::win32_helpers::decode_wm_char;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
+
+thread_local! {
+    /// First half of a surrogate pair typed into the day-note field; one note field has the
+    /// keyboard at a time, so the island windows of the UI thread share it.
+    static PENDING_NOTE_SURROGATE: std::cell::Cell<Option<u16>> =
+        const { std::cell::Cell::new(None) };
+}
 
 /// Timeline ratio from a physical-pixel x offset on a bar of `width_px`, using a
 /// DIP thumb `radius_dip` scaled to pointer pixels so 0 px and the bar end map to
@@ -249,12 +257,6 @@ impl DynamicIslandWindow {
         }
     }
 
-    pub(crate) fn open_current_flyout(&mut self) {
-        if let Some(wid) = self.current_widget_id().map(str::to_owned) {
-            self.open_flyout_for(&wid);
-        }
-    }
-
     /// Visible capsule rect in physical screen pixels: the window rect minus the
     /// Floating margin and the auto-hide slide (the content slides, the HWND stays).
     pub(crate) fn visible_island_rect(&self) -> windows::Win32::Foundation::RECT {
@@ -370,51 +372,6 @@ impl DynamicIslandWindow {
             }
             _ => {}
         }
-    }
-
-    pub(crate) fn handle_wheel_at_screen_point(
-        &mut self,
-        delta: i16,
-        horizontal: bool,
-        shift: bool,
-        screen_x: i32,
-        screen_y: i32,
-    ) {
-        if delta == 0 {
-            return;
-        }
-        if !horizontal
-            && !shift
-            && self.island.expanded
-            && let Some((window_x, window_y, _, _)) = self.window_bounds
-            && let Some((viewport, max_scroll)) = self.detail_layout.as_ref().and_then(|layout| {
-                layout.quote_viewport.or_else(|| {
-                    layout
-                        .notch_stats
-                        .as_ref()
-                        .map(|stats| (stats.viewport, stats.max_scroll))
-                })
-            })
-        {
-            let dpi = self.dpi();
-            let (origin_x, origin_y) = self.origin_dips();
-            let x = (screen_x - window_x) as f32 / dpi - origin_x;
-            let y = (screen_y - window_y) as f32 / dpi - origin_y;
-            if rect_contains(viewport, x, y) {
-                let scroll_delta = -(f32::from(delta) / 120.0) * NOTCH_STATS_WHEEL_STEP_DIPS;
-                let next = island_detail_scroll_offset(
-                    self.detail_scroll_offset,
-                    max_scroll,
-                    scroll_delta,
-                );
-                if (next - self.detail_scroll_offset).abs() > 0.1 {
-                    self.detail_scroll_offset = next;
-                    self.render_all();
-                }
-                return;
-            }
-        }
-        self.handle_wheel(delta, horizontal, shift);
     }
 
     /// Persists island-originated edits through the same locked 3-way merge
@@ -561,7 +518,7 @@ impl DynamicIslandWindow {
         let next_chip = chip_hit.map(|(idx, _)| idx);
         let next_sub = chip_hit.and_then(|(idx, rect)| {
             let id = self.page_ids.get(idx)?;
-            chip_sub_zone(id, mx - rect.0, (rect.2 - rect.0).max(1.0))
+            chip_sub_zone(id, mx - rect.0, (rect.2 - rect.0).max(1.0), rect.3 - rect.1)
         });
         if next_btn != self.hovered_btn
             || next_action != self.hovered_action
@@ -942,13 +899,26 @@ impl DynamicIslandWindow {
             self.render_all();
             return;
         }
-        let on_control = chip_sub_zone(&wid, rel_x, width).is_some_and(|zone| {
-            // Timers: only the trailing play/pause zone is a control.
-            !matches!(
-                registry::canonical_widget_id(&wid),
-                "focus" | "stopwatch" | "countdown"
-            ) || zone == 1
-        });
+        // Media transport: the Island draws its buttons elsewhere than the Dock chip, so the
+        // Dock's offsets in `handle_direct_click` must not pick the command here.
+        let is_media = registry::canonical_widget_id(&wid) == "media";
+        if is_media {
+            let has_media = !self.runtime.get().media_snapshot().title.is_empty();
+            if let Some(command) = island_media_chip_command(rel_x, width, b - t, has_media) {
+                self.runtime.get().dispatch_media_command(command);
+                self.render_all();
+                self.update_fast_tick();
+                return;
+            }
+        }
+        let on_control = !is_media
+            && chip_sub_zone(&wid, rel_x, width, b - t).is_some_and(|zone| {
+                // Timers: only the trailing play/pause zone is a control.
+                !matches!(
+                    registry::canonical_widget_id(&wid),
+                    "focus" | "stopwatch" | "countdown"
+                ) || zone == 1
+            });
         // Clicking the already-expanded slot collapses first, before any
         // direct-click side effect (transport toggles stay reachable via
         // their sub-zones, which set `on_control` above).
@@ -1049,12 +1019,17 @@ impl DynamicIslandWindow {
         else {
             return;
         };
-        if let Some(detail) = &spec.productivity {
-            if let Some(&target) = detail.targets().get(index) {
+        let index = if let Some(detail) = &spec.productivity {
+            let targets = detail.targets();
+            if let Some(&target) = targets.get(index) {
                 self.dispatch_productivity_target(&page_id, &spec.title, target);
+                return;
             }
-            return;
-        }
+            // Buttons after the list's own targets are the spec's actions.
+            index - targets.len()
+        } else {
+            index
+        };
         // Generic cards show at most three actions before the full-flyout button;
         // System & Controls and Pack 7 cards lay out every action.
         let is_pack7 = matches!(
@@ -1408,7 +1383,12 @@ impl DynamicIslandWindow {
         if !self.clock_note_input_focused || self.clock_selected_day.is_none() {
             return;
         }
-        let Some(ch) = char::from_u32(code_unit) else {
+        let Some(ch) = PENDING_NOTE_SURROGATE.with(|pending| {
+            let mut high = pending.get();
+            let decoded = decode_wm_char(&mut high, code_unit);
+            pending.set(high);
+            decoded
+        }) else {
             return;
         };
         if ch.is_control() || self.clock_note_draft.chars().count() >= 120 {
@@ -1451,8 +1431,8 @@ impl DynamicIslandWindow {
         self.render_all();
     }
 
-    /// Middle-click quick action on a Dynamic Island chip (e.g. instant hardware mic mute on
-    /// Privacy Guard, output mute on Audio, play/pause on Media, manual refresh on Weather/Prayer).
+    /// Middle-click quick action on a Dynamic Island chip (e.g. output mute on Audio,
+    /// play/pause on Media, manual refresh on Weather/Prayer).
     pub(crate) fn handle_mbutton_up(&mut self, x_px: f32, y_px: f32) {
         if self.current_presentation() != Presentation::Full {
             return;

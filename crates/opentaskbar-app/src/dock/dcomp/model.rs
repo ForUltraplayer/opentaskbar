@@ -200,6 +200,17 @@ impl ChipCardStyle {
     }
 }
 
+pub(crate) fn live_chip_radius(chrome: ChipChrome, vertical: bool, height: f32) -> f32 {
+    if vertical {
+        return ChipCardStyle::resolve_vertical(chrome).radius(height);
+    }
+    match chrome {
+        ChipChrome::Bare | ChipChrome::FrostedPill => height * 0.5,
+        ChipChrome::Glass => GLASS_CHIP_RADIUS_DIPS.min(height * 0.5),
+        ChipChrome::Card => preview_chip_radius(height),
+    }
+}
+
 pub fn preview_chip_radius(height: f32) -> f32 {
     ChipCardStyle::resolve(ChipChrome::Card).radius(height)
 }
@@ -435,19 +446,6 @@ pub enum WidgetChipSpec {
         /// Mirrors `BrightnessShowPercent` setting (`false` => centered sun icon only).
         show_percent: bool,
     },
-    /// Studio Mic Mute & Privacy Guard chip: atmospheric 3-mood studio hardware chip
-    /// (`Muted` emerald acoustic lock, `LiveActive` broadcast ON-AIR crimson,
-    /// `ReadyStandby` midnight cobalt-steel).
-    Privacy {
-        mood: crate::widgets::telemetry::PrivacyMood,
-        mic_present: bool,
-        mic_muted: bool,
-        mic_volume: u32,
-        mic_active_count: usize,
-        cam_active_count: usize,
-        primary_label: String,
-        secondary_label: String,
-    },
     /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
     QuickSettings { pills: [(String, bool); 3] },
     /// Screenshot widget: left-aligned crop icon + 3 compact mode triggers (`Region`, `Window`, `Full screen`).
@@ -515,7 +513,7 @@ pub enum WidgetChipSpec {
         live_count: u16,
         configured: bool,
         label: String,
-        /// Live primary channel shown by the island pill (avatar, name, viewers).
+        /// Live primary channel shown by the dock and island pills (avatar, name, viewers).
         live: Option<crate::widgets::LiveChannelPill>,
     },
     /// Analytics widget chip (Plausible, DataFast, Dub):
@@ -538,8 +536,10 @@ pub enum WidgetChipSpec {
         label: String,
         value_text: String,
         configured: bool,
-        /// Matched YouTube playback shown by the island pill (progress + elapsed).
+        /// Matched YouTube playback shown by the dock and island pills (progress + elapsed).
         playback: Option<crate::widgets::VideoPlaybackPill>,
+        /// A matched video can have artwork even without a seekable timeline.
+        ambient: Option<crate::widgets::LiveAmbient>,
     },
     /// Minimal social follower counter pill (Pack 8: Twitch, Kick, YouTube, Instagram, X).
     /// Supports both single-metric (`@handle · 48.2K`) and dual-metric (`@handle · 312 Following | 18.9K Followers`).
@@ -561,7 +561,7 @@ pub enum WidgetChipSpec {
         channel_count: u16,
         primary_viewers: u64,
         primary_followers: Option<u64>,
-        /// Live primary channel shown by the island pill (avatar, name, viewers).
+        /// Live primary channel shown by the dock and island pills (avatar, name, viewers).
         live: Option<crate::widgets::LiveChannelPill>,
     },
     /// Clean borderless icon + two-line helper (Stacks, Groups)
@@ -628,6 +628,10 @@ pub enum WidgetChipSpec {
 
 pub type AiQuotaRow = (String, Option<f32>, Rgb, String);
 
+pub(crate) fn email_count_label(count: Option<u32>) -> String {
+    count.map_or_else(|| "—".to_owned(), |n| n.to_string())
+}
+
 impl WidgetChipSpec {
     pub fn atmosphere(&self) -> Option<crate::dock::dynamic_island::SurfaceAtmosphere> {
         use crate::dock::dynamic_island::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
@@ -676,7 +680,6 @@ impl WidgetChipSpec {
                 mood,
                 ..
             } => Some(SurfaceAtmosphere::Calendar(*mood)),
-            Self::Privacy { mood, .. } => Some(SurfaceAtmosphere::Privacy(*mood)),
             Self::Kick {
                 configured: true,
                 live_count,
@@ -684,6 +687,23 @@ impl WidgetChipSpec {
             } => Some(SurfaceAtmosphere::KickLive {
                 live_count: *live_count,
             }),
+            _ => None,
+        }
+    }
+
+    /// Both the dock and island consume the same selected channel or matched video.
+    pub(crate) fn live_ambient(&self) -> Option<crate::widgets::LiveAmbient> {
+        match self {
+            Self::Twitch {
+                live: Some(pill), ..
+            }
+            | Self::Kick {
+                live: Some(pill), ..
+            } => Some(crate::widgets::LiveAmbient {
+                palette: pill.ambient,
+                playing: true,
+            }),
+            Self::Social { ambient, .. } => *ambient,
             _ => None,
         }
     }
@@ -708,9 +728,9 @@ impl WidgetChipSpec {
                 | Self::Analytics { .. }
                 | Self::Markets { .. }
                 | Self::Calendar { .. }
-                | Self::Privacy { .. }
                 | Self::Kick { .. }
                 | Self::Twitch { .. }
+                | Self::Social { .. }
         ) && let Some(colors) = crate::platform::win32::forced_window_colors()
         {
             let _ = write!(out, "|hc={colors:?}");
@@ -1056,32 +1076,6 @@ impl WidgetChipSpec {
                 }
                 out
             }
-            Self::Privacy {
-                mic_present,
-                mic_muted,
-                mic_active_count,
-                cam_active_count,
-                ..
-            } => {
-                let mic_value = if !*mic_present {
-                    loc::t("PrivacyGuardNoMic")
-                } else if *mic_muted {
-                    loc::t("PrivacyGuardStatusMuted")
-                } else if *mic_active_count > 0 {
-                    loc::t_fmt("PrivacyGuardActiveCount", &[&mic_active_count.to_string()])
-                } else {
-                    loc::t("PrivacyGuardStatusIdle")
-                };
-                let cam_value = if *cam_active_count > 0 {
-                    loc::t_fmt("PrivacyGuardActiveCount", &[&cam_active_count.to_string()])
-                } else {
-                    loc::t("PrivacyGuardStatusOff")
-                };
-                vec![
-                    line("PrivacyGuardMicrophone", mic_value),
-                    line("PrivacyGuardCamera", cam_value),
-                ]
-            }
             Self::QuickSettings { pills } => {
                 const KEYS: [&str; 3] = ["WiFi", "Bluetooth", "NightLight"];
                 pills
@@ -1125,20 +1119,21 @@ impl WidgetChipSpec {
                 } else {
                     vec![line(
                         "WidgetEmail",
-                        format!(
-                            "{address} · {}",
-                            unread_count.map_or_else(|| "0".to_owned(), |c| c.to_string())
-                        ),
+                        format!("{address} · {}", email_count_label(*unread_count)),
                     )]
                 }
             }
             Self::Todo {
                 active_task,
                 remaining_label,
-                ..
+                has_remaining,
             } => vec![line(
                 "WidgetTodo",
-                format!("{active_task} · {remaining_label}"),
+                if *has_remaining {
+                    format!("{active_task} · {remaining_label}")
+                } else {
+                    active_task.clone()
+                },
             )],
             Self::FileDrop {
                 count_label,
@@ -1723,6 +1718,7 @@ pub fn ai_opencode_column_width(width_dips: f32) -> f32 {
     ((width_dips - start_x - 8.0 - col_gap * 2.0) / 3.0).max(1.0)
 }
 
+#[cfg(test)]
 pub fn chip_selection_colors(pal: &design::Palette, is_dark: bool) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     let fill_a = if is_dark { 0.26 } else { 0.22 };
     let stroke_a = if is_dark { 0.52 } else { 0.48 };

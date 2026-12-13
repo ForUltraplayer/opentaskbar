@@ -1850,29 +1850,6 @@ impl DockState {
         }
     }
 
-    /// Ctrl+right-click on a running app exposes that app's own menu commands
-    /// through the WS-B `native_app_menu_entries` / `invoke_native_app_command`
-    /// wrappers, remapped so their ids cannot collide with our menu.
-    pub(crate) fn show_native_app_menu(&self, target_hwnd: usize) -> bool {
-        let entries = menu::native_app_menu_entries(target_hwnd);
-        if entries.is_empty() {
-            return false;
-        }
-        let (commands, items) = remap_native_app_menu_entries(entries);
-        let chosen = menu::show_popup_menu_with_anchor(
-            self.hwnd,
-            self.is_dark,
-            &items,
-            BorderStyle::from_menu_settings(self.is_dark, &self.settings),
-            self.dock_menu_anchor(),
-        )
-        .unwrap_or(0);
-        if let Some((_, original)) = commands.into_iter().find(|(id, _)| *id == chosen) {
-            menu::invoke_native_app_command(target_hwnd, original);
-        }
-        true
-    }
-
     /// The pointer's main-axis position in dock client DIPs, read live from the OS.
     fn cursor_main_dips(&self, axis: layout::DockAxis) -> Option<f32> {
         let mut pt = POINT { x: 0, y: 0 };
@@ -2154,19 +2131,127 @@ impl DockState {
             .filter(|window| group_member_matches_window(path, window))
             .map(|window| (window.hwnd, window.pid))
             .collect();
-        if !live.is_empty()
-            && tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd)
-        {
-            self.note_external_foreground();
-            return;
+        if !live.is_empty() {
+            let slot_idx = live
+                .first()
+                .and_then(|(hwnd, _)| self.find_slot_index_for_hwnd(*hwnd))
+                .or_else(|| {
+                    self.slots.iter().position(|slot| {
+                        group_member_matches_slot(path, slot, &self.pins, &self.running_windows)
+                    })
+                });
+            let handled = if let Some(idx) = slot_idx {
+                self.activate_dock_windows(idx, &live)
+            } else {
+                let ok = tracker::activate_or_toggle_verified(&live, self.keyboard_target_hwnd);
+                self.note_external_foreground();
+                ok
+            };
+            if handled {
+                return;
+            }
         }
         pins::launch_app(path.to_owned(), live.first().map(|w| w.0), false);
     }
 
     /// Opens a widget flyout anchored on the dock item `rc`, opening away from
-    /// the dock edge. The Keyboard flyout targets the last external foreground
-    /// window, never the dock or one of our popups.
+    /// the dock edge. Catalog widgets show their maximized Dynamic Island card
+    /// 1:1 (`ui::flyout::island_card`); the system families listed in
+    /// `keeps_dock_flyout` keep the dock flyout, and World Clock has none.
     pub(crate) fn open_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
+        if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
+            return false;
+        }
+        if crate::widgets::registry::canonical_widget_id(id) == "worldclock" {
+            crate::ui::flyout::set_next_hover_anchor(None);
+            return false;
+        }
+        if crate::ui::flyout::opens_island_card(id) {
+            return self.open_island_card_at(id, rc);
+        }
+        self.open_dock_widget_flyout_at(id, rc)
+    }
+
+    /// Shows the 1:1 maximized island card of `id` above its dock chip. A card
+    /// control that asks for the full flyout opens it once the card closed.
+    pub(crate) fn open_island_card_at(&mut self, id: &str, rc: DipRect) -> bool {
+        self.hide_tooltip_for_flyout();
+        self.note_external_foreground();
+        if self.keyboard_target_hwnd != 0 {
+            self.widget_runtime
+                .set_keyboard_target_hwnd(self.keyboard_target_hwnd);
+        }
+        let (ax, ay) = self.flyout_anchor_px(rc);
+        let edge = self.dock_flyout_edge();
+        self.hover_flyout_open = true;
+        let clock_settings = self.settings.clone();
+        let paint = self.chip_paint(&clock_settings);
+        let engine = &self.dcomp;
+        let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
+        let keys = std::cell::RefCell::new(HashMap::<&'static str, String>::new());
+        let repaint = |chip_id: &'static str, spec: &dcomp::WidgetChipSpec| -> bool {
+            let mut visuals = visuals.borrow_mut();
+            let mut keys = keys.borrow_mut();
+            visuals
+                .iter_mut()
+                .find(|wv| wv.id == chip_id)
+                .is_some_and(|wv| {
+                    paint.repaint(
+                        engine,
+                        wv,
+                        spec,
+                        WidgetInteraction::Idle,
+                        keys.entry(chip_id).or_default(),
+                    )
+                })
+        };
+        let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
+            let ids: Vec<&'static str> = visuals.borrow().iter().map(|wv| wv.id).collect();
+            let mut changed = false;
+            for chip_id in ids {
+                changed |= repaint(chip_id, &spec_for(chip_id));
+            }
+            if changed {
+                engine.commit();
+            }
+        };
+        let mut background_tick = || {
+            if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
+                engine.commit();
+            }
+        };
+        let result = {
+            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
+            let runtime = &mut self.widget_runtime;
+            let settings = &mut self.settings;
+            let (hwnd, is_dark) = (self.hwnd, self.is_dark);
+            crate::ui::flyout::with_background_tick(&mut background_tick, || {
+                crate::ui::flyout::show_island_card_popup(crate::ui::flyout::IslandCardRequest {
+                    widget_id: id,
+                    owner_hwnd: hwnd,
+                    is_dark,
+                    anchor_x_px: ax,
+                    anchor_y_px: ay,
+                    edge,
+                    runtime,
+                    settings,
+                    refresh_chips: &mut refresh_all,
+                })
+            })
+        };
+        self.hover_flyout_open = false;
+        let mut changed = result.settings_changed;
+        if let crate::ui::flyout::IslandCardExit::OpenFlyout(target) = result.exit {
+            crate::ui::flyout::set_next_hover_anchor(None);
+            changed |= self.open_dock_widget_flyout_at(&target, rc);
+        }
+        changed
+    }
+
+    /// Opens the dock's own widget flyout anchored on the dock item `rc`, opening
+    /// away from the dock edge. The Keyboard flyout targets the last external
+    /// foreground window, never the dock or one of our popups.
+    pub(crate) fn open_dock_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
         if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
             return false;
         }
@@ -2188,7 +2273,8 @@ impl DockState {
             .iter()
             .map(|wv| wv.id)
             .find(|chip_id| *chip_id == id);
-        let paint = self.chip_paint();
+        let clock_settings = self.settings.clone();
+        let paint = self.chip_paint(&clock_settings);
         let engine = &self.dcomp;
         let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
         let keys = std::cell::RefCell::new(HashMap::<&'static str, String>::new());
@@ -2227,7 +2313,6 @@ impl DockState {
         };
         // Fallback for a flyout that cannot reach the runtime: the dock clock
         // needs nothing but the settings and the local time.
-        let clock_settings = self.settings.clone();
         let mut background_tick = || {
             if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
                 engine.commit();
@@ -2842,7 +2927,7 @@ impl DockState {
                 self.widget_runtime.advance_timers(&self.settings, elapsed);
             }
         }
-        let paint = self.chip_paint();
+        let paint = self.chip_paint(&self.settings);
         let mut key_scratch = String::with_capacity(256);
         let mut changed = false;
         for wv in &mut self.widget_visuals {
@@ -2868,8 +2953,9 @@ impl DockState {
     }
 
     /// The dock-wide inputs of a chip repaint, read before a flyout borrows the runtime.
-    pub(crate) fn chip_paint(&self) -> ChipPaint {
+    pub(crate) fn chip_paint<'a>(&self, settings: &'a DockSettings) -> ChipPaint<'a> {
         ChipPaint {
+            vertical_settings: layout::is_vertical(effective_edge(settings)).then_some(settings),
             widget_h: self.size_profile().cell,
             fit: self.widget_fit_scale(),
             dpi: self.dpi,
@@ -2886,7 +2972,8 @@ impl DockState {
 }
 
 /// What repainting one dock chip needs besides its spec and interaction state.
-pub(crate) struct ChipPaint {
+pub(crate) struct ChipPaint<'a> {
+    vertical_settings: Option<&'a DockSettings>,
     widget_h: f32,
     fit: f32,
     dpi: f32,
@@ -2896,7 +2983,33 @@ pub(crate) struct ChipPaint {
     chrome: dcomp::ChipChrome,
 }
 
-impl ChipPaint {
+#[test]
+fn vertical_chip_repaints_use_the_cell_width_and_widget_extent() {
+    let settings = DockSettings::default();
+    let mut paint = ChipPaint {
+        vertical_settings: Some(&settings),
+        widget_h: 40.0,
+        fit: 0.8,
+        dpi: 1.5,
+        is_dark: false,
+        border_rgb: None,
+        border_width: 0.0,
+        chrome: dcomp::ChipChrome::for_dock(&settings),
+    };
+    assert_eq!(paint.surface_size(60.0), (40.0, 60.0));
+    paint.vertical_settings = None;
+    assert_eq!(paint.surface_size(60.0), (60.0, 40.0));
+}
+
+impl ChipPaint<'_> {
+    fn surface_size(&self, extent: f32) -> (f32, f32) {
+        if self.vertical_settings.is_some() {
+            (self.widget_h, extent)
+        } else {
+            (extent, self.widget_h)
+        }
+    }
+
     /// Repaints `wv` from `spec` when its surface key changed; true when it did.
     pub(crate) fn repaint(
         &self,
@@ -2906,28 +3019,49 @@ impl ChipPaint {
         interaction: WidgetInteraction,
         key: &mut String,
     ) -> bool {
+        let (width, height) = self.surface_size(wv.width_dips);
         spec.write_dock_surface_key(
             key,
-            (wv.width_dips, self.widget_h),
+            (width, height),
             self.is_dark,
             (self.border_rgb, self.border_width),
             interaction,
             self.chrome,
         );
+        if self.vertical_settings.is_some() {
+            key.push_str("|vertical");
+        }
         if *key == wv.last_key {
             return false;
         }
-        let Ok(surface) = engine.create_widget_chip_surface(
-            spec,
-            wv.width_dips / self.fit,
-            self.widget_h / self.fit,
-            self.dpi * self.fit,
-            self.is_dark,
-            interaction,
-            self.border_rgb,
-            self.border_width,
-            self.chrome,
-        ) else {
+        let surface = if let Some(settings) = self.vertical_settings {
+            engine.create_vertical_widget_chip_surface(
+                wv.id,
+                spec,
+                settings,
+                width,
+                height,
+                self.dpi,
+                self.is_dark,
+                interaction,
+                self.border_rgb,
+                self.border_width,
+                self.chrome,
+            )
+        } else {
+            engine.create_widget_chip_surface(
+                spec,
+                width / self.fit,
+                height / self.fit,
+                self.dpi * self.fit,
+                self.is_dark,
+                interaction,
+                self.border_rgb,
+                self.border_width,
+                self.chrome,
+            )
+        };
+        let Ok(surface) = surface else {
             return false;
         };
         wv.node.set_content(Some(&surface));

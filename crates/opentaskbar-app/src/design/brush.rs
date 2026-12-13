@@ -4,9 +4,10 @@
 //! The settings UI owns the widgets; this module owns the values they edit:
 //! an HSV field + hue/alpha sliders, a 16-stop gradient, an angle and a hex box.
 
+use super::tokens::Rgba;
+#[cfg(test)]
 use super::tokens::{
-    Gradient, GradientStop, Rgba, TokenValue, gradient_endpoints, picker_to_theme_angle,
-    theme_to_picker_angle,
+    Gradient, GradientStop, TokenValue, gradient_endpoints, picker_to_theme_angle,
 };
 
 /// Maximum number of gradient stops exposed by the picker (`GradientStopCount`).
@@ -103,21 +104,19 @@ impl GradientSpec {
         Self::new(stops, angle_deg)
     }
 
+    #[cfg(test)]
     /// Converts the picker angle into endpoints using the single shared helper.
     pub fn vector(&self) -> ((f64, f64), (f64, f64)) {
         gradient_endpoints(self.to_theme_angle())
     }
 
+    #[cfg(test)]
     /// Picker angle (`0 = horizontal`, `90 = vertical`) → reference theme angle.
     pub fn to_theme_angle(&self) -> f64 {
         picker_to_theme_angle(self.angle_deg)
     }
 
-    /// reference theme angle → picker angle; use when persisting a picker brush as `pack.json`.
-    pub fn from_theme_angle(angle_deg: f64) -> f64 {
-        theme_to_picker_angle(angle_deg)
-    }
-
+    #[cfg(test)]
     pub fn to_gradient(&self) -> Gradient {
         let count = self.stops.len().max(1);
         let (start, end) = self.vector();
@@ -145,6 +144,7 @@ pub enum BrushSpec {
 }
 
 impl BrushSpec {
+    #[cfg(test)]
     pub fn to_token_value(&self) -> TokenValue {
         match self {
             Self::Solid(color) => TokenValue::Solid(*color),

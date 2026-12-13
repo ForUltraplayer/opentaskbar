@@ -4,6 +4,7 @@
 //! Everything here is pure data shaping over the existing telemetry caches so the
 //! renderer, the hit tester and the tests share one source of truth.
 use crate::widgets::*;
+use media_ambient::AmbientPalette;
 
 /// Platform of a live card; drives the brand mark, link host and ambient wash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +114,14 @@ impl PartialEq for IslandLiveDetail {
     }
 }
 
+/// Backdrop source captured with the foreground, so a channel switch cannot
+/// combine the previous video's colors with the new playback state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveAmbient {
+    pub palette: AmbientPalette,
+    pub playing: bool,
+}
+
 /// Compact pill readout for a live Twitch / Kick channel: avatar monogram, channel name
 /// and viewer count.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +129,7 @@ pub struct LiveChannelPill {
     pub channel: String,
     pub monogram: String,
     pub viewers: String,
+    pub ambient: AmbientPalette,
 }
 
 /// Compact pill readout for a YouTube video currently playing from the configured channel.
@@ -156,11 +166,9 @@ fn mix(color: Rgb, veil: Rgb, amount: f32) -> Rgb {
     )
 }
 
-/// Brand-derived wash for an active card, a quiet slate wash for offline / idle / setup
-/// cards. Light themes veil the seeds with white, dark themes with a deep ink.
-pub fn live_wash(platform: LivePlatform, active: bool, dark: bool) -> LiveWash {
+fn live_colors(platform: LivePlatform, active: bool) -> ([Rgb; 3], (Rgb, Rgb)) {
     // (base, glow_a, glow_b) seeds, then (light accent, dark accent).
-    let (seeds, accents): ([Rgb; 3], (Rgb, Rgb)) = match (active, platform) {
+    match (active, platform) {
         (false, _) => (
             [(0x64, 0x74, 0x8b), (0x47, 0x55, 0x69), (0x94, 0xa3, 0xb8)],
             ((0x3a, 0x45, 0x58), (0xcb, 0xd5, 0xe1)),
@@ -174,10 +182,34 @@ pub fn live_wash(platform: LivePlatform, active: bool, dark: bool) -> LiveWash {
             ((0x17, 0x56, 0x1b), (0x89, 0xdf, 0x78)),
         ),
         (true, LivePlatform::YouTube) => (
-            [(0xff, 0x00, 0x33), (0xc4, 0x30, 0x2b), (0xff, 0x8a, 0x65)],
-            ((0xa3, 0x20, 0x1d), (0xff, 0x9b, 0x94)),
+            [(0xff, 0x00, 0x33), (0x89, 0x08, 0x32), (0xff, 0x8a, 0x65)],
+            ((0x91, 0x15, 0x18), (0xff, 0x9b, 0x94)),
         ),
-    };
+    }
+}
+
+/// Use brand stops only until a valid thumbnail is available.
+pub fn live_brand_palette(platform: LivePlatform) -> AmbientPalette {
+    let (colors, _) = live_colors(platform, true);
+    AmbientPalette {
+        colors,
+        accent: colors[0],
+        is_monochrome: false,
+    }
+}
+
+/// Foreground veil over arbitrary artwork, including the viewer badge and muted text.
+pub fn live_scrim(dark: bool) -> (Rgb, f32) {
+    if dark {
+        ((0x09, 0x0b, 0x18), 0.70)
+    } else {
+        ((255, 255, 255), 0.76)
+    }
+}
+
+/// Brand wash for an active card, quiet slate for offline / idle / setup cards.
+pub fn live_wash(platform: LivePlatform, active: bool, dark: bool) -> LiveWash {
+    let (seeds, accents) = live_colors(platform, active);
     let (veil, base_amount, glow_amount, ink, muted, accent) = if dark {
         (
             (0x09, 0x0b, 0x18),
@@ -552,6 +584,11 @@ pub fn live_channel_pill(detail: &IslandLiveDetail) -> Option<LiveChannelPill> {
         channel: detail.channel.clone(),
         monogram: detail.monogram.clone(),
         viewers: detail.viewers.clone()?,
+        ambient: detail
+            .thumbnail
+            .as_deref()
+            .and_then(|(w, h, bgra)| media_ambient::extract_ambient_palette(*w, *h, bgra))
+            .unwrap_or_else(|| live_brand_palette(detail.platform)),
     })
 }
 
@@ -782,6 +819,26 @@ mod tests {
         let offline = kick_live_detail(&["eceatolye".to_owned()], &cache, NOW);
         assert_eq!(live_channel_pill(&offline), None);
         assert_eq!(offline.meta, loc::t("KickOfflineSection"));
+    }
+
+    #[test]
+    fn stream_pills_prefer_artwork_and_fall_back_on_invalid_pixels() {
+        let art = media_ambient::sample_preview_artwork();
+        let expected = media_ambient::extract_ambient_palette(art.0, art.1, &art.2).unwrap();
+        for platform in [LivePlatform::Twitch, LivePlatform::Kick] {
+            let mut detail = status_card(platform, "Channel".to_owned(), String::new(), None);
+            detail.active = true;
+            detail.viewers = Some("0".to_owned());
+            detail.thumbnail = Some(Arc::clone(&art));
+            assert_eq!(live_channel_pill(&detail).unwrap().ambient, expected);
+            detail.thumbnail = Some(Arc::new((16, 16, vec![0; 4])));
+            assert_eq!(
+                live_channel_pill(&detail).unwrap().ambient,
+                live_brand_palette(platform)
+            );
+            detail.active = false;
+            assert!(live_channel_pill(&detail).is_none());
+        }
     }
 
     #[test]

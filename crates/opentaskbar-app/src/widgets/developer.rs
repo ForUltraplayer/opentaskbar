@@ -580,120 +580,8 @@ fn metrics(data: &Data) -> Vec<(String, String)> {
     }
 }
 
-pub(super) fn chip(widget: Widget, settings: &DockSettings, is_dark: bool) -> WidgetChipSpec {
-    let (data, error) = snapshot(widget, settings);
-    let placeholder = || {
-        if error.is_none() {
-            "…".to_owned()
-        } else {
-            "—".to_owned()
-        }
-    };
-    match widget {
-        Widget::GitHubNotifications => {
-            if let Some(Data::GitHubNotifications {
-                open_prs,
-                open_issues,
-                ..
-            }) = data.as_deref()
-            {
-                WidgetChipSpec::GitHubPrIssues {
-                    prs: format::compact_count(*open_prs),
-                    issues: format::compact_count(*open_issues),
-                    available: true,
-                }
-            } else {
-                WidgetChipSpec::GitHubPrIssues {
-                    prs: placeholder(),
-                    issues: placeholder(),
-                    available: false,
-                }
-            }
-        }
-        Widget::GitHubOverview => {
-            if let Some(Data::GitHubOverview {
-                stars,
-                month_growth,
-                month_series,
-                ..
-            }) = data.as_deref()
-            {
-                WidgetChipSpec::GitHubStars {
-                    stars: format::compact_count(*stars),
-                    delta: Some(format_delta(*month_growth)),
-                    sparkline: normalize_sparkline(month_series),
-                    available: true,
-                }
-            } else {
-                WidgetChipSpec::GitHubStars {
-                    stars: placeholder(),
-                    delta: None,
-                    sparkline: Vec::new(),
-                    available: false,
-                }
-            }
-        }
-        Widget::GitHubActivity => {
-            let (cells, summary_lines) =
-                if let Some(d @ Data::GitHubActivity { dock_cells, .. }) = data.as_deref() {
-                    (*dock_cells, metrics(d))
-                } else {
-                    (
-                        [0u8; HEATMAP_DOCK_DAYS],
-                        vec![(loc::t("WidgetDetailStatus"), status(error, false))],
-                    )
-                };
-            WidgetChipSpec::Heatmap {
-                palette: design::HeatmapPalette::GitHubGreen,
-                cells,
-                summary_lines,
-            }
-        }
-        Widget::LeetCode => {
-            let (cells, summary_lines) =
-                if let Some(d @ Data::LeetCode { dock_cells, .. }) = data.as_deref() {
-                    (*dock_cells, metrics(d))
-                } else {
-                    (
-                        [0u8; HEATMAP_DOCK_DAYS],
-                        vec![(loc::t("WidgetDetailStatus"), status(error, false))],
-                    )
-                };
-            WidgetChipSpec::Heatmap {
-                palette: design::HeatmapPalette::LeetCodeAmber,
-                cells,
-                summary_lines,
-            }
-        }
-        Widget::Resend | Widget::Linear | Widget::Supabase => {
-            let palette = design::active_palette(is_dark);
-            let label = if let Some(Data::Linear { started, .. }) = data.as_deref()
-                && opentaskbar_core::settings::resolve_widget_density(settings, widget.id())
-                    != opentaskbar_core::settings::WidgetDensityMode::Compact
-            {
-                format!(
-                    "{} · {}",
-                    loc::t("DeveloperInProgress"),
-                    format::compact_count(*started)
-                )
-            } else {
-                widget_name(widget.id())
-            };
-            let value = data.as_deref().map_or_else(placeholder, summary);
-            let icon = design::brand_paths::brand_path_data(widget.id())
-                .map_or(WidgetIcon::Glyph(0xe943), |path| {
-                    WidgetIcon::PathData(path.to_owned())
-                });
-            WidgetChipSpec::Custom {
-                label,
-                value,
-                ratio: None,
-                icon,
-                color: palette.text_primary,
-                details: Vec::new(),
-            }
-        }
-    }
+pub(super) fn chip(widget: Widget, settings: &DockSettings, _is_dark: bool) -> WidgetChipSpec {
+    island_chip(widget, settings)
 }
 
 pub(super) fn tooltip(widget: Widget, settings: &DockSettings) -> String {
@@ -1845,7 +1733,15 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
         productivity: None,
         dev: Some(dev),
         rows,
-        actions: Vec::new(),
+        actions: if error == Some(Error::Unconfigured) {
+            vec![super::WidgetRuntime::island_detail_action(
+                "open_settings",
+                loc::t("Settings"),
+                true,
+            )]
+        } else {
+            Vec::new()
+        },
         has_full_flyout: true,
     }
 }

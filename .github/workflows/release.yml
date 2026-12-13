@@ -258,9 +258,6 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-    env:
-      # 'secrets' is not available in step-level `if`; expose it as a job env instead.
-      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
 
     steps:
       - name: Check out exact release source
@@ -292,18 +289,6 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-checksums: artifacts/release/checksums.txt
-
-      - name: Optional VirusTotal scan (report only)
-        if: ${{ env.VIRUSTOTAL_API_KEY != '' }}
-        shell: bash
-        run: |
-          for file in artifacts/release/OpenTaskbar-*.zip artifacts/release/OpenTaskbar-*.msi; do
-            if response=$(curl --fail-with-body --silent --show-error -F "file=@$file" -H "x-apikey: $VIRUSTOTAL_API_KEY" https://www.virustotal.com/api/v3/files); then
-              printf "Submitted %s to VirusTotal\n" "$file"
-            else
-              printf "::warning::VirusTotal submission failed for %s\n" "$file"
-            fi
-          done
 
       - name: Refuse a tag pointing to a different commit
         shell: bash
@@ -364,3 +349,17 @@ jobs:
               esac
             fi
           done < <(jq -r '.[] | [.id,.name] | @tsv' "$RUNNER_TEMP/release-assets.json")
+
+  virustotal:
+    name: Deploy release assets to VirusTotal
+    needs: [authorize, publish]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/virustotal.yml
+    with:
+      tag_name: ${{ needs.authorize.outputs.tag_name }}
+      force_rescan: false
+      wait_for_analysis: true
+      update_release_notes: true
+      fail_on_error: false
+    secrets: inherit

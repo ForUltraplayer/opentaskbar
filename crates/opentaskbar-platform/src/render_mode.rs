@@ -99,10 +99,6 @@ pub fn apply() {
     ));
 }
 
-pub fn clear_override() {
-    OVERRIDE.store(-1, Ordering::Relaxed);
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/render_mode_tests.rs"]
 mod tests;

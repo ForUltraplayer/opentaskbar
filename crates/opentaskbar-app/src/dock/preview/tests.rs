@@ -75,6 +75,98 @@ fn preview_anchor_follows_the_dock_axis() {
     );
 }
 
+fn three_items() -> Vec<PreviewItem> {
+    (1..=3)
+        .map(|hwnd| PreviewItem {
+            hwnd,
+            pid: 1,
+            title: String::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn reflow_keeps_the_anchor_the_preview_was_opened_with() {
+    let items = three_items();
+    for anchor in [
+        // Left and right docks open beside the icon.
+        PreviewAnchor::BesideIcon {
+            center_y_px: 500,
+            near_x_px: 80,
+            to_right: true,
+        },
+        PreviewAnchor::BesideIcon {
+            center_y_px: 500,
+            near_x_px: 1840,
+            to_right: false,
+        },
+        // Top and bottom docks open centered above the anchor point.
+        PreviewAnchor::AboveCenter {
+            center_x_px: 960,
+            bottom_y_px: 980,
+        },
+    ] {
+        let (remaining, reflowed) =
+            reflow_plan(items.iter(), 1, Some(anchor)).expect("two cards remain");
+        assert_eq!(reflowed, anchor);
+        assert_eq!(remaining.iter().map(|i| i.hwnd).collect::<Vec<_>>(), [1, 3]);
+    }
+    let anchor = PreviewAnchor::AboveCenter {
+        center_x_px: 960,
+        bottom_y_px: 980,
+    };
+    assert!(reflow_plan(items[..1].iter(), 0, Some(anchor)).is_none());
+}
+
+#[test]
+fn narrower_reflowed_preview_stays_against_its_anchor() {
+    // Secondary monitor to the right of the primary; popup shrinks 600 -> 400.
+    let (origin, work) = ((1920, 0), (1920, 1080));
+    let at = |anchor, width| anchored_origin(anchor, (width, 200), origin, work, 8);
+
+    let left_dock = PreviewAnchor::BesideIcon {
+        center_y_px: 500,
+        near_x_px: 2000,
+        to_right: true,
+    };
+    assert_eq!(at(left_dock, 600), (2000, 400));
+    assert_eq!(at(left_dock, 400), (2000, 400));
+
+    let right_dock = PreviewAnchor::BesideIcon {
+        center_y_px: 500,
+        near_x_px: 3760,
+        to_right: false,
+    };
+    assert_eq!(at(right_dock, 600), (3160, 400));
+    assert_eq!(
+        at(right_dock, 400),
+        (3360, 400),
+        "right edge stays at the pill"
+    );
+
+    let bottom_dock = PreviewAnchor::AboveCenter {
+        center_x_px: 2880,
+        bottom_y_px: 980,
+    };
+    assert_eq!(at(bottom_dock, 600), (2580, 780));
+    assert_eq!(at(bottom_dock, 400), (2680, 780));
+}
+
+#[test]
+fn closing_a_card_reflows_through_the_stored_anchor() {
+    let src = include_str!("../preview.rs");
+    let close = src
+        .split("fn close_card_and_reflow(")
+        .nth(1)
+        .expect("close_card_and_reflow")
+        .split("fn handle_lbutton_up(")
+        .next()
+        .unwrap_or_default();
+    assert!(close.contains("reflow_plan("));
+    assert!(close.contains("self.show_anchored(&key, &remaining, anchor, self.is_dark)"));
+    assert!(src.contains("self.anchor = Some(anchor);"));
+}
+
 #[test]
 fn overlay_window_stays_inside_screen() {
     assert_eq!(
@@ -152,5 +244,254 @@ fn preview_grace_is_short_but_nonzero() {
     assert!(
         grace <= OLD_GRACE_MS / 2,
         "grace must be meaningfully below the old {OLD_GRACE_MS} ms, got {grace}"
+    );
+}
+
+#[test]
+fn peek_activation_skips_minimized_and_invalid_targets() {
+    let idle = PeekState::default();
+    let existing = PeekState {
+        target: 0x1001,
+        previous: 0x2002,
+    };
+
+    // Minimized window must never be raised or restored on hover; instead any
+    // previously active peek must be deactivated cleanly.
+    assert_eq!(
+        plan_peek_activation(idle, 0x3003, true, true, 0x2002),
+        PeekActivationPlan::DeactivateForMinimized
+    );
+    assert_eq!(
+        plan_peek_activation(existing, 0x3003, true, true, 0x2002),
+        PeekActivationPlan::DeactivateForMinimized
+    );
+
+    // Invalid or zero handles are ignored without touching existing state.
+    assert_eq!(
+        plan_peek_activation(existing, 0, true, false, 0x2002),
+        PeekActivationPlan::Skip
+    );
+    assert_eq!(
+        plan_peek_activation(existing, 0x3003, false, false, 0x2002),
+        PeekActivationPlan::Skip
+    );
+
+    // Non-minimized valid target raises without activation and tracks the
+    // unchanged foreground window for z-order restoration.
+    assert_eq!(
+        plan_peek_activation(idle, 0x1001, true, false, 0x2002),
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x1001,
+                previous: 0x2002,
+            }
+        }
+    );
+
+    // Re-peeking the already active target preserves its original previous window.
+    assert_eq!(
+        plan_peek_activation(existing, 0x1001, true, false, 0x9999),
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: existing
+        }
+    );
+
+    // Switching to another non-minimized card updates the target while keeping
+    // the current foreground as the restore target.
+    assert_eq!(
+        plan_peek_activation(existing, 0x4004, true, false, 0x2002),
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x4004,
+                previous: 0x2002,
+            }
+        }
+    );
+}
+
+#[test]
+fn card_to_card_hover_preserves_original_pre_peek_foreground() {
+    let existing = PeekState {
+        target: 0x1001,
+        previous: 0x2002,
+    };
+    // The foreground moved onto the currently peeked window mid-session;
+    // `previous` must stay the window that was foreground before the peek
+    // session began instead of adopting the peeked target.
+    assert_eq!(
+        plan_peek_activation(existing, 0x3003, true, false, 0x1001),
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x3003,
+                previous: 0x2002,
+            }
+        }
+    );
+    // When the foreground is still the original pre-peek window, it remains
+    // the restore target across card-to-card transitions.
+    assert_eq!(
+        plan_peek_activation(existing, 0x3003, true, false, 0x2002),
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x3003,
+                previous: 0x2002,
+            }
+        }
+    );
+    // A session that began on the foreground window itself keeps pointing
+    // `previous` at that window, so deactivation stays a no-op.
+    assert_eq!(
+        plan_peek_activation(
+            PeekState {
+                target: 0x1001,
+                previous: 0x1001,
+            },
+            0x3003,
+            true,
+            false,
+            0x1001,
+        ),
+        PeekActivationPlan::RaiseNoActivate {
+            next_state: PeekState {
+                target: 0x3003,
+                previous: 0x1001,
+            }
+        }
+    );
+}
+
+#[test]
+fn hover_transitions_only_update_peek_when_hovered_card_changes() {
+    // Entering a card triggers peek.
+    assert_eq!(
+        hover_peek_action(true, None, Some(0)),
+        HoverPeekAction::PeekCard(0)
+    );
+    // Moving onto the same card's close button (or back onto its body) keeps
+    // `hovered_card == Some(0)` and must NOT re-trigger peek.
+    assert_eq!(
+        hover_peek_action(true, Some(0), Some(0)),
+        HoverPeekAction::None
+    );
+    // Switching to another card updates peek to the new card.
+    assert_eq!(
+        hover_peek_action(true, Some(0), Some(1)),
+        HoverPeekAction::PeekCard(1)
+    );
+    // Moving off cards into popup padding deactivates any active peek.
+    assert_eq!(
+        hover_peek_action(true, Some(1), None),
+        HoverPeekAction::Deactivate
+    );
+    // Staying outside cards does nothing.
+    assert_eq!(hover_peek_action(true, None, None), HoverPeekAction::None);
+    // When live preview is disabled, no hover transition triggers peek or deactivation.
+    assert_eq!(
+        hover_peek_action(false, None, Some(0)),
+        HoverPeekAction::None
+    );
+    assert_eq!(
+        hover_peek_action(false, Some(0), Some(1)),
+        HoverPeekAction::None
+    );
+    assert_eq!(
+        hover_peek_action(false, Some(0), None),
+        HoverPeekAction::None
+    );
+}
+
+#[test]
+fn peek_deactivation_restores_z_order_only_without_stealing_focus() {
+    let active = PeekState {
+        target: 0x1001,
+        previous: 0x2002,
+    };
+    // Foreground never changed during SWP_NOACTIVATE peek -> restore z-order of `previous`.
+    assert_eq!(plan_peek_deactivation(active, 0x2002), Some(0x2002));
+    // If foreground moved to the peeked window or any third window, never override it.
+    assert_eq!(plan_peek_deactivation(active, 0x1001), None);
+    assert_eq!(plan_peek_deactivation(active, 0x5005), None);
+    // No-op when idle or when peeking the already-foreground window.
+    assert_eq!(plan_peek_deactivation(PeekState::default(), 0x2002), None);
+    assert_eq!(
+        plan_peek_deactivation(
+            PeekState {
+                target: 0x2002,
+                previous: 0x2002
+            },
+            0x2002
+        ),
+        None
+    );
+}
+
+#[test]
+fn click_commit_clears_peek_state_preventing_pre_peek_z_order_rollback() {
+    let previous = 0x2002;
+    PEEK_FRONT.with(|cell| {
+        *cell.borrow_mut() = PeekState {
+            target: 0x1001,
+            previous,
+        };
+    });
+
+    // Clicking a card clears tracked peek state before `hide()` runs.
+    clear_live_preview_state();
+    let remaining = PEEK_FRONT.with(|cell| *cell.borrow());
+    assert_eq!(remaining, PeekState::default());
+    assert_eq!(plan_peek_deactivation(remaining, previous), None);
+}
+
+#[test]
+fn preview_hover_never_activates_window_while_click_still_activates() {
+    let src = include_str!("../preview.rs");
+
+    let deactivate_fn = src
+        .split("pub fn deactivate_live_preview()")
+        .nth(1)
+        .expect("deactivate_live_preview")
+        .split("pub fn aero_peek_enabled()")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        !deactivate_fn.contains("tracker::activate_window"),
+        "deactivating live preview must never steal foreground focus"
+    );
+
+    let mouse_move_fn = src
+        .split("fn handle_mouse_move(")
+        .nth(1)
+        .expect("handle_mouse_move")
+        .split("fn handle_mouse_leave(")
+        .next()
+        .unwrap_or_default();
+    assert!(
+        !mouse_move_fn.contains("tracker::activate_window"),
+        "hovering a preview card must never call tracker::activate_window or SW_RESTORE"
+    );
+    assert!(
+        mouse_move_fn.contains("hover_peek_action("),
+        "handle_mouse_move must route peek updates through hover_peek_action"
+    );
+
+    let click_fn = src
+        .split("fn handle_lbutton_up(")
+        .nth(1)
+        .expect("handle_lbutton_up")
+        .split("fn handle_mbutton_up(")
+        .next()
+        .unwrap_or_default();
+    let clear_pos = click_fn
+        .find("clear_live_preview_state()")
+        .expect("click must clear peek state before hide()");
+    let hide_pos = click_fn.find("self.hide()").expect("click must hide popup");
+    assert!(
+        clear_pos < hide_pos,
+        "peek state must be cleared before self.hide() to avoid z-order rollback"
+    );
+    assert!(
+        click_fn.contains("GenieWindowAction::Activate")
+            && click_fn.contains("tracker::activate_window(target.hwnd)"),
+        "explicit card click must still activate/restore the clicked window"
     );
 }

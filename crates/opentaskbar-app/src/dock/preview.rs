@@ -48,28 +48,124 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-    IsWindow, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE, WM_ERASEBKGND,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IsIconic, IsWindow, LoadCursorW, PostMessageW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE,
+    WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::platform::win32;
 
 // Aero Peek without DWM cloaking: current Windows denies `DWMWA_CLOAK` for
 // windows owned by other processes and no longer exports the undocumented
-// `DwmActivateLivePreview`. Icon hover only raises the target with
-// `SWP_NOACTIVATE` (which cannot cross the foreground window's z-order band);
-// card hover activates the window so single-window apps peek too, and leaving
-// the preview restores the previous foreground window. One peek is active at
-// a time (single hovered popup), so the target/previous pair is thread-local.
+// `DwmActivateLivePreview`. Hovering a dock icon or preview card only raises
+// non-minimized targets with `SWP_NOACTIVATE` (never calling `SW_RESTORE` or
+// stealing foreground focus), and leaving the preview restores the previous
+// foreground window's z-order without activating it. One peek is active at a
+// time (single hovered popup), so the target/previous pair is thread-local.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PeekState {
+    target: usize,
+    previous: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeekActivationPlan {
+    /// Target handle is invalid or recycled; leave current peek state alone.
+    Skip,
+    /// Target is minimized; deactivate any earlier peek and never raise/restore it.
+    DeactivateForMinimized,
+    /// Raise the target with `SWP_NOACTIVATE` and record `next_state`.
+    RaiseNoActivate { next_state: PeekState },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoverPeekAction {
+    None,
+    PeekCard(usize),
+    Deactivate,
+}
+
 thread_local! {
-    static PEEK_FRONT: std::cell::RefCell<(usize, usize)> =
-        const { std::cell::RefCell::new((0, 0)) };
+    static PEEK_FRONT: std::cell::RefCell<PeekState> =
+        const { std::cell::RefCell::new(PeekState { target: 0, previous: 0 }) };
+}
+
+const fn plan_peek_activation(
+    current: PeekState,
+    target: usize,
+    is_valid: bool,
+    is_minimized: bool,
+    foreground: usize,
+) -> PeekActivationPlan {
+    if !is_valid || target == 0 {
+        return PeekActivationPlan::Skip;
+    }
+    if is_minimized {
+        return PeekActivationPlan::DeactivateForMinimized;
+    }
+    if current.target != 0 && current.target == target {
+        return PeekActivationPlan::RaiseNoActivate {
+            next_state: current,
+        };
+    }
+    // Card-to-card hover must preserve the original pre-peek foreground window
+    // in `previous`. When the foreground has already moved onto the window the
+    // current peek raised, adopting that peeked target as `previous` would
+    // make the eventual deactivation restore a mid-session peeked window
+    // instead of the window that was foreground before the peek began.
+    let previous = if current.target != 0
+        && current.target != target
+        && current.previous != 0
+        && foreground == current.target
+    {
+        current.previous
+    } else {
+        foreground
+    };
+    PeekActivationPlan::RaiseNoActivate {
+        next_state: PeekState { target, previous },
+    }
+}
+
+const fn plan_peek_deactivation(state: PeekState, foreground: usize) -> Option<usize> {
+    if state.previous == 0 || state.previous == state.target {
+        return None;
+    }
+    if foreground == state.previous {
+        Some(state.previous)
+    } else {
+        None
+    }
+}
+
+const fn hover_peek_action(
+    live_preview_enabled: bool,
+    prev_card: Option<usize>,
+    next_card: Option<usize>,
+) -> HoverPeekAction {
+    if !live_preview_enabled {
+        return HoverPeekAction::None;
+    }
+    match (prev_card, next_card) {
+        (Some(a), Some(b)) if a == b => HoverPeekAction::None,
+        (None, None) => HoverPeekAction::None,
+        (_, Some(idx)) => HoverPeekAction::PeekCard(idx),
+        (Some(_), None) => HoverPeekAction::Deactivate,
+    }
+}
+
+/// Discards tracked peek state without rolling back z-order (used when an
+/// explicit click commits to activating a previewed window).
+fn clear_live_preview_state() {
+    PEEK_FRONT.with(|cell| {
+        *cell.borrow_mut() = PeekState::default();
+    });
 }
 
 fn raise_window_noactivate(hwnd: HWND) {
-    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+    // SAFETY: `IsWindow` and `IsIconic` safely inspect any non-null Win32 handle.
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
         return;
     }
     // SAFETY: HWND_TOP without move/size changes only z-order; NOACTIVATE
@@ -88,22 +184,15 @@ fn raise_window_noactivate(hwnd: HWND) {
     }
 }
 
-/// Ends any active Aero Peek (used by the window picker activation path).
+/// Ends any active Aero Peek without stealing focus (used by popup hide and
+/// the window picker activation path).
 pub fn deactivate_live_preview() {
-    let (target, previous) = PEEK_FRONT.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-    if previous == 0 || previous == target {
-        return;
-    }
-    let foreground = unsafe { GetForegroundWindow() } as usize;
-    if foreground == target {
-        // Card hover activated the peeked window; hand the foreground back
-        // to the window that was active before the peek began.
-        tracker::activate_window(previous);
-    } else if foreground == previous {
-        // Only raised without activation (icon hover): restore z-order.
+    let state = PEEK_FRONT.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    // SAFETY: `GetForegroundWindow` takes no arguments.
+    let foreground = unsafe { GetForegroundWindow() as usize };
+    if let Some(previous) = plan_peek_deactivation(state, foreground) {
         raise_window_noactivate(previous as HWND);
     }
-    // Otherwise the user picked another window meanwhile; leave it alone.
 }
 
 /// Honours the user's `HKCU\Software\Microsoft\Windows\DWM\EnableAeroPeek`
@@ -146,6 +235,62 @@ pub enum PreviewAnchor {
         /// `true` for a Left-edge dock (popup to the right of the pill).
         to_right: bool,
     },
+}
+
+/// Popup origin for `anchor`, clamped inside a work area of `work_size` whose
+/// top-left corner is `work_origin` (all physical screen pixels).
+fn anchored_origin(
+    anchor: PreviewAnchor,
+    size: (i32, i32),
+    work_origin: (i32, i32),
+    work_size: (i32, i32),
+    margin: i32,
+) -> (i32, i32) {
+    let (x, y) = match anchor {
+        PreviewAnchor::AboveCenter {
+            center_x_px,
+            bottom_y_px,
+        } => position_overlay_window(
+            size.0,
+            size.1,
+            center_x_px - work_origin.0,
+            bottom_y_px - work_origin.1,
+            work_size,
+            margin,
+        ),
+        PreviewAnchor::BesideIcon {
+            center_y_px,
+            near_x_px,
+            to_right,
+        } => side_preview_origin(
+            size.0,
+            size.1,
+            center_y_px - work_origin.1,
+            near_x_px - work_origin.0,
+            work_size,
+            margin,
+            to_right,
+        ),
+    };
+    (work_origin.0 + x, work_origin.1 + y)
+}
+
+/// What the popup shows after card `closed` goes away: the other items at the
+/// anchor it was opened with, or `None` when no card would be left.
+fn reflow_plan<'a>(
+    items: impl ExactSizeIterator<Item = &'a PreviewItem>,
+    closed: usize,
+    anchor: Option<PreviewAnchor>,
+) -> Option<(Vec<PreviewItem>, PreviewAnchor)> {
+    if items.len() <= 1 {
+        return None;
+    }
+    let remaining = items
+        .enumerate()
+        .filter(|&(i, _)| i != closed)
+        .map(|(_, item)| item.clone())
+        .collect();
+    Some((remaining, anchor?))
 }
 
 /// Clamps a side-anchored preview inside the work area: vertically centered
@@ -251,6 +396,7 @@ struct RegisteredCard {
 
 pub struct PreviewPopup {
     hwnd: HWND,
+    owner_dock_hwnd: usize,
     dpi: f32,
     card_w_dips: f32,
     card_h_dips: f32,
@@ -264,6 +410,8 @@ pub struct PreviewPopup {
     pointer_inside: bool,
     tracking_mouse: bool,
     owner_key: Option<String>,
+    /// Anchor of the current show, reused when closing a card reflows the popup.
+    anchor: Option<PreviewAnchor>,
     cards: Vec<RegisteredCard>,
     overflow_count: usize,
     hovered_card: Option<usize>,
@@ -333,7 +481,10 @@ pub(super) fn register_dwm_thumbnail(dest_hwnd: HWND, item: &PreviewItem, bounds
 }
 
 impl PreviewPopup {
-    pub fn new(on_pointer_leave: impl FnMut() + 'static) -> Option<Rc<RefCell<Self>>> {
+    pub fn new(
+        owner_dock_hwnd: usize,
+        on_pointer_leave: impl FnMut() + 'static,
+    ) -> Option<Rc<RefCell<Self>>> {
         let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
         register_popup_class("OpenTaskBarPreview", preview_wnd_proc, hinstance, 0);
         let class_name = wide("OpenTaskBarPreview");
@@ -370,6 +521,7 @@ impl PreviewPopup {
         let dpi = win32::dpi_scale(hwnd as usize);
         let popup = Rc::new(RefCell::new(Self {
             hwnd,
+            owner_dock_hwnd,
             dpi,
             card_w_dips: CARD_W_DIPS,
             card_h_dips: CARD_H_DIPS,
@@ -383,6 +535,7 @@ impl PreviewPopup {
             pointer_inside: false,
             tracking_mouse: false,
             owner_key: None,
+            anchor: None,
             cards: Vec::new(),
             overflow_count: 0,
             hovered_card: None,
@@ -475,54 +628,53 @@ impl PreviewPopup {
     /// Cross-process cloaking returns `ACCESS_DENIED` on current Windows, so
     /// instead move the target to the top of its z-order band while leaving
     /// the foreground window untouched, then put this topmost popup back on
-    /// top. `deactivate_peek` raises the window that was foreground when the
-    /// peek began, restoring the user's previous stacking foreground.
+    /// top. Minimized windows are never un-minimized or raised on hover; any
+    /// earlier peek is deactivated cleanly instead. `deactivate_peek` raises
+    /// the window that was foreground when the peek began without activating
+    /// it, restoring the user's previous stacking order.
     pub fn activate_peek(&mut self, item: &PreviewItem) -> bool {
-        if !item.is_current() {
-            return false;
-        }
         let target = item.hwnd;
         let target_hwnd = target as HWND;
-        if target == 0 || unsafe { IsWindow(target_hwnd) } == 0 {
-            return false;
+        // SAFETY: `IsWindow` safely validates `target_hwnd` before querying iconic state.
+        let is_valid = target != 0 && item.is_current() && unsafe { IsWindow(target_hwnd) } != 0;
+        // SAFETY: `target_hwnd` was just validated by `IsWindow`.
+        let is_minimized = is_valid && unsafe { IsIconic(target_hwnd) } != 0;
+        let current = PEEK_FRONT.with(|cell| *cell.borrow());
+        // SAFETY: `GetForegroundWindow` takes no arguments.
+        let foreground = if is_valid && !is_minimized {
+            unsafe { GetForegroundWindow() as usize }
+        } else {
+            0
+        };
+        match plan_peek_activation(current, target, is_valid, is_minimized, foreground) {
+            PeekActivationPlan::Skip => false,
+            PeekActivationPlan::DeactivateForMinimized => {
+                self.deactivate_peek();
+                false
+            }
+            PeekActivationPlan::RaiseNoActivate { next_state } => {
+                PEEK_FRONT.with(|cell| {
+                    *cell.borrow_mut() = next_state;
+                });
+                raise_window_noactivate(target_hwnd);
+                // The peeked window may itself be in the topmost band; ensure the
+                // thumbnail popup remains above it so the card under the pointer can
+                // still be clicked/closed.
+                // SAFETY: move/size are suppressed and activation is disabled.
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+                true
+            }
         }
-
-        let already_active = PEEK_FRONT.with(|cell| cell.borrow().0) != 0
-            && PEEK_FRONT.with(|cell| cell.borrow().0) == target;
-        if !already_active {
-            // Switching peek targets (card-to-card hover): keep the original
-            // pre-peek foreground instead of restoring it in between. The
-            // card-hover path activates the new target right after this call.
-            let (old_target, old_previous) =
-                PEEK_FRONT.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-            let foreground = unsafe { GetForegroundWindow() } as usize;
-            let previous = if old_target != 0 && foreground == old_target && old_previous != 0 {
-                old_previous
-            } else {
-                foreground
-            };
-            PEEK_FRONT.with(|cell| {
-                *cell.borrow_mut() = (target, previous);
-            });
-        }
-
-        raise_window_noactivate(target_hwnd);
-        // The peeked window may itself be in the topmost band; ensure the
-        // thumbnail popup remains above it so the card under the pointer can
-        // still be clicked/closed.
-        // SAFETY: move/size are suppressed and activation is disabled.
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-        true
     }
 
     pub fn deactivate_peek(&mut self) {
@@ -539,32 +691,12 @@ impl PreviewPopup {
         self.pointer_inside = false;
         self.tracking_mouse = false;
         self.owner_key = None;
+        self.anchor = None;
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
         }
-    }
-
-    /// Shows live DWM thumbnails for `items` centered horizontally at `anchor_center_x_px`
-    /// with the popup bottom edge positioned at `anchor_bottom_y_px`.
-    pub fn show(
-        &mut self,
-        owner_key: &str,
-        items: &[PreviewItem],
-        anchor_center_x_px: i32,
-        anchor_bottom_y_px: i32,
-        is_dark: bool,
-    ) {
-        self.show_anchored(
-            owner_key,
-            items,
-            PreviewAnchor::AboveCenter {
-                center_x_px: anchor_center_x_px,
-                bottom_y_px: anchor_bottom_y_px,
-            },
-            is_dark,
-        );
     }
 
     /// Shows live DWM thumbnails for `items` at an axis-aware `anchor`
@@ -638,31 +770,13 @@ impl PreviewPopup {
         let total_w = pad * 2 + card_w * (count as i32) + gap * ((count as i32) - 1);
         let total_h = pad * 2 + card_h;
 
-        let (rel_x, rel_y) = match anchor {
-            PreviewAnchor::AboveCenter { .. } => position_overlay_window(
-                total_w,
-                total_h,
-                anchor_center_x_px - work.left,
-                anchor_bottom_y_px - work.top,
-                (work_w, work_h),
-                margin,
-            ),
-            PreviewAnchor::BesideIcon {
-                center_y_px,
-                near_x_px,
-                to_right,
-            } => side_preview_origin(
-                total_w,
-                total_h,
-                center_y_px - work.top,
-                near_x_px - work.left,
-                (work_w, work_h),
-                margin,
-                to_right,
-            ),
-        };
-        let x = work.left + rel_x;
-        let y = work.top + rel_y;
+        let (x, y) = anchored_origin(
+            anchor,
+            (total_w, total_h),
+            (work.left, work.top),
+            (work_w, work_h),
+            margin,
+        );
 
         unsafe {
             SetWindowPos(
@@ -713,6 +827,7 @@ impl PreviewPopup {
 
         self.visible = true;
         self.owner_key = Some(owner_key.to_owned());
+        self.anchor = Some(anchor);
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
@@ -924,21 +1039,24 @@ impl PreviewPopup {
             .position(|c| pt_in_rect(&c.card_rect, x, y));
         let next_close = next_card.filter(|&i| pt_in_rect(&self.cards[i].close_rect, x, y));
         if next_card != self.hovered_card || next_close != self.hovered_close {
+            let prev_card = self.hovered_card;
             self.hovered_card = next_card;
             self.hovered_close = next_close;
-            // Bring the newly hovered card's window to the front as a live
-            // preview, matching the native taskbar thumbnail behavior. The
-            // no-activate raise alone cannot cross the foreground window's
-            // z-order band (single-window apps stayed hidden), so card hover
-            // activates the window; leaving the preview restores focus.
-            if self.live_preview_enabled
-                && let Some(idx) = next_card
-            {
-                let item = self.cards[idx].item.clone();
-                if self.activate_peek(&item) {
-                    tracker::activate_window(item.hwnd);
+            // Hovering a preview card only performs a non-activating peek
+            // (never stealing focus or restoring minimized windows). Only
+            // update peek when the hovered card itself changes, and restore
+            // pre-peek z-order when the pointer moves off cards into padding.
+            match hover_peek_action(self.live_preview_enabled, prev_card, next_card) {
+                HoverPeekAction::None => {}
+                HoverPeekAction::PeekCard(idx) => {
+                    let item = self.cards[idx].item.clone();
+                    let _ = self.activate_peek(&item);
+                }
+                HoverPeekAction::Deactivate => {
+                    self.deactivate_peek();
                 }
             }
+            // SAFETY: `self.hwnd` is owned by `self` for the popup's lifetime.
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
@@ -961,6 +1079,22 @@ impl PreviewPopup {
     /// (and its DWM thumbnail) on screen.
     fn close_card_and_reflow(&mut self, idx: usize) {
         let target = &self.cards[idx].item;
+        // SAFETY: `IsIconic` safely inspects `target.hwnd`.
+        let minimized = unsafe { IsIconic(target.hwnd as HWND) != 0 };
+        if !minimized
+            && target.is_current()
+            && super::genie::is_genie_globally_enabled()
+            && super::run::post_genie_window_action(
+                Some(self.owner_dock_hwnd),
+                super::run::GenieWindowAction::Close {
+                    hwnd: target.hwnd,
+                    pid: target.pid,
+                },
+            )
+        {
+            self.reflow_without(idx);
+            return;
+        }
         if !tracker::close_window_verified(target.hwnd, target.pid) {
             let target = target.clone();
             self.hide();
@@ -987,27 +1121,21 @@ impl PreviewPopup {
             }
             return;
         }
+        self.reflow_without(idx);
+    }
+
+    /// Drops card `idx` and re-shows the rest, hiding the popup if none remain.
+    fn reflow_without(&mut self, idx: usize) {
         self.hovered_card = None;
         self.hovered_close = None;
-        if self.cards.len() <= 1 {
+        let Some((remaining, anchor)) =
+            reflow_plan(self.cards.iter().map(|c| &c.item), idx, self.anchor)
+        else {
             self.hide();
             return;
-        }
-        let remaining: Vec<PreviewItem> = self
-            .cards
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != idx)
-            .map(|(_, c)| c.item.clone())
-            .collect();
+        };
         let key = self.owner_key.clone().unwrap_or_default();
-        let mut rc: RECT = unsafe { std::mem::zeroed() };
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc);
-        }
-        let center_x = (rc.left + rc.right) / 2;
-        let bottom_y = rc.bottom;
-        self.show(&key, &remaining, center_x, bottom_y, self.is_dark);
+        self.show_anchored(&key, &remaining, anchor, self.is_dark);
     }
 
     fn handle_lbutton_up(&mut self, x: i32, y: i32) {
@@ -1022,8 +1150,22 @@ impl PreviewPopup {
             self.close_card_and_reflow(idx);
         } else {
             let target = self.cards[idx].item.clone();
+            let can_activate = target.is_current();
+            if can_activate {
+                // Commit the clicked window before `hide()` so `deactivate_peek`
+                // never re-raises the old pre-peek window over the newly clicked target.
+                clear_live_preview_state();
+            }
             self.hide();
-            if target.is_current() {
+            if can_activate
+                && !super::run::post_genie_window_action(
+                    Some(self.owner_dock_hwnd),
+                    super::run::GenieWindowAction::Activate {
+                        hwnd: target.hwnd,
+                        pid: target.pid,
+                    },
+                )
+            {
                 tracker::activate_window(target.hwnd);
             }
         }

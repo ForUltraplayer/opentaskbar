@@ -743,15 +743,6 @@ impl ThemeManager {
         Self::notify_all();
     }
 
-    /// Replaces the theme pack's override layer; an empty map restores the palette.
-    pub fn set_overrides(values: TokenMap) {
-        {
-            let mut state = lock();
-            state.set_pack(values);
-        }
-        Self::notify_all();
-    }
-
     pub fn get_surface(kind: SurfaceKind) -> SurfaceStyle {
         lock().style(kind)
     }
@@ -802,6 +793,7 @@ impl ThemeManager {
         background_for_opacity(style.background, style.opacity)
     }
 
+    #[cfg(test)]
     /// Drops explicit per-surface overrides; the next `apply(settings)` restores
     /// the settings/global values.
     pub fn clear_opacity_overrides() {
@@ -846,6 +838,7 @@ impl ThemeManager {
         Ok(())
     }
 
+    #[cfg(test)]
     /// Live preview of a surface border (thickness 0..12).
     pub fn set_border(
         kind: SurfaceKind,
@@ -928,15 +921,6 @@ impl ThemeManager {
         }
         Self::notify(Some(SurfaceKind::Settings));
         Ok(())
-    }
-
-    pub fn is_applied(settings: &DockSettings) -> bool {
-        let state = lock();
-        state.initialized
-            && state.current == settings.theme
-            && SurfaceKind::ALL.iter().all(|kind| {
-                state.style(*kind) == style_from_settings(settings, *kind, &state.opacity_overrides)
-            })
     }
 
     /// Layered token lookup (theme pack > Windows > base palette).

@@ -89,6 +89,7 @@ pub fn page_count(item_count: usize, page_size: usize) -> usize {
     (item_count - 1) / page_size + 1
 }
 
+#[cfg(test)]
 /// One cell of the row-major `UniformGrid` used by the reference picker. `index` is the
 /// absolute position in the ordered window list, not the page-local position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +99,7 @@ pub struct GridCell {
     pub col: usize,
 }
 
+#[cfg(test)]
 /// `UniformGrid` layout for a single page: `Rows = ceil(visible / Columns)`,
 /// columns fixed at `columns`, cells filled row-major. `page_size` bounds the slice.
 pub fn grid_cells(

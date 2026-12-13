@@ -809,6 +809,32 @@ impl DcompEngine {
         })
     }
 
+    /// Paints a compact System & Controls capsule directly onto an active D2D context
+    /// so Dock chips (`DayProgress`, `Timed`) share the exact Dynamic Island pill renderer.
+    ///
+    /// # Safety
+    /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
+    pub(crate) unsafe fn draw_system_pill(
+        &self,
+        dc: &ID2D1DeviceContext,
+        pill: &SystemPill,
+        width_dips: f32,
+        height_dips: f32,
+        is_dark: bool,
+    ) -> Result<()> {
+        let pal = design::active_palette(is_dark);
+        let flex = (width_dips - self.system_pill_width(pill)).max(0.0);
+        let ink = Ink {
+            engine: self,
+            dc,
+            origin: (0.0, 0.0),
+            pal,
+            is_dark,
+        };
+        // SAFETY: caller guarantees `dc` is live between BeginDraw and EndDraw.
+        unsafe { paint_pill(&ink, pill, width_dips, height_dips, flex) }
+    }
+
     /// Left-aligned compact capsule content for a System & Controls widget.
     pub(crate) fn create_system_pill_surface(
         &self,
@@ -853,22 +879,7 @@ fn measure_text(engine: &DcompEngine, text: &str, size: f32, bold: bool) -> f32 
     let Ok(fmt) = engine.cached_text_format(design::fonts::scaled_size(size), bold, 1) else {
         return 0.0;
     };
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    // SAFETY: DirectWrite layout creation and metrics only read the owned UTF-16 buffer.
-    unsafe {
-        let Ok(layout) = engine
-            .dwrite_factory
-            .CreateTextLayout(&wide, &fmt, 600.0, 40.0)
-        else {
-            return 0.0;
-        };
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        if layout.GetMetrics(&raw mut metrics).is_ok() {
-            metrics.widthIncludingTrailingWhitespace.ceil()
-        } else {
-            0.0
-        }
-    }
+    engine.measure_chip_text(text, &fmt, 40.0)
 }
 
 /// Minimum widths of the flexible element of each pill (name, bar, unit).
@@ -1167,31 +1178,59 @@ unsafe fn paint_pill(
                 text,
                 focus,
             } => {
-                let color = if *focus { pal.danger } else { fg };
-                ink.glyph(g, full(x, x + 18.0), 15.0, color, 0.95)?;
-                x += 26.0;
-                put(&mut x, text, 13.0, true, fg, 0.0)?;
+                let color = if *focus { (0xd4, 0x54, 0x3b) } else { muted };
+                let text_w = ink.measure(text, 13.0, true) + 2.0;
+                let icon_space = if width >= text_w + 33.0 { 25.0 } else { 0.0 };
+                let start = ((width - text_w - icon_space) * 0.5)
+                    .clamp(0.0, PILL_PAD)
+                    .round();
+                if icon_space > 0.0 {
+                    ink.glyph(g, full(start, start + 18.0), 15.0, color, 0.96)?;
+                }
+                ink.text(
+                    text,
+                    13.0,
+                    true,
+                    1,
+                    full(start + icon_space, width - start),
+                    fg,
+                    0.98,
+                )?;
             }
             SystemPill::Day {
                 label,
                 percent,
                 ratio,
             } => {
-                put(&mut x, label, 11.0, false, muted, 4.0)?;
-                let pct_w = ink
-                    .measure(percent, 13.0, true)
-                    .max(ink.measure("100%", 13.0, true));
-                ink.text(percent, 13.0, true, 1, full(x, x + pct_w + 1.0), fg, 0.98)?;
-                x += pct_w + 10.0;
+                let compact = height <= 42.0;
+                let pad = if compact { 10.0 } else { PILL_PAD };
+                let mut dx = pad;
+                put(&mut dx, label, 11.0, false, muted, 5.0)?;
+                let pct_w = ink.measure(percent, 12.5, true);
+                ink.text(percent, 12.5, true, 1, full(dx, dx + pct_w + 1.0), fg, 0.98)?;
+                dx += pct_w + 8.0;
+                let avail_w = (width - pad - dx).max(30.0);
+                let gap = 2.0_f32;
+                let seg_w = ((avail_w - gap * 9.0) / 10.0).clamp(3.0, 5.0).floor();
+                let seg_h = if compact { 11.0 } else { 12.0 };
+                let seg_top = (cy - seg_h * 0.5).round();
                 let lit = (ratio.clamp(0.0, 1.0) * 10.0).round() as usize;
                 for i in 0..10 {
-                    let left = x + i as f32 * 7.0;
+                    let left = (dx + i as f32 * (seg_w + gap)).round();
+                    if left + seg_w > width - pad + 1.0 {
+                        break;
+                    }
                     let (color, alpha) = if i < lit {
                         (accent, 0.95)
                     } else {
                         (ink.neutral(), if ink.is_dark { 0.14 } else { 0.10 })
                     };
-                    ink.fill((left, cy - 5.0, left + 5.0, cy + 5.0), 1.5, color, alpha)?;
+                    ink.fill(
+                        (left, seg_top, left + seg_w, seg_top + seg_h),
+                        1.5,
+                        color,
+                        alpha,
+                    )?;
                 }
             }
         }

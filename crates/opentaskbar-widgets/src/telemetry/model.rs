@@ -275,14 +275,6 @@ pub fn identify_traffic_process(pid: u32) -> AppIdentity {
     }
 }
 
-/// Top real processes ordered by Working Set memory (matches `SystemStats.SampleTopProcesses`).
-pub fn sample_top_processes(limit: usize) -> Vec<TopProcess> {
-    let mut list = sample_processes();
-    list.sort_by_key(|p| std::cmp::Reverse(p.bytes));
-    list.truncate(limit);
-    list
-}
-
 /// Every queryable real process, merged by executable name, with its memory and
 /// cumulative CPU time.
 pub fn sample_processes() -> Vec<TopProcess> {
@@ -472,20 +464,6 @@ pub fn short_name(full: String) -> String {
 /// Avoids Turkish 3-char collisions (`Pazar`/`Pazartesi` -> `Paz`/`Pzt`, `Cuma`/`Cumartesi` -> `Cum`/`Cmt`).
 pub fn weekday_short_name(index: u32) -> String {
     loc::weekday_short(loc::language(), index)
-}
-
-/// Short weekday for Monday-first calendar headers (`0 = Monday`).
-pub fn weekday_short_monday_first(index: usize) -> String {
-    let sunday_index = match index {
-        0 => 1,
-        1 => 2,
-        2 => 3,
-        3 => 4,
-        4 => 5,
-        5 => 6,
-        _ => 0,
-    };
-    weekday_short_name(sunday_index)
 }
 
 /// Returns `(year, month, day)` -> days in that Gregorian month.

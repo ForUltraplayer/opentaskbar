@@ -27,9 +27,6 @@ impl SettingsView {
             }
             providers.push((widget.id(), crate::widgets::widget_name(widget.id())));
         }
-        for widget in widgets::telemetry::FinanceWidget::PROVIDERS {
-            providers.push((widget.id(), crate::widgets::widget_name(widget.id())));
-        }
         for meta in widgets::telemetry::ANALYTICS_PROVIDERS {
             providers.push((meta.id, meta.name.to_owned()));
         }
@@ -74,8 +71,6 @@ impl SettingsView {
             self.render_developer_drawer(widget, t, window, cx)
         } else if widgets::telemetry::analytics_provider_meta(selected.0).is_some() {
             self.render_analytics_provider_drawer(selected.0, t, window, cx)
-        } else if let Some(widget) = widgets::telemetry::FinanceWidget::from_id(selected.0) {
-            self.render_finance_account_rows(widget, t, window, cx)
         } else if selected.0 == "email" {
             self.render_email_drawer(t, window, cx)
         } else if selected.0 == "calendar" {

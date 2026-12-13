@@ -366,14 +366,6 @@ pub fn is_shell_overlay_host_pid(pid: u32) -> bool {
     )
 }
 
-/// True when `pid` belongs to a Start or Shell Experience host.
-pub fn is_start_host_pid(pid: u32) -> bool {
-    matches!(
-        host_kind_for_pid(pid),
-        HostKind::StartExperience | HostKind::ShellExperience
-    )
-}
-
 /// True when an executable path names a Start / Shell overlay process.
 pub fn is_shell_overlay_host_exe(exe_path: &str) -> bool {
     matches!(

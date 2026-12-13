@@ -269,22 +269,15 @@ pub struct WidgetRuntime {
     /// Accumulated mouse-wheel delta for brightness stepping (`120` = one configured step).
     pub(crate) brightness_wheel_remainder: i32,
     pub(crate) last_brightness_poll: Option<Instant>,
-    pub(crate) privacy_width: f32,
-    /// Cached hardware microphone + ConsentStore active mic/cam app snapshot (polled every ~2.5 s
-    /// strictly while the Privacy Guard widget is enabled).
-    pub(crate) privacy: telemetry::PrivacySnapshot,
-    pub(crate) privacy_last_poll: Option<Instant>,
-    /// In-flight async privacy poll: the ConsentStore walk runs on a
-    /// worker thread (never the UI thread); the tick folds the result in
-    /// when it lands. `privacy_in_flight` is the single-flight claim.
-    pub(crate) privacy_rx: Option<std::sync::mpsc::Receiver<telemetry::PrivacySnapshot>>,
-    pub(crate) privacy_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Rolling 10-sample throughput history (bytes/sec) for the NetSpeed sparkline chip.
     pub(crate) net_down_history: VecDeque<u64>,
     pub(crate) net_up_history: VecDeque<u64>,
     /// While a widget flyout runs, the widget whose flyout samples its own
     /// readings on each live tick; the background tick leaves that sampling out.
     pub(crate) flyout_samples_widget: Option<&'static str>,
+    /// Finance widget whose Dock card is open; see [`WidgetRuntime::set_dock_card`].
+    pub(crate) dock_card_widget: Option<&'static str>,
+    pub(crate) dock_card_day_change_pending: bool,
     /// Local minute of day when the current Received / Sent totals started.
     pub(crate) net_session_since: Option<u32>,
     pub(crate) audio_vol: u32,
@@ -337,11 +330,6 @@ pub struct WidgetRuntime {
     /// `None`/default until the widget is enabled and configured, so no thread,
     /// timer, cache read or allocation happens before that.
     pub(crate) prayer: std::sync::LazyLock<Arc<Mutex<telemetry::PrayerRuntime>>>,
-    /// Site Uptime Monitor sweep cache; stays empty (zero network traffic) until
-    /// the widget is enabled with at least one configured endpoint URL.
-    pub(crate) uptime: std::sync::LazyLock<Arc<Mutex<telemetry::UptimeCache>>>,
-    /// Eyedropper Color Picker picks (newest first), lazily loaded from disk.
-    pub(crate) colorpicker: std::sync::LazyLock<colorpicker::SharedPickedColors>,
     /// Live-update handle of the open Prayer flyout (`is_closed()` once dismissed).
     pub(crate) prayer_live_update:
         std::sync::LazyLock<Arc<Mutex<Option<flyout::LiveUpdateHandle>>>>,
@@ -562,14 +550,11 @@ impl WidgetRuntime {
             brightness_live_update: Arc::new(Mutex::new(None)),
             brightness_wheel_remainder: 0,
             last_brightness_poll: None,
-            privacy_width: 132.0,
-            privacy: telemetry::PrivacySnapshot::default(),
-            privacy_last_poll: None,
-            privacy_rx: None,
-            privacy_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             net_down_history: VecDeque::new(),
             net_up_history: VecDeque::new(),
             flyout_samples_widget: None,
+            dock_card_widget: None,
+            dock_card_day_change_pending: false,
             net_session_since: None,
             audio_vol: 50,
             audio_muted: false,
@@ -610,10 +595,6 @@ impl WidgetRuntime {
             email_activity: Arc::new(Mutex::new(telemetry::EmailActivityCache::default())),
             prayer: std::sync::LazyLock::new(Default::default),
             prayer_live_update: std::sync::LazyLock::new(Default::default),
-            uptime: std::sync::LazyLock::new(|| {
-                Arc::new(Mutex::new(telemetry::UptimeCache::default()))
-            }),
-            colorpicker: std::sync::LazyLock::new(colorpicker::picked_colors_shared),
             prayer_last_key: None,
             pending_prayer_reminder: None,
             prayer_retry_at: None,

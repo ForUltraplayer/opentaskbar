@@ -299,7 +299,6 @@ fn production_flyout_journal_accepts_generation_and_seq() {
             "pub fn read_kind_records_from(",
             "pub fn write_all_with_meta(",
             "pub fn read_with_meta(",
-            "kind_journal_path",
         ],
     );
     common::assert_source_has(

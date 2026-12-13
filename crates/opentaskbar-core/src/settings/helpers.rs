@@ -992,7 +992,9 @@ impl DockSettings {
     }
 
     pub fn set_github_activity_repository(&mut self, repository: String) {
-        self.set_github_activity_repositories(vec![repository]);
+        if let Some(repository) = normalized_github_repository(&repository) {
+            self.set_github_activity_repositories(vec![repository]);
+        }
     }
 
     pub fn github_activity_refresh_minutes(&self) -> u32 {

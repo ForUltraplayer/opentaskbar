@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn builtin_registry_metadata_is_well_formed() {
-    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 60);
+    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 59);
     let categories: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|w| w.catalog)
@@ -54,7 +54,7 @@ fn aliases_and_canonical_ids_resolve() {
 fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("clock"));
     assert!(widget_has_flyout("stacks"));
-    assert!(!widget_has_flyout("battery"));
+    assert!(widget_has_flyout("battery"));
     assert!(!widget_has_flyout("showdesktop"));
     assert!(WidgetOption::for_id("showdesktop").is_some());
     assert!(WidgetOption::for_id("clock").unwrap().has_settings);

@@ -938,7 +938,6 @@ impl PropertyKey {
 
 /// `PROPVARIANT`: 16-byte header + 16-byte union (24 bytes on x64).
 #[repr(C)]
-#[allow(dead_code)]
 struct PropVariant {
     vt: u16,
     reserved1: u16,
@@ -948,6 +947,7 @@ struct PropVariant {
 }
 
 /// `KNOTIFICATION` layout used by the private destination list's GetCategory.
+/// Windows fills this struct by offset, so the padding/reserved fields must stay.
 #[repr(C)]
 #[allow(dead_code)]
 struct Category {
@@ -960,7 +960,6 @@ struct Category {
 /// `SHELLEXECUTEINFOW` (112 bytes on x64). Reserved fields must be present
 /// because Windows reads them by offset.
 #[repr(C)]
-#[allow(dead_code)]
 struct ShellExecuteInfoW {
     cb_size: u32,
     f_mask: u32,

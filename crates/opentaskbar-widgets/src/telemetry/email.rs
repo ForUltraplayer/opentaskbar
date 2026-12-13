@@ -70,14 +70,37 @@ impl EmailProvider {
             Self::Generic => "Email",
         }
     }
+}
 
-    #[must_use]
-    pub const fn inbox_url(self) -> &'static str {
-        match self {
-            Self::Gmail => "https://mail.google.com/mail/u/0/#inbox",
-            Self::Outlook | Self::Generic => "https://outlook.office.com/mail/",
+/// Outlook on the web for `address`.
+///
+/// Every account is connected through Microsoft Graph, so the inbox is always the Microsoft
+/// one, whatever the address domain looks like. `login_hint` picks the account when several
+/// are signed in to the browser.
+#[must_use]
+pub fn email_inbox_url(address: &str) -> String {
+    let address = address.trim();
+    let domain = match address.rsplit_once('@') {
+        Some((user, domain)) if !user.is_empty() && !domain.is_empty() => {
+            domain.to_ascii_lowercase()
         }
-    }
+        _ => return "https://outlook.office.com/mail/".to_owned(),
+    };
+    // Consumer mailboxes live on Outlook.com; a Gmail address can only be connected as a
+    // personal Microsoft account.
+    let personal = matches!(domain.as_str(), "gmail.com" | "googlemail.com" | "msn.com")
+        || ["outlook.", "hotmail.", "live."]
+            .iter()
+            .any(|prefix| domain.starts_with(prefix));
+    let host = if personal {
+        "outlook.live.com"
+    } else {
+        "outlook.office.com"
+    };
+    format!(
+        "https://{host}/mail/?login_hint={}",
+        super::percent_encode_query_value(address)
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,9 +196,6 @@ pub struct EmailConnectedAccount {
 enum EmailFetchError {
     ClientIdChanged,
     NotConnected,
-    AuthenticationRequired,
-    PermissionDenied,
-    RateLimited,
     Failed,
 }
 
@@ -323,11 +343,6 @@ fn complete_email_activity_refresh(
             guard.state = match error {
                 EmailFetchError::ClientIdChanged => EmailActivityState::ClientIdChanged,
                 EmailFetchError::NotConnected => EmailActivityState::NotConnected,
-                EmailFetchError::AuthenticationRequired => {
-                    EmailActivityState::AuthenticationRequired
-                }
-                EmailFetchError::PermissionDenied => EmailActivityState::PermissionDenied,
-                EmailFetchError::RateLimited => EmailActivityState::RateLimited,
                 EmailFetchError::Failed => EmailActivityState::Failed,
             };
             guard.failures = guard.failures.saturating_add(1);
@@ -464,10 +479,6 @@ pub fn outlook_connected_accounts(
 
 pub fn outlook_credentials_present() -> bool {
     has_dpapi_secret(OUTLOOK_CREDENTIALS_SECRET)
-}
-
-pub fn outlook_stored_account_count() -> Option<usize> {
-    read_email_vault().ok()?.map(|vault| vault.accounts.len())
 }
 
 pub fn disconnect_outlook_accounts() -> bool {
@@ -736,6 +747,30 @@ mod tests {
             None
         );
         assert_eq!(parse_unread_count(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn inbox_url_keeps_the_account_and_its_microsoft_service() {
+        for (address, expected) in [
+            (
+                "user@contoso.com",
+                "https://outlook.office.com/mail/?login_hint=user%40contoso.com",
+            ),
+            (
+                "User+x@Outlook.com",
+                "https://outlook.live.com/mail/?login_hint=User%2Bx%40Outlook.com",
+            ),
+            (
+                "user@gmail.com",
+                "https://outlook.live.com/mail/?login_hint=user%40gmail.com",
+            ),
+            ("", "https://outlook.office.com/mail/"),
+            ("not-an-address", "https://outlook.office.com/mail/"),
+        ] {
+            let url = email_inbox_url(address);
+            assert_eq!(url, expected);
+            assert!(!url.contains("/u/0/"));
+        }
     }
 
     #[test]

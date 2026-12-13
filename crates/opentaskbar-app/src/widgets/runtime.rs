@@ -105,20 +105,8 @@ impl Drop for WirelessRefreshGuard {
     }
 }
 
-/// Releases the privacy poll's single-flight claim on worker exit, including
-/// panic unwind, so a wedged snapshot can never block later polls.
-pub struct PrivacyFlightGuard {
-    pub(crate) in_flight: Arc<AtomicBool>,
-}
-
-impl Drop for PrivacyFlightGuard {
-    fn drop(&mut self) {
-        self.in_flight.store(false, Ordering::Release);
-    }
-}
-
 /// Releases a boolean single-flight claim on worker exit, including panic
-/// unwind. Same contract as [`PrivacyFlightGuard`], for the stats top-process
+/// unwind, for the stats top-process
 /// sweep and the SystemInfo read whose `*_loading`/`in_flight` flags would
 /// otherwise wedge forever after one panic.
 pub struct BoolFlightGuard {
@@ -282,10 +270,7 @@ const REL_ANALYTICS: u64 = 1 << 16;
 const REL_BRIGHTNESS: u64 = 1 << 17;
 const REL_SOCIAL_YOUTUBE: u64 = 1 << 18;
 const REL_MARKETS: u64 = 1 << 19;
-const REL_UPTIME: u64 = 1 << 20;
-const REL_PRIVACY: u64 = 1 << 21;
 const REL_KICK: u64 = 1 << 22;
-const REL_FINANCE: u64 = 1 << 24;
 const REL_SOCIAL_TWITCH: u64 = 1 << 28;
 const REL_SOCIAL_KICK: u64 = 1 << 29;
 const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
@@ -481,6 +466,7 @@ impl WidgetRuntime {
         }
     }
 
+    #[cfg(test)]
     /// Animation-only tick. The battery wave phase is derived from `battery_anim_start` inside
     /// `chip_spec`, so this advances no sensor, no timer and leaves the snapshot untouched.
     pub fn animation_tick(&mut self, _settings: &DockSettings) -> bool {
@@ -662,8 +648,6 @@ impl WidgetRuntime {
             (REL_SOCIAL_INSTAGRAM, "social_instagram"),
             (REL_SOCIAL_X, "social_x"),
             (REL_MARKETS, "markets"),
-            (REL_UPTIME, "uptime"),
-            (REL_PRIVACY, "privacy"),
             (REL_KICK, "kick"),
         ] {
             if settings.is_widget_enabled(id) {
@@ -686,13 +670,6 @@ impl WidgetRuntime {
             .any(|provider| settings.is_widget_enabled(provider.id))
         {
             mask |= REL_ANALYTICS;
-        }
-        if settings.is_widget_enabled(telemetry::FinanceWidget::TotalRevenue.id())
-            || telemetry::FinanceWidget::PROVIDERS
-                .iter()
-                .any(|provider| settings.is_widget_enabled(provider.id()))
-        {
-            mask |= REL_FINANCE;
         }
         mask
     }
@@ -907,22 +884,6 @@ impl WidgetRuntime {
             self.markets_live_update = std::sync::LazyLock::new(Default::default);
             self.markets_selected_symbol = None;
         }
-        if released & REL_UPTIME != 0 {
-            // A disabled Site Uptime chip must not keep sweep results or histories,
-            // and any in-flight worker must discard its result via the generation bump.
-            self.uptime
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .reset();
-        }
-        if released & REL_PRIVACY != 0 {
-            self.privacy = telemetry::PrivacySnapshot::default();
-            self.privacy_last_poll = None;
-            // Drop the receiver so a late worker result is discarded
-            // instead of resurrecting a disabled widget's snapshot.
-            self.privacy_rx = None;
-            self.privacy_width = privacy_width_dips(false);
-        }
         if released & REL_KICK != 0 {
             if let Ok(mut slot) = self.kick_live_update.lock() {
                 *slot = None;
@@ -961,11 +922,6 @@ impl WidgetRuntime {
             if let Ok(mut slot) = self.analytics_live_update.lock() {
                 *slot = None;
             }
-        }
-        if released & REL_FINANCE != 0 {
-            // Static cache: invalidation bumps generations so an in-flight
-            // fetch for the just-disabled provider is dropped on completion.
-            telemetry::invalidate_finance_cache(telemetry::FinanceWidget::TotalRevenue);
         }
         if released & REL_SOCIAL_YOUTUBE != 0
             && let Ok(mut guard) = self.social.lock()
@@ -1221,12 +1177,12 @@ impl WidgetRuntime {
         let now = self.last_tick;
         self.sync_lazy_subsystems(settings);
         super::developer::poll(settings, false);
-        super::finance::poll(settings, false);
         super::calendar::poll(settings, false);
 
         if settings.is_widget_enabled("quicknotes")
             || settings.is_widget_enabled("todo")
             || settings.is_widget_enabled("filedrop")
+            || settings.is_widget_enabled("clipboardhistory")
         {
             if let Ok(mut store) = self.local_widget_store.lock() {
                 store.ensure_loaded();
@@ -1235,7 +1191,13 @@ impl WidgetRuntime {
             store.unload();
         }
 
-        let need_media = settings.is_widget_enabled("media");
+        let media_enabled = settings.is_widget_enabled("media");
+        let need_media = media_enabled
+            || (settings.is_widget_enabled(telemetry::SOCIAL_YOUTUBE_ID)
+                && telemetry::social_is_configured(
+                    telemetry::SOCIAL_YOUTUBE_ID,
+                    &settings.youtube_channel_id,
+                ));
         let need_drives = settings.is_widget_enabled("storage");
         let need_keyboard = settings.is_widget_enabled("keyboard");
         self.poll_snapshot
@@ -1250,7 +1212,7 @@ impl WidgetRuntime {
             self.last_media_session_identity.clear();
             self.cancel_media_drag();
         }
-        if !need_media || !settings.media_waveform_enabled() {
+        if !media_enabled || !settings.media_waveform_enabled() {
             media_ext::release_audio_meter_cache();
         }
 
@@ -1263,7 +1225,6 @@ impl WidgetRuntime {
         let prayer_hours = setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
         self.prayer_width = prayer_width_dips_for(prayer_compact, prayer_hours);
         self.brightness_width = brightness_width_dips(settings.brightness_show_percent());
-        self.privacy_width = privacy_width_dips(privacy_compact(settings));
         let netspeed_is_compact = netspeed_compact(settings);
         self.netspeed_width = netspeed_width_dips(netspeed_is_compact);
         let storage_primary_only = setting_bool(settings, "StorageCompactMode", false);
@@ -1340,36 +1301,13 @@ impl WidgetRuntime {
             self.brightness
                 .refresh_async(false, Some(self.brightness_live_notify_cb()));
         }
-        if settings.is_widget_enabled("privacy") {
-            // Fold in a finished async poll first, then kick the next one
-            // when due. The ConsentStore walk itself never runs here.
-            if let Some(rx) = &self.privacy_rx {
-                match rx.try_recv() {
-                    Ok(snapshot) => {
-                        self.privacy = snapshot;
-                        self.privacy_rx = None;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        self.privacy_rx = None;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                }
-            }
-            if self
-                .privacy_last_poll
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(2500))
-            {
-                self.privacy_last_poll = Some(now);
-                self.spawn_privacy_poll();
-            }
-        }
         if need_media {
             telemetry::refresh_media_session(&self.media_session, false);
             let playing = self.sync_media_timeline();
             if !playing {
                 media_ext::release_audio_meter_cache();
             }
-            if settings.media_lyrics_enabled() {
+            if media_enabled && settings.media_lyrics_enabled() {
                 let _ = self.current_lyric_line(settings);
             }
         }
@@ -1381,12 +1319,6 @@ impl WidgetRuntime {
                 now,
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
             );
-        }
-        if settings.is_widget_enabled("uptime") {
-            // Zero traffic until enabled AND configured; the engine throttles
-            // itself to one sweep per minute and coalesces concurrent sweeps.
-            let urls = telemetry::sanitize_uptime_urls(&settings.uptime_urls);
-            telemetry::poll_uptime(&self.uptime, &urls, false);
         }
         if settings.is_widget_enabled("weather") {
             // A new district counts as a new location too, so it is fetched at
@@ -1431,14 +1363,16 @@ impl WidgetRuntime {
             );
         }
         if settings.is_widget_enabled("crypto") {
+            let force = self.take_day_change_request();
             telemetry::refresh_crypto(
                 &self.crypto,
                 &settings.crypto_watchlist(),
                 &settings.crypto_quote(),
                 settings.crypto_refresh_minutes(),
                 settings.crypto_period_hours(),
-                false,
-                crate::widgets::island_quotes::island_quote_enabled(settings, "crypto"),
+                force,
+                self.dock_card_widget == Some("crypto")
+                    || crate::widgets::island_quotes::island_quote_enabled(settings, "crypto"),
             );
         }
         if settings.is_widget_enabled("stockmarket")
@@ -1460,7 +1394,8 @@ impl WidgetRuntime {
                 settings.stock_market_refresh_minutes(),
                 period,
                 false,
-                crate::widgets::stock_market::island_stock_list_enabled(settings),
+                self.dock_card_widget == Some("stockmarket")
+                    || crate::widgets::stock_market::island_stock_list_enabled(settings),
             );
         }
         if settings.is_widget_enabled("gitstatus") {
@@ -1828,7 +1763,6 @@ impl WidgetRuntime {
             "clock" => self.clock_width,
             "weather" => self.weather_width,
             "prayer" => self.prayer_width,
-            "privacy" => self.privacy_width,
             "netspeed" => self.netspeed_width,
             "stats" => stats_width_dips(self.stats_col_count),
             "storage" => self.storage_width,
@@ -1862,7 +1796,6 @@ impl WidgetRuntime {
                         == WidgetDensityMode::Compact;
                 calendar_width_dips(compact)
             }
-            "privacy" => privacy_width_dips(privacy_compact(settings)),
             "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),
             "stats" => stats_width_dips(self.stats_col_count),
@@ -2024,9 +1957,50 @@ impl WidgetRuntime {
         self.pending_prayer_reminder.take()
     }
 
-    /// `true` when the user configured a prayer country/city (regardless of cache state).
-    pub fn prayer_configured(&self, settings: &DockSettings) -> bool {
-        settings.prayer_location().is_some()
+    /// Names the finance card the Dock has open (`None` when it closes), so `tick` fetches
+    /// the full list and 24 h change it shows even while the Dynamic Island is off.
+    pub(crate) fn set_dock_card(&mut self, canonical_id: Option<&str>) {
+        self.dock_card_widget = match canonical_id {
+            Some("crypto") => Some("crypto"),
+            Some("stockmarket") => Some("stockmarket"),
+            _ => None,
+        };
+        self.dock_card_day_change_pending = self.dock_card_widget == Some("crypto");
+    }
+
+    /// `true` once per opened Crypto card when the cached snapshot was fetched without the
+    /// 24 h change. One attempt only: a provider that has no value must not be polled per tick.
+    fn take_day_change_request(&mut self) -> bool {
+        if !self.dock_card_day_change_pending {
+            return false;
+        }
+        let missing = {
+            let Ok(cache) = self.crypto.lock() else {
+                return false;
+            };
+            if cache.loading {
+                return false;
+            }
+            cache.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.assets.iter().any(|asset| {
+                    asset.status == telemetry::CryptoAssetStatus::Available
+                        && asset.day_change_percent.is_none()
+                })
+            })
+        };
+        self.dock_card_day_change_pending = false;
+        missing
+    }
+
+    /// Loads the local store (notes, tasks, dropped files, clips) before a card that reads it.
+    pub(crate) fn ensure_local_store_for(&self, canonical_id: &str) {
+        if matches!(
+            canonical_id,
+            "quicknotes" | "todo" | "filedrop" | "clipboardhistory"
+        ) && let Ok(mut store) = self.local_widget_store.lock()
+        {
+            store.ensure_loaded();
+        }
     }
 
     /// Active ticker displayed on the Markets dock chip (session override from middle-click
@@ -2049,63 +2023,6 @@ impl WidgetRuntime {
     /// Triggers a manual refresh of Binance + ER-API quotes, respecting the 15 s cooldown.
     pub fn request_markets_manual_refresh(&self) -> bool {
         telemetry::request_markets_refresh(&self.markets, true, &self.markets_live_update)
-    }
-
-    /// Current cached Privacy Guard mood for Dynamic Island atmospheric scenes.
-    pub fn privacy_mood(&self) -> telemetry::PrivacyMood {
-        self.privacy.mood
-    }
-
-    /// Starts an immediate hardware microphone / ConsentStore refresh on the
-    /// privacy worker. The result folds into `self.privacy` on the next
-    /// tick; a poll already in flight satisfies the request.
-    pub fn refresh_privacy_now(&mut self) {
-        self.privacy_last_poll = Some(Instant::now());
-        self.spawn_privacy_poll();
-    }
-
-    /// Single-flight async privacy poll. The RAII guard releases the claim
-    /// on every exit path (including panic), and a spawn failure clears the
-    /// claim at once so the next tick can retry.
-    fn spawn_privacy_poll(&mut self) {
-        if self.privacy_rx.is_some() || self.privacy_in_flight.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.privacy_rx = Some(rx);
-        let in_flight = Arc::clone(&self.privacy_in_flight);
-        let spawned = std::thread::Builder::new()
-            .name("widget-privacy".into())
-            .spawn(move || {
-                let _guard = PrivacyFlightGuard { in_flight };
-                let snapshot = telemetry::poll_privacy_snapshot();
-                let _ = tx.send(snapshot);
-            });
-        if spawned.is_err() {
-            self.privacy_rx = None;
-            self.privacy_in_flight.store(false, Ordering::Release);
-        }
-    }
-
-    /// Instant 1-click capture microphone mute/unmute toggle for the flyout button and
-    /// Dock / Dynamic Island middle-click. Gracefully no-ops when no capture device exists.
-    pub fn toggle_privacy_mic_mute(&mut self) -> bool {
-        if let Some((vol, muted)) = telemetry::toggle_privacy_mic_mute() {
-            self.privacy.mic_present = true;
-            self.privacy.mic_volume = vol;
-            self.privacy.mic_muted = muted;
-            self.privacy.recompute();
-            self.tooltip_text = None;
-            true
-        } else {
-            self.privacy.mic_present = false;
-            self.privacy.mic_muted = false;
-            self.privacy.mic_volume = 0;
-            self.privacy.mic_device_name = None;
-            self.privacy.recompute();
-            self.tooltip_text = None;
-            false
-        }
     }
 
     /// `AudioWidget` wheel handler: 120 delta = ±`step_pct`% with fractional remainder carried
@@ -2134,6 +2051,7 @@ impl WidgetRuntime {
         })
     }
 
+    #[cfg(test)]
     /// Non-blocking snapshot of cached multi-monitor brightness state.
     #[must_use]
     pub fn brightness_snapshot(&self) -> brightness::BrightnessSnapshot {
@@ -2259,47 +2177,6 @@ impl WidgetRuntime {
         }
     }
 
-    /// `KeyboardLayoutWidget`: send `WM_INPUTLANGCHANGEREQUEST` to the last *external*
-    /// foreground window (never our own dock/island/flyout windows).
-    pub fn activate_keyboard_on_last_external_window(&mut self) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId,
-        };
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return;
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == std::process::id() {
-                return;
-            }
-            // Remember the last external target so a later wheel event that lands while our own
-            // window has focus still switches the app the user was actually typing in.
-            self.keyboard_target_hwnd = Some(hwnd as usize);
-            let layouts = telemetry::installed_keyboard_layouts();
-            if layouts.len() < 2 {
-                return;
-            }
-            let active_hkl = active_keyboard_hkl(Some(hwnd as usize));
-            let active_code = active_keyboard_code();
-            let idx = layouts
-                .iter()
-                .position(|(hkl, _, _)| active_hkl != 0 && *hkl == active_hkl)
-                .or_else(|| layouts.iter().position(|(_, code, _)| code == &active_code))
-                .unwrap_or(0);
-            let (hkl, ref next_code, _) = layouts[(idx + 1) % layouts.len()];
-            telemetry::activate_keyboard_layout_for(hwnd as usize, hkl);
-            self.keyboard_override = Some((next_code.clone(), Instant::now()));
-        }
-    }
-
-    /// Exposes the shared focus session to WS-D (island expanded details) and flyouts.
-    pub fn focus_session(&self) -> SharedFocusSession {
-        self.focus.clone()
-    }
-
     /// Samples the adapter throughput into the NetSpeed sparkline history. Runs
     /// from the widget tick, and from the open NetSpeed flyout while that tick
     /// is paused behind it.
@@ -2323,21 +2200,6 @@ impl WidgetRuntime {
             self.net_up_history.pop_front();
         }
         self.net_up_history.push_back(tx);
-    }
-
-    /// Starts a speed test outside the flyout (a chip action). An automatic choice
-    /// whose servers are not ranked yet asks for the list for next time and tests
-    /// against Cloudflare now, since nothing here waits for the ranking.
-    #[cfg(test)]
-    pub(crate) fn start_speedtest(&mut self, settings: &DockSettings) {
-        let choice = speedtest::SpeedTestChoice::from_setting(
-            setting_value(settings, speedtest::NET_SPEED_TEST_SERVER_SETTING).as_ref(),
-        );
-        let server = choice.resolve(&self.speedtest_servers).unwrap_or_else(|| {
-            self.speedtest_servers.request();
-            speedtest::SpeedTestServer::cloudflare()
-        });
-        self.speedtest.start(server);
     }
 
     /// Exposes the NetSpeed speed-test controller to the live flyout.

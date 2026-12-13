@@ -169,9 +169,6 @@ impl SettingsView {
             "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
                 self.render_social_follower_drawer(wid, t, window, cx)
             }
-            id if let Some(widget) = widgets::telemetry::FinanceWidget::from_id(id) => {
-                self.render_finance_drawer(widget, t, window, cx)
-            }
             "calendar" => self.render_calendar_drawer(t, window, cx),
             "prayer" => self.render_prayer_picker(t, cx),
             "email" => self.render_email_drawer(t, window, cx),

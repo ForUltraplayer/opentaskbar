@@ -93,10 +93,6 @@ pub fn subscribe(listener: impl Fn(PinChange) + Send + 'static) {
     }
 }
 
-pub fn change_count() -> u64 {
-    CHANGE_COUNT.load(Ordering::Relaxed)
-}
-
 fn notify(change: PinChange) {
     CHANGE_COUNT.fetch_add(1, Ordering::Relaxed);
     let Ok(listeners) = LISTENERS.lock() else {

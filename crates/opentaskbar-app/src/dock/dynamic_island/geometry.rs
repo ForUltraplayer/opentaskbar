@@ -10,6 +10,9 @@
 )]
 use crate::dock::dynamic_island::*;
 use crate::widgets::island_productivity::{ProductivityChip, ProductivityDetail};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+};
 
 pub const COMPACT_HEIGHT_DIPS: f32 = island_geo::COMPACT_HEIGHT_DIPS;
 pub const EXPANDED_HEIGHT_DIPS: f32 = island_geo::EXPANDED_HEIGHT_DIPS;
@@ -71,7 +74,6 @@ pub const FLOATING_MARGIN_DIPS: f32 = 12.0;
 pub const FLOATING_EXPANDED_RADIUS_DIPS: f32 = 24.0;
 /// Symmetric header geometry.
 pub const HEADER_PAD_X_DIPS: f32 = 10.0;
-pub const NAV_BUTTON_DIPS: f32 = 28.0;
 pub const EXPAND_BUTTON_DIPS: f32 = 24.0;
 pub const CONTROL_GAP_DIPS: f32 = 4.0;
 pub const DOT_DIPS: f32 = 6.0;
@@ -110,8 +112,6 @@ pub const TIMER_HOVER_EXPAND: usize = 6;
 pub const TIMER_AUTO_CLOSE: usize = 7;
 /// 15 Hz waveform, armed only while a visible waveform slot has a playing session.
 pub const TIMER_WAVEFORM: usize = 8;
-/// Short "gulp" bounce after files were dropped on the island.
-pub const TIMER_GULP: usize = 9;
 /// Advances both the entrance fade and the expand/collapse morph.
 pub const TIMER_TRANSITION: usize = 10;
 /// ~30 Hz atmospheric particle/sky layer for Weather & Clock when visible and animated.
@@ -163,8 +163,6 @@ pub fn compute_auto_close_delay_ms(
 }
 /// An expiring overlay under the pointer is checked again after this delay.
 pub const OVERLAY_HOVER_RECHECK_MS: u32 = 800;
-pub const GULP_DURATION_SECS: f32 = 0.32;
-pub const GULP_SCALE: f32 = 0.08;
 pub const MORPH_DURATION_SECS: f32 = 0.20;
 pub const CLOSE_AFTER_MORPH_MS: u32 = (MORPH_DURATION_SECS * 1000.0) as u32 + 24;
 /// Lower-priority overlays waiting behind the active one.
@@ -1060,6 +1058,29 @@ pub fn island_quote_layout(
     layout
 }
 
+/// Currency converter row of a card without the full-flyout button: the amount and unit
+/// buttons keep 24 % of the row each, so the result beside them always has room.
+pub(crate) fn layout_converter_row(layout: &mut IslandDetailLayout) {
+    let Some(((x, _, end, _), _)) = layout.quote_viewport else {
+        return;
+    };
+    let [amount, unit] = layout.buttons.as_mut_slice() else {
+        return;
+    };
+    let span = end - x;
+    (amount.0, amount.2) = (x, x + span * 0.24);
+    (unit.0, unit.2) = (x + span * 0.24 + 8.0, x + span * 0.48);
+}
+
+/// Where the converted amount is drawn: right of the last button on the amount row,
+/// `None` when the row has no space left.
+pub(crate) fn converter_result_rect(layout: &IslandDetailLayout) -> Option<DipRect> {
+    let ((_, _, end, _), _) = layout.quote_viewport?;
+    let unit = layout.buttons.get(1)?;
+    let left = unit.2 + 8.0;
+    (end - left >= 24.0).then_some((left, unit.1, end, unit.3))
+}
+
 /// Expanded productivity card: a header (title + meta) above the widget body.
 /// `rows` hold the painted blocks and `buttons` the hit targets in
 /// [`ProductivityDetail::targets`] order; `headline` is the empty-state area.
@@ -1194,12 +1215,19 @@ pub fn island_pack7_detail_layout(
                 let icon_rect = (inner_l, body_t + 4.0, inner_l + 38.0, body_t + 42.0);
                 let text_l = (inner_l + 50.0).min(inner_r - 20.0);
                 let btn_t = (body_t + 54.0).min(inner_b - 30.0).max(body_t + 26.0);
-                let btn_w = (email.setup_button.chars().count() as f32 * 7.2 + 28.0)
-                    .clamp(112.0, (inner_r - text_l).max(96.0));
+                // Too narrow for a button aligned under the text: span the whole card.
+                const MIN_SETUP_BTN_W: f32 = 112.0;
+                let beside_icon = inner_r - text_l;
+                let (btn_l, btn_w) = if beside_icon < MIN_SETUP_BTN_W {
+                    (inner_l, inner_w)
+                } else {
+                    let natural = email.setup_button.chars().count() as f32 * 7.2 + 28.0;
+                    (text_l, natural.clamp(MIN_SETUP_BTN_W, beside_icon))
+                };
                 let btn = (
-                    text_l,
+                    btn_l,
                     btn_t,
-                    (text_l + btn_w).min(inner_r),
+                    (btn_l + btn_w).min(inner_r),
                     (btn_t + 30.0).min(inner_b),
                 );
                 extra.push(icon_rect);
@@ -1729,6 +1757,7 @@ pub fn island_media_detail_layout(
 
 const LIVE_PAD_DIPS: f32 = 12.0;
 const LIVE_THUMB_MAX_H_DIPS: f32 = 220.0;
+const LIVE_THUMB_MIN_H_DIPS: f32 = 24.0;
 const LIVE_CHANNEL_ROW_DIPS: f32 = 26.0;
 const LIVE_TITLE_DIPS: f32 = 24.0;
 const LIVE_BAR_DIPS: f32 = 5.0;
@@ -1746,6 +1775,22 @@ fn live_thumbnail_size(panel_w: f32) -> (f32, f32) {
     let inner_w = (panel_w - LIVE_PAD_DIPS * 2.0).max(32.0);
     let w = inner_w.min(LIVE_THUMB_MAX_H_DIPS * 16.0 / 9.0);
     (w, w * 9.0 / 16.0)
+}
+
+/// Preview size of a card `total_h` DIPs tall. A card shortened to the monitor gives up
+/// preview height first, so the channel, timeline and link rows stay on screen.
+fn live_thumbnail_size_in(panel_w: f32, header_h: f32, total_h: f32, inset: f32) -> (f32, f32) {
+    let (w, h) = live_thumbnail_size(panel_w);
+    let room = total_h
+        - live_panel_top(header_h)
+        - LIVE_PAD_DIPS * 2.0
+        - live_body_height_dips()
+        - inset.max(0.0);
+    if !room.is_finite() || room >= h - 0.01 {
+        return (w, h);
+    }
+    let h = room.max(LIVE_THUMB_MIN_H_DIPS);
+    (h * 16.0 / 9.0, h)
 }
 
 /// Height of the stacked content below the preview (channel row through footer).
@@ -1801,7 +1846,8 @@ pub fn island_live_detail_layout(
     let inner_l = panel.0 + LIVE_PAD_DIPS;
     let inner_r = (panel.2 - LIVE_PAD_DIPS).max(inner_l + 32.0);
 
-    let (thumb_w, thumb_h) = live_thumbnail_size(panel.2 - panel.0);
+    let (thumb_w, thumb_h) =
+        live_thumbnail_size_in(panel.2 - panel.0, header_h, total_h, bottom_inset);
     let thumb_l = inner_l + ((inner_r - inner_l - thumb_w) * 0.5).max(0.0);
     let thumb_t = panel.1 + LIVE_PAD_DIPS;
     let thumbnail = (thumb_l, thumb_t, thumb_l + thumb_w, thumb_t + thumb_h);
@@ -2239,22 +2285,59 @@ pub fn island_weather_detail_layout(
     }
 }
 
-/// Hover/press sub-zone inside a chip, mirroring the dock (`media` transport buttons,
+/// Horizontal spans of the Previous, Play/Pause and Next buttons the Island draws in its
+/// media chip (the bare branch of the chip painter). The Dock chip uses other offsets.
+pub(crate) fn island_media_button_spans(width: f32, chip_h: f32) -> [(f32, f32); 3] {
+    const GAP: f32 = 5.0;
+    let band_h = chip_h.max(16.0);
+    let art = 26.0_f32.min(band_h - 4.0).max(18.0);
+    let info_l = 7.0 + art + 8.0;
+    let side = 26.0_f32.min(band_h - 2.0).max(18.0);
+    let play = 28.0_f32.min(band_h - 1.0).max(20.0);
+    let total = side + GAP + play + GAP + side;
+    let prev = (width - total - 4.0).max(info_l + 24.0);
+    let play_l = prev + side + GAP;
+    let next = play_l + play + GAP;
+    [
+        (prev, prev + side),
+        (play_l, play_l + play),
+        (next, next + side),
+    ]
+}
+
+/// Media key the Island sends for a click at `rel_x`, `None` for the chip body.
+pub(crate) fn island_media_chip_command(
+    rel_x: f32,
+    width: f32,
+    chip_h: f32,
+    has_media: bool,
+) -> Option<u16> {
+    if !has_media {
+        // The idle chip draws a lone Play button at its right edge.
+        return (rel_x >= width - 38.0).then_some(VK_MEDIA_PLAY_PAUSE);
+    }
+    match chip_sub_zone("media", rel_x, width, chip_h)? {
+        0 => Some(VK_MEDIA_PREV_TRACK),
+        1 => Some(VK_MEDIA_PLAY_PAUSE),
+        _ => Some(VK_MEDIA_NEXT_TRACK),
+    }
+}
+
+/// Hover/press sub-zone inside a chip, mirroring its painter (`media` transport buttons,
 /// Quick Settings toggles, timer play/pause).
-pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32) -> Option<u8> {
+pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Option<u8> {
     match registry::canonical_widget_id(widget_id) {
         "media" => {
-            let controls_l = width - 116.0;
-            if rel_x < controls_l {
+            let [prev, play, next] = island_media_button_spans(width, chip_h);
+            // The gaps belong to the nearest button, so no click between two icons is lost.
+            if rel_x < prev.0 {
                 None
-            } else if rel_x < controls_l + 26.0 {
+            } else if rel_x < (prev.1 + play.0) * 0.5 {
                 Some(0)
-            } else if rel_x < controls_l + 55.0 {
+            } else if rel_x < (play.1 + next.0) * 0.5 {
                 Some(1)
-            } else if rel_x < controls_l + 82.0 {
-                Some(2)
             } else {
-                Some(3)
+                Some(2)
             }
         }
         "quicksettings" => Some(crate::dock::layout::quick_settings_zone(rel_x, width)),

@@ -20,13 +20,19 @@ impl DockState {
     }
 
     /// Whether any widget currently wants `TIMER_WIDGET_ANIM`: the battery
-    /// charging wave (motion allowed) or an active media progress bar.
+    /// charging wave, media progress or a visible live pill. The compositor
+    /// drives the mesh between ticks without invalidating the text surface.
     pub(crate) fn widget_anim_wanted(&self) -> bool {
         (effective_animations_enabled(self.settings.animations_enabled, self.settings.focus_mode)
             && self.widget_runtime.needs_animation_tick(&self.settings))
             || self
                 .widget_runtime
                 .has_active_media_progress(&self.settings)
+            || self.widget_visuals.iter().any(|wv| {
+                wv.live_ambient
+                    .as_ref()
+                    .is_some_and(|layer| layer.mesh.bound_mode.is_animated())
+            })
     }
 
     /// Delay until the next `TIMER_WIDGET_ANIM` tick. The battery charging wave only
@@ -63,6 +69,16 @@ impl DockState {
     pub(crate) fn sync_widget_anim_timer(&mut self) {
         let hwnd = self.hwnd as HWND;
         let gate_open = self.widget_anim_gate_open();
+        if !gate_open && !self.widget_anim_parked {
+            for widget in &mut self.widget_visuals {
+                if let Some(layer) = &mut widget.live_ambient
+                    && layer.mesh.bound_mode.is_active()
+                {
+                    layer.mesh.hide_and_pause();
+                }
+            }
+            self.dcomp.commit_if_dirty();
+        }
         self.widget_anim_parked = !gate_open;
         if gate_open && self.widget_anim_wanted() {
             let delay = self.widget_anim_delay_ms();
@@ -253,8 +269,10 @@ impl DockState {
 
     pub(crate) fn pause_for_suspension(&mut self) {
         self.cancel_genie(false);
-        // Cached snapshots live in GPU memory and may not survive a display loss.
-        self.genie_cache.clear();
+        // Cached snapshots and pooled overlays live in GPU memory and may not
+        // survive a display loss.
+        super::genie::clear_shared_cache();
+        self.genie_overlay = None;
         self.set_animating(false);
         self.last_frame = None;
         self.last_animation_request = None;
@@ -263,6 +281,9 @@ impl DockState {
         for wv in &mut self.widget_visuals {
             if let Some(ambient) = wv.media_ambient.as_deref_mut() {
                 ambient.hide_and_pause();
+            }
+            if let Some(live) = &mut wv.live_ambient {
+                live.mesh.hide_and_pause();
             }
         }
         self.dcomp.commit();
@@ -791,6 +812,9 @@ impl DockState {
             if let Some(ambient) = &wv.media_ambient {
                 self.pill_scroll_container.add_child(&ambient.clip_node);
             }
+            if let Some(live) = &wv.live_ambient {
+                self.pill_scroll_container.add_child(&live.anchor);
+            }
             self.pill_scroll_container.add_child(&wv.node);
         }
 
@@ -997,66 +1021,43 @@ impl DockState {
         let spec = self
             .widget_runtime
             .chip_spec(id, &self.settings, self.is_dark);
-        if vertical {
-            let width = widget_h;
-            let height = 60.0;
-            let border_rgb = self
-                .settings
-                .widget_border_color
-                .as_deref()
-                .and_then(design::parse_hex_rgb);
-            let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
-            let mut key = String::with_capacity(256);
-            spec.write_dock_surface_key(
-                &mut key,
-                (width, height),
-                self.is_dark,
-                (border_rgb, border_width),
-                interaction,
-                chrome,
-            );
-            let _ = write!(key, "|vertical={width:.1}:{height:.1}");
-            if key == self.widget_visuals[index].last_key {
-                return false;
-            }
-            let Ok(surface) = self.dcomp.create_vertical_widget_chip_surface(
-                id,
-                &spec,
+        let mut mesh_changed = false;
+        let width_dips = wv.width_dips;
+        let visible = self.widget_anim_gate_open();
+        if let Some(live) = &mut self.widget_visuals[index].live_ambient {
+            let source = spec.live_ambient();
+            let palette = source.map(|s| s.palette);
+            let mode = dynamic_island::live_ambient_mode(
+                source,
                 &self.settings,
-                width,
-                height,
-                self.dpi,
-                self.is_dark,
-                interaction,
-                border_rgb,
-                border_width,
-                chrome,
-            ) else {
-                return false;
+                visible && !win32::forced_colors_enabled(),
+                win32::client_area_animations_enabled(),
+            );
+            let (w, h) = if vertical {
+                (widget_h, width_dips)
+            } else {
+                (width_dips, widget_h)
             };
-            self.widget_visuals[index].node.set_content(Some(&surface));
-            let Ok(surface) = self.dcomp.create_widget_chip_surface(
-                &spec,
-                width / fit,
-                widget_h / fit,
-                self.dpi * fit,
-                self.is_dark,
-                interaction,
-                border_rgb,
-                border_width,
-                chrome,
-            ) else {
-                return false;
-            };
-            self.widget_visuals[index].node.set_content(Some(&surface));
-            self.widget_visuals[index].last_key = key;
-            return true;
+            let mesh = &mut live.mesh;
+            mesh_changed =
+                mesh.bound_mode != mode || (mode.is_active() && mesh.bound_palette != palette);
+            if mode.is_active() {
+                let radius = dcomp::live_chip_radius(chrome, vertical, h / fit) * fit;
+                mesh.sync_and_position(
+                    &self.dcomp,
+                    palette,
+                    mode,
+                    0.0,
+                    0.0,
+                    (w * self.dpi).round(),
+                    (h * self.dpi).round(),
+                    radius * self.dpi,
+                );
+            } else if mesh_changed {
+                mesh.hide_and_pause();
+            }
         }
-        // Horizontal chips paint through the same `ChipPaint::repaint` the
-        // flyout/immediate paths use, which creates the surface and stores
-        // its key. (The collapsible-chip cleanup dropped this surface
-        // creation, leaving every horizontal dock chip with an empty node.)
-        let paint = self.chip_paint();
+        let paint = self.chip_paint(&self.settings);
         let mut key = String::with_capacity(256);
         paint.repaint(
             &self.dcomp,
@@ -1064,7 +1065,7 @@ impl DockState {
             &spec,
             interaction,
             &mut key,
-        )
+        ) || mesh_changed
     }
 
     /// Live chip width before any ShrinkPriority overflow compaction.
@@ -1074,8 +1075,20 @@ impl DockState {
             &self.settings,
             self.effective.widget_density(id),
         );
-        let width = if id == "clock" {
+        let width = if widgets::LivePlatform::from_widget_id(id).is_some() {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.live_pill_width(&spec).map_or(width, |measured| {
+                (measured * self.effective.widget_density(id)).max(160.0)
+            })
+        } else if id == "clock" {
             width.max(self.clock_min_width_dips().unwrap_or(0.0))
+        } else if id == "weather" {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.dock_weather_width(&spec, width)
         } else {
             width
         };
@@ -1187,6 +1200,8 @@ impl DockState {
                     width_dips,
                     bg,
                     media_ambient,
+                    live_ambient: widgets::LivePlatform::from_widget_id(wd.id)
+                        .and_then(|_| DockLiveAmbient::new(&self.dcomp, &node)),
                     node,
                     last_key: String::new(),
                     glass_hover: None,
@@ -1414,7 +1429,7 @@ impl DockState {
     }
 }
 
-/// Cadence of `TIMER_WIDGET_ANIM` while only a media progress bar animates.
+/// Cadence of `TIMER_WIDGET_ANIM` for media and live pills.
 pub(super) const MEDIA_PROGRESS_TICK_MS: u32 = 250;
 
 /// Widget animation only runs while some of the dock is on screen: not while the

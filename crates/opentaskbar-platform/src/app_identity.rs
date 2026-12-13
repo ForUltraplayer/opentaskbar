@@ -163,11 +163,6 @@ pub fn set_startup_task_enabled(enabled: bool) -> Result<bool, &'static str> {
     Ok(is_enabled_startup_state(state))
 }
 
-/// Bool convenience wrapper for callers that only need success/failure.
-pub fn startup_task_enabled() -> bool {
-    read_startup_task().unwrap_or(false)
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/app_identity_tests.rs"]
 mod tests;

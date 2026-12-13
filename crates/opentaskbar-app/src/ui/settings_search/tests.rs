@@ -419,9 +419,6 @@ fn rendered_row_ids() -> std::collections::HashSet<String> {
     for id in crate::ui::settings::DEVELOPER_ACCOUNT_FIELDS {
         ids.insert(id.to_owned());
     }
-    for id in crate::ui::settings::finance_setting_target_ids() {
-        ids.insert(id.to_owned());
-    }
     for widget in crate::widgets::catalog_widgets() {
         ids.insert(format!("widget-{}", widget.id));
     }

@@ -373,6 +373,17 @@ impl DcompEngine {
         }
     }
 
+    /// Detaches the visual tree from its HWND target and commits, so DWM drops the
+    /// server-side surface and target references before a short-lived popup window
+    /// (and this engine) is torn down.
+    pub fn detach_target(&self) {
+        unsafe {
+            let _ = self.root.RemoveAllVisuals();
+            let _ = self._target.SetRoot(None);
+            let _ = self.dcomp_device.Commit();
+        }
+    }
+
     pub fn set_root_offset_y(&self, offset_y_px: f32) {
         unsafe {
             let v = offset_y_px;
@@ -1170,7 +1181,6 @@ impl DcompEngine {
             (0x00_u8, 0x00_u8, 0x00_u8)
         };
         let fmt_title = self.cached_text_format(design::fonts::scaled_size(11.0), true, 1)?;
-        let fmt_headline = self.cached_text_format(design::fonts::scaled_size(20.0), true, 1)?;
         let fmt_sub = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_label = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
@@ -1238,6 +1248,47 @@ impl DcompEngine {
                     }
                 };
 
+            let draw_action_button =
+                |idx: usize, rc: D2D_RECT_F, label: &str, primary: bool| -> Result<()> {
+                    let hovered = r.hovered_button == Some(idx);
+                    let pressed = r.pressed_button == Some(idx);
+                    let (fill, text_brush) = if primary {
+                        let alpha = if pressed {
+                            0.78
+                        } else if hovered {
+                            1.0
+                        } else {
+                            0.90
+                        };
+                        let white =
+                            dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
+                        (color_rgba(accent.0, accent.1, accent.2, alpha), white)
+                    } else {
+                        let alpha = match (pressed, hovered, r.is_dark) {
+                            (true, _, true) => 0.20,
+                            (true, _, false) => 0.15,
+                            (false, true, true) => 0.14,
+                            (false, true, false) => 0.10,
+                            (false, false, true) => 0.08,
+                            (false, false, false) => 0.06,
+                        };
+                        (color_rgba(ink.0, ink.1, ink.2, alpha), p_brush.clone())
+                    };
+                    let fill_brush = dc.CreateSolidColorBrush(&fill, None)?;
+                    dc.FillRoundedRectangle(&rounded(rc, 8.0), &fill_brush);
+                    draw_text(
+                        label,
+                        &fmt_button,
+                        D2D_RECT_F {
+                            left: rc.left + 6.0,
+                            right: rc.right - 6.0,
+                            ..rc
+                        },
+                        &text_brush,
+                    );
+                    Ok(())
+                };
+
             if let Some(detail) = r.spec.productivity.as_ref() {
                 self.draw_productivity_detail(
                     dc,
@@ -1248,6 +1299,14 @@ impl DcompEngine {
                     r.pressed_button,
                     r.is_dark,
                 )?;
+                // Buttons after the card's own targets are the spec's actions, such as the
+                // setup button of a paused Clipboard History.
+                let first = detail.targets().len();
+                for (idx, rect) in layout.buttons.iter().enumerate().skip(first) {
+                    if let Some(action) = r.spec.actions.get(idx - first) {
+                        draw_action_button(idx, local(*rect), &action.label, action.primary)?;
+                    }
+                }
                 dc.SetTransform(&prev);
                 return Ok(());
             }
@@ -1329,9 +1388,12 @@ impl DcompEngine {
                         );
                         let badge_r = hd.right;
                         let acct_r = if !email.signed_out {
+                            // An unknown count must not read as a confirmed empty inbox.
                             let count = email.unread_count.unwrap_or(0);
-                            let txt = count.to_string();
-                            let bw = (txt.len() as f32 * 6.5 + 12.0).clamp(20.0, 36.0);
+                            let txt = email
+                                .unread_count
+                                .map_or_else(|| "—".to_owned(), |count| count.to_string());
+                            let bw = (txt.chars().count() as f32 * 6.5 + 12.0).clamp(20.0, 36.0);
                             let bl = (badge_r - bw).max(title_l + name_w + 4.0);
                             let br = D2D_RECT_F {
                                 left: bl,
@@ -2323,8 +2385,18 @@ impl DcompEngine {
                 let bar_r = ((bar.bottom - bar.top) * 0.5).max(1.5);
                 dc.FillRoundedRectangle(&rounded(bar, bar_r), &track);
                 if let Some(progress) = media.progress.filter(|p| p.is_finite()) {
+                    use crate::widgets::media_ext::{
+                        island_slider_thumb_radius, island_slider_thumb_x,
+                    };
                     let ratio = progress.clamp(0.0, 1.0);
-                    let fill_w = (bar.right - bar.left) * ratio;
+                    // The thumb travels the resting-radius range hit testing inverts; hover
+                    // only grows it. The fill ends under the thumb.
+                    let thumb_x = island_slider_thumb_x(
+                        ratio,
+                        bar.right - bar.left,
+                        island_slider_thumb_radius(0.0),
+                    );
+                    let fill_w = if ratio > 0.0 { thumb_x } else { 0.0 };
                     if fill_w >= 1.0 {
                         let fill = dc.CreateSolidColorBrush(
                             &color_rgba(accent.0, accent.1, accent.2, 0.95),
@@ -2341,17 +2413,8 @@ impl DcompEngine {
                             &fill,
                         );
                     }
-                    // Same thumb geometry as the flyout slider: follows the fractional fill,
-                    // inset by its radius at both ends, grown on hover (1 s tick repaints it).
-                    let width = bar.right - bar.left;
-                    let radius = crate::widgets::media_ext::island_slider_thumb_radius(
-                        if media.hovered { 1.0 } else { 0.0 },
-                    );
-                    let thumb_cx = if width <= radius * 2.0 {
-                        bar.left + width * 0.5
-                    } else {
-                        bar.left + (width * ratio).clamp(radius, width - radius)
-                    };
+                    let radius = island_slider_thumb_radius(if media.hovered { 1.0 } else { 0.0 });
+                    let thumb_cx = bar.left + thumb_x;
                     let thumb_cy = (bar.top + bar.bottom) * 0.5;
                     if media.can_seek || media.hovered {
                         if media.hovered {
@@ -3529,9 +3592,12 @@ impl DcompEngine {
                                 crypto_brand_color(&row.ticker),
                             ),
                             "currency" => (None, None),
+                            // The Dock's Markets card lists BTC and ETH, the Island's stocks.
                             _ => (
-                                stock_brand_path(&row.ticker),
-                                stock_brand_color(&row.ticker),
+                                stock_brand_path(&row.ticker)
+                                    .or_else(|| crypto_brand_path(&row.ticker)),
+                                stock_brand_color(&row.ticker)
+                                    .or_else(|| crypto_brand_color(&row.ticker)),
                             ),
                         };
                         let icon = D2D_RECT_F {
@@ -3552,6 +3618,7 @@ impl DcompEngine {
                                 Some("USD") => "$",
                                 Some("GBP") => "£",
                                 Some("EUR") => "€",
+                                Some("GOLD") => "Au",
                                 _ => "⇄",
                             };
                             draw_text(mark, &ticker, icon, &s_brush);
@@ -3601,6 +3668,8 @@ impl DcompEngine {
                         if let Some(change) = &row.change {
                             let color = if change.starts_with('+') {
                                 pal.success
+                            } else if change == "0.0%" {
+                                pal.text_secondary
                             } else {
                                 pal.danger
                             };
@@ -3629,11 +3698,18 @@ impl DcompEngine {
                     let bounds = local((viewport.2 + 4.0, top, viewport.2 + 7.0, top + thumb));
                     dc.FillRoundedRectangle(&rounded(bounds, 1.5), &s_brush);
                 }
-                if !r.spec.headline.is_empty()
-                    && let Some(unit) = layout.buttons.get(1)
+                if r.spec.widget_id == "currency"
+                    && !r.spec.headline.is_empty()
+                    && let Some(result) =
+                        crate::dock::dynamic_island::converter_result_rect(layout)
                 {
-                    let result = (unit.2 + 8.0, unit.1, viewport.2, unit.3);
-                    draw_text(&r.spec.headline, &price, local(result), &p_brush);
+                    let fmt = self.fitted_text_format(
+                        &r.spec.headline,
+                        &[14.0, 12.0, 10.0],
+                        2,
+                        result.2 - result.0,
+                    )?;
+                    draw_text(&r.spec.headline, &fmt, local(result), &p_brush);
                 }
 } else             if let Some(dev) = r.spec.dev.as_ref() {
                 use crate::widgets::{IslandDevBadgeTone, IslandDevBody, IslandDevIcon};
@@ -4273,6 +4349,13 @@ impl DcompEngine {
                 }
             } else {
                 draw_text(&r.spec.title, &fmt_title, local(layout.title), &s_brush);
+                // Long status headlines step down in size before they are cut off.
+                let fmt_headline = self.fitted_text_format(
+                    &r.spec.headline,
+                    &[20.0, 17.0, 14.0, 12.0],
+                    1,
+                    layout.headline.2 - layout.headline.0,
+                )?;
                 draw_text(
                     &r.spec.headline,
                     &fmt_headline,
@@ -4292,11 +4375,18 @@ impl DcompEngine {
                     } else {
                         rc.bottom
                     };
+                    // The label takes what it needs up to 58 %, the value gets the rest, so
+                    // neither is cut off while the other leaves space unused.
+                    let label_w = self.live_text_width(
+                        &row.label,
+                        &fmt_label,
+                        (rc.right - rc.left) * 0.58,
+                    );
                     draw_text(
                         &row.label,
                         &fmt_label,
                         D2D_RECT_F {
-                            right: rc.left + (rc.right - rc.left) * 0.58,
+                            right: rc.left + label_w,
                             bottom: text_bottom,
                             ..rc
                         },
@@ -4306,7 +4396,7 @@ impl DcompEngine {
                         &row.value,
                         &fmt_value,
                         D2D_RECT_F {
-                            left: rc.left + (rc.right - rc.left) * 0.42,
+                            left: (rc.left + label_w + 8.0).min(rc.right),
                             bottom: text_bottom,
                             ..rc
                         },
@@ -4353,43 +4443,7 @@ impl DcompEngine {
                     Some(action) => (action.label.as_str(), action.primary),
                     None => (r.open_full_label, false),
                 };
-                let hovered = r.hovered_button == Some(idx);
-                let pressed = r.pressed_button == Some(idx);
-                let rc = local(*rect);
-                let (fill, text_brush) = if primary {
-                    let alpha = if pressed {
-                        0.78
-                    } else if hovered {
-                        1.0
-                    } else {
-                        0.90
-                    };
-                    let white =
-                        dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
-                    (color_rgba(accent.0, accent.1, accent.2, alpha), white)
-                } else {
-                    let alpha = match (pressed, hovered, r.is_dark) {
-                        (true, _, true) => 0.20,
-                        (true, _, false) => 0.15,
-                        (false, true, true) => 0.14,
-                        (false, true, false) => 0.10,
-                        (false, false, true) => 0.08,
-                        (false, false, false) => 0.06,
-                    };
-                    (color_rgba(ink.0, ink.1, ink.2, alpha), p_brush.clone())
-                };
-                let fill_brush = dc.CreateSolidColorBrush(&fill, None)?;
-                dc.FillRoundedRectangle(&rounded(rc, 8.0), &fill_brush);
-                draw_text(
-                    label,
-                    &fmt_button,
-                    D2D_RECT_F {
-                        left: rc.left + 6.0,
-                        right: rc.right - 6.0,
-                        ..rc
-                    },
-                    &text_brush,
-                );
+                draw_action_button(idx, local(*rect), label, primary)?;
             }
             dc.SetTransform(&prev);
             Ok(())

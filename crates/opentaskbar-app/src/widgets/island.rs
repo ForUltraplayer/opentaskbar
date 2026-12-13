@@ -218,12 +218,6 @@ pub fn build_app_groups_flyout_spec(
     )
 }
 
-/// Copies UTF-8 text to the Windows clipboard through the shared platform
-/// Win32 implementation (`opentaskbar_platform::clipboard`).
-pub fn copy_text_to_clipboard_fast(text: &str) {
-    let _ = opentaskbar_platform::clipboard::set_text(text);
-}
-
 /// Copies diagnostics text to the Windows clipboard through the shared
 /// platform Win32 implementation (no child process).
 pub fn copy_to_clipboard(text: &str) {
@@ -239,21 +233,6 @@ pub fn radio_label(on: bool, loading: bool) -> String {
     } else {
         loc::t("QuickOff")
     }
-}
-
-/// Applies a settings-controlled alias ID so rename/alias entries are resolved consistently.
-pub fn resolved_widget_id(id: &str, settings: &DockSettings) -> String {
-    let canonical = canonical_widget_id(id).to_owned();
-    let aliases = setting_value(settings, "WidgetAliases");
-    aliases
-        .and_then(|v| v.as_object().cloned())
-        .and_then(|m| {
-            m.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(id))
-                .and_then(|(_, v)| v.as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or(canonical)
 }
 
 pub fn parse_ai_usage_ring(value: &serde_json::Value) -> Option<AiUsageRing> {
@@ -453,6 +432,7 @@ pub fn shortcut_uri(id: u32) -> &'static str {
     }
 }
 
+#[cfg(test)]
 /// Number of reference Control Center shortcut tiles in the Quick Settings flyout.
 pub const QUICK_SETTINGS_SHORTCUT_COUNT: u32 = 17;
 
@@ -492,12 +472,6 @@ impl WidgetRuntime {
     /// Exposes the hover coordinator's public API (WS-D already reaches it via the pub field).
     pub fn hover(&self) -> &WidgetHoverCoordinator {
         &self.hover
-    }
-
-    /// Builds the dynamic-island expanded details payload for the media widget.
-    pub fn island_media_details(&self) -> MediaDetails {
-        let snap = self.media_snapshot();
-        media_ext::get_details(&snap, self.audio_vol, self.audio_muted)
     }
 
     pub(crate) fn island_detail_row(
@@ -933,17 +907,11 @@ impl WidgetRuntime {
                     account.and_then(|acct| acct.unread_count.filter(|_| !acct.stale));
                 let mut rows = Vec::new();
                 if !signed_out && let Some(acct) = account {
-                    let unread = unread_count.unwrap_or(0);
-                    let subject = if unread > 0 {
-                        loc::t_fmt("EmailUnreadCount", &[&unread.to_string()])
-                    } else {
-                        loc::t("EmailAvailable")
-                    };
                     rows.push(IslandEmailRow {
                         sender: acct.address.clone(),
-                        subject,
+                        subject: email::email_unread_text(acct),
                         time_label: loc::t("EmailInboxFolder"),
-                        unread: unread > 0,
+                        unread: unread_count.is_some_and(|count| count > 0),
                         initials: email::email_avatar_initials(&acct.address),
                         avatar_rgb: email::email_avatar_color(&acct.address),
                     });
@@ -1161,6 +1129,14 @@ impl WidgetRuntime {
                 format_percent(vol)
             }
         };
+        // An unconfigured widget cannot refresh; its first action opens Settings instead.
+        let refresh_or_setup = |unconfigured: bool| {
+            vec![if unconfigured {
+                act("open_settings", loc::t("Settings"), true)
+            } else {
+                act("refresh", loc::t("AiUsageRefresh"), true)
+            }]
+        };
         let make_spec = |headline, subtitle, rows, actions| IslandDetailSpec {
             widget_id: canonical.clone(),
             title: title.clone(),
@@ -1180,9 +1156,6 @@ impl WidgetRuntime {
         }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::island(widget, settings);
-        }
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return super::finance::island(widget, settings);
         }
         if custom_widgets::is_custom(id) {
             let chip = custom_widgets::chip(id);
@@ -1310,7 +1283,13 @@ impl WidgetRuntime {
                     };
                     rows.push(row(label, entry.text.clone(), None));
                 }
-                make_spec(time, info.full_date, rows, Vec::new())
+                // The card's gear opens the full calendar and reminder editor.
+                make_spec(
+                    time,
+                    info.full_date,
+                    rows,
+                    vec![act("open_flyout", loc::t("WidgetOpenDetails"), false)],
+                )
             }
             "worldclock" => {
                 let times = telemetry::live_tracked_city_times(settings);
@@ -1402,11 +1381,12 @@ impl WidgetRuntime {
             }
             "gitstatus" => {
                 let display = git_status_display_from_shared(&self.git_status);
+                // Without a repository the body states why; the header keeps the widget name.
                 let headline = display
                     .branch
                     .clone()
                     .or_else(|| display.repository_name.clone())
-                    .unwrap_or_else(|| loc::t(display.state_key));
+                    .unwrap_or_else(|| title.clone());
                 let mut rows = Vec::new();
                 if let Some(branch) = &display.branch {
                     rows.push(row(loc::t("GitStatusBranch"), branch.clone(), None));
@@ -1449,7 +1429,7 @@ impl WidgetRuntime {
                         .clone()
                         .unwrap_or_else(|| loc::t(display.state_key)),
                     rows,
-                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                    refresh_or_setup(settings.git_status_repo_path().trim().is_empty()),
                 );
                 let mut cells = Vec::new();
                 if let Some(changed_files) = display.changed_files {
@@ -1501,10 +1481,7 @@ impl WidgetRuntime {
             }
             "githubactivity" => {
                 let display = github_activity_display_from_shared(&self.github_activity);
-                let headline = display
-                    .repository
-                    .clone()
-                    .unwrap_or_else(|| loc::t(display.state_key));
+                let headline = display.repository.clone().unwrap_or_else(|| title.clone());
                 let mut rows = Vec::new();
                 if let Some(account) = &display.account_login {
                     rows.push(row(
@@ -1548,7 +1525,7 @@ impl WidgetRuntime {
                     headline.clone(),
                     loc::t("WidgetGitHubActivity"),
                     rows,
-                    vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                    refresh_or_setup(display.state_key == "GitHubActivityTokenMissing"),
                 );
                 let mut cells = Vec::new();
                 if let Some(count) = display.open_pull_requests {
@@ -1610,12 +1587,7 @@ impl WidgetRuntime {
                 let headline = if signed_out {
                     loc::t("EmailNotConnectedTitle")
                 } else {
-                    account
-                        .and_then(|acct| acct.unread_count.filter(|_| !acct.stale))
-                        .map_or_else(
-                            || loc::t(display.state_key),
-                            |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
-                        )
+                    account.map_or_else(|| loc::t(display.state_key), email::email_unread_text)
                 };
                 let subtitle = if signed_out {
                     loc::t("EmailSetupDescription")
@@ -1853,7 +1825,10 @@ impl WidgetRuntime {
                     summary.0.clone(),
                     summary.1.clone(),
                     vec![row(loc::t("WidgetDetailStatus"), summary.1, None)],
-                    vec![act("open_settings", loc::t("Settings"), false)],
+                    vec![
+                        act("open_flyout", loc::t("QuickNotesNew"), true),
+                        act("open_settings", loc::t("Settings"), false),
+                    ],
                 )
             }
             "todo" => {
@@ -1944,7 +1919,12 @@ impl WidgetRuntime {
                     summary.0.clone(),
                     summary.1.clone(),
                     vec![row(loc::t("WidgetDetailStatus"), summary.1, None)],
-                    vec![act("open_settings", loc::t("Settings"), false)],
+                    if settings.clipboard_history_enabled() {
+                        vec![act("open_settings", loc::t("Settings"), false)]
+                    } else {
+                        // Collection needs the consent question, which the full flyout asks.
+                        vec![act("open_flyout", loc::t("ClipboardEnableHistory"), true)]
+                    },
                 )
             }
             "stats" => {
@@ -2025,18 +2005,15 @@ impl WidgetRuntime {
                 } else {
                     loc::t("WidgetDetailOnBattery")
                 };
-                let mut rows = vec![
-                    row(
+                let mut rows = Vec::with_capacity(3);
+                if b.has_battery {
+                    rows.push(row(
                         loc::t("WidgetDetailCharge"),
-                        if b.has_battery {
-                            format_percent(b.percent)
-                        } else {
-                            "—".to_owned()
-                        },
-                        b.has_battery.then_some(b.percent as f32 / 100.0),
-                    ),
-                    row(loc::t("WidgetDetailStatus"), status.clone(), None),
-                ];
+                        format_percent(b.percent),
+                        Some(b.percent as f32 / 100.0),
+                    ));
+                }
+                rows.push(row(loc::t("WidgetDetailStatus"), status.clone(), None));
                 if let Some(secs) = b
                     .life_secs
                     .filter(|&s| b.has_battery && !b.on_ac && s >= 60)
@@ -2294,75 +2271,6 @@ impl WidgetRuntime {
                         third_action,
                     ],
                 )
-            }
-            "privacy" => {
-                let snap = &self.privacy;
-                let headline = match snap.mood {
-                    telemetry::PrivacyMood::Muted => loc::t("PrivacyGuardHeroMuted"),
-                    telemetry::PrivacyMood::LiveActive => loc::t("PrivacyGuardHeroOnAir"),
-                    telemetry::PrivacyMood::ReadyStandby if !snap.mic_present => {
-                        loc::t("PrivacyGuardNoMic")
-                    }
-                    telemetry::PrivacyMood::ReadyStandby => loc::t("PrivacyGuardHeroStandby"),
-                };
-                let subtitle = snap
-                    .mic_device_name
-                    .clone()
-                    .unwrap_or_else(|| loc::t("NoMicDevice"));
-                let mic_val = if !snap.mic_present {
-                    loc::t("PrivacyGuardNoMic")
-                } else if snap.mic_muted {
-                    loc::t("PrivacyGuardStatusMuted")
-                } else if snap.mic_active_count > 0 {
-                    loc::t_fmt(
-                        "PrivacyGuardActiveCount",
-                        &[&snap.mic_active_count.to_string()],
-                    )
-                } else {
-                    loc::t("PrivacyGuardStatusIdle")
-                };
-                let cam_val = if snap.cam_active_count > 0 {
-                    loc::t_fmt(
-                        "PrivacyGuardActiveCount",
-                        &[&snap.cam_active_count.to_string()],
-                    )
-                } else {
-                    loc::t("PrivacyGuardStatusOff")
-                };
-                let mut rows = vec![
-                    row(
-                        loc::t("PrivacyGuardMicrophone"),
-                        mic_val,
-                        snap.mic_present.then(|| snap.mic_volume as f32 / 100.0),
-                    ),
-                    row(loc::t("PrivacyGuardCamera"), cam_val, None),
-                ];
-                for app in snap.active_apps.iter().take(2) {
-                    let tag = match (app.uses_mic, app.uses_cam) {
-                        (true, true) => loc::t("PrivacyGuardBadgeMicCam"),
-                        (false, true) => loc::t("PrivacyGuardBadgeCam"),
-                        _ => loc::t("PrivacyGuardBadgeMic"),
-                    };
-                    rows.push(row(app.name.clone(), tag, None));
-                }
-                let mut actions = Vec::new();
-                if snap.mic_present {
-                    actions.push(act(
-                        "toggle_mic",
-                        loc::t(if snap.mic_muted {
-                            "PrivacyGuardUnmuteMic"
-                        } else {
-                            "PrivacyGuardMuteMic"
-                        }),
-                        true,
-                    ));
-                }
-                actions.push(act(
-                    "mic_settings",
-                    loc::t("PrivacyGuardMicSettings"),
-                    false,
-                ));
-                make_spec(headline, subtitle, rows, actions)
             }
             "quicksettings" => make_spec(
                 title.clone(),
@@ -2783,73 +2691,6 @@ impl WidgetRuntime {
                     )
                 }
             }
-            "uptime" => {
-                let snapshot = self
-                    .uptime
-                    .lock()
-                    .map(|g| g.snapshot.clone())
-                    .unwrap_or_default();
-                let mood = snapshot.mood();
-                let headline = if snapshot.endpoints.is_empty() {
-                    loc::t("UptimeIdleHint")
-                } else {
-                    format!("{}/{}", snapshot.healthy_count(), snapshot.endpoints.len())
-                };
-                let mut rows: Vec<IslandDetailRow> = snapshot
-                    .endpoints
-                    .iter()
-                    .take(4)
-                    .map(|endpoint| {
-                        row(
-                            endpoint.host.clone(),
-                            uptime::uptime_endpoint_latency(endpoint),
-                            None,
-                        )
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    rows.push(row(loc::t("WidgetUptime"), loc::t("UptimeIdleHint"), None));
-                }
-                make_spec(
-                    headline,
-                    uptime::uptime_hero_title(mood, &snapshot),
-                    rows,
-                    vec![act("check_now", loc::t("UptimeCheckNow"), true)],
-                )
-            }
-            "colorpicker" => {
-                let colors = self
-                    .colorpicker
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let active = colorpicker::active_color(&colors);
-                let mut rows: Vec<IslandDetailRow> = colors
-                    .iter()
-                    .take(4)
-                    .map(|rgb| {
-                        row(
-                            color_math::format_color_hex(*rgb),
-                            color_math::format_color_rgb(*rgb),
-                            None,
-                        )
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    rows.push(row(
-                        loc::t("WidgetColorPicker"),
-                        loc::t("EyedropperNoColors"),
-                        None,
-                    ));
-                }
-                make_spec(
-                    active
-                        .map_or_else(|| loc::t("WidgetColorPicker"), color_math::format_color_hex),
-                    loc::t("EyedropperRecent"),
-                    rows,
-                    vec![act("pick_color", loc::t("EyedropperPick"), true)],
-                )
-            }
             _ => make_spec(
                 title.clone(),
                 loc::t("WidgetDetails"),
@@ -2892,9 +2733,6 @@ impl WidgetRuntime {
         } else {
             canonical_widget_id(widget_id)
         };
-        if let Some(widget) = telemetry::FinanceWidget::from_id(id) {
-            return super::finance::handle_island_action(widget, action_id, settings);
-        }
         if custom_widgets::is_custom(id) {
             if action_id == "refresh" {
                 custom_widgets::poll_widget(id, settings);
@@ -2941,16 +2779,6 @@ impl WidgetRuntime {
             };
         }
         match (id, action_id) {
-            ("uptime", "check_now") => {
-                let urls = telemetry::sanitize_uptime_urls(&settings.uptime_urls);
-                telemetry::poll_uptime(&self.uptime, &urls, true);
-                true
-            }
-            ("colorpicker", "pick_color") => {
-                let shared = std::sync::Arc::clone(&*self.colorpicker);
-                let _: bool = colorpicker::start_interactive_pick(shared);
-                true
-            }
             ("calendar", "join") => super::calendar::launch_primary_meeting(settings),
             ("calendar", "refresh") => {
                 if super::calendar::is_configured(settings) {
@@ -2982,7 +2810,15 @@ impl WidgetRuntime {
                 pins::launch("ms-settings:dateandtime".to_owned());
                 true
             }
-            ("quicknotes" | "todo" | "filedrop" | "clipboardhistory", "open_settings") => {
+            (
+                "quicknotes" | "todo" | "filedrop" | "clipboardhistory" | "calendar" | "gitstatus"
+                | "githubactivity",
+                "open_settings",
+            ) => {
+                crate::dock::spawn_settings_for_widget(id);
+                true
+            }
+            (_, "open_settings") if telemetry::DeveloperWidget::from_id(id).is_some() => {
                 crate::dock::spawn_settings_for_widget(id);
                 true
             }
@@ -3018,13 +2854,9 @@ impl WidgetRuntime {
             }
             ("email", "openinbox") => {
                 let display = email_activity_display_from_shared(&self.email_activity);
-                let url = email::email_account_for_page(&display, widget_id)
-                    .map_or(
-                        telemetry::EmailProvider::Outlook,
-                        telemetry::EmailAccountSnapshot::provider,
-                    )
-                    .inbox_url();
-                pins::launch(url.to_owned());
+                let address = email::email_account_for_page(&display, widget_id)
+                    .map_or("", |account| account.address.as_str());
+                pins::launch(telemetry::email_inbox_url(address));
                 true
             }
             ("email", "configure") => {
@@ -3111,16 +2943,21 @@ impl WidgetRuntime {
             }
             ("screenshot", "copy_last") => widget_screenshot::copy_last_screenshot_to_clipboard(),
             ("screenshot", "open_folder") => widget_screenshot::open_screenshots_folder(),
+            // Every timer action first books the time since the last tick, so the change
+            // neither drops a running fraction nor credits paused time.
             ("stopwatch", "toggle") => {
+                self.tick_timers(settings);
                 self.stopwatch_running = !self.stopwatch_running;
                 true
             }
             ("stopwatch", "lap") => {
+                self.tick_timers(settings);
                 self.stopwatch_laps
                     .push((self.stopwatch_secs, self.stopwatch_cs));
                 true
             }
             ("stopwatch", "reset") => {
+                self.tick_timers(settings);
                 self.stopwatch_running = false;
                 self.stopwatch_secs = 0;
                 self.stopwatch_cs = 0;
@@ -3129,6 +2966,7 @@ impl WidgetRuntime {
                 true
             }
             ("countdown", "toggle") => {
+                self.tick_timers(settings);
                 if self.countdown_remaining_secs == 0 {
                     self.countdown_remaining_secs = self.countdown_total_secs;
                 }
@@ -3154,6 +2992,7 @@ impl WidgetRuntime {
                 true
             }
             ("countdown", "reset") => {
+                self.tick_timers(settings);
                 self.countdown_running = false;
                 self.countdown_remaining_secs = self.countdown_total_secs;
                 true
@@ -3171,11 +3010,13 @@ impl WidgetRuntime {
                 true
             }
             ("focus", "toggle") => {
+                self.tick_timers(settings);
                 self.focus.with_mut(|s| s.toggle());
                 self.sync_focus_mirrors();
                 true
             }
             ("focus", "skip") => {
+                self.tick_timers(settings);
                 let event = self.focus.with_mut(|s| {
                     s.skip_phase();
                     FocusEvent::PhaseEnded(s.phase)
@@ -3187,6 +3028,7 @@ impl WidgetRuntime {
                 true
             }
             ("focus", "reset") => {
+                self.tick_timers(settings);
                 self.focus.with_mut(|s| s.reset());
                 self.sync_focus_mirrors();
                 true
@@ -3280,18 +3122,6 @@ impl WidgetRuntime {
                 true
             }
             ("brightness", "toggle_link") => true,
-            ("privacy", "toggle_mic") => {
-                self.toggle_privacy_mic_mute();
-                true
-            }
-            ("privacy", "mic_settings") => {
-                pins::launch("ms-settings:privacy-microphone".to_owned());
-                true
-            }
-            ("privacy", "cam_settings") => {
-                pins::launch("ms-settings:privacy-webcam".to_owned());
-                true
-            }
             ("quicksettings", "wifi") => {
                 self.toggle_radio("wifi");
                 true

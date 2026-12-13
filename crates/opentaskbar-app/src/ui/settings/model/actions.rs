@@ -386,43 +386,6 @@ impl SettingsView {
         self.open_brush_picker(BrushPickerTarget::BorderSurface(surface), cx);
     }
 
-    /// Edits the `DynamicIslandBackgroundColor` hex string. Reads go through the typed field
-    /// with the legacy `extra` fallback so an older settings.json stays visible in this editor.
-    /// The themed prompt owns a modal Win32 message loop, so it runs off the GPUI thread.
-    pub(crate) fn edit_island_background_color(&mut self, cx: &mut Context<Self>) {
-        let current = self
-            .settings
-            .dynamic_island_background_hex()
-            .unwrap_or_default()
-            .to_owned();
-        let title = loc::t("DynamicIslandBackground");
-        let hint = loc::t("DynamicIslandBackgroundDescription");
-        let is_dark = self.is_dark();
-        run_modal_then(
-            cx,
-            move || prompt::ask_name(0, is_dark, &title, &hint, &current),
-            |this, entered, cx| {
-                let Some(text) = entered else {
-                    return;
-                };
-                let text = text.trim().to_owned();
-                if text.is_empty() {
-                    this.settings.dynamic_island_background_color = None;
-                    this.auto_save(cx);
-                    return;
-                }
-                let Some(parsed) =
-                    TokenRgba::from_hex(&text).filter(|_| parse_hex_color(&text).is_some())
-                else {
-                    return;
-                };
-                let normalized = format!("#{:02X}{:02X}{:02X}", parsed.r, parsed.g, parsed.b);
-                this.settings.dynamic_island_background_color = Some(normalized);
-                this.auto_save(cx);
-            },
-        );
-    }
-
     /// Swatch that opens the colour picker for a Start, Search or Task View
     /// icon, with a clear button once a colour is set.
     pub(crate) fn shell_color_control(

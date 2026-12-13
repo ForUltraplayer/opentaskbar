@@ -23,6 +23,20 @@ pub const AWAKE_GLYPH: u16 = 0xEC32;
 /// String form of [`AWAKE_GLYPH`] for text-based renderers.
 pub const AWAKE_GLYPH_STR: &str = "\u{EC32}";
 
+/// The compact icon-only chip has no switch target.
+pub(crate) fn chip_switch_bounds(width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
+    if width < 56.0 {
+        return None;
+    }
+    let (pad, w, h) = if height <= 42.0 {
+        (10.0, 24.0, 14.0)
+    } else {
+        (12.0, 26.0, 16.0)
+    };
+    let right = width - pad;
+    Some((right - w, (height - h) * 0.5, right, (height + h) * 0.5))
+}
+
 /// Flyout action IDs.
 pub const AWAKE_ACTION_TOGGLE: u32 = 1;
 pub const AWAKE_ACTION_EXTEND: u32 = 2;
@@ -230,6 +244,7 @@ impl AwakeController {
         self.session.is_active()
     }
 
+    #[cfg(test)]
     /// Whether an OS power request is currently held.
     pub fn holds_request(&self) -> bool {
         self.request.is_some()

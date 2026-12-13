@@ -335,7 +335,6 @@ pub const DEVPROP_TYPE_GUID: u32 = 0x0000_000D;
 pub const DEVPROP_TYPE_BOOLEAN: u32 = 0x0000_0011;
 pub const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
 pub const ERROR_IO_PENDING: u32 = 997;
-pub const ERROR_NOT_FOUND: u32 = 1168;
 pub const WAIT_OBJECT_0: u32 = 0;
 pub const HIDP_STATUS_SUCCESS: i32 = 0x0011_0000;
 pub const HIDP_INPUT: u32 = 0;

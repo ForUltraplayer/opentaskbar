@@ -1996,3 +1996,58 @@ fn unknown_hotkey_and_animation_effect_values_load_as_defaults() {
     assert!(opentaskbar_core::hotkey::HotkeyBinding::from_choice(HotkeyChoice::Unknown).is_none());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn retired_widget_settings_keys_load_cleanly_and_are_stripped() {
+    let (dir, path) = temp_settings("retired-widget-keys");
+    // settings.json written before the uptime/fin_* widgets and their typed
+    // fields were retired: every spelling must load without error and none of
+    // the dead keys may survive into `extra` or the next save.
+    fs::write(
+        &path,
+        r#"{
+            "Position": "Right",
+            "UptimeUrls": ["https://example.com", "http://example.org"],
+            "uptime_urls": ["https://legacy.example.com"],
+            "FinanceMonthlyGoalUsd": 25000.0,
+            "finance_monthly_goal_usd": 1000.0,
+            "ShopifyStoreDomain": "my-store.myshopify.com",
+            "shopify_store_domain": "other.myshopify.com"
+        }"#,
+    )
+    .unwrap();
+
+    let loaded = load_from(&path);
+    assert_eq!(loaded.position, DockPosition::Right);
+    assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+    for key in [
+        "UptimeUrls",
+        "uptime_urls",
+        "FinanceMonthlyGoalUsd",
+        "finance_monthly_goal_usd",
+        "ShopifyStoreDomain",
+        "shopify_store_domain",
+    ] {
+        assert!(
+            !loaded.extra.contains_key(key),
+            "retired key {key} survived load"
+        );
+    }
+
+    save_to(&path, &loaded).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    for key in [
+        "UptimeUrls",
+        "uptime_urls",
+        "FinanceMonthlyGoalUsd",
+        "finance_monthly_goal_usd",
+        "ShopifyStoreDomain",
+        "shopify_store_domain",
+    ] {
+        assert!(
+            !raw.contains(&format!("\"{key}\"")),
+            "retired key {key} written back: {raw}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

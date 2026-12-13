@@ -44,6 +44,7 @@ pub struct WindowsPalette {
 }
 
 impl WindowsPalette {
+    #[cfg(test)]
     /// Number of tokens `WindowsPalette.Read` produces (including gradients).
     pub const TOKEN_COUNT: usize = 23;
 
@@ -79,13 +80,6 @@ impl WindowsPalette {
         match self.tokens.get(key) {
             Some(TokenValue::Solid(c)) | Some(TokenValue::Color(c)) => Some(*c),
             _ => None,
-        }
-    }
-
-    /// Merges these tokens *below* the theme pack layer.
-    pub fn apply_to(&self, layers: &mut Vec<TokenMap>) {
-        if !self.tokens.is_empty() {
-            layers.insert(0, self.tokens.clone());
         }
     }
 
@@ -200,6 +194,7 @@ impl WindowsPalette {
         p
     }
 
+    #[cfg(test)]
     /// Builds a palette from explicit stops (also used by unit tests).
     pub fn from_stops(stops: [Rgba; 8], dark: bool) -> Self {
         Self::build(dark, stops, true)

@@ -15,13 +15,11 @@
 // Two `syn` majors come from third-party build/proc-macro dependencies; the
 // workspace dependency versions are outside this crate's control.
 #![allow(clippy::multiple_crate_versions)]
-#![allow(dead_code)]
 // Tests exercise failure paths by design: `unwrap`/`expect`/`panic!` keep assertions
 // terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod artwork;
-pub mod color_math;
 pub mod diagnostics;
 pub mod hover;
 pub mod lyrics;

@@ -64,6 +64,56 @@ pub(crate) fn parse_amount(text: &str) -> Option<f64> {
 }
 
 impl WidgetRuntime {
+    /// The Dock's Markets card: the Markets widget's own quotes (BTC, ETH, FX, gold) with the
+    /// chip's selected symbol first. The Island aliases that page to the stock list instead.
+    pub(crate) fn dock_market_quotes(
+        &self,
+        settings: &DockSettings,
+    ) -> (IslandDetailSpec, Vec<QuoteRow>) {
+        let cache = self.markets_snapshot();
+        let selected = self.active_market_symbol(settings);
+        let rows = std::iter::once(selected)
+            .chain(
+                telemetry::MarketSymbol::ALL
+                    .into_iter()
+                    .filter(|symbol| *symbol != selected),
+            )
+            .map(|symbol| {
+                let quote = cache.quote(symbol);
+                QuoteRow::new(
+                    symbol.display_ticker().to_owned(),
+                    quote.map(telemetry::MarketQuote::full_price),
+                    quote.map(telemetry::MarketQuote::signed_delta),
+                )
+            })
+            .collect();
+        let status = match cache.status {
+            telemetry::MarketsStatus::RateLimited => "MarketsRateLimited",
+            _ if cache.has_any_quote() => "CryptoPeriodDay",
+            _ if cache.loading || cache.status == telemetry::MarketsStatus::Idle => {
+                "MarketsLoading"
+            }
+            _ => "MarketsUnavailable",
+        };
+        let spec = IslandDetailSpec {
+            widget_id: "markets".to_owned(),
+            title: loc::t("WidgetMarkets"),
+            headline: "—".to_owned(),
+            subtitle: loc::t(status),
+            rows: Vec::new(),
+            actions: vec![
+                Self::island_detail_action("cycle", selected.display_name(), false),
+                Self::island_detail_action("refresh", loc::t("AiUsageRefresh"), true),
+            ],
+            has_full_flyout: true,
+            stats: None,
+            live: None,
+            productivity: None,
+            dev: None,
+        };
+        (spec, rows)
+    }
+
     pub(crate) fn island_quotes(
         &self,
         id: &str,
@@ -231,6 +281,51 @@ mod tests {
                     .all(|q| design::brand_paths::stock_brand_path(&q.ticker).is_some())
             );
         }
+    }
+
+    #[test]
+    fn dock_markets_card_lists_its_own_quotes_with_the_selected_symbol_first() {
+        use telemetry::MarketSymbol;
+        let mut runtime = WidgetRuntime::default();
+        let settings = DockSettings {
+            markets_primary_symbol: MarketSymbol::Eth.display_ticker().to_owned(),
+            ..DockSettings::default()
+        };
+        let symbol = runtime.active_market_symbol(&settings);
+        runtime.markets.lock().expect("markets cache").quotes[symbol.index()] =
+            Some(telemetry::MarketQuote {
+                symbol,
+                price: 3500.0,
+                change_pct: -1.5,
+                history: std::collections::VecDeque::new(),
+            });
+        let (spec, rows) = runtime.dock_market_quotes(&settings);
+        assert_eq!(spec.widget_id, "markets");
+        assert_eq!(rows.len(), MarketSymbol::ALL.len());
+        assert_eq!(rows[0].ticker, symbol.display_ticker());
+        assert_ne!(rows[0].price, "—");
+        assert!(rows[0].change.as_deref().is_some_and(|c| c.contains("1.5")));
+        assert!(rows[1..].iter().all(|row| row.price == "—"));
+
+        // The symbol cycled on the chip wins over the saved one.
+        runtime.markets_selected_symbol = Some(MarketSymbol::Btc);
+        let (_, rows) = runtime.dock_market_quotes(&settings);
+        assert_eq!(rows[0].ticker, MarketSymbol::Btc.display_ticker());
+    }
+
+    #[test]
+    fn dock_finance_card_requests_the_day_change_once() {
+        let mut runtime = WidgetRuntime::default();
+        runtime.set_dock_card(Some("crypto"));
+        assert_eq!(runtime.dock_card_widget, Some("crypto"));
+        assert!(runtime.dock_card_day_change_pending);
+        runtime.set_dock_card(Some("weather"));
+        assert_eq!(runtime.dock_card_widget, None);
+        assert!(!runtime.dock_card_day_change_pending);
+        runtime.set_dock_card(Some("stockmarket"));
+        assert_eq!(runtime.dock_card_widget, Some("stockmarket"));
+        runtime.set_dock_card(None);
+        assert_eq!(runtime.dock_card_widget, None);
     }
 
     #[test]

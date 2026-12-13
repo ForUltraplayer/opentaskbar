@@ -792,17 +792,32 @@ pub(super) fn island(settings: &DockSettings) -> IslandDetailSpec {
         };
     }
 
+    // The status is the headline; repeating the widget name there only truncated both.
+    let configured = is_configured(settings);
     IslandDetailSpec {
         widget_id: "calendar".to_owned(),
         title: widget_name("calendar"),
-        headline: widget_name("calendar"),
-        subtitle: status_text(error, false),
+        headline: status_text(error, false),
+        subtitle: String::new(),
         rows: vec![super::WidgetRuntime::island_detail_row(
             loc::t("WidgetDetailStatus"),
             status_text(error, false),
             None,
         )],
-        actions: Vec::new(),
+        actions: vec![IslandDetailAction {
+            id: if configured {
+                "refresh"
+            } else {
+                "open_settings"
+            }
+            .to_owned(),
+            label: loc::t(if configured {
+                "AiUsageRefresh"
+            } else {
+                "CalendarConfigureButton"
+            }),
+            primary: true,
+        }],
         has_full_flyout: true,
         stats: None,
         live: None,

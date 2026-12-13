@@ -139,6 +139,19 @@ impl Painter<'_> {
         r: Rect,
         brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
+        // SAFETY: forwarded to `text_aligned` on the live render target.
+        unsafe { self.text_aligned(text, fmt, r, brush, false) }
+    }
+
+    /// Draws `text` inside `r`, optionally centering actual glyph ink vertically.
+    unsafe fn text_aligned(
+        &self,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        r: Rect,
+        brush: &ID2D1SolidColorBrush,
+        center_ink: bool,
+    ) -> Result<()> {
         if text.is_empty() || r.2 - r.0 < 1.0 || r.3 - r.1 < 1.0 {
             return Ok(());
         }
@@ -156,8 +169,13 @@ impl Painter<'_> {
                     length: u32::try_from(wide.len()).unwrap_or(u32::MAX),
                 },
             );
+            let y = if center_ink {
+                r.1 + crate::dock::dcomp::text::text_ink_center_offset(&layout)
+            } else {
+                r.1
+            };
             self.dc.DrawTextLayout(
-                Vector2 { X: r.0, Y: r.1 },
+                Vector2 { X: r.0, Y: y },
                 &layout,
                 brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -246,6 +264,47 @@ impl Painter<'_> {
     }
 }
 
+struct FlipLayout {
+    left: f32,
+    tile_w: f32,
+    tile_h: f32,
+    gap: f32,
+    colon_w: f32,
+}
+
+fn flip_layout(width: f32, height: f32) -> FlipLayout {
+    let tile_h = if height <= 34.0 {
+        ((height - 8.0).clamp(16.0, 22.0) * 0.5).floor() * 2.0
+    } else if height <= 42.0 {
+        22.0
+    } else {
+        24.0
+    };
+    let natural_w = (tile_h * 0.625).round();
+    let scale = ((width - 4.0) / (4.0 * natural_w + 14.0)).clamp(0.0, 1.0);
+    let tile_w = (natural_w * scale).floor();
+    let gap = (2.0 * scale).floor();
+    let colon_w = (6.0 * scale).floor();
+    let total = 4.0 * tile_w + 4.0 * gap + colon_w;
+    FlipLayout {
+        left: ((width - total) * 0.5).round(),
+        tile_w,
+        tile_h,
+        gap,
+        colon_w,
+    }
+}
+
+#[test]
+fn flip_clock_keeps_all_four_digits_inside_a_shrunken_chip() {
+    for (width, height) in [(66.0, 40.0), (54.0, 48.0), (96.0, 40.0)] {
+        let layout = flip_layout(width, height);
+        let right = layout.left + 4.0 * (layout.tile_w + layout.gap) + layout.colon_w;
+        assert!(layout.tile_w >= 9.0);
+        assert!(layout.left >= 2.0 && right <= width);
+    }
+}
+
 impl DcompEngine {
     /// Draws a compact productivity capsule inside `width × height` DIPs.
     ///
@@ -265,101 +324,160 @@ impl DcompEngine {
             ink: Theme::new(is_dark),
         };
         let cy = height * 0.5;
+        let compact = height <= 42.0;
+        let pad = if compact { 10.0 } else { 12.0 };
         let primary = |alpha| unsafe { p.solid(p.ink.primary, alpha) };
         // SAFETY: every call draws on the caller's live render target.
         unsafe {
             match chip {
                 ProductivityChip::FlipClock { hours, minutes, .. } => {
-                    let tile_h = (height - 8.0).clamp(16.0, 24.0);
-                    let tile_w = (tile_h * 0.625).round();
-                    let total = 4.0 * tile_w + 3.0 * 2.0 + 7.0;
-                    let mut x = ((width - total) * 0.5).max(0.0);
-                    let top = cy - tile_h * 0.5;
-                    let fmt = p.format(15.0, true, 0)?;
-                    let face = p.ink.wash(0.09);
-                    let page = if is_dark {
-                        (0x0f, 0x10, 0x13)
+                    let FlipLayout {
+                        left: mut x,
+                        tile_w,
+                        tile_h,
+                        gap,
+                        colon_w,
+                    } = flip_layout(width, height);
+                    let top = ((height - tile_h) * 0.5).round();
+                    let mid = top + (tile_h * 0.5).floor();
+                    let font_sz = if tile_h >= 24.0 {
+                        15.0
+                    } else if tile_h >= 22.0 {
+                        13.5
                     } else {
-                        (0xec, 0xee, 0xf1)
+                        (tile_h * 0.62).clamp(10.0, 13.5)
+                    };
+                    let fmt = p.format(font_sz.min(tile_w + 1.0), true, 0)?;
+                    let face_top = p.ink.wash(if is_dark { 0.11 } else { 0.10 });
+                    let face_bot_shade = color_rgba(0, 0, 0, if is_dark { 0.16 } else { 0.05 });
+                    let hinge_col = if is_dark {
+                        color_rgba(0x0f, 0x10, 0x13, 0.88)
+                    } else {
+                        color_rgba(0xec, 0xee, 0xf1, 0.90)
                     };
                     let ink = primary(0.98)?;
-                    let colon = p.solid(p.ink.secondary, 0.9)?;
-                    for (index, digit) in hours.chars().chain(minutes.chars()).enumerate() {
+                    let colon_brush = p.solid(p.ink.secondary, 0.85)?;
+                    let hinge_brush = p.brush(hinge_col)?;
+                    let bot_brush = p.brush(face_bot_shade)?;
+                    let mut digit_buf = [0u8; 4];
+                    for (index, digit) in hours.chars().chain(minutes.chars()).take(4).enumerate() {
                         if index == 2 {
-                            p.text(
-                                ":",
-                                &fmt,
-                                (x - 1.0, top, x + 8.0, top + tile_h - 1.0),
-                                &colon,
-                            )?;
-                            x += 9.0;
+                            // Draw two crisp symmetric colon dots centered in the colon slot.
+                            let cx = x + colon_w * 0.5;
+                            let dot_r = if tile_h >= 22.0 { 1.15 } else { 1.0 };
+                            let dot_dy = (tile_h * 0.16).round().max(2.5);
+                            for dy in [-dot_dy, dot_dy] {
+                                dc.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: Vector2 { X: cx, Y: mid + dy },
+                                        radiusX: dot_r,
+                                        radiusY: dot_r,
+                                    },
+                                    &colon_brush,
+                                );
+                            }
+                            x += colon_w + gap;
                         }
                         let tile = (x, top, x + tile_w, top + tile_h);
-                        p.fill(tile, 4.0, face)?;
-                        p.text(&digit.to_string(), &fmt, tile, &ink)?;
-                        let mid = ((tile.1 + tile.3) * 0.5).floor();
-                        let line = p.solid(page, 0.9)?;
-                        dc.FillRectangle(&rect(tile.0, mid, tile.2, mid + 1.0), &line);
-                        x += tile_w + 2.0;
+                        p.fill(tile, 4.0, face_top)?;
+                        dc.PushAxisAlignedClip(
+                            &rect(tile.0, mid, tile.2, tile.3),
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                        dc.FillRoundedRectangle(
+                            &rrect(tile.0, tile.1, tile.2, tile.3, 4.0),
+                            &bot_brush,
+                        );
+                        dc.PopAxisAlignedClip();
+                        let digit_str = digit.encode_utf8(&mut digit_buf);
+                        p.text_aligned(digit_str, &fmt, tile, &ink, true)?;
+                        dc.FillRectangle(&rect(tile.0, mid, tile.2, mid + 1.0), &hinge_brush);
+                        x += tile_w + gap;
                     }
                 }
                 ProductivityChip::Notes { latest, count } => {
+                    let icon_l = pad;
+                    let text_l = icon_l + 22.0;
                     p.glyph(
                         NOTE_GLYPH,
-                        (12.0, cy - 9.0, 30.0, cy + 9.0),
-                        15.0,
+                        (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                        14.5,
                         p.ink.warm,
                         0.96,
                     )?;
-                    let badge_fmt = p.format(11.0, true, 0)?;
+                    let badge_fmt = p.format(10.5, true, 0)?;
                     let label = count.to_string();
-                    let badge_w = (p.measure(&label, &badge_fmt) + 14.0).max(20.0);
-                    let badge = (width - 14.0 - badge_w, cy - 10.0, width - 14.0, cy + 10.0);
-                    p.fill(badge, 10.0, p.ink.wash(0.09))?;
+                    let badge_h = if compact { 18.0 } else { 20.0 };
+                    let badge_w = (p.measure(&label, &badge_fmt) + 12.0).max(19.0);
+                    let badge_r = width - pad;
+                    let badge = (
+                        badge_r - badge_w,
+                        cy - badge_h * 0.5,
+                        badge_r,
+                        cy + badge_h * 0.5,
+                    );
+                    p.fill(badge, badge_h * 0.5, p.ink.wash(0.09))?;
                     let muted = p.solid(p.ink.secondary, 0.95)?;
                     p.text(&label, &badge_fmt, badge, &muted)?;
                     p.text(
                         latest,
-                        &p.format(13.0, false, 1)?,
-                        (38.0, 0.0, badge.0 - 8.0, height),
+                        &p.format(12.5, false, 1)?,
+                        (text_l, 0.0, (badge.0 - 7.0).max(text_l + 12.0), height),
                         &primary(0.98)?,
                     )?;
                 }
                 ProductivityChip::Clipboard { latest } => {
+                    let icon_l = pad;
+                    let text_l = icon_l + 22.0;
                     p.glyph(
                         CLIPBOARD_GLYPH,
-                        (12.0, cy - 9.0, 30.0, cy + 9.0),
-                        15.0,
+                        (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                        14.5,
                         p.ink.secondary,
                         0.96,
                     )?;
                     p.text(
                         latest,
-                        &p.mono_format(12.0)?,
-                        (38.0, 0.0, width - 14.0, height),
+                        &p.mono_format(11.5)?,
+                        (text_l, 0.0, (width - pad).max(text_l + 12.0), height),
                         &primary(0.98)?,
                     )?;
                 }
                 ProductivityChip::Awake { countdown, active } => {
                     let icon = if *active { p.ink.warm } else { p.ink.secondary };
+                    let Some(switch) = crate::widgets::awake::chip_switch_bounds(width, height)
+                    else {
+                        p.glyph(
+                            AWAKE_GLYPH,
+                            (0.0, cy - 9.0, width, cy + 9.0),
+                            15.0,
+                            icon,
+                            if *active { 0.98 } else { 0.86 },
+                        )?;
+                        return Ok(());
+                    };
+                    let icon_l = pad;
+                    let text_l = icon_l + 22.0;
                     p.glyph(
                         AWAKE_GLYPH,
-                        (12.0, cy - 9.0, 30.0, cy + 9.0),
-                        15.0,
+                        (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                        14.5,
                         icon,
                         0.96,
                     )?;
-                    let switch = (width - 14.0 - 26.0, cy - 8.0, width - 14.0, cy + 8.0);
                     p.switch(switch, *active, p.ink.ok)?;
                     let ink = if *active {
                         primary(0.98)?
                     } else {
                         p.solid(p.ink.secondary, 0.95)?
                     };
+                    if switch.0 - text_l < 19.0 {
+                        return Ok(());
+                    }
                     p.text(
                         countdown,
-                        &p.format(13.0, true, 1)?,
-                        (38.0, 0.0, switch.0 - 8.0, height),
+                        &p.format(12.5, true, 1)?,
+                        (text_l, 0.0, switch.0 - 7.0, height),
                         &ink,
                     )?;
                 }

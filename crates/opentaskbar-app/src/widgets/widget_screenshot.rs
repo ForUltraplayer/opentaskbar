@@ -98,15 +98,25 @@ pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
         dock_descriptor: true,
         virtual_widget: false,
         live_preview: true,
-        has_flyout: false,
+        has_flyout: true,
         has_settings: false,
         shrink_priority: ShrinkPriority::Normal,
         hardware: HardwareNeed::None,
     }
 };
 
-/// Resolves which of the 3 inline buttons inside the Screenshot dock chip was
-/// hit (`0` = Instant Screenshot, `1` = Screen Record, `2` = Area Snip).
+/// Inline controls in paint order. The separate legacy menu also offers recording.
+pub(crate) const CHIP_MODES: [(&str, u32); 3] = [
+    ("ScreenshotModeRegion", SCREENSHOT_ACTION_SNIP),
+    ("ScreenshotModeWindow", SCREENSHOT_ACTION_WINDOW),
+    ("ScreenshotModeFullscreen", SCREENSHOT_ACTION_INSTANT),
+];
+
+pub(crate) fn capture_chip_zone(x: f32, width: f32, dispatch: impl FnOnce(u32) -> bool) -> bool {
+    let zone = screenshot_chip_zone(x, width);
+    dispatch(CHIP_MODES[usize::from(zone)].1)
+}
+
 #[must_use]
 pub fn screenshot_chip_zone(rel_x_dips: f32, width_dips: f32) -> u8 {
     if width_dips <= 0.0 || !rel_x_dips.is_finite() {
@@ -636,7 +646,7 @@ mod tests {
     fn screenshot_widget_descriptor_has_correct_category_and_flyout() {
         assert_eq!(SCREENSHOT_WIDGET_DESC.category, "Productivity");
         assert_eq!(SCREENSHOT_WIDGET_DESC.id, "screenshot");
-        const { assert!(!SCREENSHOT_WIDGET_DESC.has_flyout) };
+        const { assert!(SCREENSHOT_WIDGET_DESC.has_flyout) };
         assert_eq!(screenshot_chip_zone(10.0, 104.0), 0);
         assert_eq!(screenshot_chip_zone(52.0, 104.0), 1);
         assert_eq!(screenshot_chip_zone(92.0, 104.0), 2);

@@ -73,7 +73,6 @@ const SHELL_TRAY_SIGNATURE: u32 = 0x3475_3423;
 pub const NIM_ADD: u32 = 0;
 pub const NIM_MODIFY: u32 = 1;
 pub const NIM_DELETE: u32 = 2;
-pub const NIM_SETFOCUS: u32 = 3;
 pub const NIM_SETVERSION: u32 = 4;
 
 /// `NOTIFYICONDATA.uFlags` bits.

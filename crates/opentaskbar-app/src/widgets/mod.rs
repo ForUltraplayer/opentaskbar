@@ -2,12 +2,12 @@
 //!
 //! Built-in catalog categories:
 //! - `Time & Weather`    (6): `clock`, `prayer`, `weather`, `dayprogress`, `stopwatch`, `countdown`
-//! - `System & Hardware` (6): `stats`, `netspeed`, `battery`, `bluetoothbattery`, `storage`, `uptime`
+//! - `System & Hardware` (5): `stats`, `netspeed`, `battery`, `bluetoothbattery`, `storage`
 //! - `AI Quotas`         (9): `aiusage_claude`, `aiusage_codex`,
 //!   `aiusage_opencode`, `aiusage_copilot`, `aiusage_deepseek`,
 //!   `aiusage_ollama`, `aiusage_kimi`, `aiusage_openrouter`, `aiusage_cursor`
 //! - `Media & Controls`  (5): `media`, `audio`, `brightness`, `quicksettings`, `keyboard`
-//! - `Productivity`      (9): `focus`, `awake`, `screenshot`, `quicknotes`, `todo`, `filedrop`, `clipboardhistory`, `email`, `colorpicker`
+//! - `Productivity`      (8): `focus`, `awake`, `screenshot`, `quicknotes`, `todo`, `filedrop`, `clipboardhistory`, `email`
 //! - `Finance`           (3): `currency`, `crypto`, `stockmarket`
 //! - `Developer`         (5): `gitstatus`, `githubactivity`, `dev_plausible`, `dev_datafast`, `dev_dub`
 //!
@@ -28,7 +28,6 @@
 pub mod ai_flyout;
 pub mod awake;
 pub mod catalog_ops;
-pub mod colorpicker;
 pub mod custom_widgets;
 pub mod focus_break;
 mod local_store;
@@ -40,12 +39,11 @@ pub mod shutdown_timer;
 pub mod speedtest;
 pub mod sticky_notes;
 mod system_info;
-pub mod uptime;
 pub mod widget_icons;
 pub mod widget_screenshot;
 
 pub use opentaskbar_widgets::{
-    color_math, diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
+    diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,
 };
 
 pub mod media_ext {
@@ -154,11 +152,11 @@ pub use registry::{
     bluetooth_tile_at, bluetooth_tile_span, bluetooth_width_dips, brightness_width_dips,
     calendar_width_dips, canonical_widget_id, catalog_widgets, category_i18n_key, clock_width_dips,
     descriptor_for, descriptor_has_settings, hardware_available, netspeed_compact,
-    netspeed_width_dips, prayer_width_dips, prayer_width_dips_for, privacy_compact,
-    privacy_width_dips, stats_column_layout, stats_row_layout, stats_width_dips,
-    storage_width_dips, storage_width_dips_for, weather_icon_only, weather_show_range,
-    weather_width_dips, weather_width_dips_for, widget_descriptor, widget_has_flyout,
-    widget_has_hover_flyout, widget_has_inline_settings, widget_layout, widget_name,
+    netspeed_width_dips, prayer_width_dips, prayer_width_dips_for, stats_column_layout,
+    stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
+    weather_icon_only, weather_show_range, weather_width_dips, weather_width_dips_for,
+    widget_descriptor, widget_has_flyout, widget_has_hover_flyout, widget_has_inline_settings,
+    widget_layout, widget_name,
 };
 pub use speedtest::{
     NET_SPEED_TEST_SERVER_SETTING, SpeedTestChoice, SpeedTestController, SpeedTestServer,
@@ -181,7 +179,6 @@ mod crypto;
 mod currency;
 pub(crate) mod developer;
 mod email;
-pub(crate) mod finance;
 mod flyout_detail;
 mod format;
 mod git_status;

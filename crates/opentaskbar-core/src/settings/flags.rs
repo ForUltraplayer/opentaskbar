@@ -47,10 +47,6 @@ pub const DEFAULT_FINANCE_MONTHLY_GOAL_USD: f64 = 15_000.0;
 pub const FINANCE_MONTHLY_GOAL_MIN_USD: f64 = 1.0;
 pub const FINANCE_MONTHLY_GOAL_MAX_USD: f64 = 100_000_000.0;
 
-pub fn default_finance_monthly_goal_usd() -> f64 {
-    DEFAULT_FINANCE_MONTHLY_GOAL_USD
-}
-
 pub fn default_glass_blur_sigma() -> f64 {
     DEFAULT_GLASS_BLUR_SIGMA
 }

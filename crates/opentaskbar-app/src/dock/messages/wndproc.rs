@@ -846,6 +846,50 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_APP_GENIE_WINDOW_ACTION => {
+            for action in crate::dock::run::drain_genie_window_actions() {
+                match action {
+                    crate::dock::run::GenieWindowAction::Activate { hwnd, pid } => {
+                        let _ = state.activate_window_with_genie(hwnd, pid, None);
+                    }
+                    crate::dock::run::GenieWindowAction::ActivateOrToggle { hwnd, pid } => {
+                        let _ = state.activate_or_toggle_window_with_genie(hwnd, pid, None);
+                    }
+                    crate::dock::run::GenieWindowAction::Close { hwnd, pid } => {
+                        if !state.close_window_with_genie(hwnd, pid, None)
+                            && !tracker::close_window_verified(hwnd, pid)
+                        {
+                            let error_message = opentaskbar_core::i18n::t("ErrorAppGracefulClose");
+                            if std::thread::Builder::new()
+                                .name("genie-window-close".into())
+                                .spawn(move || {
+                                    if !crate::platform::win32_helpers::close_window_via_uia(
+                                        hwnd, pid,
+                                    ) {
+                                        tray::show_action_error(0, &error_message);
+                                    }
+                                })
+                                .is_err()
+                            {
+                                tray::show_action_error(
+                                    0,
+                                    &opentaskbar_core::i18n::t("ErrorAppGracefulClose"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            0
+        }
+        WM_APP_EXTERNAL_MINIMIZE => {
+            if lparam == 0 {
+                state.capture_external_minimize_snapshot(wparam);
+            } else {
+                state.note_external_foreground();
+            }
+            0
+        }
         WM_APP_FULLSCREEN_RECHECK => {
             if !state.is_suspended() {
                 state.recheck_fullscreen_now();
@@ -1697,11 +1741,9 @@ impl DockState {
                 AppContextAction::Open => {
                     let identities: Vec<(usize, u32)> =
                         slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
-                    if !tracker::activate_or_toggle_verified(&identities, self.keyboard_target_hwnd)
-                    {
+                    if !self.activate_dock_windows(idx, &identities) {
                         pins::launch_app(slot.launch_path, window, false);
                     }
-                    self.note_external_foreground();
                 }
                 AppContextAction::NewWindow => pins::launch_app(slot.launch_path, window, false),
                 AppContextAction::RunAsAdmin => pins::launch_app(slot.launch_path, window, true),
@@ -1780,6 +1822,25 @@ impl DockState {
                             }
                             self.reload_settings_live();
                         }
+                    }
+                }
+                AppContextAction::Minimize => {
+                    if let [only] = slot.windows.as_slice() {
+                        let _ = self.minimize_window_with_genie(only.hwnd, only.pid, Some(idx));
+                    } else {
+                        for w in &slot.windows {
+                            let _ = self.minimize_window_with_genie(w.hwnd, w.pid, Some(idx));
+                        }
+                    }
+                }
+                AppContextAction::Restore => {
+                    if let Some(target) = slot
+                        .windows
+                        .iter()
+                        .find(|w| unsafe { IsIconic(w.hwnd as HWND) != 0 })
+                        .or_else(|| slot.windows.first())
+                    {
+                        let _ = self.restore_window_with_genie(target.hwnd, target.pid, Some(idx));
                     }
                 }
                 AppContextAction::Close => {
@@ -2346,19 +2407,18 @@ impl DockState {
         if stopped_blink && widgets::telemetry::chip_click_opens_claude(id, &self.settings) {
             return;
         }
-        if id == "screenshot" {
-            crate::ui::flyout::dismiss_active_flyout();
-            self.hide_tooltip_for_flyout();
-            self.flyout_focus_return = 0;
-        }
-        let rel_x = layout::widget_direct_click_x(
-            id,
-            width * 0.5,
-            layout::is_vertical(effective_edge(&self.settings)),
-        );
-        let outcome = self
-            .widget_runtime
-            .handle_direct_click(id, rel_x, width, &mut self.settings);
+        let outcome = if matches!(id, "screenshot" | "awake") {
+            // Keyboard activation selects the whole chip, never an inline control.
+            widgets::DirectClickOutcome::OpenFlyout
+        } else {
+            let rel_x = layout::widget_direct_click_x(
+                id,
+                width * 0.5,
+                layout::is_vertical(effective_edge(&self.settings)),
+            );
+            self.widget_runtime
+                .handle_direct_click(id, rel_x, width, &mut self.settings)
+        };
         match outcome {
             widgets::DirectClickOutcome::SettingsChanged => {
                 if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -2439,7 +2499,7 @@ impl DockState {
         if shift || hwnds.is_empty() {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
         } else if hwnds.len() > 1 && is_foreground {
-            tracker::cycle_windows(&hwnds, false);
+            let _ = self.cycle_dock_windows_with_genie(idx, &identities, false);
         } else if !self.activate_dock_windows(idx, &identities) {
             pins::launch_app(launch_path, hwnds.first().copied(), false);
         }
@@ -2609,22 +2669,29 @@ impl DockState {
             return;
         }
         let moving = self.step_animations(now);
-        if self.genie.is_some() {
+        let had_genie = self.genie.is_some();
+        if had_genie {
             self.tick_genie();
         }
+        let genie_active = self.genie.is_some();
         let effective = effective_animations_enabled(
             self.settings.animations_enabled,
             self.settings.focus_mode,
         );
-        if !vsync_tick_allowed(effective, moving || self.genie.is_some()) {
+        if !vsync_tick_allowed(effective, moving || genie_active) {
             // Park BEFORE submitting the final snapped frame so `sync_rect_quantized`
             // sees `is_animating() == false` and snaps glass surfaces cleanly once.
             self.set_animating(false);
         }
-        self.update_visuals();
-        // Re-evaluate the input region after a frame so the headroom stops
-        // blocking the app behind it as soon as animations settle.
-        self.sync_input_region();
+        if had_genie && !genie_active {
+            self.evaluate_auto_hide();
+        }
+        if moving || !genie_active {
+            self.update_visuals();
+            // Re-evaluate the input region after a frame so the headroom stops
+            // blocking the app behind it as soon as animations settle.
+            self.sync_input_region();
+        }
     }
 
     fn handle_window_creation_timer(&mut self) {

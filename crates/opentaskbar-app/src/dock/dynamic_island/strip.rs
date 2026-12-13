@@ -90,25 +90,6 @@ pub fn island_button_click_action(button: IslandButton) -> IslandClickAction {
     }
 }
 
-/// `PageCount.Text` uses culture-aware `{0:00} / {1:00}` formatting. The
-/// catalog key is requested first; locales that omit it fall back to the
-/// numeric format instead of displaying a raw key.
-pub fn page_count_text(current_page: usize, total_pages: usize) -> String {
-    const KEY: &str = "DynamicIslandPageCount";
-    let template = loc::t(KEY);
-    if template == KEY {
-        format!("{:02} / {:02}", current_page + 1, total_pages)
-    } else {
-        loc::t_fmt(
-            KEY,
-            &[
-                &format!("{:02}", current_page + 1),
-                &format!("{:02}", total_pages),
-            ],
-        )
-    }
-}
-
 /// Approximates `_details.Measure(new Size(640, ...)).DesiredSize.Width`.
 pub fn details_desired_width(details: &WidgetDetails) -> f32 {
     let longest = details

@@ -58,7 +58,6 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("social_instagram", "Productivity"),
     ("social_x", "Productivity"),
     ("markets", "Finance"),
-    ("colorpicker", "Productivity"),
     ("calendar", "Productivity"),
     ("kick", "Productivity"),
 ];
@@ -130,7 +129,7 @@ fn flyout_gate_covers_every_flyout_widget() {
         assert_eq!(widget_has_flyout(&w.id.to_uppercase()), expected);
     }
     assert!(!widget_has_flyout("media"));
-    assert!(!widget_has_flyout("screenshot"));
+    assert!(widget_has_flyout("screenshot"));
     assert!(widget_has_flyout("keyboard"));
     for ai in telemetry::AI_PROVIDERS {
         assert!(
@@ -145,7 +144,7 @@ fn flyout_gate_covers_every_flyout_widget() {
         );
     }
     assert!(widget_has_flyout("CUSTOM:demo"));
-    for disabled in ["battery", "unknown"] {
+    for disabled in ["worldclock", "unknown"] {
         assert!(
             !widget_has_flyout(disabled),
             "{disabled} should not have a flyout"
@@ -858,14 +857,6 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         "dev_supabase",
         "dev_resend",
         "dev_leetcode",
-        "fin_total_revenue",
-        "fin_stripe",
-        "fin_polar",
-        "fin_lemon_squeezy",
-        "fin_paddle",
-        "fin_gumroad",
-        "fin_dodo",
-        "fin_shopify",
         "calendar",
     ] {
         assert_eq!(
@@ -874,19 +865,19 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             "{id} should open its flyout on direct click"
         );
     }
-    // The flyout opener refuses widgets the registry marks flyout-free.
-    assert!(widget_has_flyout("netspeed"));
-    assert!(!widget_has_flyout("bluetoothbattery"));
-    assert_eq!(
-        runtime.handle_direct_click_with_launcher(
-            "bluetoothbattery",
-            20.0,
-            244.0,
-            &mut settings,
-            |uri| assert_eq!(uri, "ms-settings:bluetooth"),
-        ),
-        DirectClickOutcome::Handled
-    );
+    for id in ["battery", "storage", "bluetoothbattery"] {
+        assert!(widget_has_flyout(id));
+        assert_eq!(
+            runtime.handle_direct_click_with_launcher(
+                id,
+                20.0,
+                140.0,
+                &mut settings,
+                |uri| panic!("unexpected launch {uri}")
+            ),
+            DirectClickOutcome::OpenFlyout
+        );
+    }
     // Media is flyout-free: a body click is handled in place.
     assert!(!widget_has_flyout("media"));
     assert_eq!(
@@ -1349,25 +1340,29 @@ fn per_widget_density_drives_weather_and_storage_compact_widths() {
 }
 
 #[test]
-fn screenshot_widget_groups_capture_record_and_snip_in_one_chip() {
+fn screenshot_chip_tooltips_match_dispatched_capture_modes() {
+    use widget_screenshot::*;
     let mut runtime = WidgetRuntime::default();
     let settings = DockSettings::default();
     let spec = runtime.chip_spec("screenshot", &settings, true);
     assert!(matches!(spec, WidgetChipSpec::Screenshot { .. }));
     let lines = spec.details_lines();
     assert_eq!(lines.len(), 1);
-    assert_eq!(
-        runtime.hover_tooltip("screenshot", Some(0), &settings),
-        loc::t("ScreenshotInstantTitle")
-    );
-    assert_eq!(
-        runtime.hover_tooltip("screenshot", Some(1), &settings),
-        loc::t("ScreenshotRecordTitle")
-    );
-    assert_eq!(
-        runtime.hover_tooltip("screenshot", Some(2), &settings),
-        loc::t("ScreenshotSnipTitle")
-    );
+    for (x, label, action) in [
+        (12.0, "ScreenshotModeRegion", SCREENSHOT_ACTION_SNIP),
+        (52.0, "ScreenshotModeWindow", SCREENSHOT_ACTION_WINDOW),
+        (92.0, "ScreenshotModeFullscreen", SCREENSHOT_ACTION_INSTANT),
+    ] {
+        let zone = screenshot_chip_zone(x, 104.0);
+        assert_eq!(
+            runtime.hover_tooltip("screenshot", Some(zone), &settings),
+            loc::t(label)
+        );
+        assert!(capture_chip_zone(x, 104.0, |command| {
+            assert_eq!(command, action);
+            true
+        }));
+    }
     assert_eq!(
         runtime.hover_tooltip("screenshot", None, &settings),
         loc::t("WidgetScreenshot")
@@ -2025,7 +2020,7 @@ fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
 
     let opt = WidgetOption::for_id("markets").expect("markets catalog descriptor");
     assert_eq!(opt.descriptor.category, "Finance");
-    assert_eq!(opt.descriptor.width_dips, 148.0);
+    assert_eq!(opt.descriptor.width_dips, 216.0);
     assert!(opt.has_settings);
     assert!(widget_has_flyout("markets"));
     assert!(widget_has_inline_settings("markets"));
@@ -2560,6 +2555,35 @@ fn analytics_widgets_render_chips_island_details_and_flyouts_from_cached_data() 
 }
 
 #[test]
+fn island_flip_clock_uses_the_page_city_for_digits_and_tooltip() {
+    let runtime = WidgetRuntime::default();
+    let settings = DockSettings {
+        worldclock_cities: vec![
+            "istanbul".to_owned(),
+            "london".to_owned(),
+            "tokyo".to_owned(),
+        ],
+        clock_24_hour: true,
+        ..Default::default()
+    };
+    let city_hour =
+        |id: &str, city: &str| {
+            let WidgetChipSpec::IslandProductivity(
+                island_productivity::ProductivityChip::FlipClock { hours, tooltip, .. },
+            ) = runtime.island_chip_spec(id, &settings, true)
+            else {
+                panic!("missing flip clock for {id}")
+            };
+            assert!(tooltip.starts_with(city), "{tooltip}");
+            hours
+        };
+    assert_ne!(
+        city_hour("worldclock@london", "London"),
+        city_hour("worldclock@tokyo", "Tokyo")
+    );
+}
+
+#[test]
 fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
     use crate::dock::dynamic_island::SurfaceAtmosphere;
 
@@ -2576,7 +2600,9 @@ fn worldclock_chip_middle_click_cycle_and_flyout_atmosphere_shift() {
     // Registry metadata, category, flyout, inline settings, and search aliases.
     let wc_opt = WidgetOption::for_id("worldclock").expect("worldclock descriptor");
     assert_eq!(wc_opt.descriptor.category, "Time & Weather");
-    assert!(widget_has_flyout("worldclock"));
+    // World Clock has no dock flyout (maintainer call); middle-click and the
+    // inline settings keep working.
+    assert!(!widget_has_flyout("worldclock"));
     assert!(widget_has_inline_settings("worldclock"));
     assert!(wc_opt.matches_search("timezone"));
     assert_eq!(canonical_widget_id("WorldClock"), "worldclock");
@@ -2705,14 +2731,14 @@ fn brightness_chip_widths_tooltips_flyout_and_wheel_work_deterministically() {
             .matches_search("monitorian")
     );
 
-    // Width modes: 84 DIP with %, 48 DIP icon-only (clamped min 48 DIP in Compact density)
+    // Width modes: 136 DIP with warm bar + %, 48 DIP icon-only (clamped min 48 DIP in Compact density)
     assert_eq!(
         runtime.widget_width_dips_with_settings("brightness", &settings),
-        84.0
+        136.0
     );
     assert_eq!(
         runtime.widget_width_dips_for_density("brightness", &settings, 0.82),
-        84.0 * 0.82
+        136.0 * 0.82
     );
     settings.set_brightness_show_percent(false);
     assert_eq!(
@@ -2888,6 +2914,53 @@ fn battery_wave_timer_wakes_once_per_phase_step() {
         assert_eq!(phase(elapsed), phase(next - 3));
         elapsed = next;
     }
+}
+
+#[test]
+fn minimized_timers_open_the_card_even_at_the_right_edge() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    for id in ["focus", "stopwatch", "countdown"] {
+        for x in [2.0, 52.0, 103.0] {
+            assert_eq!(
+                runtime.handle_direct_click(id, x, 104.0, &mut settings),
+                DirectClickOutcome::OpenFlyout
+            );
+        }
+    }
+    assert!(!runtime.stopwatch_running && !runtime.countdown_running && !runtime.focus_running);
+}
+
+#[test]
+fn awake_only_toggles_inside_the_visible_switch() {
+    std::thread::spawn(|| {
+        let mut runtime = WidgetRuntime::default();
+        let settings = DockSettings::default();
+        for (x, y, w, h) in [
+            (10.0, 20.0, 96.0, 40.0),
+            (70.0, 2.0, 96.0, 40.0),
+            (94.0, 20.0, 96.0, 40.0),
+            (32.0, 20.0, 48.0, 40.0),
+        ] {
+            assert_eq!(
+                runtime.handle_awake_click(x, y, w, h, &settings),
+                DirectClickOutcome::OpenFlyout
+            );
+        }
+        assert!(!runtime.awake.is_active());
+        assert_eq!(
+            runtime.handle_awake_click(70.0, 20.0, 96.0, 40.0, &settings),
+            DirectClickOutcome::Handled
+        );
+        assert!(runtime.awake.is_active());
+        assert_eq!(
+            runtime.handle_awake_click(60.0, 24.0, 96.0, 48.0, &settings),
+            DirectClickOutcome::Handled
+        );
+        assert!(!runtime.awake.is_active());
+    })
+    .join()
+    .expect("awake switch test thread");
 }
 
 #[test]
@@ -3153,107 +3226,6 @@ fn analytics_flyouts_attach_brand_headers_and_structured_blocks() {
 }
 
 #[test]
-fn privacy_chip_flyout_and_island_reflect_all_three_studio_moods_and_no_mic() {
-    use crate::dock::dynamic_island::SurfaceAtmosphere;
-
-    let mut runtime = WidgetRuntime::default();
-    let mut settings = DockSettings::default();
-    settings.set_widget_enabled("privacy", true);
-    assert!(!widget_has_flyout("privacy"));
-    assert_eq!(
-        runtime.handle_direct_click("privacy", 24.0, 132.0, &mut settings),
-        DirectClickOutcome::OpenFlyout
-    );
-
-    // 1. Muted (Emerald Acoustic Lock)
-    runtime.privacy = telemetry::PrivacySnapshot {
-        mic_present: true,
-        mic_muted: true,
-        mic_volume: 85,
-        mic_device_name: Some("Shure MV7".to_owned()),
-        active_apps: Vec::new(),
-        mic_active_count: 0,
-        cam_active_count: 0,
-        mood: telemetry::PrivacyMood::Muted,
-    };
-    let muted_chip = runtime.chip_spec("privacy", &settings, true);
-    assert_eq!(
-        muted_chip.atmosphere(),
-        Some(SurfaceAtmosphere::Privacy(telemetry::PrivacyMood::Muted))
-    );
-    let muted_flyout = runtime.privacy_flyout(true);
-    assert_eq!(
-        muted_flyout.atmosphere,
-        Some(SurfaceAtmosphere::Privacy(telemetry::PrivacyMood::Muted))
-    );
-    assert!(muted_flyout.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|b| b.id == 1 && b.primary)
-    )));
-    assert!(muted_flyout.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::Note(text) if text == &loc::t("PrivacyGuardNoActiveApps")
-    )));
-
-    // 2. LiveActive (ON-AIR Crimson) with deduplicated MIC + CAM app
-    runtime.privacy = telemetry::PrivacySnapshot {
-        mic_present: true,
-        mic_muted: false,
-        mic_volume: 92,
-        mic_device_name: Some("Shure MV7".to_owned()),
-        active_apps: vec![telemetry::PrivacyAppAccess {
-            name: "Discord".to_owned(),
-            key: "discord".to_owned(),
-            uses_mic: true,
-            uses_cam: true,
-            last_used_start: 1000,
-        }],
-        mic_active_count: 1,
-        cam_active_count: 1,
-        mood: telemetry::PrivacyMood::LiveActive,
-    };
-    let live_chip = runtime.chip_spec("privacy", &settings, true);
-    assert_eq!(
-        live_chip.atmosphere(),
-        Some(SurfaceAtmosphere::Privacy(
-            telemetry::PrivacyMood::LiveActive
-        ))
-    );
-    let live_flyout = runtime.privacy_flyout(true);
-    assert!(live_flyout.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::GlyphStatRow { label, value, .. }
-            if label == "Discord" && value == &loc::t("PrivacyGuardBadgeMicCam")
-    )));
-    let island = runtime.island_detail_spec("privacy", &settings);
-    assert_eq!(island.widget_id, "privacy");
-    assert!(island.actions.iter().any(|a| a.id == "toggle_mic"));
-
-    // 3. NoMic graceful state (no crash, no mute button, Privacy Settings CTA remains)
-    runtime.privacy = telemetry::PrivacySnapshot::default();
-    let no_mic_flyout = runtime.privacy_flyout(false);
-    assert_eq!(
-        no_mic_flyout.atmosphere,
-        Some(SurfaceAtmosphere::Privacy(
-            telemetry::PrivacyMood::ReadyStandby
-        ))
-    );
-    assert!(!no_mic_flyout.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|b| b.id == 1)
-    )));
-
-    // 4. Disabling the widget releases cached privacy state cleanly
-    runtime.privacy.mic_present = true;
-    runtime.privacy.mic_muted = true;
-    runtime.release_disabled_widget_state(&settings);
-    settings.set_widget_enabled("privacy", false);
-    runtime.release_disabled_widget_state(&settings);
-    assert!(!runtime.privacy.mic_present);
-    assert_eq!(runtime.privacy.active_apps.len(), 0);
-}
-
-#[test]
 fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
     use crate::dock::dynamic_island::SurfaceAtmosphere;
     use crate::ui::flyout::FlyoutBlock;
@@ -3378,6 +3350,55 @@ fn kick_chip_and_single_channel_hero_show_viewers_or_followers() {
 }
 
 #[test]
+fn youtube_chip_tracks_artwork_revision_even_without_timeline() {
+    let runtime = WidgetRuntime::default();
+    let channel_id = "@OpenTaskbar";
+    runtime.social.lock().unwrap().youtube.data = Some(telemetry::YouTubeStats {
+        title: "Channel".to_owned(),
+        subscriber_count: 0,
+        view_count: 0,
+        video_count: 1,
+        hidden_subscriber_count: false,
+    });
+    // Inject the configuration result so this fixture never depends on a local API key.
+    let source = || {
+        let chip = runtime.youtube_chip(true, channel_id, true);
+        let snap = runtime.social.lock().unwrap().youtube.clone();
+        let card = youtube_live_detail(true, channel_id, &snap, &runtime.media_snapshot());
+        assert_eq!(chip.live_ambient().is_some(), card.active);
+        chip.live_ambient()
+    };
+    assert!(source().is_none());
+    {
+        let mut media = runtime.media_session.lock().unwrap();
+        media.title = "Video".to_owned();
+        media.artist = "Channel".to_owned();
+        media.playing = true;
+    }
+    assert_eq!(
+        source().unwrap().palette,
+        live_brand_palette(LivePlatform::YouTube)
+    );
+    assert!(
+        runtime
+            .youtube_chip(false, channel_id, true)
+            .live_ambient()
+            .is_none()
+    );
+    let art = media_ambient::sample_preview_artwork();
+    let expected = media_ambient::extract_ambient_palette(art.0, art.1, &art.2).unwrap();
+    {
+        let mut media = runtime.media_session.lock().unwrap();
+        media.cover_pixels = Some(art);
+        media.artwork_revision += 1;
+    }
+    assert_eq!(source().unwrap().palette, expected);
+    assert_eq!(runtime.media_ambient_palette(), Some(expected));
+    runtime.media_session.lock().unwrap().artist = "Different channel".to_owned();
+    assert!(source().is_none());
+}
+
+#[test]
 fn live_widgets_feed_island_pills_and_expanded_cards() {
     let runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
@@ -3417,6 +3438,23 @@ fn live_widgets_feed_island_pills_and_expanded_cards() {
         viewers: 384,
         ..Default::default()
     }];
+    for platform in [LivePlatform::Twitch, LivePlatform::Kick] {
+        let id = platform.brand_id();
+        let dock = runtime.chip_spec(id, &settings, true).live_ambient();
+        let island = runtime
+            .island_chip_spec(id, &settings, false)
+            .live_ambient();
+        let card = runtime.island_live_detail(id, &settings).unwrap();
+        assert_eq!(dock, island);
+        assert_eq!(dock.unwrap().palette, live_brand_palette(card.platform));
+        assert!(dock.unwrap().playing && card.active);
+        assert!(
+            runtime
+                .chip_spec(id, &DockSettings::default(), true)
+                .live_ambient()
+                .is_none()
+        );
+    }
     let twitch = pill_of("twitch").expect("twitch pill");
     assert_eq!(
         (
@@ -3448,4 +3486,81 @@ fn live_widgets_feed_island_pills_and_expanded_cards() {
             .live
             .is_none()
     );
+}
+
+#[test]
+fn timer_toggle_books_running_time_and_ignores_paused_time() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let ago = |secs| {
+        std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(secs))
+            .expect("uptime exceeds the test interval")
+    };
+
+    // Three paused seconds since the last tick must not count after Start.
+    runtime.last_tick = ago(3);
+    assert!(runtime.handle_island_detail_action("stopwatch", "toggle", &settings));
+    runtime.tick_timers(&settings);
+    assert!(runtime.stopwatch_running);
+    assert_eq!(runtime.stopwatch_secs, 0);
+
+    // Two running seconds since the last tick must count on Pause.
+    runtime.last_tick = ago(2);
+    assert!(runtime.handle_island_detail_action("stopwatch", "toggle", &settings));
+    assert!(!runtime.stopwatch_running);
+    assert_eq!(runtime.stopwatch_secs, 2);
+}
+
+#[test]
+fn unconfigured_and_paused_cards_offer_a_setup_action() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    settings.set_git_status_repo_path(String::new());
+    settings.set_clipboard_history_enabled(false);
+    let first_action = |runtime: &mut WidgetRuntime, settings: &DockSettings, id: &str| {
+        runtime
+            .island_detail_spec(id, settings)
+            .actions
+            .first()
+            .map(|action| action.id.clone())
+    };
+    for (id, expected) in [
+        ("gitstatus", "open_settings"),
+        ("clipboardhistory", "open_flyout"),
+        ("quicknotes", "open_flyout"),
+        ("clock", "open_flyout"),
+    ] {
+        assert_eq!(
+            first_action(&mut runtime, &settings, id).as_deref(),
+            Some(expected),
+            "{id}"
+        );
+    }
+    settings.set_clipboard_history_enabled(true);
+    assert_eq!(
+        first_action(&mut runtime, &settings, "clipboardhistory").as_deref(),
+        Some("open_settings")
+    );
+    if !super::calendar::is_configured(&settings) {
+        let spec = runtime.island_detail_spec("calendar", &settings);
+        assert_eq!(spec.actions[0].id, "open_settings");
+        assert_ne!(spec.headline, spec.title);
+    }
+}
+
+#[test]
+fn git_cards_state_their_status_once() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    for id in ["gitstatus", "githubactivity"] {
+        let spec = runtime.island_detail_spec(id, &settings);
+        // The card draws the developer body: its title and the status cell.
+        let dev = spec.dev.expect("developer body");
+        let IslandDevBody::StatGrid { cells, .. } = dev.body else {
+            panic!("{id}: expected a status grid");
+        };
+        assert_eq!(dev.title, spec.title, "{id}");
+        assert!(cells.iter().all(|cell| cell.value != dev.title), "{id}");
+    }
 }

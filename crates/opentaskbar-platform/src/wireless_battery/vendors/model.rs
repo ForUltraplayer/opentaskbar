@@ -204,12 +204,6 @@ pub fn reg_query_raw(key: Handle, name: &str, buffer: &mut [u8]) -> Option<(u32,
     (status == 0).then_some((kind, (size as usize).min(buffer.len())))
 }
 
-pub fn reg_dword(key: Handle, name: &str) -> Option<u32> {
-    let mut buf = [0u8; 4];
-    let (kind, size) = reg_query_raw(key, name, &mut buf)?;
-    (kind == REG_DWORD && size == 4).then(|| u32::from_le_bytes(buf))
-}
-
 pub fn reg_string(key: Handle, name: &str) -> Option<String> {
     let mut buffer = [0u8; 1024];
     let (kind, size) = reg_query_raw(key, name, &mut buffer)?;

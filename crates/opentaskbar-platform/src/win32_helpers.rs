@@ -117,6 +117,23 @@ pub fn set_window_long_ptr(
     }
 }
 
+/// Turns one `WM_CHAR` code unit into a character.
+///
+/// Characters outside the BMP (most emoji) arrive as two messages: the high surrogate is kept
+/// in `pending` and joined with the low one. A half without its partner is dropped.
+pub fn decode_wm_char(pending: &mut Option<u16>, code_unit: u32) -> Option<char> {
+    let unit = u16::try_from(code_unit).ok()?;
+    let high = pending.take();
+    match unit {
+        0xD800..=0xDBFF => {
+            *pending = Some(unit);
+            None
+        }
+        0xDC00..=0xDFFF => char::decode_utf16([high?, unit]).next()?.ok(),
+        _ => char::from_u32(code_unit),
+    }
+}
+
 /// Requests a window's standard accessibility close action. Call from a worker
 /// thread, since an out-of-process UI Automation provider can take time to respond.
 pub fn close_window_via_uia(hwnd: usize, pid: u32) -> bool {

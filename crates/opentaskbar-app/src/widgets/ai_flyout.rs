@@ -114,6 +114,7 @@ pub fn from_telemetry(full: &super::telemetry::AiFullDetail) -> AiFullDetail {
     }
 }
 
+#[cfg(test)]
 /// Parses an ISO-8601 reset timestamp into a concise local countdown relative to `now_epoch`.
 /// Returns `None` for absent/unparseable values so callers can fall back to chip data.
 pub fn parse_reset_countdown(iso: &str, now_epoch: u64) -> Option<String> {

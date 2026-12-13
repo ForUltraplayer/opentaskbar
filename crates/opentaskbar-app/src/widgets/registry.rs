@@ -223,8 +223,8 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "World Clock",
         "WidgetWorldClock",
         "Time & Weather",
-        128.0,
-        true,
+        96.0,
+        false,
         true,
         HardwareNeed::None,
         ShrinkPriority::Early,
@@ -256,7 +256,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Day Progress",
         "WidgetDayProgress",
         "Time & Weather",
-        102.0,
+        146.0,
         true,
         false,
         HardwareNeed::None,
@@ -267,7 +267,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Stopwatch",
         "WidgetStopwatch",
         "Time & Weather",
-        132.0,
+        116.0,
         true,
         false,
         HardwareNeed::None,
@@ -278,7 +278,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Countdown",
         "WidgetCountdown",
         "Time & Weather",
-        124.0,
+        120.0,
         true,
         true,
         HardwareNeed::None,
@@ -313,7 +313,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBattery",
         "System & Hardware",
         96.0,
-        false,
+        true,
         false,
         HardwareNeed::Battery,
         ShrinkPriority::Normal,
@@ -324,7 +324,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBluetoothBattery",
         "System & Hardware",
         78.0,
-        false,
+        true,
         true,
         HardwareNeed::Bluetooth,
         ShrinkPriority::Normal,
@@ -335,7 +335,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetStorage",
         "System & Hardware",
         136.0,
-        false,
+        true,
         true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
@@ -456,7 +456,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Linear",
         "WidgetDevLinear",
         "Developer",
-        136.0,
+        168.0,
         true,
         true,
         HardwareNeed::None,
@@ -467,7 +467,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Supabase",
         "WidgetDevSupabase",
         "Developer",
-        136.0,
+        144.0,
         true,
         true,
         HardwareNeed::None,
@@ -478,7 +478,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "GitHub PR & Issues",
         "WidgetDevGitHub",
         "Developer",
-        132.0,
+        104.0,
         true,
         true,
         HardwareNeed::None,
@@ -489,7 +489,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "GitHub Contributions",
         "WidgetDevGitHubActivity",
         "Developer",
-        116.0,
+        192.0,
         true,
         true,
         HardwareNeed::None,
@@ -500,7 +500,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "GitHub Stars",
         "WidgetDevGitHubOverview",
         "Developer",
-        148.0,
+        124.0,
         true,
         true,
         HardwareNeed::None,
@@ -511,7 +511,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "LeetCode",
         "WidgetDevLeetCode",
         "Developer",
-        116.0,
+        136.0,
         true,
         true,
         HardwareNeed::None,
@@ -545,7 +545,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Brightness",
         "WidgetBrightness",
         "Media & Controls",
-        84.0,
+        136.0,
         true,
         true,
         HardwareNeed::None,
@@ -579,7 +579,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Focus",
         "WidgetFocus",
         "Productivity",
-        128.0,
+        104.0,
         true,
         true,
         HardwareNeed::None,
@@ -590,7 +590,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Keep Awake",
         "WidgetAwake",
         "Productivity",
-        96.0,
+        136.0,
         true,
         true,
         HardwareNeed::None,
@@ -618,24 +618,13 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
-    catalog_wd(
-        "colorpicker",
-        "Color Picker",
-        "WidgetColorPicker",
-        "Productivity",
-        112.0,
-        true,
-        false,
-        HardwareNeed::None,
-        ShrinkPriority::Normal,
-    ),
     super::widget_screenshot::SCREENSHOT_WIDGET_DESC,
     catalog_wd(
         "quicknotes",
         "Quick Notes",
         "WidgetQuickNotes",
         "Productivity",
-        168.0,
+        184.0,
         true,
         true,
         HardwareNeed::None,
@@ -646,7 +635,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Todo",
         "WidgetTodo",
         "Productivity",
-        132.0,
+        184.0,
         true,
         false,
         HardwareNeed::None,
@@ -668,7 +657,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Clipboard History",
         "WidgetClipboard",
         "Productivity",
-        128.0,
+        172.0,
         true,
         true,
         HardwareNeed::None,
@@ -680,7 +669,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Currency",
         "WidgetCurrency",
         "Finance",
-        150.0,
+        208.0,
         true,
         true,
         HardwareNeed::None,
@@ -691,7 +680,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Crypto",
         "WidgetCrypto",
         "Finance",
-        158.0,
+        216.0,
         true,
         true,
         HardwareNeed::None,
@@ -702,7 +691,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Stock Market",
         "WidgetStockMarket",
         "Finance",
-        164.0,
+        216.0,
         true,
         true,
         HardwareNeed::Network,
@@ -713,7 +702,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Git Status",
         "WidgetGitStatus",
         "Developer",
-        152.0,
+        156.0,
         true,
         true,
         HardwareNeed::None,
@@ -724,7 +713,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "GitHub Repository",
         "WidgetGitHubActivity",
         "Developer",
-        176.0,
+        104.0,
         true,
         true,
         HardwareNeed::Network,
@@ -735,7 +724,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Email",
         "WidgetEmail",
         "Productivity",
-        130.0,
+        196.0,
         true,
         true,
         HardwareNeed::Network,
@@ -846,7 +835,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Markets",
         "WidgetMarkets",
         "Finance",
-        148.0,
+        216.0,
         true,
         true,
         HardwareNeed::None,
@@ -1014,9 +1003,7 @@ pub fn widget_has_inline_settings(id: &str) -> bool {
                 | "social_instagram"
                 | "social_x"
                 | "markets"
-                | "uptime"
                 | "calendar"
-                | "privacy"
         )
 }
 
@@ -1137,7 +1124,74 @@ pub fn weather_width_dips_for(settings: &DockSettings) -> f32 {
 /// Weather chips only have room for the Hi/Lo range at the full 196 DIP layout.
 #[must_use]
 pub fn weather_show_range(width_dips: f32) -> bool {
-    width_dips >= 184.0
+    width_dips >= WEATHER_FULL_LAYOUT_MIN_DIPS
+}
+
+const WEATHER_FULL_LAYOUT_MIN_DIPS: f32 = 184.0;
+
+/// Keep the compact layout while giving the localized weather labels room to grow.
+pub(crate) fn weather_width_for_content(
+    spec: &crate::dock::dcomp::WidgetChipSpec,
+    base_width: f32,
+    measure: impl Fn(&str, f32, bool) -> f32,
+) -> f32 {
+    use crate::design::fonts::{scaled_role_size, scaled_size};
+    use crate::design::tokens::TypeRole;
+    use crate::dock::dcomp::WidgetChipSpec;
+
+    let WidgetChipSpec::Weather {
+        available,
+        icon_only,
+        temp,
+        place,
+        condition,
+        today_range,
+        ..
+    } = spec
+    else {
+        return base_width;
+    };
+    if !available {
+        return base_width
+            .max(36.0 + measure(condition, scaled_role_size(TypeRole::ChipSecondary), false));
+    }
+
+    let full = !icon_only && weather_show_range(base_width);
+    let temp_width = measure(temp, scaled_size(if full { 18.0 } else { 15.0 }), true).max(32.0);
+    // Left inset, icon well (at most 26 DIP), and icon-to-temperature gap.
+    let temp_right = 8.0 + 26.0 + 6.0 + temp_width;
+    if *icon_only {
+        return base_width.max(temp_right + 8.0);
+    }
+    let label_width = measure(place, scaled_size(11.0), true)
+        .max(measure(condition, scaled_size(10.0), false))
+        .max(18.0);
+    let right_inset = if full {
+        today_range.as_deref().map_or(8.0, |range| {
+            weather_range_column_width(range, |text, bold| measure(text, scaled_size(10.0), bold))
+        })
+    } else {
+        8.0
+    };
+    let content_width = temp_right + 5.0 + label_width + right_inset + 2.0;
+    if full {
+        base_width.max(content_width)
+    } else {
+        // Width-based overflow compaction also uses this threshold to hide the range.
+        base_width.max(content_width.min(WEATHER_FULL_LAYOUT_MIN_DIPS - 1.0))
+    }
+}
+
+/// The divider and insets leave 16 DIP outside the range text itself.
+pub(crate) fn weather_range_column_width(range: &str, measure: impl Fn(&str, bool) -> f32) -> f32 {
+    let text_width = match range.split_once('/') {
+        Some((hi, lo)) if !hi.trim().is_empty() && !lo.trim().is_empty() => {
+            measure(&format!("↑{}", hi.trim()), true)
+                .max(measure(&format!("↓{}", lo.trim()), false))
+        }
+        _ => measure(range, true),
+    };
+    (text_width + 18.0).max(58.0)
 }
 
 /// Whether the Net Speed chip is in its compact, graph-free mode. The per-widget
@@ -1154,10 +1208,10 @@ pub fn netspeed_width_dips(compact: bool) -> f32 {
     if compact { 88.0 } else { 156.0 }
 }
 
-/// Dynamic Brightness chip width (`84` with percentage readout, `48` icon-only sun pill).
+/// Dynamic Brightness chip width (`136` with warm bar + percentage readout, `48` icon-only sun pill).
 #[must_use]
 pub fn brightness_width_dips(show_percent: bool) -> f32 {
-    if show_percent { 84.0 } else { 48.0 }
+    if show_percent { 136.0 } else { 48.0 }
 }
 
 /// Dynamic Prayer chip width (`152` full two-line layout, `90` compact single time line).
@@ -1179,20 +1233,6 @@ pub fn prayer_width_dips_for(compact: bool, hours: bool) -> f32 {
 /// Dynamic Calendar chip width (`156` full two-line layout, `104` compact single line).
 pub fn calendar_width_dips(compact: bool) -> f32 {
     if compact { 104.0 } else { 156.0 }
-}
-
-/// Whether the Privacy Guard chip uses its compact single-line width.
-#[must_use]
-pub fn privacy_compact(settings: &DockSettings) -> bool {
-    setting_bool(settings, "PrivacyCompactMode", false)
-        || opentaskbar_core::settings::resolve_widget_density(settings, "privacy")
-            == opentaskbar_core::settings::WidgetDensityMode::Compact
-}
-
-/// Dynamic Privacy Guard chip width (`132` full two-line studio layout with trailing motif,
-/// `84` compact single-line badge).
-pub fn privacy_width_dips(compact: bool) -> f32 {
-    if compact { 84.0 } else { 132.0 }
 }
 
 /// Dynamic Storage chip width from fixed drives only + compact mode (`primary_only`).
@@ -1433,6 +1473,7 @@ impl WidgetOption {
         loc::t(category_i18n_key(self.descriptor.category))
     }
 
+    #[cfg(test)]
     pub fn matches_search(&self, query: &str) -> bool {
         let q = query.trim().to_ascii_lowercase();
         let localized_name = super::widget_name(self.descriptor.id);
@@ -1467,17 +1508,6 @@ impl WidgetOption {
             ],
             "calendar" => &[
                 "ics", "ical", "meeting", "zoom", "meet", "teams", "schedule", "takvim",
-            ],
-            "privacy" => &[
-                "mic",
-                "mute",
-                "microphone",
-                "camera",
-                "webcam",
-                "guard",
-                "on air",
-                "mikrofon",
-                "gizlilik",
             ],
             _ => &[],
         };

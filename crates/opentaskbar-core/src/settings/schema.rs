@@ -320,7 +320,7 @@ pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
 /// canonicalization, so old files keep loading (unknown keys are tolerated by serde)
 /// without carrying the dead keys forward on the next save. `AiUsageProviders` is in
 /// the list too, but only after the AiUsage migration has read its bits.
-pub const RETIRED_SETTINGS_KEYS: [&str; 31] = [
+pub const RETIRED_SETTINGS_KEYS: [&str; 37] = [
     "ShowMedia",
     "ShowFocus",
     "ShowAudio",
@@ -356,6 +356,16 @@ pub const RETIRED_SETTINGS_KEYS: [&str; 31] = [
     "Layout",
     // Application icon packs were removed; native Windows/app icons are always used.
     "ThemeApplicationIcons",
+    // Retired-widget settings whose typed fields were removed with the widgets
+    // themselves (`uptime_urls`, `finance_monthly_goal_usd`, `shopify_store_domain`).
+    // Both spellings are listed because files written by this build use PascalCase
+    // while hand-edited or third-party files may use snake_case.
+    "UptimeUrls",
+    "uptime_urls",
+    "FinanceMonthlyGoalUsd",
+    "finance_monthly_goal_usd",
+    "ShopifyStoreDomain",
+    "shopify_store_domain",
 ];
 
 /// True when `candidate` is a non-canonical spelling of `canonical` (case
@@ -1199,8 +1209,6 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.normalize_prayer_fields();
     settings.normalize_analytics_fields();
     settings.normalize_markets_fields();
-    settings.normalize_uptime_urls();
-    settings.normalize_shopify_domain();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);
@@ -1522,7 +1530,6 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     let mut canonical = settings.clone();
     canonical.canonicalize_widget_keys();
     canonical.normalize_app_groups();
-    canonical.normalize_shopify_domain();
     let errors = canonical.validate();
     if !errors.is_empty() {
         return Err(io::Error::new(

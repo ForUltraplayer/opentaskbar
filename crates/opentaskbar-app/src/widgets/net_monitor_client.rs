@@ -160,10 +160,6 @@ impl NetMonitorClient {
         self.window
     }
 
-    pub fn set_window(&mut self, window: TrafficWindow) {
-        self.window = window;
-    }
-
     /// The `limit` busiest applications in the selected window.
     pub fn rows(&self, limit: usize) -> Vec<AppTrafficRow> {
         self.tracker.rows(self.window, limit)

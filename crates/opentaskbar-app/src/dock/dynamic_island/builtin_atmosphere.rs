@@ -301,14 +301,10 @@ impl SurfaceAtmosphere {
             | WorldClock { .. }
             | SurfaceAtmosphere::Caffeine(_)
             | SurfaceAtmosphere::Developer(_)
-            | SurfaceAtmosphere::Finance { .. }
             | SurfaceAtmosphere::Analytics(_)
             | SurfaceAtmosphere::Market(_)
-            | SurfaceAtmosphere::Uptime(_)
-            | SurfaceAtmosphere::ColorSwatch { .. }
             | SurfaceAtmosphere::MediaCover { .. }
             | SurfaceAtmosphere::Calendar(_)
-            | SurfaceAtmosphere::Privacy(_)
             | SurfaceAtmosphere::KickLive { .. }
             | SurfaceAtmosphere::LiveStream { .. } => return None,
         })

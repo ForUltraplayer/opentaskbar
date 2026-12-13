@@ -113,18 +113,24 @@ pub(crate) fn email_account_for_page<'a>(
     }
 }
 
+/// Unread line of the Email card: a confirmed count (`0` included), otherwise why it is unknown.
+pub(crate) fn email_unread_text(account: &telemetry::EmailAccountSnapshot) -> String {
+    match account.unread_count.filter(|_| !account.stale) {
+        Some(count) => loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
+        None if account.state == telemetry::EmailAccountState::Available => loc::t("EmailFailed"),
+        None => loc::t(email_account_state_key(account.state)),
+    }
+}
+
 /// True when the targeted email page is not signed in or requires re-authentication.
+/// A connected account whose count is only unknown (rate limited, failed) is still signed in.
 pub(crate) fn email_page_needs_auth(
     display: &EmailActivityDisplay,
     account: Option<&telemetry::EmailAccountSnapshot>,
 ) -> bool {
     (match account {
         None => true,
-        Some(acct) => {
-            acct.state == telemetry::EmailAccountState::AuthenticationRequired
-                || (acct.unread_count.is_none()
-                    && acct.state != telemetry::EmailAccountState::Available)
-        }
+        Some(acct) => acct.state == telemetry::EmailAccountState::AuthenticationRequired,
     }) || matches!(
         display.state_key,
         "EmailClientIdMissing"
@@ -299,6 +305,34 @@ mod tests {
         let (top, bottom) = email_chip_text(&display);
         assert_eq!(top, loc::t("WidgetEmail"));
         assert_eq!(bottom, loc::t("EmailAuthenticationRequired"));
+    }
+
+    #[test]
+    fn unread_text_separates_confirmed_zero_from_unknown_and_stale() {
+        let account = |unread_count, state, stale| telemetry::EmailAccountSnapshot {
+            address: "account@example.com".to_owned(),
+            unread_count,
+            state,
+            stale,
+        };
+        let zero = loc::t_fmt("EmailUnreadCount", &["0"]);
+        let available = telemetry::EmailAccountState::Available;
+        assert_eq!(email_unread_text(&account(Some(0), available, false)), zero);
+        for unknown in [
+            account(None, available, false),
+            account(Some(0), available, true),
+            account(None, telemetry::EmailAccountState::RateLimited, false),
+        ] {
+            assert_ne!(email_unread_text(&unknown), zero, "{unknown:?}");
+            // An unknown count is not a sign-out.
+            let display = EmailActivityDisplay {
+                total_unread: None,
+                accounts: vec![unknown.clone()],
+                state_key: "EmailFailed",
+                stale: false,
+            };
+            assert!(!email_page_needs_auth(&display, Some(&unknown)));
+        }
     }
 
     #[test]

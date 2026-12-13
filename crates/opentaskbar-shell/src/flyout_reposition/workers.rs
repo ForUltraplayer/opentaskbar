@@ -517,24 +517,32 @@ fn visible_start_panel_rect(automation: &IUIAutomation, hwnd: usize, host: RECT)
             }
         }
     }
-    best.map(|(rect, _)| start_panel_group(rect, &side_panes))
+    best.map(|(rect, _)| start_panel_group(rect, &side_panes, dpi_for(hwnd)))
 }
 
 /// Widest gap between the Start panel and a side pane shown next to it.
 const SIDE_PANE_MAX_GAP: i32 = 64;
+/// Adjacent XAML shadows can overlap slightly (9 physical pixels at 125%).
+const SIDE_PANE_MAX_OVERLAP_DIPS: i32 = 8;
 
 /// Union of the Start panel with side panes laid out beside it, such as the
 /// phone companion. Windows positions the panel and these panes as one group,
 /// so placement must move the whole group or the panel ends up clipped.
-fn start_panel_group(panel: RECT, candidates: &[RECT]) -> RECT {
+fn start_panel_group(panel: RECT, candidates: &[RECT], dpi: u32) -> RECT {
     let panel_height = panel.bottom.saturating_sub(panel.top);
+    let min_gap = -scale_dips(SIDE_PANE_MAX_OVERLAP_DIPS, dpi);
     candidates.iter().fold(panel, |group, pane| {
         let height = pane.bottom.saturating_sub(pane.top);
         let vertical_overlap = pane.bottom.min(panel.bottom) - pane.top.max(panel.top);
-        let gap = (pane.left - panel.right).max(panel.left - pane.right);
+        // Nested containers and stale pre-move rectangles overlap the panel.
+        // Unioning them feeds each canvas displacement back into the group width.
+        let gap = pane
+            .left
+            .saturating_sub(panel.right)
+            .max(panel.left.saturating_sub(pane.right));
         let beside = height.saturating_mul(2) >= panel_height
             && vertical_overlap.saturating_mul(2) >= height
-            && gap <= SIDE_PANE_MAX_GAP
+            && (min_gap..=SIDE_PANE_MAX_GAP).contains(&gap)
             && (pane.left < panel.left || pane.right > panel.right);
         if !beside {
             return group;
@@ -1836,14 +1844,30 @@ mod correction_tests {
         let inner_list = rect(-150, 1151, 890, 1361);
         let distant = rect(1400, 1027, 1744, 1993);
         let short_strip = rect(907, 1900, 1100, 1950);
-        let group = start_panel_group(panel, &[inner_list, companion, distant, short_strip]);
+        let group = start_panel_group(panel, &[inner_list, companion, distant, short_strip], 120);
         assert_eq!(group.left, panel.left);
         assert_eq!(group.right, companion.right);
         assert_eq!((group.top, group.bottom), (panel.top, panel.bottom));
         assert_eq!(
-            start_panel_group(panel, &[inner_list, distant]).right,
+            start_panel_group(panel, &[inner_list, distant], 120).right,
             panel.right
         );
+    }
+
+    #[test]
+    fn only_adjacent_side_panes_extend_the_group_on_either_side() {
+        let panel = rect(500, 100, 1358, 990);
+        for gap in [-9, -8, 0, 1, 32, 64, 65] {
+            let left = rect(200 - gap, 120, 500 - gap, 970);
+            let right = rect(1358 + gap, 120, 1658 + gap, 970);
+            let group = start_panel_group(panel, &[left, panel, right], 96);
+            let expected = if (-8..=64).contains(&gap) {
+                (left.left, right.right)
+            } else {
+                (panel.left, panel.right)
+            };
+            assert_eq!((group.left, group.right), expected, "gap={gap}");
+        }
     }
 
     #[test]
