@@ -77,8 +77,9 @@ fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
 }
 
 /// Shared widget card material used by every dock widget so all cards read as one family:
-/// a frosted-glass surface (vertical fill gradient), a 1px rim that is brightest at the top edge,
-/// and a thin specular line under the rim. Hover and press raise fill and rim opacity.
+/// a frosted-glass surface (vertical fill gradient) and a 1px rim that is brightest at the top
+/// edge. Hover and press raise fill and rim opacity. No inner highlight line is drawn: it
+/// floated under the rim and read as a stray notch on the card's top edge.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_chip_card(
     style: &ChipCardStyle,
@@ -385,14 +386,14 @@ pub unsafe fn draw_chip_card(
         return Ok(());
     }
 
-    // (top fill alpha, bottom fill alpha, rim top alpha, rim bottom alpha, specular alpha)
-    let (fill_top, fill_bottom, rim_top, rim_bottom, specular) = match (is_dark, interaction) {
-        (true, WidgetInteraction::Idle) => (0.105, 0.050, 0.24, 0.06, 0.14),
-        (true, WidgetInteraction::Hovered(_)) => (0.170, 0.100, 0.34, 0.12, 0.22),
-        (true, WidgetInteraction::Pressed(_)) => (0.230, 0.150, 0.28, 0.14, 0.10),
-        (false, WidgetInteraction::Idle) => (0.075, 0.045, 0.14, 0.06, 0.55),
-        (false, WidgetInteraction::Hovered(_)) => (0.115, 0.075, 0.20, 0.09, 0.70),
-        (false, WidgetInteraction::Pressed(_)) => (0.165, 0.120, 0.22, 0.11, 0.35),
+    // (top fill alpha, bottom fill alpha, rim top alpha, rim bottom alpha)
+    let (fill_top, fill_bottom, rim_top, rim_bottom) = match (is_dark, interaction) {
+        (true, WidgetInteraction::Idle) => (0.105, 0.050, 0.24, 0.06),
+        (true, WidgetInteraction::Hovered(_)) => (0.170, 0.100, 0.34, 0.12),
+        (true, WidgetInteraction::Pressed(_)) => (0.230, 0.150, 0.28, 0.14),
+        (false, WidgetInteraction::Idle) => (0.075, 0.045, 0.14, 0.06),
+        (false, WidgetInteraction::Hovered(_)) => (0.115, 0.075, 0.20, 0.09),
+        (false, WidgetInteraction::Pressed(_)) => (0.165, 0.120, 0.22, 0.11),
     };
     let base = if is_dark { 0xff } else { 0x00 };
     let rim_base = if is_dark { 0xff } else { 0x00 };
@@ -434,19 +435,6 @@ pub unsafe fn draw_chip_card(
         {
             let brush = dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, 0.85), None)?;
             dc.DrawRoundedRectangle(&rim_rr, &brush, border_width_dips, None);
-        }
-        if specular > 0.0 {
-            let line = dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, specular), None)?;
-            dc.DrawLine(
-                Vector2 { X: 12.0, Y: 1.5 },
-                Vector2 {
-                    X: width_dips - 12.0,
-                    Y: 1.5,
-                },
-                &line,
-                1.0,
-                None,
-            );
         }
     }
     Ok(())
