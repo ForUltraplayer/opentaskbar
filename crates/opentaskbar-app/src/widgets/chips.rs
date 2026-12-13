@@ -707,7 +707,8 @@ impl WidgetRuntime {
                 }
             }
             "currency" => {
-                let display = currency_display_from_shared(&self.currency, settings);
+                // `raw_id` keeps the pair of an additional `currency:<BASE>-<QUOTE>` chip.
+                let display = self.currency_widget_display(raw_id, settings);
                 WidgetChipSpec::Currency {
                     pair: display.pair,
                     rate: display.rate,
@@ -1492,6 +1493,9 @@ impl WidgetRuntime {
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::tooltip(widget, settings);
         }
+        if opentaskbar_core::settings::parse_currency_instance_id(id).is_some() {
+            return self.currency_tooltip(id, settings);
+        }
         if let Some(analytics) = telemetry::analytics_provider_meta(id) {
             let snap = self
                 .analytics
@@ -1655,21 +1659,7 @@ impl WidgetRuntime {
                     loc::t_fmt("WeatherTooltip", &[&settings.weather_city])
                 }
             }
-            "currency" => {
-                let display = currency_display_from_shared(&self.currency, settings);
-                let freshness = if display.stale {
-                    format!(" · {}", loc::t(display.status_key))
-                } else {
-                    String::new()
-                };
-                match (display.rate, display.change) {
-                    (Some(rate), Some(change)) => {
-                        format!("{} · {rate} · {change}{freshness}", display.pair)
-                    }
-                    (Some(rate), None) => format!("{} · {rate}{freshness}", display.pair),
-                    (None, _) => format!("{} · {}", display.pair, loc::t(display.status_key)),
-                }
-            }
+            "currency" => self.currency_tooltip("currency", settings),
             "crypto" => {
                 let display = crypto_display_from_shared(&self.crypto, settings);
                 let freshness = if display.stale {
@@ -2288,6 +2278,9 @@ impl WidgetRuntime {
             | "audio"
             | "brightness"
             | "weather"
+            // Like World Clock, Currency answers `OpenFlyout` only so the Dynamic Island
+            // expands its inline converter card; the dock opens no popup for it
+            // (`registry::widget_opens_no_dock_popup`).
             | "currency"
             | "crypto"
             | "stockmarket"
@@ -2403,13 +2396,7 @@ impl WidgetRuntime {
                 true
             }
             "currency" => {
-                telemetry::refresh_currency(
-                    &self.currency,
-                    &settings.currency_base(),
-                    &settings.currency_quote(),
-                    settings.currency_refresh_minutes(),
-                    true,
-                );
+                self.refresh_currency_pairs(settings, true);
                 true
             }
             "crypto" => {

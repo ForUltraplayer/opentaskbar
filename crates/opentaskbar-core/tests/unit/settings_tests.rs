@@ -2483,3 +2483,151 @@ fn weather_place_is_optional_and_invalid_coordinates_are_dropped_on_load() {
     assert_eq!(try_load_from(&path).unwrap().weather_place, None);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn currency_instance_ids_parse_and_format() {
+    assert_eq!(currency_instance_id("usd", " try "), "currency:USD-TRY");
+    assert_eq!(
+        parse_currency_instance_id("currency:USD-TRY"),
+        Some(("USD".to_owned(), "TRY".to_owned()))
+    );
+    assert_eq!(
+        parse_currency_instance_id(" Currency:eur-gbp "),
+        Some(("EUR".to_owned(), "GBP".to_owned()))
+    );
+    for invalid in [
+        "currency",
+        "currency:",
+        "currency:USD",
+        "currency:USD-USD",
+        "currency:USDT-TRY",
+        "currency:U$D-TRY",
+        "currency:USD-TRY-EUR",
+        "crypto:USD-TRY",
+        "custom:USD-TRY",
+    ] {
+        assert_eq!(parse_currency_instance_id(invalid), None, "{invalid}");
+    }
+    // Instance IDs stay distinct dock-order tokens instead of collapsing onto `Currency`
+    // (two `Currency` entries would trip the duplicate check and reset the file).
+    assert_eq!(
+        canonical_widget_setting_id("currency:EUR-TRY"),
+        "currency:EUR-TRY"
+    );
+    assert_eq!(
+        canonicalize_widget_token("widget:currency:EUR-TRY"),
+        "widget:currency:EUR-TRY"
+    );
+    assert!(!is_supported_widget_id("currency:EUR-TRY"));
+}
+
+#[test]
+fn currency_pairs_are_independent_deduplicated_and_capped() {
+    let mut s = DockSettings::default();
+    assert_eq!(s.currency_pairs(), [("USD".to_owned(), "TRY".to_owned())]);
+    assert_eq!(s.currency_instance_ids(), ["currency"]);
+
+    let pair = |base: &str, quote: &str| (base.to_owned(), quote.to_owned());
+    s.set_currency_extra_pairs(&[
+        pair("eur", "try"),
+        pair("USD", "TRY"), // equal to the primary pair
+        pair("EUR", "TRY"), // duplicate
+        pair("GBP", "GBP"), // self-pair
+        pair("GBP", "TRY"),
+    ]);
+    assert_eq!(
+        s.currency_instance_ids(),
+        ["currency", "currency:EUR-TRY", "currency:GBP-TRY"]
+    );
+    assert_eq!(
+        s.currency_pair_for_widget("Currency"),
+        Some(pair("USD", "TRY"))
+    );
+    assert_eq!(
+        s.currency_pair_for_widget("currency:EUR-TRY"),
+        Some(pair("EUR", "TRY"))
+    );
+    assert_eq!(
+        s.currency_pair_for_widget("currency:GBP-TRY"),
+        Some(pair("GBP", "TRY"))
+    );
+    // Changing the primary pair leaves the additional pairs alone.
+    s.set_currency_base("JPY".to_owned());
+    assert_eq!(
+        s.currency_pair_for_widget("currency"),
+        Some(pair("JPY", "TRY"))
+    );
+    assert_eq!(s.currency_extra_pairs().len(), 2);
+
+    assert!(s.remove_currency_instance("currency:EUR-TRY"));
+    assert!(!s.remove_currency_instance("currency:EUR-TRY"));
+    assert!(!s.remove_currency_instance("currency"));
+    assert_eq!(s.currency_instance_ids(), ["currency", "currency:GBP-TRY"]);
+
+    let many: Vec<_> = ["EUR", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK"]
+        .iter()
+        .map(|base| pair(base, "TRY"))
+        .collect();
+    s.set_currency_extra_pairs(&many);
+    assert_eq!(s.currency_pairs().len(), MAX_CURRENCY_PAIRS);
+
+    s.set_currency_extra_pairs(&[]);
+    assert!(!s.extra.contains_key("CurrencyExtraPairs"));
+    assert_eq!(s.currency_instance_ids(), ["currency"]);
+}
+
+#[test]
+fn legacy_single_currency_file_opens_as_one_instance_and_keeps_its_keys() {
+    let dir = temp_dir("cfg-currency-legacy");
+    let path = dir.join("settings.json");
+    // A file written before multi-pair support: the `Currency` widget plus the
+    // single-pair extras.
+    let raw = r#"{
+            "EnabledWidgets": ["Clock", "Currency"],
+            "InstalledWidgets": ["Clock", "Currency"],
+            "DockItemOrder": ["widget:Currency", "widget:Clock"],
+            "CurrencyBase": "EUR",
+            "CurrencyQuote": "TRY",
+            "CurrencyRefreshMinutes": 60,
+            "CurrencyShowChange": false
+        }"#;
+    fs::write(&path, raw).unwrap();
+
+    let mut loaded = load_from(&path);
+    assert!(loaded.is_widget_enabled("Currency"));
+    assert_eq!(
+        loaded.currency_pairs(),
+        [("EUR".to_owned(), "TRY".to_owned())]
+    );
+    assert_eq!(loaded.currency_instance_ids(), ["currency"]);
+    assert_eq!(loaded.currency_refresh_minutes(), 60);
+    assert!(!loaded.currency_show_change());
+
+    // Adding a pair keeps the legacy keys as the primary pair and survives a round trip.
+    loaded.set_currency_extra_pairs(&[("USD".to_owned(), "TRY".to_owned())]);
+    loaded
+        .dock_item_order
+        .push("widget:currency:USD-TRY".to_owned());
+    save_to(&path, &loaded).unwrap();
+    let reloaded = load_from(&path);
+    assert_eq!(
+        reloaded.extra.get("CurrencyBase").and_then(Value::as_str),
+        Some("EUR")
+    );
+    assert_eq!(
+        reloaded.extra.get("CurrencyQuote").and_then(Value::as_str),
+        Some("TRY")
+    );
+    assert_eq!(
+        reloaded.currency_instance_ids(),
+        ["currency", "currency:USD-TRY"]
+    );
+    assert!(
+        reloaded
+            .dock_item_order
+            .iter()
+            .any(|token| token == "widget:currency:USD-TRY")
+    );
+    assert!(reloaded.is_widget_enabled("Currency"));
+    let _ = fs::remove_dir_all(&dir);
+}

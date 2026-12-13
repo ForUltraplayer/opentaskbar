@@ -252,7 +252,8 @@ impl WidgetRuntime {
                 subtitle,
                 rows: Vec::new(),
                 actions,
-                has_full_flyout: true,
+                // Currency has no flyout to open; markets, stocks and crypto keep theirs.
+                has_full_flyout: widget_has_flyout(id),
                 stats: None,
                 live: None,
                 productivity: None,

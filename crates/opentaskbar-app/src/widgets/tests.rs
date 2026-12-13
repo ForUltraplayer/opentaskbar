@@ -1787,21 +1787,18 @@ fn sky_motif_requires_space_after_measured_localized_content() {
     }
 }
 
-#[test]
-fn currency_snapshot_is_shared_by_chip_island_and_flyout_without_filling_history_gaps() {
-    let mut runtime = WidgetRuntime::default();
-    let settings = DockSettings::default();
+fn currency_fixture(base: &str, quote: &str, rate: f64) -> telemetry::CurrencyCache {
     let mut cache = telemetry::CurrencyCache::default();
-    cache.base = "USD".to_owned();
-    cache.quote = "TRY".to_owned();
+    cache.base = base.to_owned();
+    cache.quote = quote.to_owned();
     cache.status = telemetry::CurrencyStatus::Available;
     cache.snapshot = Some(telemetry::CurrencyQuoteSnapshot {
-        base: "USD".to_owned(),
-        quote: "TRY".to_owned(),
+        base: base.to_owned(),
+        quote: quote.to_owned(),
         published_on: "2026-06-03".to_owned(),
         latest_reference_date: "2026-06-03".to_owned(),
         retrieved_at_unix_ms: 0,
-        rate: 43.0,
+        rate,
         change_percent: Some(7.5),
         history: vec![
             telemetry::CurrencyRatePoint {
@@ -1814,23 +1811,26 @@ fn currency_snapshot_is_shared_by_chip_island_and_flyout_without_filling_history
             },
             telemetry::CurrencyRatePoint {
                 date: "2026-06-03".to_owned(),
-                value: Some(43.0),
+                value: Some(rate),
             },
         ],
         eur_to_quote: Some(51.6),
         gbp_to_quote: Some(34.4),
     });
+    cache
+}
+
+#[test]
+fn currency_snapshot_is_shared_by_chip_and_island() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let mut cache = currency_fixture("USD", "TRY", 43.0);
     *runtime.currency.lock().expect("currency cache fixture") = cache.clone();
 
     let display = currency_display(&cache, &settings);
     assert_eq!(display.pair, "USD/TRY");
     assert!(display.rate.is_some());
     assert!(display.change.is_some());
-    assert!(display.eur_to_quote.is_some());
-    assert!(display.gbp_to_quote.is_some());
-    let flyout_display = currency_flyout_display(&cache, &settings);
-    assert_eq!(flyout_display.history.len(), 3);
-    assert!(flyout_display.history[1].is_none());
 
     assert!(matches!(
         runtime.chip_spec("currency", &settings, false),
@@ -1854,22 +1854,6 @@ fn currency_snapshot_is_shared_by_chip_island_and_flyout_without_filling_history
         .expect("converted EUR");
     assert_eq!(spec.headline, "103.20 TRY");
 
-    let flyout = WidgetRuntime::currency_spec(&flyout_display, false);
-    assert!(flyout.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::HistoryChart { points, .. }
-            if points.len() == 3 && points[1].is_none()
-    )));
-    for rate in [display.eur_to_quote.as_ref(), display.gbp_to_quote.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        assert!(flyout.blocks.iter().any(|block| matches!(
-            block,
-            FlyoutBlock::StatRow { value, .. } if value == rate
-        )));
-    }
-
     cache.status = telemetry::CurrencyStatus::Stale;
     *runtime
         .currency
@@ -1881,13 +1865,122 @@ fn currency_snapshot_is_shared_by_chip_island_and_flyout_without_filling_history
         runtime.chip_spec("currency", &settings, false),
         WidgetChipSpec::Currency { stale: true, .. }
     ));
-    let stale_flyout = WidgetRuntime::currency_spec(&stale_display, false);
-    assert!(stale_flyout.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::StatRow { label, value }
-            if label == &opentaskbar_core::i18n::t("WidgetDetailStatus")
-                && value == &opentaskbar_core::i18n::t("CurrencyStale")
-    )));
+}
+
+#[test]
+fn currency_instances_resolve_to_the_currency_widget() {
+    assert_eq!(canonical_widget_id("currency:EUR-TRY"), "currency");
+    assert_eq!(canonical_widget_id("Currency:usd-jpy"), "currency");
+    assert_eq!(
+        descriptor_for("currency:EUR-TRY").map(|w| w.id),
+        Some("currency")
+    );
+    assert!(is_currency_widget_id("currency"));
+    assert!(is_currency_widget_id("currency:GBP-TRY"));
+    assert!(!is_currency_widget_id("currency:GBP"));
+    assert!(!is_currency_widget_id("crypto"));
+    // Malformed instance IDs stay unknown instead of aliasing the widget.
+    assert_eq!(canonical_widget_id("currency:EUR-EUR"), "currency:EUR-EUR");
+}
+
+#[test]
+fn currency_instances_read_independent_pairs_and_caches() {
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    settings.set_currency_extra_pairs(&[("EUR".to_owned(), "TRY".to_owned())]);
+    assert_eq!(
+        settings.currency_instance_ids(),
+        ["currency", "currency:EUR-TRY"]
+    );
+
+    *runtime.currency.lock().expect("primary cache") = currency_fixture("USD", "TRY", 43.0);
+    *runtime
+        .currency_cache_for("currency:EUR-TRY")
+        .lock()
+        .expect("instance cache") = currency_fixture("EUR", "TRY", 51.6);
+
+    let primary = runtime.chip_spec("currency", &settings, false);
+    let extra = runtime.chip_spec("currency:EUR-TRY", &settings, false);
+    let pair_of = |spec: &WidgetChipSpec| match spec {
+        WidgetChipSpec::Currency { pair, rate, .. } => (pair.clone(), rate.clone()),
+        other => panic!("not a currency chip: {other:?}"),
+    };
+    let (primary_pair, primary_rate) = pair_of(&primary);
+    let (extra_pair, extra_rate) = pair_of(&extra);
+    assert_eq!(primary_pair, "USD/TRY");
+    assert_eq!(extra_pair, "EUR/TRY");
+    assert_ne!(primary_rate, extra_rate);
+    assert!(
+        runtime
+            .build_hover_tooltip("currency:EUR-TRY", None, &settings)
+            .starts_with("EUR/TRY")
+    );
+    assert!(
+        runtime
+            .build_hover_tooltip("currency", None, &settings)
+            .starts_with("USD/TRY")
+    );
+
+    // A pair without data yet still names its own pair, not "invalid".
+    let pending = runtime.chip_spec("currency:GBP-TRY", &settings, false);
+    assert_eq!(pair_of(&pending).0, "GBP/TRY");
+}
+
+#[test]
+fn dock_expands_one_currency_chip_per_configured_pair() {
+    let mut settings = DockSettings::default();
+    let currency = descriptor_for("currency").expect("currency descriptor");
+    let clock = descriptor_for("clock").expect("clock descriptor");
+    let ids = |settings: &DockSettings| {
+        registry::expand_widget_instances(vec![clock, currency, clock], settings)
+            .iter()
+            .map(|w| w.id)
+            .collect::<Vec<_>>()
+    };
+    // A file without additional pairs keeps exactly one Currency chip.
+    assert_eq!(ids(&settings), ["clock", "currency", "clock"]);
+
+    settings.set_currency_extra_pairs(&[
+        ("EUR".to_owned(), "TRY".to_owned()),
+        ("GBP".to_owned(), "TRY".to_owned()),
+    ]);
+    assert_eq!(
+        ids(&settings),
+        [
+            "clock",
+            "currency",
+            "currency:EUR-TRY",
+            "currency:GBP-TRY",
+            "clock"
+        ]
+    );
+    let instance = registry::expand_widget_instances(vec![currency], &settings)[1];
+    assert!(!instance.catalog, "instances never add catalog cards");
+    assert!(!instance.has_flyout);
+    // Interned: the same pair always yields the same descriptor.
+    assert!(std::ptr::eq(
+        instance,
+        registry::expand_widget_instances(vec![currency], &settings)[1]
+    ));
+}
+
+#[test]
+fn currency_click_opens_no_dock_popup_while_island_still_expands() {
+    let mut runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    // The outcome stays `OpenFlyout` only so the Dynamic Island expands its inline card;
+    // the dock gate below turns it into "no popup", exactly as for World Clock.
+    assert!(matches!(
+        runtime.handle_direct_click("currency", 20.0, 208.0, &mut settings),
+        DirectClickOutcome::OpenFlyout
+    ));
+    for id in ["currency", "currency:EUR-TRY"] {
+        assert!(registry::widget_opens_no_dock_popup(id));
+        assert!(!widget_has_flyout(id));
+        assert!(!widget_has_hover_flyout(id));
+    }
+    assert!(!registry::widget_opens_no_dock_popup("crypto"));
+    assert!(widget_has_flyout("crypto"));
 }
 
 #[test]

@@ -884,6 +884,65 @@ pub fn bluetooth_pnp_readings(cancel: &AtomicBool) -> Vec<WirelessReading> {
 }
 
 #[cfg(test)]
+mod topology_tests {
+    use super::*;
+
+    fn node(instance: &str, container: Option<&str>, connected: Option<bool>) -> BtPnpNode {
+        BtPnpNode {
+            instance: instance.to_owned(),
+            container: container.map(str::to_owned),
+            connected,
+            battery: None,
+            name: None,
+        }
+    }
+
+    /// Dual-mode devices expose the `DEVPKEY_Bluetooth_Battery` on a PnP function whose own
+    /// `IsConnected` reports false while a sibling function in the same `ContainerId` holds
+    /// the live link. The battery node must inherit the sibling's connection.
+    #[test]
+    fn container_sibling_connection_keeps_dual_mode_battery_alive() {
+        let mut topology = BtTopology::default();
+        let battery_node = node(
+            r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0",
+            Some("11111111-2222-3333-4444-555555555555"),
+            Some(false),
+        );
+        let sibling = node(
+            r"BTHENUM\{0000110B}_...\7&1&0&AABBCCDDEEFF_C",
+            Some("11111111-2222-3333-4444-555555555555"),
+            Some(true),
+        );
+        topology
+            .container_connected
+            .insert("11111111-2222-3333-4444-555555555555".to_owned(), true);
+        topology.container_address.insert(
+            "11111111-2222-3333-4444-555555555555".to_owned(),
+            0xAABB_CCDDEEFF,
+        );
+        assert_eq!(topology.connected(&battery_node), Some(true));
+        assert_eq!(topology.address_of(&battery_node), Some(0xAABB_CCDDEEFF));
+        assert_eq!(
+            topology.physical_id(&battery_node),
+            bt_physical_id(0xAABB_CCDDEEFF)
+        );
+        assert_eq!(topology.connected(&sibling), Some(true));
+
+        // All functions of the container report disconnected: no reading may be produced.
+        let mut offline = BtTopology::default();
+        let offline_node = node(
+            r"BTHENUM\DEV_AABBCCDDEEFF\7&1&0",
+            Some("11111111-2222-3333-4444-555555555555"),
+            Some(false),
+        );
+        offline
+            .container_connected
+            .insert("11111111-2222-3333-4444-555555555555".to_owned(), false);
+        assert_eq!(offline.connected(&offline_node), Some(false));
+    }
+}
+
+#[cfg(test)]
 mod pnp_property_tests {
     use super::*;
 

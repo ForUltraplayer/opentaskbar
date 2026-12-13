@@ -1,6 +1,7 @@
 use super::currency::{
-    CurrencyCache, CurrencyFetchOutcome, CurrencyStatus, build_currency_snapshot,
-    normalize_currency_pair, parse_ecb_rates_csv, refresh_currency_with,
+    CurrencyCache, CurrencyFetchOutcome, CurrencyPairCaches, CurrencyStatus, EcbRatesMemo,
+    build_currency_snapshot, normalize_currency_pair, parse_ecb_rates_csv, refresh_currency_with,
+    shared_currency_snapshot,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -175,4 +176,109 @@ fn failed_requests_keep_old_data_stale_and_apply_retry_backoff() {
         },
     );
     assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn several_pairs_share_one_ecb_download_within_the_window() {
+    let memo = EcbRatesMemo::new();
+    let downloads = AtomicUsize::new(0);
+    let fetch = || {
+        downloads.fetch_add(1, Ordering::Relaxed);
+        parse_ecb_rates_csv(ECB_CSV)
+    };
+    let now = std::time::Instant::now();
+    let usd_try = shared_currency_snapshot(&memo, now, "USD", "TRY", fetch)
+        .expect("USD/TRY from the shared rates");
+    let eur_try = shared_currency_snapshot(
+        &memo,
+        now + std::time::Duration::from_secs(5),
+        "EUR",
+        "TRY",
+        || {
+            downloads.fetch_add(1, Ordering::Relaxed);
+            parse_ecb_rates_csv(ECB_CSV)
+        },
+    )
+    .expect("EUR/TRY from the shared rates");
+    assert_eq!(
+        downloads.load(Ordering::Relaxed),
+        1,
+        "one request for two pairs"
+    );
+    let rate = |outcome: CurrencyFetchOutcome| match outcome {
+        CurrencyFetchOutcome::Available(snapshot) => (snapshot.base, snapshot.quote, snapshot.rate),
+        CurrencyFetchOutcome::Unavailable => panic!("pair should be available"),
+    };
+    let (base, quote, usd_rate) = rate(usd_try);
+    assert_eq!((base.as_str(), quote.as_str()), ("USD", "TRY"));
+    assert!((usd_rate - 43.0).abs() < 0.000_001);
+    let (base, quote, eur_rate) = rate(eur_try);
+    assert_eq!((base.as_str(), quote.as_str()), ("EUR", "TRY"));
+    assert!((eur_rate - 51.6).abs() < 0.000_001);
+
+    // After the window a new download happens; failures are not memoized.
+    let later = now + std::time::Duration::from_secs(120);
+    assert!(
+        shared_currency_snapshot(&memo, later, "USD", "TRY", || Err("offline".to_owned())).is_err()
+    );
+    shared_currency_snapshot(&memo, later, "USD", "TRY", || {
+        downloads.fetch_add(1, Ordering::Relaxed);
+        parse_ecb_rates_csv(ECB_CSV)
+    })
+    .expect("retry after a failure fetches again");
+    assert_eq!(downloads.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn pair_caches_keep_independent_state_per_instance() {
+    let mut caches = CurrencyPairCaches::default();
+    let eur = caches.cache_for("currency:EUR-TRY");
+    let gbp = caches.cache_for("currency:GBP-TRY");
+    assert!(Arc::ptr_eq(&eur, &caches.cache_for("CURRENCY:eur-try")));
+    assert_eq!(caches.len(), 2);
+
+    let rates = parse_ecb_rates_csv(ECB_CSV).expect("valid ECB CSV should parse");
+    let eur_snapshot = build_currency_snapshot(&rates, "EUR", "TRY").expect("EUR/TRY");
+    let run_now = |_: String, work: Box<dyn FnOnce() + Send>| {
+        work();
+        Ok(())
+    };
+    refresh_currency_with(
+        &eur,
+        "EUR",
+        "TRY",
+        30,
+        false,
+        move |_, _| Ok(CurrencyFetchOutcome::Available(eur_snapshot)),
+        run_now,
+    );
+    refresh_currency_with(
+        &gbp,
+        "GBP",
+        "TRY",
+        30,
+        false,
+        |_, _| Err("request failed".to_owned()),
+        run_now,
+    );
+    let eur_guard = eur.lock().expect("EUR cache");
+    let gbp_guard = gbp.lock().expect("GBP cache");
+    assert_eq!(eur_guard.status, CurrencyStatus::Available);
+    assert_eq!(
+        eur_guard.snapshot.as_ref().map(|s| s.quote.as_str()),
+        Some("TRY")
+    );
+    assert_eq!(
+        gbp_guard.status,
+        CurrencyStatus::Failed,
+        "a failing pair stays isolated"
+    );
+    assert!(gbp_guard.snapshot.is_none());
+    drop((eur_guard, gbp_guard));
+
+    caches.retain_ids(&["currency:GBP-TRY".to_owned()]);
+    assert!(caches.get("currency:EUR-TRY").is_none());
+    assert!(caches.get("currency:gbp-try").is_some());
+    caches.retain_ids(&[]);
+    assert!(caches.is_empty());
 }

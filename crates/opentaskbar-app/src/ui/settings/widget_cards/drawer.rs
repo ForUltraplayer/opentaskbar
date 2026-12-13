@@ -1396,7 +1396,7 @@ impl SettingsView {
                         .map(|(index, code)| ((*code).to_owned(), index))
                         .collect::<Vec<_>>()
                 };
-                vec![
+                let mut rows = vec![
                     self.setting_row(
                         None,
                         t,
@@ -1441,6 +1441,9 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     )
                     .into_any_element(),
+                ];
+                rows.extend(self.render_currency_extra_pairs(t, cx));
+                rows.extend([
                     self.setting_row(
                         None,
                         t,
@@ -1487,7 +1490,8 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                ]
+                ]);
+                rows
             }
             "crypto" => {
                 let watchlist = self.settings.crypto_watchlist();
@@ -1803,6 +1807,124 @@ impl SettingsView {
             _ => Vec::new(),
         };
         rows.extend(self.render_widget_shared_drawer_rows(wid, t, cx));
+        rows
+    }
+
+    /// Additional currency pairs: one row per pair (base, quote, remove) and an Add button.
+    /// Each pair becomes its own `currency:<BASE>-<QUOTE>` chip on the dock.
+    fn render_currency_extra_pairs(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let currencies = widgets::telemetry::ECB_REFERENCE_CURRENCIES;
+        let pairs = self.settings.currency_extra_pairs();
+        let can_add = pairs.len() + 1 < opentaskbar_core::settings::MAX_CURRENCY_PAIRS;
+        let add_btn = button_with_state(
+            "btn-currency-add-pair",
+            t,
+            loc::t("CurrencyAddPair"),
+            ButtonVariant::Secondary,
+            can_add,
+            cx.listener(|this, _, _, cx| {
+                let mut pairs = this.settings.currency_extra_pairs();
+                let configured = this.settings.currency_pairs();
+                let quote = this.settings.currency_quote();
+                // Suggest the next unused pair against the primary quote (USD/TRY → EUR/TRY).
+                let next = widgets::telemetry::ECB_REFERENCE_CURRENCIES
+                    .iter()
+                    .map(|base| ((*base).to_owned(), quote.clone()))
+                    .find(|pair| pair.0 != pair.1 && !configured.contains(pair));
+                if let Some(pair) = next {
+                    pairs.push(pair);
+                    this.settings.set_currency_extra_pairs(&pairs);
+                    this.auto_save(cx);
+                }
+            }),
+        );
+        let mut rows = vec![self.setting_row(
+            None,
+            t,
+            Some("\u{E710}"),
+            loc::t("CurrencyExtraPairs"),
+            Some(loc::t("CurrencyExtraPairsDescription").into()),
+            add_btn,
+            SettingRowLayout::Inline,
+        )];
+        let code_options = |except: &str| {
+            currencies
+                .iter()
+                .enumerate()
+                .filter(|(_, code)| **code != except)
+                .map(|(index, code)| ((*code).to_owned(), index))
+                .collect::<Vec<_>>()
+        };
+        let code_index = |code: &str| currencies.iter().position(|known| *known == code);
+        for (row, (base, quote)) in pairs.iter().enumerate() {
+            let set_code = move |this: &mut Self, index: usize, is_base: bool| {
+                let Some(code) = currencies.get(index) else {
+                    return false;
+                };
+                let mut pairs = this.settings.currency_extra_pairs();
+                let Some(pair) = pairs.get_mut(row) else {
+                    return false;
+                };
+                if is_base {
+                    (*code).clone_into(&mut pair.0);
+                } else {
+                    (*code).clone_into(&mut pair.1);
+                }
+                this.settings.set_currency_extra_pairs(&pairs);
+                true
+            };
+            let controls = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(self.enum_dropdown(
+                    format!("currency-extra-base-{row}"),
+                    t,
+                    code_options(quote),
+                    code_index(base).unwrap_or(0),
+                    move |this, index, cx| {
+                        if set_code(this, index, true) {
+                            this.auto_save(cx);
+                        }
+                    },
+                    cx,
+                ))
+                .child(self.enum_dropdown(
+                    format!("currency-extra-quote-{row}"),
+                    t,
+                    code_options(base),
+                    code_index(quote).unwrap_or(0),
+                    move |this, index, cx| {
+                        if set_code(this, index, false) {
+                            this.auto_save(cx);
+                        }
+                    },
+                    cx,
+                ))
+                .child(button(
+                    SharedString::from(format!("btn-currency-remove-pair-{row}")),
+                    t,
+                    loc::t("WidgetRemove"),
+                    ButtonVariant::Secondary,
+                    cx.listener(move |this, _, _, cx| {
+                        let mut pairs = this.settings.currency_extra_pairs();
+                        if row < pairs.len() {
+                            pairs.remove(row);
+                            this.settings.set_currency_extra_pairs(&pairs);
+                            this.auto_save(cx);
+                        }
+                    }),
+                ));
+            rows.push(self.setting_row(
+                None,
+                t,
+                Some("\u{E8C7}"),
+                loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]),
+                None,
+                controls,
+                SettingRowLayout::Inline,
+            ));
+        }
         rows
     }
 

@@ -386,7 +386,6 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "awake"
                 | "quicknotes"
                 | "stockmarket"
-                | "currency"
                 | "crypto"
                 | "gitstatus"
                 | "githubactivity"

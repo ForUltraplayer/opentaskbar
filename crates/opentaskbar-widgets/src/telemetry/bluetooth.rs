@@ -435,31 +435,163 @@ pub fn apply_bluetooth_error(cache: &mut BluetoothBatteryCache, generation: u64)
     true
 }
 
-/// Reads the Bluetooth setup class on the caller's worker thread. An enumeration error leaves
-/// previous rows stale. An empty successful snapshot means no live PnP battery was found.
+/// Reads the Bluetooth setup class on the caller's worker thread through the
+/// container-aware PnP path: a battery node whose own `DEVPKEY_Device_IsConnected` is
+/// false still yields a reading when a sibling function in the same `ContainerId` (or
+/// a WinRT `ConnectionStatus` cross-check) verifies the physical link, so dual-mode /
+/// falsely-disconnected devices no longer drop out. Only verified-live rows are
+/// returned (the Wireless Battery widget never lingers last-known values), and
+/// readings with an unknown level are dropped (never `0%`). Enumeration failures
+/// surface as an empty snapshot.
 pub fn query_bluetooth_battery_pnp() -> std::io::Result<Vec<BluetoothBatteryDevice>> {
-    opentaskbar_platform::wireless_battery::query_pnp_bluetooth_batteries().map(bluetooth_pnp_rows)
+    let cancel = AtomicBool::new(false);
+    Ok(
+        opentaskbar_platform::wireless_battery::bluetooth_pnp_readings(&cancel)
+            .into_iter()
+            .filter_map(wireless_reading_to_battery_row)
+            .filter(BluetoothBatteryDevice::is_live)
+            .collect(),
+    )
 }
 
-fn bluetooth_pnp_rows(
-    properties: Vec<opentaskbar_platform::wireless_battery::PnpBluetoothBattery>,
-) -> Vec<BluetoothBatteryDevice> {
-    let mut found: Vec<BluetoothBatteryDevice> = Vec::new();
-    for device in properties {
-        let id = opentaskbar_platform::wireless_battery::bt_id_from_instance(&device.instance)
-            .unwrap_or_else(|| format!("bt-pnp:{}", device.instance.to_ascii_uppercase()));
-        if found.iter().any(|row| row.id == id) {
-            continue;
-        }
-        let kind = classify_bluetooth_device(&device.name, &device.instance);
-        found.push(BluetoothBatteryDevice::new(
-            id,
-            clean_bluetooth_name(&device.name),
-            device.percent,
-            kind,
-        ));
+/// Maps a platform wireless device kind onto the Bluetooth picker glyph kind.
+fn wireless_kind_to_bluetooth_kind(
+    kind: opentaskbar_platform::wireless_battery::WirelessDeviceKind,
+) -> BluetoothDeviceKind {
+    use opentaskbar_platform::wireless_battery::WirelessDeviceKind;
+    match kind {
+        WirelessDeviceKind::Mouse => BluetoothDeviceKind::Mouse,
+        WirelessDeviceKind::Keyboard => BluetoothDeviceKind::Keyboard,
+        WirelessDeviceKind::Headphones => BluetoothDeviceKind::Headphones,
+        WirelessDeviceKind::Gamepad => BluetoothDeviceKind::Gamepad,
+        WirelessDeviceKind::Other => BluetoothDeviceKind::Generic,
     }
-    found
+}
+
+/// Converts one platform reading into a widget row. `None` when the level is unknown:
+/// an unknown charge must never be presented as `0%`. The link flags mirror the widget
+/// rows (`stale` rows are never `connected`), so `is_live()` keeps its meaning.
+fn wireless_reading_to_battery_row(
+    reading: opentaskbar_platform::wireless_battery::WirelessReading,
+) -> Option<BluetoothBatteryDevice> {
+    let percent = u32::from(reading.level_percent_opt()?);
+    Some(BluetoothBatteryDevice {
+        id: reading.id,
+        name: reading.name,
+        percent,
+        kind: wireless_kind_to_bluetooth_kind(reading.device_kind),
+        source_label: reading.source.label().to_owned(),
+        charging: reading.is_charging && reading.is_connected && !reading.stale,
+        stale: reading.stale,
+        connected: reading.is_connected && !reading.stale,
+        sampled_at: Some(reading.sampled_at),
+        secondary_level: reading
+            .secondary_level
+            .map(|spare| (spare * 100.0).round().clamp(0.0, 100.0) as u8),
+    })
+}
+
+/// Per-device merge key: the canonical `bt:<MAC12>` when the id carries a Bluetooth
+/// address (multi-battery `bt:<MAC>#N` component ids collapse onto the primary), else
+/// the id itself.
+fn bluetooth_merge_key(id: &str) -> String {
+    canonical_bt_id(id).map_or_else(
+        || {
+            id.split('#')
+                .next()
+                .unwrap_or(id)
+                .trim()
+                .to_ascii_lowercase()
+        },
+        |bt| bt.to_ascii_lowercase(),
+    )
+}
+
+/// Unified Bluetooth battery snapshot for the Quick Settings flyout worker. Runs on a
+/// background worker only (WinRT + SetupAPI I/O, never the UI thread):
+///
+/// * `live_cache` — the rows the Wireless Battery widget already filled (`bt_battery`),
+///   authoritative when present;
+/// * the last aggregate poll snapshot (`cached_aggregate_outcome`, covering HID++,
+///   Razer, SteelSeries, vendor HID and GATT) so a warm widget still answers instantly;
+/// * a fresh container-aware PnP pass (`bluetooth_pnp_readings`);
+/// * a bounded over-the-air BLE GATT read of Battery Service `0x180F` / Battery Level
+///   `0x2A19` (`ble_gatt_readings`), so BLE devices show a battery even when the
+///   Wireless Battery widget is off and every cache is cold. The stale registry
+///   fallback is only consulted when WinRT itself is unavailable.
+///
+/// The result is deduplicated per physical device, preferring live readings over
+/// stale ones (then lower measurement-priority ranks). Stale rows stay in the list for
+/// glyph/kind matching, but consumers must not present them as a live battery.
+#[must_use]
+pub fn query_bluetooth_battery_unified(
+    cancel: &AtomicBool,
+    live_cache: &[BluetoothBatteryDevice],
+) -> Vec<BluetoothBatteryDevice> {
+    let aggregate = opentaskbar_platform::wireless_battery::cached_aggregate_outcome()
+        .map(|outcome| outcome.readings)
+        .unwrap_or_default();
+    let pnp = opentaskbar_platform::wireless_battery::bluetooth_pnp_readings(cancel);
+    // `ble_gatt_readings` takes a plain `&dyn Fn`, so the collected rows go through a
+    // mutex instead of a mutable capture.
+    let gatt_rows: Mutex<Vec<opentaskbar_platform::wireless_battery::WirelessReading>> =
+        Mutex::new(Vec::new());
+    if opentaskbar_platform::wireless_battery::ble_gatt_readings(cancel, &|reading| {
+        if let Ok(mut rows) = gatt_rows.lock() {
+            rows.push(reading);
+        }
+    })
+    .is_none()
+    {
+        let fallback = opentaskbar_platform::wireless_battery::probe_ble_gatt(cancel, &|_| {});
+        let mut rows = gatt_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rows.extend(fallback);
+    }
+    let gatt = gatt_rows
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    merge_bluetooth_battery_sources(live_cache, &aggregate, &pnp, &gatt)
+}
+
+/// Pure merge behind [`query_bluetooth_battery_unified`]: rows for the same physical
+/// device collapse to one, live readings beat stale ones, then lower source-priority
+/// ranks (over-the-air vendor protocols before stack-cached PnP) win; equal ranks keep
+/// the earlier list (`live_cache` first, then aggregate, PnP, GATT).
+#[must_use]
+pub fn merge_bluetooth_battery_sources(
+    live_cache: &[BluetoothBatteryDevice],
+    aggregate: &[opentaskbar_platform::wireless_battery::WirelessReading],
+    pnp: &[opentaskbar_platform::wireless_battery::WirelessReading],
+    gatt: &[opentaskbar_platform::wireless_battery::WirelessReading],
+) -> Vec<BluetoothBatteryDevice> {
+    let mut merged: HashMap<String, (u8, u8, BluetoothBatteryDevice)> = HashMap::new();
+    let mut consider = |live_rank: u8, source_rank: u8, row: BluetoothBatteryDevice| {
+        let key = bluetooth_merge_key(&row.id);
+        let better = merged
+            .get(&key)
+            .is_none_or(|(rank, priority, _)| (live_rank, source_rank) < (*rank, *priority));
+        if better {
+            merged.insert(key, (live_rank, source_rank, row));
+        }
+    };
+    for row in live_cache {
+        consider(u8::from(!row.is_live()), 0, row.clone());
+    }
+    for list in [aggregate, pnp, gatt] {
+        for reading in list {
+            let Some(row) = wireless_reading_to_battery_row(reading.clone()) else {
+                continue;
+            };
+            consider(u8::from(!row.is_live()), reading.source.priority(), row);
+        }
+    }
+    let mut rows: Vec<BluetoothBatteryDevice> =
+        merged.into_values().map(|(_, _, row)| row).collect();
+    rows.sort_by_key(|row| row.name.to_lowercase());
+    rows
 }
 
 // --- Storage ---
@@ -469,52 +601,159 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pnp_fallback_keys_by_instance_and_deduplicates_by_mac() {
-        use opentaskbar_platform::wireless_battery::PnpBluetoothBattery;
-
-        let property = |name: &str, instance: &str, percent| PnpBluetoothBattery {
-            instance: instance.to_owned(),
-            name: name.to_owned(),
-            percent,
+    fn reading_rows_keep_identity_flags_and_never_invent_zero() {
+        use opentaskbar_platform::wireless_battery::{
+            BatterySource, WirelessDeviceKind, WirelessReading,
         };
-        let rows = bluetooth_pnp_rows(vec![
-            property(
-                "Buds Pro Hands-Free AG",
-                r"BTHENUM\{0000111E}_X\7&1&0&A0B1C2D3E4F5_C00000000",
-                80,
-            ),
-            property(
-                "Buds Pro Hands-Free AG",
-                r"BTHENUM\{0000111E}_X\7&1&0&112233445566_C00000000",
-                35,
-            ),
-            property("Other interface", r"BTHLE\DEV_A0B1C2D3E4F5\7&1&0", 40),
-        ]);
-        assert_eq!(
-            rows.len(),
-            2,
-            "same names remain distinct and duplicate MACs collapse"
+
+        let reading = |id: &str, name: &str, level: f32, connected: bool| WirelessReading {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            level_01: level,
+            sampled_at: Instant::now(),
+            is_connected: connected,
+            is_charging: false,
+            source: BatterySource::Bluetooth,
+            stale: !connected,
+            device_kind: WirelessDeviceKind::Headphones,
+            secondary_level: None,
+        };
+
+        // Live container-aware reading: identity is preserved as-is (already keyed by
+        // `bt:<MAC12>` / container by the platform reader), never renamed away.
+        let live =
+            wireless_reading_to_battery_row(reading("bt:AABBCCDDEEFF", "Buds Pro", 0.8, true))
+                .expect("live reading converts");
+        assert_eq!(live.id, "bt:AABBCCDDEEFF");
+        assert_eq!(live.percent, 80);
+        assert!(live.is_live());
+        assert_eq!(live.kind, BluetoothDeviceKind::Headphones);
+
+        // Registry-fallback row: stale, not connected — present for kind matching but
+        // never presentable as a live battery.
+        let stale = wireless_reading_to_battery_row(reading(
+            "bt:112233445566",
+            "Other interface",
+            0.35,
+            false,
+        ))
+        .expect("stale reading converts");
+        assert_eq!(stale.percent, 35);
+        assert!(!stale.is_live());
+
+        // Unknown charge (-1 sentinel) yields no row: an unknown level must never be
+        // presented as 0%.
+        assert!(
+            wireless_reading_to_battery_row(reading("bt:000000000001", "X", -1.0, true)).is_none()
         );
-        assert_eq!(rows[0].percent, 80);
-        assert_eq!(rows[1].percent, 35);
-        assert_ne!(rows[0].id, rows[1].id);
-        assert!(rows.iter().all(BluetoothBatteryDevice::is_live));
-        assert!(rows[0].matches_ignore_entry(&rows[0].id.to_ascii_lowercase()));
-        assert!(!rows[1].matches_ignore_entry(&rows[0].id));
-        assert_eq!(rows[0].id, "bt:A0B1C2D3E4F5");
-        assert_eq!(rows[1].id, "bt:112233445566");
-        // DEV_<12 hex> also canonicalizes to bt:<MAC12_UPPER>; non-MAC instances keep bt-pnp:.
-        let extra_rows = bluetooth_pnp_rows(vec![
-            property("BLE Mouse", r"BTHLE\DEV_aabbccddeeff\7&1&0", 64),
-            property("HFP Audio", r"BTHHFENUM\BthHFPAudio\8&3A2B&0&97", 50),
-        ]);
-        assert_eq!(extra_rows.len(), 2);
-        assert_eq!(extra_rows[0].id, "bt:AABBCCDDEEFF");
-        assert!(extra_rows[0].matches_ignore_entry("bt-pnp:BTHLE\\DEV_AABBCCDDEEFF\\7&1&0"));
-        assert_eq!(
-            extra_rows[1].id,
-            "bt-pnp:BTHHFENUM\\BTHHFPAUDIO\\8&3A2B&0&97"
+        assert_ne!(live.id, stale.id);
+        assert!(live.matches_ignore_entry(&live.id.to_ascii_lowercase()));
+        assert!(!stale.matches_ignore_entry(&live.id));
+    }
+
+    #[test]
+    fn unified_merge_collapses_one_mac_and_prefers_live_over_stale() {
+        use opentaskbar_platform::wireless_battery::{
+            BatterySource, WirelessDeviceKind, WirelessReading,
+        };
+
+        let live = BluetoothBatteryDevice::new(
+            "bt:AABBCCDDEEFF".to_owned(),
+            "Buds Pro".to_owned(),
+            80,
+            BluetoothDeviceKind::Headphones,
         );
+        let stale_cache = BluetoothBatteryDevice {
+            id: "bt:112233445566".to_owned(),
+            name: "Watch".to_owned(),
+            percent: 40,
+            kind: BluetoothDeviceKind::Watch,
+            source_label: loc::t("Bluetooth"),
+            charging: false,
+            stale: true,
+            connected: false,
+            sampled_at: Some(Instant::now()),
+            secondary_level: None,
+        };
+        let gatt_reading = WirelessReading {
+            id: "bt:AABBCCDDEEFF".to_owned(),
+            name: "Buds Pro".to_owned(),
+            level_01: 0.65,
+            sampled_at: Instant::now(),
+            is_connected: true,
+            is_charging: false,
+            source: BatterySource::BluetoothGatt,
+            stale: false,
+            device_kind: WirelessDeviceKind::Headphones,
+            secondary_level: None,
+        };
+        let pnp_reading = WirelessReading {
+            id: "bt:aabbccddeeff".to_owned(),
+            name: "Buds Pro Hands-Free AG".to_owned(),
+            level_01: 0.1,
+            sampled_at: Instant::now(),
+            is_connected: true,
+            is_charging: false,
+            source: BatterySource::Bluetooth,
+            stale: false,
+            device_kind: WirelessDeviceKind::Headphones,
+            secondary_level: None,
+        };
+        let stale_pnp = WirelessReading {
+            id: "bt:112233445566".to_owned(),
+            name: "Watch".to_owned(),
+            level_01: 0.4,
+            sampled_at: Instant::now(),
+            is_connected: false,
+            is_charging: false,
+            source: BatterySource::Bluetooth,
+            stale: true,
+            device_kind: WirelessDeviceKind::Other,
+            secondary_level: None,
+        };
+
+        let merged = merge_bluetooth_battery_sources(
+            &[live.clone(), stale_cache],
+            &[],
+            &[pnp_reading.clone(), stale_pnp],
+            std::slice::from_ref(&gatt_reading),
+        );
+
+        // One row per physical device: the MAC survives from three sources.
+        assert_eq!(merged.len(), 2);
+        let buds = merged
+            .iter()
+            .find(|row| row.id == "bt:AABBCCDDEEFF")
+            .expect("buds row present");
+        // Equal live ranks keep the earlier source (the widget's own cache row).
+        assert_eq!(buds.percent, 80);
+        assert!(buds.is_live());
+        // The stale cache row is preferred over the equally-stale PnP row, and a stale
+        // row never turns live by merging.
+        let watch = merged
+            .iter()
+            .find(|row| row.id == "bt:112233445566")
+            .expect("watch row present");
+        assert_eq!(watch.percent, 40);
+        assert!(!watch.is_live());
+
+        // With a cold cache the live over-the-air GATT reading beats the stale PnP row
+        // for the same MAC.
+        let cold = merge_bluetooth_battery_sources(
+            &[],
+            &[],
+            &[WirelessReading {
+                stale: true,
+                is_connected: false,
+                level_01: 0.1,
+                id: "bt:AABBCCDDEEFF".to_owned(),
+                ..gatt_reading.clone()
+            }],
+            &[gatt_reading],
+        );
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].percent, 65);
+        assert!(cold[0].is_live());
     }
 
     #[test]

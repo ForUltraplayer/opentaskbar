@@ -33,6 +33,12 @@ impl EffectiveMetrics {
             let density = settings::widget_density_for(settings, wd.id);
             if density.is_finite() && density > 0.0 {
                 widget_densities.insert(wd.id.to_owned(), density);
+                // Additional currency chips (`currency:EUR-TRY`) share the Currency density.
+                if wd.id == "currency" {
+                    for id in settings.currency_instance_ids().into_iter().skip(1) {
+                        widget_densities.insert(id, density);
+                    }
+                }
             }
         }
         // Only override content-fitted dimensions when the user selected an explicit

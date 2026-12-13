@@ -250,19 +250,112 @@ fn mark_currency_failure(cache: &mut CurrencyCache, now: Instant) {
     };
 }
 
-fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchOutcome, String> {
-    let path = ecb_reference_path();
-    let (status, body) = winhttp_get(ECB_HOST, &path, &[("Accept", "text/csv")])
-        .ok_or_else(|| "ECB request failed".to_owned())?;
-    if status != 200 {
-        return Err(format!("ECB returned HTTP {status}"));
+/// How long one ECB response serves every configured pair. Each currency widget keeps its
+/// own [`CurrencyCache`] (status, backoff, snapshot), but the ECB request already returns all
+/// reference currencies, so pairs refreshed together share a single download.
+const ECB_RATES_SHARE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most recent parsed ECB response, shared by all currency pairs.
+pub(super) struct EcbRatesMemo {
+    slot: std::sync::Mutex<Option<(Instant, std::sync::Arc<EcbRates>)>>,
+}
+
+impl EcbRatesMemo {
+    pub(super) const fn new() -> Self {
+        Self {
+            slot: std::sync::Mutex::new(None),
+        }
     }
-    Ok(
-        build_currency_snapshot(&parse_ecb_rates_csv(&body)?, base, quote).map_or(
-            CurrencyFetchOutcome::Unavailable,
-            CurrencyFetchOutcome::Available,
-        ),
-    )
+
+    /// Returns rates fetched within `window` of `now`, or runs `fetch` once. The lock is held
+    /// while fetching, so workers for several pairs started together wait for one request
+    /// instead of each downloading the same document. Failures are never memoized.
+    pub(super) fn get_or_fetch(
+        &self,
+        now: Instant,
+        window: std::time::Duration,
+        fetch: impl FnOnce() -> Result<EcbRates, String>,
+    ) -> Result<std::sync::Arc<EcbRates>, String> {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((fetched_at, rates)) = slot.as_ref()
+            && now.saturating_duration_since(*fetched_at) < window
+        {
+            return Ok(std::sync::Arc::clone(rates));
+        }
+        // Holding the lock across `fetch` is deliberate (see above): concurrent pairs wait
+        // for this download instead of starting their own.
+        let rates = std::sync::Arc::new(fetch()?);
+        *slot = Some((now, std::sync::Arc::clone(&rates)));
+        drop(slot);
+        Ok(rates)
+    }
+}
+
+static ECB_RATES_MEMO: EcbRatesMemo = EcbRatesMemo::new();
+
+fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchOutcome, String> {
+    shared_currency_snapshot(&ECB_RATES_MEMO, Instant::now(), base, quote, || {
+        let path = ecb_reference_path();
+        let (status, body) = winhttp_get(ECB_HOST, &path, &[("Accept", "text/csv")])
+            .ok_or_else(|| "ECB request failed".to_owned())?;
+        if status != 200 {
+            return Err(format!("ECB returned HTTP {status}"));
+        }
+        parse_ecb_rates_csv(&body)
+    })
+}
+
+/// Builds the snapshot of one pair from the shared ECB response (see [`EcbRatesMemo`]).
+pub(super) fn shared_currency_snapshot(
+    memo: &EcbRatesMemo,
+    now: Instant,
+    base: &str,
+    quote: &str,
+    fetch_rates: impl FnOnce() -> Result<EcbRates, String>,
+) -> Result<CurrencyFetchOutcome, String> {
+    let rates = memo.get_or_fetch(now, ECB_RATES_SHARE_WINDOW, fetch_rates)?;
+    Ok(build_currency_snapshot(&rates, base, quote).map_or(
+        CurrencyFetchOutcome::Unavailable,
+        CurrencyFetchOutcome::Available,
+    ))
+}
+
+/// Independent caches of the additional currency pairs, keyed by their dock widget ID
+/// (`currency:EUR-TRY`). The primary pair keeps the runtime's original cache, so its state
+/// survives unchanged when pairs are added or removed.
+#[derive(Debug, Default)]
+pub struct CurrencyPairCaches {
+    caches: BTreeMap<String, std::sync::Arc<std::sync::Mutex<CurrencyCache>>>,
+}
+
+impl CurrencyPairCaches {
+    /// The cache of `id`, created on first use.
+    pub fn cache_for(&mut self, id: &str) -> std::sync::Arc<std::sync::Mutex<CurrencyCache>> {
+        std::sync::Arc::clone(self.caches.entry(id.to_ascii_lowercase()).or_default())
+    }
+
+    pub fn get(&self, id: &str) -> Option<std::sync::Arc<std::sync::Mutex<CurrencyCache>>> {
+        self.caches
+            .get(&id.to_ascii_lowercase())
+            .map(std::sync::Arc::clone)
+    }
+
+    /// Drops caches of pairs that are no longer configured.
+    pub fn retain_ids(&mut self, ids: &[String]) {
+        self.caches
+            .retain(|key, _| ids.iter().any(|id| id.eq_ignore_ascii_case(key)));
+    }
+
+    pub fn len(&self) -> usize {
+        self.caches.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.caches.is_empty()
+    }
 }
 
 fn ecb_reference_path() -> String {
