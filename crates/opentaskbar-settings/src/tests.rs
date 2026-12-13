@@ -933,7 +933,7 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
             widget.id
         );
         assert_eq!(
-            opentaskbar_widgets_ui::descriptor_has_settings(widget.id),
+            opentaskbar_widgets_ui::descriptor_for(widget.id).is_some_and(|w| w.has_settings),
             expect_drawer,
             "has_settings flag out of alignment for catalog widget {}",
             widget.id
@@ -996,7 +996,7 @@ fn size_controls_take_the_height_back_from_a_fixed_value() {
 
 #[test]
 fn animation_sliders_cover_their_whole_range() {
-    use crate::pages::animations::range_slider_position;
+    use crate::pages::themes::range_slider_position;
     use opentaskbar_core::settings::animation_limits as limits;
 
     for ((min, max), step) in [
@@ -1043,10 +1043,7 @@ fn displays_page_sits_below_dynamic_island_in_top_navigation() {
 
 #[test]
 fn unified_display_roles_selection_and_disconnect_fallback() {
-    use opentaskbar_platform::monitors::MonitorInfo;
-    use crate::pages::displays::{
-        resolve_selected_display_index, saved_target_disconnected,
-    };
+    use crate::pages::displays::{resolve_selected_display_index, saved_target_disconnected};
     use opentaskbar_platform::monitors::MonitorInfo;
 
     let m1 = MonitorInfo {
