@@ -8,11 +8,6 @@ area/core:
           - 'resources/themes/**'
           - 'tools/watchdog/**'
 
-area/scripts:
-  - changed-files:
-      - any-glob-to-any-file:
-          - 'scripts/**'
-
 area/ci:
   - changed-files:
       - any-glob-to-any-file:
@@ -31,4 +26,3 @@ area/tests:
   - changed-files:
       - any-glob-to-any-file:
           - 'crates/**/tests/**'
-          - 'scripts/check-*.ps1'

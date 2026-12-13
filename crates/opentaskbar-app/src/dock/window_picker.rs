@@ -80,8 +80,9 @@ use opentaskbar_shell::tracker::{self, RunningWindow};
 use super::preview::{self, PreviewItem};
 use crate::design::{self, gdi_rgb};
 use crate::platform::win32::{self, MonitorInfo};
+use opentaskbar_core::i18n as loc;
 use crate::window_picker::{
-    PickerAction, PickerGeometry, PickerKey, center_in_area, geometry_for_area, label, page_count,
+    PickerAction, PickerGeometry, PickerKey, center_in_area, geometry_for_area, page_count,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -505,7 +506,7 @@ fn step_animation(state: &mut PickerState) {
 }
 
 fn page_label(page: usize, pages: usize) -> String {
-    let template = label("WindowPickerPage", "Page {0} of {1}");
+    let template = loc::t("WindowPickerPage");
     template
         .replace("{0}", &(page + 1).to_string())
         .replace("{1}", &pages.to_string())
@@ -534,7 +535,7 @@ fn paint(state: &PickerState) {
 
             // Header title.
             let header = (HEADER_DIPS * dip).round();
-            let title = label("WindowPickerTitle", "Windows");
+            let title = loc::t("WindowPickerTitle");
             d2d.draw_text(
                 &title,
                 d2d_rect(
@@ -620,7 +621,7 @@ fn paint(state: &PickerState) {
                         d2d_rgba(pal.selected_stroke, 0.8),
                     );
                     d2d.draw_text(
-                        &label("PreviewUnavailable", "Preview unavailable"),
+                        &loc::t("PreviewUnavailable"),
                         d2d_rect(
                             card.preview.left as f32,
                             cy + icon_size * 0.6,
@@ -659,8 +660,8 @@ fn paint(state: &PickerState) {
 
             if state.paging {
                 for (rect, text) in [
-                    (state.prev_rect, label("WindowPickerPrevious", "<")),
-                    (state.next_rect, label("WindowPickerNext", ">")),
+                    (state.prev_rect, loc::t("WindowPickerPrevious")),
+                    (state.next_rect, loc::t("WindowPickerNext")),
                 ] {
                     d2d.draw_text(
                         &text,

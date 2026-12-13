@@ -194,7 +194,7 @@ Yerleşik katalog `crates/opentaskbar-app/src/widgets/registry.rs`’ten üretil
 | `opentaskbar-shell` | Görev çubuğu günlüğü, AppBar ayrımı, flyout yeniden konumlandırma, watchdog |
 | `opentaskbar-app` | DirectComposition dock ve GPUI Settings UI’ı, widget kataloğu, Win32 platform katmanı |
 
-Paketlenmiş kaynaklar `resources/fonts/`, `resources/assets/` ve `resources/themes/` altında yaşar; kökte ayrıca `packaging/msix/`, `scripts/`, `tests/reference/locales/` ve `tools/watchdog/` bulunur. Kullanıcı kılavuzları `docs/guides/`, mühendislik notları `docs/development/` altındadır. CI `.github/workflows/` altındadır: `ci.yml` (fmt, clippy, testler, release derlemesi), `rust-ci.yml` (watchdog/x86 ve locale kapıları) ve `release.yml` (SLSA attestation’lı paketleme ve isteğe bağlı VirusTotal taraması).
+Paketlenmiş kaynaklar `resources/fonts/`, `resources/assets/` ve `resources/themes/` altında yaşar; kökte ayrıca `packaging/msix/`, `tests/reference/locales/` ve `tools/watchdog/` bulunur. Kullanıcı kılavuzları `docs/guides/`, mühendislik notları `docs/development/` altındadır. CI `.github/workflows/` altındadır: `ci.yml` (fmt, clippy, testler, release derlemesi), `rust-ci.yml` (watchdog/x86 ve locale kapıları) ve `release.yml` (SLSA attestation’lı paketleme ve isteğe bağlı VirusTotal taraması).
 
 ### Özellik bayrakları
 

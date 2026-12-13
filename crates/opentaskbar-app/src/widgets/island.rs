@@ -1938,8 +1938,10 @@ impl WidgetRuntime {
                     row(
                         loc::t("Memory"),
                         format!(
-                            "{} ({used_gib:.1}/{total_gib:.0} GB)",
-                            format_percent(self.ram_pct)
+                            "{} ({}/{} GB)",
+                            format_percent(self.ram_pct),
+                            telemetry::culture_number(f64::from(used_gib), 1),
+                            telemetry::culture_number(f64::from(total_gib), 0)
                         ),
                         Some(self.ram_pct as f32 / 100.0),
                     ),

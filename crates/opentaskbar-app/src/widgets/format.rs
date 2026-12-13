@@ -217,11 +217,14 @@ pub(crate) fn time_of_day_text(minutes: u32, clock_24_hour: bool) -> String {
     if clock_24_hour {
         format!("{hour:02}:{minute:02}")
     } else {
-        let (h12, period) = match hour {
-            0 => (12, "AM"),
-            1..=11 => (hour, "AM"),
-            12 => (12, "PM"),
-            _ => (hour - 12, "PM"),
+        let h12 = match hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let period = if hour < 12 {
+            loc::t("ClockAm")
+        } else {
+            loc::t("ClockPm")
         };
         format!("{h12}:{minute:02} {period}")
     }

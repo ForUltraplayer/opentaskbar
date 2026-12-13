@@ -2,16 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/alztrk/opentaskbar/schemas/locale.schema.json",
   "title": "OpenTaskbar locale catalog",
-  "description": "Every locale catalog is a flat object of translation keys to UTF-8 strings. Cross-file invariants (identical key sets, placeholder parity, translation budgets) are enforced by `cargo xtask gate locale` / `gate i18n`.",
+  "description": "Every locale catalog is an object of category names to objects of translation keys to UTF-8 strings. Cross-file invariants (identical key sets, placeholder parity, translation budgets) are enforced by `cargo xtask gate locale` / `gate i18n`.",
   "type": "object",
-    "minProperties": 1045,
+  "minProperties": 8,
   "propertyNames": {
     "pattern": "^[A-Za-z][A-Za-z0-9]*$"
   },
   "additionalProperties": {
-    "type": "string",
-    "minLength": 1,
-    "maxLength": 512,
-    "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u2500-\\u257F]*$"
+    "type": "object",
+    "propertyNames": {
+      "pattern": "^[A-Za-z][A-Za-z0-9]*$"
+    },
+    "additionalProperties": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u2500-\\u257F]*$"
+    }
   }
 }

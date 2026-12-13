@@ -1248,7 +1248,7 @@ impl Overlay {
         Ok(true)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn show(&self) {
         // SAFETY: the overlay belongs to the current dock thread and never takes focus.
         unsafe {

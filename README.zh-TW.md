@@ -194,7 +194,7 @@ Dock 位於底部時，只會保留可見工具列和底部間距所需的工作
 | <code>opentaskbar-shell</code> | 工作列日誌、AppBar 工作區保留、快顯面板重新定位和監控工具 |
 | <code>opentaskbar-app</code> | DirectComposition Dock、GPUI 設定介面、小工具目錄和 Win32 平台層 |
 
-內建資源位於 <code>resources/fonts/</code>、<code>resources/assets/</code> 和 <code>resources/themes/</code>；根目錄也包含 <code>packaging/msix/</code>、<code>scripts/</code>、<code>tests/reference/locales/</code> 和 <code>tools/watchdog/</code>。使用者指南位於 <code>docs/guides/</code>，工程說明位於 <code>docs/development/</code>。CI 設定位於 <code>.github/workflows/</code>：<code>ci.yml</code>（fmt、clippy、測試和發行建置）、<code>rust-ci.yml</code>（watchdog/x86 和語言目錄檢查）以及 <code>release.yml</code>（封裝、SLSA 證明和可選的 VirusTotal 掃描）。
+內建資源位於 <code>resources/fonts/</code>、<code>resources/assets/</code> 和 <code>resources/themes/</code>；根目錄也包含 <code>packaging/msix/</code>、<code>tests/reference/locales/</code> 和 <code>tools/watchdog/</code>。使用者指南位於 <code>docs/guides/</code>，工程說明位於 <code>docs/development/</code>。CI 設定位於 <code>.github/workflows/</code>：<code>ci.yml</code>（fmt、clippy、測試和發行建置）、<code>rust-ci.yml</code>（watchdog/x86 和語言目錄檢查）以及 <code>release.yml</code>（封裝、SLSA 證明和可選的 VirusTotal 掃描）。
 
 ### 功能旗標
 

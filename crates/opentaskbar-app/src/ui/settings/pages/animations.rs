@@ -117,7 +117,7 @@ fn percent_label(value: i32) -> String {
 }
 
 fn millis_label(value: i32) -> String {
-    format!("{value} ms")
+    format!("{value}{}", loc::t("MillisecondsSuffix"))
 }
 
 impl SettingsView {

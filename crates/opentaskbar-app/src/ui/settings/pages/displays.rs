@@ -691,7 +691,12 @@ impl SettingsView {
             let friendly = monitor_display_name(mon, &self.display_friendly_names);
             let dpi_pct = (mon.dpi_scale * 100.0).round() as i32;
             let meta_line = if dpi_pct != 100 {
-                format!("{}×{} · {}%", mon.width(), mon.height(), dpi_pct)
+                format!(
+                    "{}×{} · {}",
+                    mon.width(),
+                    mon.height(),
+                    loc::t_fmt("Percent", &[&dpi_pct.to_string()])
+                )
             } else {
                 format!("{}×{}", mon.width(), mon.height())
             };
@@ -828,12 +833,12 @@ impl SettingsView {
             let sel_dock_role = snapshot.dock_roles[idx];
             let sel_dpi = (sel.dpi_scale * 100.0).round() as i32;
             let sel_summary = format!(
-                "{} · {} ({}×{}, {}%)",
+                "{} · {} ({}×{}, {})",
                 idx + 1,
                 sel_friendly,
                 sel.width(),
                 sel.height(),
-                sel_dpi
+                loc::t_fmt("Percent", &[&sel_dpi.to_string()])
             );
 
             let explicit_target = self

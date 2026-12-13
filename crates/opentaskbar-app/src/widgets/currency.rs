@@ -190,7 +190,10 @@ fn format_rate(value: f64) -> String {
 
 fn format_percent(value: f64) -> String {
     let sign = if value >= 0.0 { "+" } else { "−" };
-    format!("{sign}{}%", format_decimal(value.abs(), 2, 2))
+    loc::t_fmt(
+        "Percent",
+        &[&format!("{sign}{}", format_decimal(value.abs(), 2, 2))],
+    )
 }
 
 pub(super) fn format_decimal(value: f64, max_decimals: usize, min_decimals: usize) -> String {

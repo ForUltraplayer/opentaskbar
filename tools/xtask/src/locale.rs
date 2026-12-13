@@ -705,22 +705,22 @@ const HIGH_VISIBILITY: &[&str] = &[
 
 /// Bounded legacy debt: en-US-identical values that are still acceptable in
 /// each translated catalog (units, placeholders, format examples, product names).
+// Mirrored in `crates/opentaskbar-core/tests/i18n_parity.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 14] = [
-    // Five new format-only date patterns intentionally match en-US in these locales.
-    ("de-DE", 182 + 5),
-    ("es-ES", 220 + 5),
-    ("fr-FR", 241 + 5),
-    ("it-IT", 232 + 5),
-    ("ja-JP", 207 + 5),
-    ("ko-KR", 206 + 5),
-    ("nl-NL", 255 + 5),
-    ("pl-PL", 218 + 5),
-    ("pt-BR", 229 + 5),
-    ("ru-RU", 81 + 5),
-    ("tr-TR", 67 + 5),
-    ("uk-UA", 195 + 5),
-    ("zh-CN", 201),
-    ("zh-TW", 85),
+    ("de-DE", 145),
+    ("es-ES", 111),
+    ("fr-FR", 145),
+    ("it-IT", 133),
+    ("ja-JP", 81),
+    ("ko-KR", 80),
+    ("nl-NL", 165),
+    ("pl-PL", 112),
+    ("pt-BR", 128),
+    ("ru-RU", 71),
+    ("tr-TR", 57),
+    ("uk-UA", 71),
+    ("zh-CN", 71),
+    ("zh-TW", 67),
 ];
 
 /// Nested catalog: category → key → value.
@@ -781,7 +781,7 @@ fn placeholder_indices(value: &str) -> Result<Vec<usize>, String> {
     Ok(indices)
 }
 
-/// Regex-free validation of the flat map contract declared in `schemas/locale.schema.json`.
+/// Regex-free validation of the nested category contract declared in `schemas/locale.schema.json`.
 /// JSON Schema cannot express cross-file/per-key rules; those stay procedural below.
 fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &mut Vec<String>) {
     let schema_path = root.join("schemas/locale.schema.json");
@@ -802,21 +802,24 @@ fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &m
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         failures.push("Locale schema must declare type: object".to_owned());
     }
-    let min = schema
+    let min_categories = schema
         .get("minProperties")
         .and_then(Value::as_u64)
         .unwrap_or_default() as usize;
     let max_length = schema
         .get("additionalProperties")
+        .and_then(|value| value.get("additionalProperties"))
         .and_then(|value| value.get("maxLength"))
         .and_then(Value::as_u64)
         .unwrap_or_default() as usize;
 
     let mut reference: Option<(&str, &Catalog)> = None;
     for (lang, catalog) in catalogs {
-        let total: usize = catalog.values().map(BTreeMap::len).sum();
-        if total < min {
-            failures.push(format!("{lang}: schema minProperties {min}, got {total}"));
+        if catalog.len() < min_categories {
+            failures.push(format!(
+                "{lang}: schema minProperties {min_categories}, got {} categories",
+                catalog.len()
+            ));
         }
         for (category, group) in catalog {
             if !crate::locale_groups::CATEGORIES.contains(&category.as_str()) {
@@ -1126,11 +1129,15 @@ mod tests {
     }
 
     #[test]
-    fn schema_file_declares_flat_map_contract() {
+    fn schema_file_declares_nested_catalog_contract() {
         let raw = fs::read_to_string(repo_root().join("schemas/locale.schema.json")).unwrap();
         let schema: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(schema["type"], "object");
-        assert_eq!(schema["additionalProperties"]["type"], "string");
-        assert!(schema["minProperties"].as_u64().unwrap() >= 1045);
+        assert_eq!(schema["additionalProperties"]["type"], "object");
+        assert_eq!(
+            schema["additionalProperties"]["additionalProperties"]["type"],
+            "string"
+        );
+        assert_eq!(schema["minProperties"], 8);
     }
 }

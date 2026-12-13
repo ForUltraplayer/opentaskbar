@@ -98,7 +98,7 @@ Ensure all checks pass before submitting a pull request. Live Windows shell beha
    - Use idiomatic Rust with workspace lint settings; keep platform P/Invoke code isolated in the app crate.
    - Write clear, meaningful comments in English explaining *why*, not just *what*.
    - Never commit credentials, personal data, or build artifacts.
-4. **Localization:** Keep all 14 locale catalogs in sync; `cargo xtask gate locale` and `crates/opentaskbar-core/tests/i18n_parity.rs` enforce key parity.
+4. **Localization:** Keep all 15 locale catalogs in sync; `cargo xtask gate locale` and `crates/opentaskbar-core/tests/i18n_parity.rs` enforce key parity.
 
 ## Submitting a Pull Request
 

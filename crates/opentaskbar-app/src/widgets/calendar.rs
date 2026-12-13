@@ -300,7 +300,11 @@ fn format_clock_hm(unix: i64, local_offset_secs: i64, clock_24h: bool) -> String
     if clock_24h {
         format!("{hour:02}:{minute:02}")
     } else {
-        let suffix = if hour < 12 { "AM" } else { "PM" };
+        let suffix = if hour < 12 {
+            loc::t("ClockAm")
+        } else {
+            loc::t("ClockPm")
+        };
         let h12 = match hour % 12 {
             0 => 12,
             h => h,

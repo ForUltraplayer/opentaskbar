@@ -963,14 +963,22 @@ fn retry_after_failure(
 pub fn format_throughput(bps: u64) -> String {
     let mbit = bps as f64 * 8.0 / 1_000_000.0;
     if mbit >= 1.0 {
-        format!("{mbit:.1} Mbit/s")
+        format!(
+            "{} Mbit/s",
+            crate::widgets::telemetry::culture_number(mbit, 1)
+        )
     } else {
-        format!("{:.0} kbit/s", mbit * 1000.0)
+        format!(
+            "{} kbit/s",
+            crate::widgets::telemetry::culture_number(mbit * 1000.0, 0)
+        )
     }
 }
 
 pub fn format_ping(ping_ms: Option<u32>) -> String {
-    ping_ms.map_or("—".to_owned(), |ms| format!("{ms} ms"))
+    ping_ms.map_or("—".to_owned(), |ms| {
+        format!("{ms}{}", loc::t("MillisecondsSuffix"))
+    })
 }
 
 #[cfg(test)]

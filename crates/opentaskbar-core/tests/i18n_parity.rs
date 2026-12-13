@@ -625,22 +625,22 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
 /// regression budget, not a translation mandate: legacy debt keys (notably the Rust-only C3
 /// feature labels) are intentionally unchanged here. A mass overwrite with English text raises
 /// the count and fails the gate; adding a real translation only lowers it.
+// Mirrored in `tools/xtask/src/locale.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
-    // Five new format-only date patterns intentionally match en-US in these locales.
-    ("de-DE", 175 + 5),
-    ("es-ES", 213 + 5),
-    ("fr-FR", 234 + 5),
-    ("it-IT", 225 + 5),
-    ("ja-JP", 199 + 5),
-    ("ko-KR", 198 + 5),
-    ("nl-NL", 248 + 5),
-    ("pl-PL", 211 + 5),
-    ("pt-BR", 222 + 5),
-    ("ru-RU", 81 + 5),
-    ("tr-TR", 67 + 5),
-    ("uk-UA", 188 + 5),
-    ("zh-CN", 193),
-    ("zh-TW", 85),
+    ("de-DE", 145),
+    ("es-ES", 111),
+    ("fr-FR", 145),
+    ("it-IT", 133),
+    ("ja-JP", 81),
+    ("ko-KR", 80),
+    ("nl-NL", 165),
+    ("pl-PL", 112),
+    ("pt-BR", 128),
+    ("ru-RU", 71),
+    ("tr-TR", 57),
+    ("uk-UA", 71),
+    ("zh-CN", 71),
+    ("zh-TW", 67),
 ];
 
 #[test]

@@ -261,7 +261,11 @@ pub fn format_prayer_time(utc_min: i64, offset_min: i16, use_24_hour: bool) -> S
     if use_24_hour {
         format!("{h:02}:{m:02}")
     } else {
-        let am_pm = if h < 12 { "AM" } else { "PM" };
+        let am_pm = if h < 12 {
+            loc::t("ClockAm")
+        } else {
+            loc::t("ClockPm")
+        };
         let h12 = match h % 12 {
             0 => 12,
             other => other,

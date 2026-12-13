@@ -309,9 +309,9 @@ pub fn format_trend_pct(pct: f64) -> Option<String> {
     }
     let rounded = pct.round() as i64;
     match rounded.cmp(&0) {
-        std::cmp::Ordering::Greater => Some(format!("+{rounded}%")),
-        std::cmp::Ordering::Less => Some(format!("{rounded}%")),
-        std::cmp::Ordering::Equal => Some("0%".to_owned()),
+        std::cmp::Ordering::Greater => Some(loc::t_fmt("Percent", &[&format!("+{rounded}")])),
+        std::cmp::Ordering::Less => Some(loc::t_fmt("Percent", &[&rounded.to_string()])),
+        std::cmp::Ordering::Equal => Some(loc::t_fmt("Percent", &["0"])),
     }
 }
 

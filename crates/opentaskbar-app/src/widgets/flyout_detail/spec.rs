@@ -1451,7 +1451,11 @@ impl WidgetRuntime {
             flyout::SparkCard {
                 title: loc::t("StatsRamShort"),
                 value: format_percent(self.ram_pct),
-                subtitle: Some(format!("{used_gib:.1} / {total_gib:.1} GB")),
+                subtitle: Some(format!(
+                    "{} / {} GB",
+                    telemetry::culture_number(f64::from(used_gib), 1),
+                    telemetry::culture_number(f64::from(total_gib), 1)
+                )),
                 badge: None,
                 series: ram_history,
                 accent: ram_col,

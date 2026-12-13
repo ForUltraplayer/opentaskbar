@@ -71,19 +71,6 @@ pub fn numeric_const(text: &str, name: &str) -> Option<u64> {
     }
 }
 
-/// Read a `const NAME: &str = "value";` from a production source file.
-pub fn string_const(text: &str, name: &str) -> Option<String> {
-    let marker = format!("{name}:");
-    let after_name = &text[text.find(&marker)? + marker.len()..];
-    let after_eq = &after_name[after_name.find('=')? + 1..];
-    let literal = after_eq.split(';').next()?.trim();
-    let value = literal
-        .strip_prefix('r')
-        .unwrap_or(literal)
-        .strip_prefix('"')?;
-    Some(value.trim_end_matches('"').to_owned())
-}
-
 /// Read a byte-array constant such as `const PREFIX: [u8; 3] = [0x2A, 0x2B, 0x0E];`.
 pub fn byte_array_const(text: &str, name: &str) -> Option<Vec<u8>> {
     let at = text.find(name)?;

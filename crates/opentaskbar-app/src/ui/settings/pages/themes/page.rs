@@ -1275,7 +1275,11 @@ impl SettingsView {
                 .into_iter()
                 .map(|value| {
                     let label = if value == 0 {
-                        format!("{} · 0%", loc::t("WirelessBatteryAlertOff"))
+                        format!(
+                        "{} · {}",
+                        loc::t("WirelessBatteryAlertOff"),
+                        loc::t_fmt("OpacityPercent", &["0"])
+                    )
                     } else {
                         loc::t_fmt("OpacityPercent", &[&value.to_string()])
                     };

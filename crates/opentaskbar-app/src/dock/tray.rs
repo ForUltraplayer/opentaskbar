@@ -1534,8 +1534,6 @@ fn enumerate_background_apps_unfiltered(processes: &mut RunningProcessMap) -> Ve
 /// Title Qt (5 and 6) gives the hidden top-level window that receives its tray
 /// icon callbacks (`qwindowssystemtrayicon.cpp`).
 const QT_TRAY_WINDOW_TITLE: &str = "QTrayIconMessageWindow";
-/// WeChat (Weixin) uses its own tray receiver window instead of Qt's title.
-const WECHAT_TRAY_WINDOW_TITLE: &str = "WxTrayIconMessageWindow";
 /// Qt's `MYWM_NOTIFYICON` tray callback message.
 const QT_TRAY_CALLBACK_MESSAGE: u32 = WM_APP + 101;
 

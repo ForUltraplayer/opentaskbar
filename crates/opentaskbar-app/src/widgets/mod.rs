@@ -9,7 +9,9 @@
 //! - `Media & Controls`  (5): `media`, `audio`, `brightness`, `quicksettings`, `keyboard`
 //! - `Productivity`      (8): `focus`, `awake`, `screenshot`, `quicknotes`, `todo`, `filedrop`, `clipboardhistory`, `email`
 //! - `Finance`           (3): `currency`, `crypto`, `stockmarket`
-//! - `Developer`         (5): `gitstatus`, `githubactivity`, `dev_plausible`, `dev_datafast`, `dev_dub`
+//! - `Developer`         (12): `gitstatus`, `githubactivity`, `dev_plausible`, `dev_datafast`,
+//!   `dev_dub`, `dev_resend`, `dev_linear`, `dev_supabase`, `dev_github_notifications`,
+//!   `dev_github_activity`, `dev_github_overview`, `dev_leetcode`
 //!
 //! Folder Stacks and App Groups are dock-only helpers; Show Desktop is a shell action.
 //! User-created widgets are loaded dynamically and are not part of these built-in counts.

@@ -513,7 +513,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 || (period_hint.as_deref() != Some("INCLUDED_USAGE_PERIOD_MONTHLY")
                     && seconds.is_some_and(|s| (5 * 86_400..=9 * 86_400).contains(&s)));
             if weekly {
-                out.label = "7d".to_owned();
+                out.label = loc::t("AiUsageWeeklyShort").clone();
             }
             let auto = full_num(usage, "autoPercentUsed");
             let api = full_num(usage, "apiPercentUsed");
@@ -522,7 +522,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             {
                 if let Some(a) = auto {
                     out.breakdown.push(AiUsageShare {
-                        name: "Auto".to_owned(),
+                        name: loc::t("Automatic").clone(),
                         used: (a / 100.0).clamp(0.0, 1.0) as f32,
                     });
                 }
@@ -542,7 +542,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 &["used", "usedPercent", "utilization", "used_percent"],
             )?;
             out.used = used;
-            out.label = "5h".to_owned();
+            out.label = loc::t("AiUsageSessionShort").clone();
             out.limit_reached = used >= 1.0 || full_bool(&root, "limit_reached");
         }
     }

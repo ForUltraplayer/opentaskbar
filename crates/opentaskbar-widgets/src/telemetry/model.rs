@@ -558,7 +558,6 @@ pub fn local_clock_info() -> LocalClockInfo {
     }
 }
 
-#[allow(dead_code)]
 /// Applies `Clock24Hour`, `ClockShowSeconds`, `DateStyle` and `DateFormat`
 /// to the dock chip text. Returns `(time, date)`.
 pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, String) {

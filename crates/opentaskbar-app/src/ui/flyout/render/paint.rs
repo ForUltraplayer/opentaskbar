@@ -2605,7 +2605,7 @@ impl FlyoutState<'_> {
                         if let Some(percent) = battery {
                             let percent = (*percent).min(100);
                             d2d.draw_text(
-                                &format!("{percent}%"),
+                                &loc::t_fmt("Percent", &[&percent.to_string()]),
                                 d2d_rect(
                                     pad_f + content_wf - sf(82.0),
                                     yf,

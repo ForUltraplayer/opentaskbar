@@ -186,7 +186,16 @@ fn prayer_detail(runtime: &mut WidgetRuntime, inputs: &DetailInputs<'_>) -> Isla
             crate::dock::dynamic_island::prayer_ambient_palette(moment.period, dark_family).accent;
         detail.current = moment.progress.map_or_else(
             || moment.period.localized(),
-            |v| format!("{} · {:.0}%", moment.period.localized(), v * 100.0),
+            |v| {
+                format!(
+                    "{} · {}",
+                    moment.period.localized(),
+                    loc::t_fmt(
+                        "Percent",
+                        &[&widgets::telemetry::culture_number(f64::from(v) * 100.0, 0)],
+                    )
+                )
+            },
         );
         detail.countdown =
             widgets::telemetry::prayer_remaining_text(settings, moment.remaining_min);

@@ -7,7 +7,6 @@
 
 use std::collections::HashSet;
 
-use opentaskbar_core::i18n as loc;
 use opentaskbar_shell::tracker::RunningWindow;
 
 /// `AppWindowPicker.Gap` (DIPs).
@@ -286,17 +285,6 @@ pub fn navigate(
         PickerKey::PageDown if pages > 0 && page + 1 < pages => PickerAction::SetPage(page + 1),
         PickerKey::PageUp | PickerKey::PageDown => PickerAction::Ignore,
         PickerKey::Confirm => PickerAction::Confirm,
-    }
-}
-
-/// Translates an i18n key with an English fallback for catalogues that have not
-/// gained the key yet. `loc::t` returns the key itself when it is missing.
-pub fn label(key: &str, fallback: &str) -> String {
-    let value = loc::t(key);
-    if value == key {
-        fallback.to_owned()
-    } else {
-        value
     }
 }
 

@@ -557,7 +557,7 @@ impl SettingsView {
                         .justify_center()
                         .text_size(px(12.0))
                         .text_color(rgba(t.text_secondary))
-                        .child(format!("{alpha_pct}%")),
+                        .child(loc::t_fmt("Percent", &[&alpha_pct.to_string()])),
                 ),
         );
 

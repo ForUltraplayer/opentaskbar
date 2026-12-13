@@ -547,11 +547,14 @@ pub fn format_market_volume_compact(volume_usd: f64) -> String {
 #[must_use]
 pub fn format_market_delta(change_pct: f64) -> String {
     if !change_pct.is_finite() || change_pct.abs() < 0.05 {
-        "0.0%".to_owned()
+        loc::t_fmt("Percent", &[&culture_number(0.0, 1)])
     } else if change_pct > 0.0 {
-        format!("+{change_pct:.1}%")
+        loc::t_fmt(
+            "Percent",
+            &[&format!("+{}", culture_number(change_pct.abs(), 1))],
+        )
     } else {
-        format!("{change_pct:.1}%")
+        loc::t_fmt("Percent", &[&culture_number(change_pct, 1)])
     }
 }
 

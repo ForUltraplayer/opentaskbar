@@ -30,7 +30,6 @@
     "SectionSurfaces": "Поверхні",
     "SectionShellButtonColors": "Кольори кнопок оболонки",
     "Language": "Мова",
-    "SettingsSaved": "Налаштування збережено.",
     "StartupReadError": "Не вдалося прочитати стан автозапуску з реєстру Windows.",
     "StartupWriteError": "Не вдалося записати стан автозапуску до реєстру Windows.",
     "StartupPathError": "Не вдалося знайти виконуваний файл програми.",
