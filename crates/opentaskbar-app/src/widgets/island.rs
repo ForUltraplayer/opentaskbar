@@ -2796,14 +2796,8 @@ impl WidgetRuntime {
                 }
                 true
             }
-            ("markets", "cycle") => {
-                let next = self.active_market_symbol(settings).next();
-                self.markets_selected_symbol = Some(next);
-                self.tooltip_text = None;
-                true
-            }
             ("markets", "refresh") => {
-                self.request_markets_manual_refresh();
+                self.request_markets_manual_refresh(settings);
                 true
             }
             ("clock", "open_settings") => {

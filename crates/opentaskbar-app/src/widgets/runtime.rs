@@ -742,6 +742,11 @@ impl WidgetRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             telemetry::clear_stock_market_cache(&mut cache);
+            drop(cache);
+            self.stock_market_extra
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
         }
         if released & REL_GIT_STATUS != 0 {
             let mut cache = self
@@ -887,7 +892,6 @@ impl WidgetRuntime {
             }
             self.markets = std::sync::LazyLock::new(Default::default);
             self.markets_live_update = std::sync::LazyLock::new(Default::default);
-            self.markets_selected_symbol = None;
         }
         if released & REL_KICK != 0 {
             if let Ok(mut slot) = self.kick_live_update.lock() {
@@ -1377,25 +1381,7 @@ impl WidgetRuntime {
         if settings.is_widget_enabled("stockmarket")
             || super::stock_market::island_stock_list_enabled(settings)
         {
-            let symbol = settings.stock_market_symbol();
-            let default_period = settings.stock_market_period();
-            let period = self.stock_market.lock().map_or(default_period, |cache| {
-                if cache.symbol == symbol {
-                    cache.period
-                } else {
-                    default_period
-                }
-            });
-            telemetry::refresh_stock_market(
-                &self.stock_market,
-                &symbol,
-                settings.stock_market_credential_revision(),
-                settings.stock_market_refresh_minutes(),
-                period,
-                false,
-                self.dock_card_widget == Some("stockmarket")
-                    || crate::widgets::stock_market::island_stock_list_enabled(settings),
-            );
+            self.refresh_stock_market_symbols(settings, false);
         }
         if settings.is_widget_enabled("gitstatus") {
             telemetry::refresh_git_status(
@@ -1545,14 +1531,13 @@ impl WidgetRuntime {
             self.pending_prayer_reminder = None;
         }
         if settings.is_widget_enabled("markets") {
-            if !self
-                .markets_last_pinned
-                .eq_ignore_ascii_case(&settings.markets_primary_symbol)
-            {
-                self.markets_last_pinned = settings.markets_primary_symbol.clone();
-                self.markets_selected_symbol = None;
-            }
-            telemetry::request_markets_refresh(&self.markets, false, &self.markets_live_update);
+            let symbols = settings.markets_symbols();
+            telemetry::request_markets_refresh(
+                &self.markets,
+                &symbols,
+                false,
+                &self.markets_live_update,
+            );
         }
         if settings.is_widget_enabled("bluetoothbattery") {
             // Wireless HID/GATT probes can take up to PROVIDER_TIMEOUT (1.2 s), so keep polling
@@ -2002,12 +1987,12 @@ impl WidgetRuntime {
         }
     }
 
-    /// Active ticker displayed on the Markets dock chip (session override from middle-click
-    /// or flyout switcher, falling back to the persisted Settings primary symbol).
+    /// Active ticker displayed on a Markets dock chip (`markets` -> primary, `markets:<SYM>` -> `<SYM>`).
     #[must_use]
-    pub fn active_market_symbol(&self, settings: &DockSettings) -> telemetry::MarketSymbol {
-        self.markets_selected_symbol
-            .unwrap_or_else(|| telemetry::MarketSymbol::parse(&settings.markets_primary_symbol))
+    pub fn market_symbol_for_widget(&self, id: &str, settings: &DockSettings) -> String {
+        settings
+            .markets_symbol_for_widget(id)
+            .unwrap_or_else(|| telemetry::canonical_market_code(&settings.markets_primary_symbol))
     }
 
     /// Snapshot of the shared in-memory Markets cache without allocating before first use.
@@ -2020,8 +2005,9 @@ impl WidgetRuntime {
     }
 
     /// Triggers a manual refresh of Binance + ER-API quotes, respecting the 15 s cooldown.
-    pub fn request_markets_manual_refresh(&self) -> bool {
-        telemetry::request_markets_refresh(&self.markets, true, &self.markets_live_update)
+    pub fn request_markets_manual_refresh(&self, settings: &DockSettings) -> bool {
+        let symbols = settings.markets_symbols();
+        telemetry::request_markets_refresh(&self.markets, &symbols, true, &self.markets_live_update)
     }
 
     /// `AudioWidget` wheel handler: 120 delta = ±`step_pct`% with fractional remainder carried

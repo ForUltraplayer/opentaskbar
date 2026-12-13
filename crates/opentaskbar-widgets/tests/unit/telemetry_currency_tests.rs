@@ -71,7 +71,8 @@ fn ecb_parser_rejects_invalid_rows_and_currency_pairs() {
         Some(("USD".to_owned(), "TRY".to_owned()))
     );
     assert_eq!(normalize_currency_pair("USD", "USD"), None);
-    assert_eq!(normalize_currency_pair("ARS", "TRY"), None);
+    assert_eq!(normalize_currency_pair("US", "TRY"), None);
+    assert_eq!(normalize_currency_pair("123", "TRY"), None);
 }
 
 #[test]

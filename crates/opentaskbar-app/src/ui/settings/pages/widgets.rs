@@ -116,7 +116,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         }
         "markets" => {
             s.markets_primary_symbol = defaults.markets_primary_symbol;
-            &[]
+            &["MarketsExtraSymbols"]
         }
         "storage" => &["StorageCompactMode"],
         "netspeed" => &["NetSpeedCompactMode", "NetSpeedPerAppUsage"],
@@ -141,6 +141,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         "currency" => &[
             "CurrencyBase",
             "CurrencyQuote",
+            "CurrencyExtraPairs",
             "CurrencyRefreshMinutes",
             "CurrencyShowChange",
         ],
@@ -152,6 +153,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         ],
         "stockmarket" => &[
             "StockMarketSymbol",
+            "StockMarketExtraSymbols",
             "StockMarketExchange",
             "StockMarketRefreshMinutes",
         ],

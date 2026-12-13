@@ -247,16 +247,19 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         widgets::telemetry::ensure_stock_symbol_catalog_loaded();
+        let (catalog_status, mut catalog) = widgets::telemetry::stock_symbol_catalog_snapshot();
         let symbol = self.settings.stock_market_symbol();
-        let mut catalog = widgets::telemetry::stock_symbol_catalog_snapshot();
-        if !symbol.is_empty() && !catalog.iter().any(|entry| entry.symbol == symbol) {
-            catalog.insert(
-                0,
-                widgets::telemetry::StockSymbolEntry {
-                    symbol: symbol.clone(),
-                    name: symbol.clone(),
-                },
-            );
+        let extra_symbols = self.settings.stock_market_extra_symbols();
+        for configured in std::iter::once(&symbol).chain(extra_symbols.iter()) {
+            if !configured.is_empty() && !catalog.iter().any(|entry| entry.symbol == *configured) {
+                catalog.insert(
+                    0,
+                    widgets::telemetry::StockSymbolEntry {
+                        symbol: configured.clone(),
+                        name: configured.clone(),
+                    },
+                );
+            }
         }
         let selected_index = catalog
             .iter()
@@ -276,18 +279,26 @@ impl SettingsView {
                 (label, index)
             })
             .collect();
-        let symbol_description = self
-            .stock_market_symbol_status
-            .clone()
-            .unwrap_or_else(|| loc::t("StockMarketTickerDescription"));
-        let ticker_controls = div()
+        let symbol_description =
+            self.stock_market_symbol_status
+                .clone()
+                .or_else(|| match catalog_status {
+                    widgets::telemetry::SymbolCatalogStatus::Loading => {
+                        Some(loc::t("CryptoLoading"))
+                    }
+                    widgets::telemetry::SymbolCatalogStatus::Failed => {
+                        Some(loc::t("StockMarketFailed"))
+                    }
+                    _ => None,
+                });
+        let mut ticker_controls = div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .child(self.enum_dropdown(
                 "stockmarket-ticker",
                 t,
-                ticker_options,
+                ticker_options.clone(),
                 selected_index,
                 move |this, index, cx| {
                     if let Some(chosen) = ticker_symbols.get(index) {
@@ -305,6 +316,43 @@ impl SettingsView {
                 ButtonVariant::Secondary,
                 cx.listener(|this, _, _, cx| this.edit_stock_market_symbol(cx)),
             ));
+        if catalog_status == widgets::telemetry::SymbolCatalogStatus::Failed {
+            ticker_controls = ticker_controls.child(button(
+                "btn-stockmarket-catalog-retry",
+                t,
+                loc::t("AiUsageRefresh"),
+                ButtonVariant::Secondary,
+                cx.listener(|_, _, _, cx| {
+                    widgets::telemetry::reload_stock_symbol_catalog();
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let can_add_stock = extra_symbols.len() + 1
+            < opentaskbar_core::settings::MAX_STOCK_MARKET_SYMBOLS
+            && catalog.len() > extra_symbols.len() + 1;
+        let add_catalog = catalog.clone();
+        let add_stock_btn = button_with_state(
+            "btn-stockmarket-add-symbol",
+            t,
+            loc::t("CurrencyAddPair"),
+            ButtonVariant::Secondary,
+            can_add_stock,
+            cx.listener(move |this, _, _, cx| {
+                let mut extra = this.settings.stock_market_extra_symbols();
+                let configured = this.settings.stock_market_symbols();
+                if let Some(next) = add_catalog
+                    .iter()
+                    .map(|e| &e.symbol)
+                    .find(|sym| !configured.contains(sym))
+                {
+                    extra.push(next.clone());
+                    this.settings.set_stock_market_extra_symbols(&extra);
+                    this.auto_save(cx);
+                }
+            }),
+        );
 
         let exchanges = ["NASDAQ", "NYSE", "NYSE ARCA", "NYSE AMERICAN"];
         let current_exchange = self.settings.stock_market_exchange();
@@ -323,13 +371,13 @@ impl SettingsView {
             .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
             .collect();
 
-        vec![
+        let mut rows = vec![
             self.setting_row(
                 None,
                 t,
                 Some("\u{E8D7}"),
                 loc::t("StockMarketTicker"),
-                Some(symbol_description.into()),
+                symbol_description.map(SharedString::from),
                 ticker_controls,
                 SettingRowLayout::Inline,
             )
@@ -337,9 +385,72 @@ impl SettingsView {
             self.setting_row(
                 None,
                 t,
+                Some("\u{E710}"),
+                loc::t("CryptoWatchlist"),
+                None,
+                add_stock_btn,
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
+        ];
+        for (row, extra_sym) in extra_symbols.iter().enumerate() {
+            let row_symbols: Vec<String> = catalog.iter().map(|e| e.symbol.clone()).collect();
+            let row_idx = row_symbols.iter().position(|s| s == extra_sym).unwrap_or(0);
+            let row_controls = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(self.enum_dropdown(
+                    format!("stockmarket-extra-ticker-{row}"),
+                    t,
+                    ticker_options.clone(),
+                    row_idx,
+                    move |this, index, cx| {
+                        if let Some(chosen) = row_symbols.get(index) {
+                            let mut extra = this.settings.stock_market_extra_symbols();
+                            if let Some(slot) = extra.get_mut(row) {
+                                slot.clone_from(chosen);
+                                this.settings.set_stock_market_extra_symbols(&extra);
+                                this.auto_save(cx);
+                            }
+                        }
+                    },
+                    cx,
+                ))
+                .child(button(
+                    SharedString::from(format!("btn-stockmarket-remove-{row}")),
+                    t,
+                    loc::t("WidgetRemove"),
+                    ButtonVariant::Secondary,
+                    cx.listener(move |this, _, _, cx| {
+                        let mut extra = this.settings.stock_market_extra_symbols();
+                        if row < extra.len() {
+                            extra.remove(row);
+                            this.settings.set_stock_market_extra_symbols(&extra);
+                            this.auto_save(cx);
+                        }
+                    }),
+                ));
+            rows.push(
+                self.setting_row(
+                    None,
+                    t,
+                    Some("\u{E8D7}"),
+                    format!("{} #{}", loc::t("StockMarketTicker"), row + 2),
+                    None,
+                    row_controls,
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            );
+        }
+        rows.extend([
+            self.setting_row(
+                None,
+                t,
                 Some("\u{E8C7}"),
                 loc::t("StockMarketExchange"),
-                Some(loc::t("StockMarketExchangeDescription").into()),
+                None,
                 self.enum_dropdown(
                     "stockmarket-exchange",
                     t,
@@ -362,7 +473,7 @@ impl SettingsView {
                 t,
                 Some("\u{E895}"),
                 loc::t("CurrencyRefresh"),
-                Some(loc::t("StockMarketRefreshDescription").into()),
+                None,
                 self.enum_dropdown(
                     "stockmarket-refresh",
                     t,
@@ -377,32 +488,14 @@ impl SettingsView {
                 SettingRowLayout::Inline,
             )
             .into_any_element(),
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E787}"),
-                loc::t("StockMarketTimezone"),
-                Some(loc::t("StockMarketTimezoneDescription").into()),
-                div()
-                    .px(px(10.0))
-                    .h(px(30.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.0))
-                    .bg(rgba(t.surface))
-                    .text_size(px(fonts::scaled_size(11.5)))
-                    .text_color(rgba(t.text_secondary))
-                    .child(loc::t("StockMarketTimezoneAuto")),
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
             self.account_link_row(
                 "stockmarket",
                 crate::widgets::widget_name("stockmarket"),
                 t,
                 cx,
             ),
-        ]
+        ]);
+        rows
     }
 
     fn edit_stock_market_symbol(&mut self, cx: &mut Context<Self>) {

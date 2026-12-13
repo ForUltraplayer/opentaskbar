@@ -220,8 +220,9 @@ pub fn twitch_primary_label(
 }
 
 impl WidgetRuntime {
-    fn crypto_chip(&self, settings: &DockSettings, daily: bool) -> WidgetChipSpec {
-        let mut display = crypto_display_from_shared(&self.crypto, settings);
+    fn crypto_chip(&self, raw_id: &str, settings: &DockSettings, daily: bool) -> WidgetChipSpec {
+        let mut display =
+            crypto_display_for_widget_from_shared(&self.crypto, raw_id, settings, false);
         if daily {
             display.change = display
                 .watchlist
@@ -344,7 +345,7 @@ impl WidgetRuntime {
         match canonical {
             "gitstatus" => self.gitstatus_dev_pill(),
             "githubactivity" => self.githubactivity_dev_pill(),
-            "crypto" => self.crypto_chip(settings, true),
+            "crypto" => self.crypto_chip("crypto", settings, true),
             "markets" => self.chip_spec("stockmarket", settings, is_dark),
             _ => self.chip_spec(id, settings, is_dark),
         }
@@ -718,9 +719,9 @@ impl WidgetRuntime {
                     status: loc::t(display.status_key),
                 }
             }
-            "crypto" => self.crypto_chip(settings, false),
+            "crypto" => self.crypto_chip(raw_id, settings, false),
             "stockmarket" => {
-                let display = stock_market_display_from_shared(&self.stock_market, settings);
+                let display = self.stock_market_widget_display(raw_id, settings, false);
                 let icon = crate::design::brand_paths::stock_brand_path(&display.symbol)
                     .map_or(WidgetIcon::Glyph(0xE9D9), |path| {
                         WidgetIcon::PathData(path.to_owned())
@@ -821,13 +822,14 @@ impl WidgetRuntime {
                 }
             }
             "markets" => {
-                let symbol = self.active_market_symbol(settings);
+                let symbol = self.market_symbol_for_widget(raw_id, settings);
+                let display_ticker = telemetry::market_display_ticker(&symbol);
                 let snap = self.markets_snapshot();
-                if let Some(quote) = snap.quote(symbol) {
+                if let Some(quote) = snap.quote(&symbol) {
                     WidgetChipSpec::Markets {
                         available: true,
                         trend: quote.trend(),
-                        symbol: symbol.display_ticker().to_owned(),
+                        symbol: display_ticker,
                         price: quote.compact_price(),
                         delta: quote.signed_delta(),
                         status: None,
@@ -841,7 +843,7 @@ impl WidgetRuntime {
                     WidgetChipSpec::Markets {
                         available: false,
                         trend: telemetry::MarketTrend::Flat,
-                        symbol: symbol.display_ticker().to_owned(),
+                        symbol: display_ticker,
                         price: String::new(),
                         delta: String::new(),
                         status: Some(status),
@@ -1496,6 +1498,50 @@ impl WidgetRuntime {
         if opentaskbar_core::settings::parse_currency_instance_id(id).is_some() {
             return self.currency_tooltip(id, settings);
         }
+        if opentaskbar_core::settings::parse_markets_instance_id(id).is_some() {
+            let symbol = self.market_symbol_for_widget(id, settings);
+            let snap = self.markets_snapshot();
+            return if let Some(quote) = snap.quote(&symbol) {
+                format!(
+                    "{} · {} ({})",
+                    telemetry::market_display_ticker(&symbol),
+                    quote.full_price(),
+                    quote.signed_delta()
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    telemetry::market_display_ticker(&symbol),
+                    loc::t("MarketsLoading")
+                )
+            };
+        }
+        if opentaskbar_core::settings::parse_crypto_instance_id(id).is_some() {
+            let display = crypto_display_for_widget_from_shared(&self.crypto, id, settings, false);
+            let freshness = if display.stale {
+                format!(" · {}", loc::t(display.status_key))
+            } else {
+                String::new()
+            };
+            return match (display.price, display.change) {
+                (Some(price), Some(change)) => format!(
+                    "{} · {price} · {change} · {}{freshness}",
+                    display.pair, display.period_label
+                ),
+                (Some(price), None) => format!("{} · {price}{freshness}", display.pair),
+                (None, _) => format!("{} · {}", display.pair, loc::t(display.status_key)),
+            };
+        }
+        if opentaskbar_core::settings::parse_stock_market_instance_id(id).is_some() {
+            let display = self.stock_market_widget_display(id, settings, false);
+            return match (display.price, display.freshness) {
+                (Some(price), Some(freshness)) => {
+                    format!("{} · {price} · {freshness}", display.symbol)
+                }
+                (Some(price), None) => format!("{} · {price}", display.symbol),
+                (None, _) => format!("{} · {}", display.symbol, loc::t(display.status_key)),
+            };
+        }
         if let Some(analytics) = telemetry::analytics_provider_meta(id) {
             let snap = self
                 .analytics
@@ -1939,17 +1985,21 @@ impl WidgetRuntime {
                 }
             }
             "markets" => {
-                let symbol = self.active_market_symbol(settings);
+                let symbol = self.market_symbol_for_widget("markets", settings);
                 let snap = self.markets_snapshot();
-                if let Some(quote) = snap.quote(symbol) {
+                if let Some(quote) = snap.quote(&symbol) {
                     format!(
                         "{} · {} ({})",
-                        symbol.display_ticker(),
+                        telemetry::market_display_ticker(&symbol),
                         quote.full_price(),
                         quote.signed_delta()
                     )
                 } else {
-                    format!("{} · {}", widget_name("markets"), loc::t("MarketsLoading"))
+                    format!(
+                        "{} · {}",
+                        telemetry::market_display_ticker(&symbol),
+                        loc::t("MarketsLoading")
+                    )
                 }
             }
             "twitch" => {
@@ -2412,24 +2462,7 @@ impl WidgetRuntime {
                 true
             }
             "stockmarket" => {
-                let symbol = settings.stock_market_symbol();
-                let default_period = settings.stock_market_period();
-                let period = self.stock_market.lock().map_or(default_period, |cache| {
-                    if cache.symbol == symbol {
-                        cache.period
-                    } else {
-                        default_period
-                    }
-                });
-                telemetry::refresh_stock_market(
-                    &self.stock_market,
-                    &symbol,
-                    settings.stock_market_credential_revision(),
-                    settings.stock_market_refresh_minutes(),
-                    period,
-                    true,
-                    crate::widgets::stock_market::island_stock_list_enabled(settings),
-                );
+                self.refresh_stock_market_symbols(settings, true);
                 true
             }
             "gitstatus" => {
@@ -2496,12 +2529,7 @@ impl WidgetRuntime {
                 self.tooltip_text = None;
                 true
             }
-            "markets" => {
-                let next = self.active_market_symbol(settings).next();
-                self.markets_selected_symbol = Some(next);
-                self.tooltip_text = None;
-                true
-            }
+            "markets" => self.request_markets_manual_refresh(settings),
             "calendar" => {
                 super::calendar::force_refresh(settings);
                 true

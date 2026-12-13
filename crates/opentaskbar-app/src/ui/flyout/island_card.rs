@@ -103,6 +103,10 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
             | "stats"
             | "netspeed"
             | "keyboard"
+            | "markets"
+            | "crypto"
+            | "stockmarket"
+            | "currency"
     ) || canonical.starts_with("aiusage_")
 }
 
@@ -1993,28 +1997,30 @@ mod tests {
     }
 
     #[test]
-    fn currency_chips_open_no_popup_at_all() {
+    fn finance_chips_open_dedicated_single_instrument_dock_flyouts() {
         for id in [
             "currency",
             "Currency",
             "currency:EUR-TRY",
             "currency:usd-jpy",
+            "markets",
+            "markets:ETH",
+            "crypto",
+            "crypto:SOL",
+            "stockmarket",
+            "stockmarket:NVDA",
         ] {
             assert!(!opens_island_card(id), "{id} must not open the island card");
-            assert!(!keeps_dock_flyout(id), "{id} must not open a dock flyout");
             assert!(
-                registry::widget_opens_no_dock_popup(id),
-                "{id} has no popup"
+                keeps_dock_flyout(id),
+                "{id} must open its dedicated dock flyout"
             );
-            assert!(!registry::widget_has_flyout(id), "{id} has no flyout");
             assert!(
-                !registry::widget_has_hover_flyout(id),
-                "{id} has no hover flyout"
+                !registry::widget_opens_no_dock_popup(id),
+                "{id} opens its dedicated flyout"
             );
+            assert!(registry::widget_has_flyout(id), "{id} has a flyout");
         }
-        // Only Currency changed: its Finance neighbours keep their card.
-        assert!(opens_island_card("crypto"));
-        assert!(opens_island_card("stockmarket"));
     }
 
     #[test]
@@ -2033,9 +2039,6 @@ mod tests {
             "quicknotes",
             "clipboardhistory",
             "awake",
-            "markets",
-            "stockmarket",
-            "crypto",
             "gitstatus",
             "githubactivity",
             "email",

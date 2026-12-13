@@ -23,9 +23,12 @@ pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> boo
     }
     reference.len() <= legacy_max
 }
-/// Markets available through Kraken's unauthenticated Spot OHLC endpoint.
-pub const CRYPTO_ASSET_SYMBOLS: &[&str] = &["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE"];
-pub const CRYPTO_QUOTE_SYMBOLS: &[&str] = &["USD", "EUR", "GBP", "USDT"];
+/// Upper bound of Markets tickers (primary included), and so of Markets dock chips.
+pub const MAX_MARKETS_SYMBOLS: usize = 8;
+/// Upper bound of Kraken Spot crypto tickers, and so of Crypto dock chips.
+pub const MAX_CRYPTO_WATCHLIST: usize = 8;
+/// Upper bound of Stock Market tickers (primary included), and so of Stock Market dock chips.
+pub const MAX_STOCK_MARKET_SYMBOLS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StockMarketPeriod {
@@ -886,6 +889,112 @@ impl DockSettings {
         self.set_extra_string(key, normalized_currency_code(value).unwrap_or_default());
     }
 
+    // ---- Markets widget ----
+
+    /// Additional Markets tickers, each shown as its own `markets:<SYMBOL>` chip on the dock.
+    pub fn markets_extra_symbols(&self) -> Vec<String> {
+        let primary = normalized_market_symbol(&self.markets_primary_symbol)
+            .unwrap_or_else(default_markets_primary_symbol);
+        let mut out = Vec::new();
+        for entry in self.extra_string_list("MarketsExtraSymbols") {
+            let Some(symbol) = normalized_market_symbol(&entry) else {
+                continue;
+            };
+            if symbol != primary && !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() + 1 >= MAX_MARKETS_SYMBOLS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_markets_extra_symbols(&mut self, symbols: &[String]) {
+        let primary = normalized_market_symbol(&self.markets_primary_symbol)
+            .unwrap_or_else(default_markets_primary_symbol);
+        let mut kept = Vec::new();
+        for entry in symbols {
+            let Some(symbol) = normalized_market_symbol(entry) else {
+                continue;
+            };
+            if symbol != primary && !kept.contains(&symbol) {
+                kept.push(symbol);
+            }
+            if kept.len() + 1 >= MAX_MARKETS_SYMBOLS {
+                break;
+            }
+        }
+        self.set_extra_string_list("MarketsExtraSymbols", kept);
+    }
+
+    /// Every configured Markets ticker, primary first.
+    pub fn markets_symbols(&self) -> Vec<String> {
+        let primary = normalized_market_symbol(&self.markets_primary_symbol)
+            .unwrap_or_else(default_markets_primary_symbol);
+        let mut out = vec![primary];
+        out.extend(self.markets_extra_symbols());
+        out
+    }
+
+    /// Replaces the full Markets ticker list, keeping the first entry as `markets_primary_symbol`.
+    pub fn set_markets_symbols(&mut self, symbols: &[String]) {
+        let mut unique = Vec::new();
+        for entry in symbols {
+            let Some(symbol) = normalized_market_symbol(entry) else {
+                continue;
+            };
+            if !unique.contains(&symbol) {
+                unique.push(symbol);
+            }
+            if unique.len() >= MAX_MARKETS_SYMBOLS {
+                break;
+            }
+        }
+        if let Some((first, rest)) = unique.split_first() {
+            self.markets_primary_symbol.clone_from(first);
+            self.set_extra_string_list("MarketsExtraSymbols", rest.to_vec());
+        }
+    }
+
+    /// Dock widget IDs of the configured Markets instances (`markets`, `markets:<SYMBOL>`, ...).
+    pub fn markets_instance_ids(&self) -> Vec<String> {
+        std::iter::once("markets".to_owned())
+            .chain(
+                self.markets_extra_symbols()
+                    .iter()
+                    .map(|symbol| markets_instance_id(symbol)),
+            )
+            .collect()
+    }
+
+    /// The Markets ticker shown by a dock chip (`markets` -> primary, `markets:<SYM>` -> `<SYM>`).
+    pub fn markets_symbol_for_widget(&self, id: &str) -> Option<String> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("markets") {
+            return Some(
+                normalized_market_symbol(&self.markets_primary_symbol)
+                    .unwrap_or_else(default_markets_primary_symbol),
+            );
+        }
+        parse_markets_instance_id(id)
+    }
+
+    /// Removes the additional ticker behind a `markets:<SYMBOL>` chip.
+    pub fn remove_markets_instance(&mut self, id: &str) -> bool {
+        let Some(symbol) = parse_markets_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.markets_extra_symbols();
+        let before = extra.len();
+        extra.retain(|existing| *existing != symbol);
+        if extra.len() == before {
+            return false;
+        }
+        self.set_markets_extra_symbols(&extra);
+        true
+    }
+
     // ---- Kraken Spot crypto widget ----
 
     pub fn crypto_watchlist(&self) -> Vec<String> {
@@ -893,20 +1002,71 @@ impl DockSettings {
         if symbols.is_empty() {
             return ["BTC", "ETH"].map(str::to_owned).to_vec();
         }
-        symbols
-            .into_iter()
-            .filter_map(|symbol| normalized_crypto_symbol(&symbol))
-            .collect()
+        let mut out = Vec::new();
+        for symbol in symbols {
+            let Some(symbol) = normalized_crypto_symbol(&symbol) else {
+                continue;
+            };
+            if !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() >= MAX_CRYPTO_WATCHLIST {
+                break;
+            }
+        }
+        out
     }
 
     pub fn set_crypto_watchlist(&mut self, symbols: Vec<String>) {
-        self.set_extra_string_list(
-            "CryptoWatchlist",
-            symbols
-                .into_iter()
-                .filter_map(|symbol| normalized_crypto_symbol(&symbol))
-                .collect(),
-        );
+        let mut out = Vec::new();
+        for symbol in symbols {
+            let Some(symbol) = normalized_crypto_symbol(&symbol) else {
+                continue;
+            };
+            if !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() >= MAX_CRYPTO_WATCHLIST {
+                break;
+            }
+        }
+        self.set_extra_string_list("CryptoWatchlist", out);
+    }
+
+    /// Dock widget IDs of the configured Crypto instances (`crypto`, `crypto:<SYMBOL>`, ...).
+    pub fn crypto_instance_ids(&self) -> Vec<String> {
+        std::iter::once("crypto".to_owned())
+            .chain(
+                self.crypto_watchlist()
+                    .into_iter()
+                    .skip(1)
+                    .map(|symbol| crypto_instance_id(&symbol)),
+            )
+            .collect()
+    }
+
+    /// The Crypto symbol shown by a dock chip (`crypto` -> first watchlist entry, `crypto:<SYM>` -> `<SYM>`).
+    pub fn crypto_symbol_for_widget(&self, id: &str) -> Option<String> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("crypto") {
+            return self.crypto_watchlist().into_iter().next();
+        }
+        parse_crypto_instance_id(id)
+    }
+
+    /// Removes the additional ticker behind a `crypto:<SYMBOL>` chip.
+    pub fn remove_crypto_instance(&mut self, id: &str) -> bool {
+        let Some(symbol) = parse_crypto_instance_id(id) else {
+            return false;
+        };
+        let mut watchlist = self.crypto_watchlist();
+        let before = watchlist.len();
+        watchlist.retain(|existing| *existing != symbol);
+        if watchlist.len() == before || watchlist.is_empty() {
+            return false;
+        }
+        self.set_crypto_watchlist(watchlist);
+        true
     }
 
     pub fn crypto_quote(&self) -> String {
@@ -962,7 +1122,91 @@ impl DockSettings {
     pub fn set_stock_market_symbol(&mut self, symbol: String) {
         if let Some(symbol) = normalized_stock_symbol(&symbol) {
             self.set_extra_string("StockMarketSymbol", symbol);
+            let extra = self.stock_market_extra_symbols();
+            self.set_stock_market_extra_symbols(&extra);
         }
+    }
+
+    /// Additional Stock Market tickers, each shown as its own `stockmarket:<SYMBOL>` chip.
+    pub fn stock_market_extra_symbols(&self) -> Vec<String> {
+        let primary = self.stock_market_symbol();
+        let mut out = Vec::new();
+        for entry in self.extra_string_list("StockMarketExtraSymbols") {
+            let Some(symbol) = normalized_stock_symbol(&entry) else {
+                continue;
+            };
+            if symbol != primary && !out.contains(&symbol) {
+                out.push(symbol);
+            }
+            if out.len() + 1 >= MAX_STOCK_MARKET_SYMBOLS {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn set_stock_market_extra_symbols(&mut self, symbols: &[String]) {
+        let primary = self.stock_market_symbol();
+        let mut kept = Vec::new();
+        for entry in symbols {
+            let Some(symbol) = normalized_stock_symbol(entry) else {
+                continue;
+            };
+            if symbol != primary && !kept.contains(&symbol) {
+                kept.push(symbol);
+            }
+            if kept.len() + 1 >= MAX_STOCK_MARKET_SYMBOLS {
+                break;
+            }
+        }
+        self.set_extra_string_list("StockMarketExtraSymbols", kept);
+    }
+
+    /// Every configured Stock Market ticker, primary first.
+    pub fn stock_market_symbols(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let primary = self.stock_market_symbol();
+        if !primary.is_empty() {
+            out.push(primary);
+        }
+        out.extend(self.stock_market_extra_symbols());
+        out
+    }
+
+    /// Dock widget IDs of the configured Stock Market instances (`stockmarket`, `stockmarket:<SYMBOL>`, ...).
+    pub fn stock_market_instance_ids(&self) -> Vec<String> {
+        std::iter::once("stockmarket".to_owned())
+            .chain(
+                self.stock_market_extra_symbols()
+                    .iter()
+                    .map(|symbol| stock_market_instance_id(symbol)),
+            )
+            .collect()
+    }
+
+    /// The Stock Market ticker shown by a dock chip.
+    pub fn stock_market_symbol_for_widget(&self, id: &str) -> Option<String> {
+        let id = id.trim();
+        if id.eq_ignore_ascii_case("stockmarket") {
+            let primary = self.stock_market_symbol();
+            return (!primary.is_empty()).then_some(primary);
+        }
+        parse_stock_market_instance_id(id)
+    }
+
+    /// Removes the additional ticker behind a `stockmarket:<SYMBOL>` chip.
+    pub fn remove_stock_market_instance(&mut self, id: &str) -> bool {
+        let Some(symbol) = parse_stock_market_instance_id(id) else {
+            return false;
+        };
+        let mut extra = self.stock_market_extra_symbols();
+        let before = extra.len();
+        extra.retain(|existing| *existing != symbol);
+        if extra.len() == before {
+            return false;
+        }
+        self.set_stock_market_extra_symbols(&extra);
+        true
     }
 
     pub fn stock_market_exchange(&self) -> String {
@@ -1613,17 +1857,81 @@ fn parse_currency_pair_token(token: &str) -> Option<(String, String)> {
     (base != quote).then_some((base, quote))
 }
 
-fn normalized_crypto_symbol(value: &str) -> Option<String> {
-    let symbol = value.trim().to_ascii_uppercase();
-    CRYPTO_ASSET_SYMBOLS
-        .contains(&symbol.as_str())
-        .then_some(symbol)
+const MARKETS_INSTANCE_PREFIX: &str = "markets:";
+const CRYPTO_INSTANCE_PREFIX: &str = "crypto:";
+const STOCK_MARKET_INSTANCE_PREFIX: &str = "stockmarket:";
+
+/// Dock widget ID of an additional Markets symbol, e.g. `markets:ETH`.
+pub fn markets_instance_id(symbol: &str) -> String {
+    let normalized =
+        normalized_market_symbol(symbol).unwrap_or_else(|| symbol.trim().to_ascii_uppercase());
+    format!("{MARKETS_INSTANCE_PREFIX}{normalized}")
 }
 
-fn normalized_crypto_quote(value: &str) -> Option<String> {
+/// Parses `markets:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
+pub fn parse_markets_instance_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let rest = id
+        .get(..MARKETS_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(MARKETS_INSTANCE_PREFIX))
+        .and_then(|_| id.get(MARKETS_INSTANCE_PREFIX.len()..))?;
+    normalized_market_symbol(rest)
+}
+
+/// Dock widget ID of an additional Crypto symbol, e.g. `crypto:ETH`.
+pub fn crypto_instance_id(symbol: &str) -> String {
+    let normalized =
+        normalized_crypto_symbol(symbol).unwrap_or_else(|| symbol.trim().to_ascii_uppercase());
+    format!("{CRYPTO_INSTANCE_PREFIX}{normalized}")
+}
+
+/// Parses `crypto:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
+pub fn parse_crypto_instance_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let rest = id
+        .get(..CRYPTO_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(CRYPTO_INSTANCE_PREFIX))
+        .and_then(|_| id.get(CRYPTO_INSTANCE_PREFIX.len()..))?;
+    normalized_crypto_symbol(rest)
+}
+
+/// Dock widget ID of an additional Stock Market symbol, e.g. `stockmarket:NVDA`.
+pub fn stock_market_instance_id(symbol: &str) -> String {
+    let normalized =
+        normalized_stock_symbol(symbol).unwrap_or_else(|| symbol.trim().to_ascii_uppercase());
+    format!("{STOCK_MARKET_INSTANCE_PREFIX}{normalized}")
+}
+
+/// Parses `stockmarket:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
+pub fn parse_stock_market_instance_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let rest = id
+        .get(..STOCK_MARKET_INSTANCE_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(STOCK_MARKET_INSTANCE_PREFIX))
+        .and_then(|_| id.get(STOCK_MARKET_INSTANCE_PREFIX.len()..))?;
+    normalized_stock_symbol(rest)
+}
+
+pub fn normalized_market_symbol(value: &str) -> Option<String> {
+    let compact: String = value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (!compact.is_empty() && compact.len() <= 16).then_some(compact)
+}
+
+pub fn normalized_crypto_symbol(value: &str) -> Option<String> {
+    let symbol = value.trim().to_ascii_uppercase();
+    (!symbol.is_empty()
+        && symbol.len() <= 16
+        && symbol.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then_some(symbol)
+}
+
+pub fn normalized_crypto_quote(value: &str) -> Option<String> {
     let quote = value.trim().to_ascii_uppercase();
-    CRYPTO_QUOTE_SYMBOLS
-        .contains(&quote.as_str())
+    ((2..=8).contains(&quote.len()) && quote.bytes().all(|byte| byte.is_ascii_alphabetic()))
         .then_some(quote)
 }
 

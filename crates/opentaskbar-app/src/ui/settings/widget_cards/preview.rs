@@ -470,46 +470,6 @@ fn preview_spec(
             *condition = loc::t("WeatherClear");
             *today_range = Some("18° / 24°".to_owned());
         }
-        WidgetChipSpec::Currency {
-            pair,
-            rate,
-            change,
-            change_positive,
-            status,
-            ..
-        } if rate.is_none() => {
-            "USD/TRY".clone_into(pair);
-            *rate = Some("42.50".to_owned());
-            if settings.currency_show_change() {
-                *change = Some("+0.32%".to_owned());
-                *change_positive = true;
-            }
-            *status = loc::t("CurrencyAvailable");
-        }
-        WidgetChipSpec::Crypto {
-            price,
-            change,
-            change_positive,
-            status,
-            ..
-        } if price.is_none() => {
-            *price = Some("$92,480".to_owned());
-            *change = Some("−1.24%".to_owned());
-            *change_positive = false;
-            *status = loc::t("CryptoAvailable");
-        }
-        WidgetChipSpec::StockMarket {
-            price,
-            change,
-            change_positive,
-            status,
-            ..
-        } if price.is_none() => {
-            *price = Some("$425.18".to_owned());
-            *change = Some("+0.84%".to_owned());
-            *change_positive = true;
-            *status = loc::t("CryptoAvailable");
-        }
         WidgetChipSpec::BatteryLiquid {
             present,
             percent,
@@ -799,29 +759,6 @@ fn preview_spec(
             *percent = Some(75);
             *monitor_count = 2;
         }
-        WidgetChipSpec::Markets {
-            available,
-            trend,
-            symbol,
-            price,
-            delta,
-            status,
-        } if !*available => {
-            *available = true;
-            let sym = widgets::telemetry::MarketSymbol::parse(&settings.markets_primary_symbol);
-            *trend = widgets::telemetry::MarketTrend::Bullish;
-            sym.display_ticker().clone_into(symbol);
-            let sample_price = match sym {
-                widgets::telemetry::MarketSymbol::Btc => "$96.4k",
-                widgets::telemetry::MarketSymbol::Eth => "$2.68k",
-                widgets::telemetry::MarketSymbol::UsdTry => "₺34.85",
-                widgets::telemetry::MarketSymbol::EurTry => "₺36.92",
-                widgets::telemetry::MarketSymbol::Gold => "$2.65k",
-            };
-            sample_price.clone_into(price);
-            "+2.4%".clone_into(delta);
-            *status = None;
-        }
         WidgetChipSpec::Calendar {
             available,
             mood,
@@ -908,7 +845,7 @@ mod tests {
             matches!(spec("stats"), WidgetChipSpec::SystemStats { columns } if columns.iter().any(|c| c.ratio > 0.0))
         );
         assert!(
-            matches!(spec("currency"), WidgetChipSpec::Currency { pair, rate: Some(_), .. } if pair == "USD/TRY")
+            matches!(spec("currency"), WidgetChipSpec::Currency { pair, rate: None, .. } if pair == "USD/TRY")
         );
         assert_eq!(source.global_widget_density, WidgetDensityMode::Compact);
         assert!(!source.brightness_show_percent());

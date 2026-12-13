@@ -11,20 +11,26 @@ use crate::widgets::*;
 impl WidgetRuntime {
     pub(crate) fn stock_market_spec(display: &StockMarketDisplay, is_dark: bool) -> FlyoutSpec {
         let pal = design::palette(is_dark);
+        let subtitle = match (&display.change, &display.freshness) {
+            (Some(change), Some(fresh)) => format!("{change} · {} · {fresh}", display.exchange),
+            (Some(change), None) => format!("{change} · {}", display.exchange),
+            (None, Some(fresh)) => format!("{} · {fresh}", display.exchange),
+            (None, None) => loc::t(display.status_key),
+        };
         let mut blocks = vec![
             FlyoutBlock::HeroHeader {
                 glyph: 0xe9d9,
-                glyph_color: pal.widget_accent,
-                title: loc::t("WidgetStockMarket"),
-                subtitle: Some(format!(
-                    "{} · {} · {}",
-                    display.symbol,
-                    display.exchange,
-                    display
-                        .freshness
-                        .clone()
-                        .unwrap_or_else(|| loc::t(display.status_key))
-                )),
+                glyph_color: if display.change.is_some() {
+                    if display.change_positive {
+                        pal.success
+                    } else {
+                        pal.danger
+                    }
+                } else {
+                    pal.widget_accent
+                },
+                title: display.symbol.clone(),
+                subtitle: Some(subtitle),
                 right_value: display.price.clone(),
             },
             FlyoutBlock::ButtonBar(vec![
@@ -70,44 +76,26 @@ impl WidgetRuntime {
             blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
         } else {
             blocks.push(FlyoutBlock::CandlestickChart {
-                label: loc::t("CryptoHistory"),
+                label: display.symbol.clone(),
                 candles,
             });
         }
-        if let Some(price) = &display.price {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("StockMarketSmartMid"),
-                value: display
-                    .smart_mid_source_time
-                    .as_ref()
-                    .map_or_else(|| price.clone(), |time| format!("{price} · {time}")),
-            });
-        }
+        let mut tiles = Vec::new();
         if let Some(price) = &display.last_trade {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("StockMarketLastTrade"),
-                value: display
-                    .last_trade_source_time
-                    .as_ref()
-                    .map_or_else(|| price.clone(), |time| format!("{price} · {time}")),
-            });
+            tiles.push((loc::t("StockMarketLastTrade"), price.clone()));
         }
         if let Some(price) = &display.previous_close {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("StockMarketPreviousClose"),
-                value: price.clone(),
-            });
+            tiles.push((loc::t("StockMarketPreviousClose"), price.clone()));
+        }
+        if let Some(price) = &display.price {
+            tiles.push((loc::t("StockMarketSmartMid"), price.clone()));
         }
         if let Some(change) = &display.change {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("CurrencyChange"),
-                value: change.clone(),
-            });
+            tiles.push((loc::t("CurrencyChange"), change.clone()));
         }
-        blocks.push(FlyoutBlock::StatRow {
-            label: loc::t("WidgetDetailStatus"),
-            value: loc::t(display.status_key),
-        });
+        if !tiles.is_empty() {
+            blocks.push(FlyoutBlock::MetricTiles(tiles));
+        }
         blocks.push(FlyoutBlock::ButtonBar(vec![
             FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
         ]));
@@ -115,7 +103,7 @@ impl WidgetRuntime {
             atmosphere: None,
             title: String::new(),
             subtitle: None,
-            width_dips: 440.0,
+            width_dips: 380.0,
             blocks,
         }
     }
@@ -127,56 +115,45 @@ impl WidgetRuntime {
         } else {
             pal.danger
         };
-        let mut blocks = vec![
-            FlyoutBlock::HeroHeader {
-                glyph: 0xe945,
-                glyph_color: pal.widget_accent,
-                title: loc::t("WidgetCrypto"),
-                subtitle: Some(display.pair.clone()),
-                right_value: display.price.clone(),
+        let subtitle = match &display.change {
+            Some(change) => format!("{change} · {}", display.period_label),
+            None => loc::t(display.status_key),
+        };
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: 0xe945,
+            glyph_color: if display.price.is_some() {
+                trend_color
+            } else {
+                pal.widget_accent
             },
-            FlyoutBlock::StatRow {
-                label: loc::t("CryptoSource"),
-                value: "Kraken Spot".to_owned(),
-            },
-        ];
-        if let Some(change) = &display.change {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("CryptoChange"),
-                value: format!("{change} · {}", display.period_label),
-            });
-        }
-        blocks.push(FlyoutBlock::StatRow {
-            label: loc::t("CryptoAsOf"),
-            value: display
-                .as_of
-                .clone()
-                .unwrap_or_else(|| loc::t(display.status_key)),
-        });
+            title: display.pair.clone(),
+            subtitle: Some(subtitle),
+            right_value: display.price.clone(),
+        }];
         if display.history.iter().any(Option::is_some) {
             blocks.push(FlyoutBlock::HistoryChart {
-                label: loc::t("CryptoHistory"),
+                label: display.period_label.clone(),
                 points: display.history.clone(),
                 accent: trend_color,
             });
         } else {
             blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
         }
-        for asset in display
-            .watchlist
-            .iter()
-            .filter(|asset| asset.symbol != display.symbol)
-        {
-            blocks.push(FlyoutBlock::StatRow {
-                label: asset.pair.clone(),
-                value: asset
-                    .price
-                    .clone()
-                    .unwrap_or_else(|| loc::t(asset.status_key)),
-            });
+        let mut tiles = Vec::new();
+        if let Some(high) = &display.high_price {
+            tiles.push((loc::t("FinanceHigh"), high.clone()));
         }
-        if let Some(retrieved_at) = &display.retrieved_at {
-            blocks.push(FlyoutBlock::Note(retrieved_at.clone()));
+        if let Some(low) = &display.low_price {
+            tiles.push((loc::t("FinanceLow"), low.clone()));
+        }
+        if let Some(change) = &display.change {
+            tiles.push((loc::t("CryptoChange"), change.clone()));
+        }
+        if let Some(as_of) = &display.as_of {
+            tiles.push((loc::t("CryptoAsOf"), as_of.clone()));
+        }
+        if !tiles.is_empty() {
+            blocks.push(FlyoutBlock::MetricTiles(tiles));
         }
         blocks.push(FlyoutBlock::ButtonBar(vec![
             FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
@@ -185,7 +162,68 @@ impl WidgetRuntime {
             atmosphere: None,
             title: String::new(),
             subtitle: None,
-            width_dips: 440.0,
+            width_dips: 360.0,
+            blocks,
+        }
+    }
+
+    pub(crate) fn currency_spec(display: &CurrencyDisplay, is_dark: bool) -> FlyoutSpec {
+        let pal = design::palette(is_dark);
+        let trend_color = if display.change.is_some() {
+            if display.change_positive {
+                pal.success
+            } else {
+                pal.danger
+            }
+        } else {
+            pal.widget_accent
+        };
+        let subtitle = match (&display.change, &display.published_on) {
+            (Some(change), Some(date)) => format!("{change} · {date}"),
+            (Some(change), None) => change.clone(),
+            (None, Some(date)) => date.clone(),
+            (None, None) => loc::t(display.status_key),
+        };
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: 0xe8c7,
+            glyph_color: trend_color,
+            title: display.pair.clone(),
+            subtitle: Some(subtitle),
+            right_value: display.rate.clone(),
+        }];
+        if display.history.iter().any(Option::is_some) {
+            blocks.push(FlyoutBlock::HistoryChart {
+                label: display.pair.clone(),
+                points: display.history.clone(),
+                accent: trend_color,
+            });
+        } else {
+            blocks.push(FlyoutBlock::Note(loc::t(display.status_key)));
+        }
+        let mut tiles = Vec::new();
+        if let Some(high) = &display.high_30d {
+            tiles.push((loc::t("FinanceHigh"), high.clone()));
+        }
+        if let Some(low) = &display.low_30d {
+            tiles.push((loc::t("FinanceLow"), low.clone()));
+        }
+        if let Some(change) = &display.change {
+            tiles.push((loc::t("CurrencyChange"), change.clone()));
+        }
+        if let Some(date) = &display.published_on {
+            tiles.push((loc::t("CryptoAsOf"), date.clone()));
+        }
+        if !tiles.is_empty() {
+            blocks.push(FlyoutBlock::MetricTiles(tiles));
+        }
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
+        ]));
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 360.0,
             blocks,
         }
     }
@@ -572,14 +610,10 @@ impl WidgetRuntime {
     }
 
     /// Trading-desk Markets flyout: reactive `SurfaceAtmosphere::Market(trend)`, HeroHeader,
-    /// 5-ticker live switcher, trend-accented sparkline Chart, 5-row watchlist, and Refresh.
+    /// Single-instrument Markets flyout: Hero header, intraday sparkline, 24h OHLCV stats, and Refresh.
     #[must_use]
-    pub fn markets_spec(
-        snap: &telemetry::MarketsCache,
-        active: telemetry::MarketSymbol,
-        is_dark: bool,
-    ) -> FlyoutSpec {
-        use telemetry::{MarketSymbol, MarketTrend, MarketsStatus};
+    pub fn markets_spec(snap: &telemetry::MarketsCache, active: &str, is_dark: bool) -> FlyoutSpec {
+        use telemetry::{MarketTrend, MarketsStatus};
 
         let trend_color = |trend: MarketTrend| -> Rgb {
             match trend {
@@ -614,6 +648,7 @@ impl WidgetRuntime {
             }
         };
 
+        let ticker = telemetry::market_display_ticker(active);
         let active_quote = snap.quote(active);
         let active_trend = active_quote.map_or(MarketTrend::Flat, telemetry::MarketQuote::trend);
         let active_color = trend_color(active_trend);
@@ -626,82 +661,70 @@ impl WidgetRuntime {
                 _ => loc::t("MarketsLoading"),
             },
         };
-        let hero_price =
-            active_quote.map_or_else(|| "—".to_owned(), telemetry::MarketQuote::full_price);
+        let hero_price = active_quote.map(telemetry::MarketQuote::full_price);
 
-        let switcher: Vec<FlyoutButton> = MarketSymbol::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(i, sym)| FlyoutButton::new(10 + i as u32, sym.display_ticker(), sym == active))
-            .collect();
+        let mut blocks = vec![FlyoutBlock::HeroHeader {
+            glyph: trend_glyph(active_trend),
+            glyph_color: active_color,
+            title: telemetry::market_display_name(active),
+            subtitle: Some(hero_subtitle),
+            right_value: hero_price,
+        }];
 
-        let chart_points = active_quote
-            .map(telemetry::MarketQuote::normalized_sparkline)
-            .filter(|pts| pts.len() >= 2)
-            .unwrap_or_else(|| vec![0.55, 0.55]);
-
-        let mut blocks = vec![
-            FlyoutBlock::HeroHeader {
-                glyph: trend_glyph(active_trend),
-                glyph_color: active_color,
-                title: active.display_name(),
-                subtitle: Some(hero_subtitle),
-                right_value: Some(hero_price),
-            },
-            FlyoutBlock::ButtonBar(switcher),
-            FlyoutBlock::Chart {
-                label: loc::t_fmt("MarketsChartTitle", &[active.display_ticker()]),
-                series: vec![(active.display_ticker().to_owned(), chart_points)],
-                accent: active_color,
-            },
-            FlyoutBlock::Separator,
-            FlyoutBlock::StatRow {
-                label: loc::t("MarketsWatchlist"),
-                value: String::new(),
-            },
-        ];
-
-        for sym in MarketSymbol::ALL {
-            if let Some(q) = snap.quote(sym) {
-                let t = q.trend();
-                blocks.push(FlyoutBlock::GlyphStatRow {
-                    glyph: trend_glyph(t),
-                    glyph_color: trend_color(t),
-                    icon: None,
-                    label: sym.display_ticker().to_owned(),
-                    detail: Some(q.signed_delta()),
-                    value: q.full_price(),
-                });
-            } else {
-                blocks.push(FlyoutBlock::GlyphStatRow {
-                    glyph: 0xE9D2,
-                    glyph_color: trend_color(MarketTrend::Flat),
-                    icon: None,
-                    label: sym.display_ticker().to_owned(),
-                    detail: Some("—".to_owned()),
-                    value: "—".to_owned(),
+        if let Some(quote) = active_quote {
+            let chart_points = quote.normalized_sparkline();
+            if chart_points.len() >= 2 {
+                blocks.push(FlyoutBlock::Chart {
+                    label: ticker,
+                    series: vec![(quote.symbol.clone(), chart_points)],
+                    accent: active_color,
                 });
             }
-        }
-
-        if snap.loading {
-            blocks.push(FlyoutBlock::Note(loc::t("MarketsLoading")));
+            let mut tiles = Vec::new();
+            if let Some(high) = quote.high_24h {
+                tiles.push((
+                    loc::t("FinanceHigh"),
+                    telemetry::format_market_price_full(&quote.symbol, high),
+                ));
+            }
+            if let Some(low) = quote.low_24h {
+                tiles.push((
+                    loc::t("FinanceLow"),
+                    telemetry::format_market_price_full(&quote.symbol, low),
+                ));
+            }
+            if let Some(open) = quote.open_24h {
+                tiles.push((
+                    loc::t("FinanceOpen"),
+                    telemetry::format_market_price_full(&quote.symbol, open),
+                ));
+            }
+            if let Some(vol) = quote.quote_volume_24h {
+                tiles.push((
+                    loc::t("FinanceVolume"),
+                    telemetry::format_market_volume_compact(vol),
+                ));
+            }
+            if !tiles.is_empty() {
+                blocks.push(FlyoutBlock::MetricTiles(tiles));
+            }
         } else if snap.status == MarketsStatus::RateLimited {
             blocks.push(FlyoutBlock::Note(loc::t("MarketsRateLimited")));
-        } else if snap.status == MarketsStatus::Error && !snap.has_any_quote() {
+        } else if snap.status == MarketsStatus::Error {
             blocks.push(FlyoutBlock::Note(loc::t("MarketsUnavailable")));
+        } else {
+            blocks.push(FlyoutBlock::Note(loc::t("MarketsLoading")));
         }
 
-        blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(vec![
             FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
         ]));
 
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Market(active_trend)),
-            title: widget_name("markets"),
-            subtitle: Some(loc::t("MarketsSourcesSubtitle")),
-            width_dips: 376.0,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 360.0,
             blocks,
         }
     }

@@ -174,41 +174,120 @@ impl SettingsView {
             "email" => self.render_email_drawer(t, window, cx),
             "worldclock" => self.render_worldclock_watchlist(t, cx),
             "markets" => {
-                let current =
-                    widgets::telemetry::MarketSymbol::parse(&self.settings.markets_primary_symbol);
-                let choices: Vec<(String, widgets::telemetry::MarketSymbol)> =
-                    widgets::telemetry::MarketSymbol::ALL
-                        .into_iter()
-                        .map(|sym| (sym.display_name(), sym))
-                        .collect();
+                widgets::telemetry::ensure_markets_catalog_loaded();
+                let (catalog_status, catalog) = widgets::telemetry::markets_catalog_snapshot();
+                let selected_symbols = self.settings.markets_symbols();
+                let summary = if selected_symbols.len() > 2 {
+                    loc::t_fmt(
+                        "CryptoWatchlistSelected",
+                        &[&selected_symbols.len().to_string()],
+                    )
+                } else {
+                    selected_symbols
+                        .iter()
+                        .map(|s| widgets::telemetry::market_display_ticker(s))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let mut entries = catalog;
+                for sym in &selected_symbols {
+                    if !entries.iter().any(|e| e.code == *sym) {
+                        entries.insert(
+                            0,
+                            widgets::telemetry::MarketCatalogEntry {
+                                code: sym.clone(),
+                                label: widgets::telemetry::market_display_ticker(sym),
+                            },
+                        );
+                    }
+                }
+                let entity = cx.entity().downgrade();
+                let options = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let is_selected = selected_symbols.iter().any(|s| s == &entry.code);
+                        let entity = entity.clone();
+                        let code = entry.code;
+                        DropdownOption {
+                            label: SharedString::from(entry.label),
+                            flag_path: None,
+                            glyph: None,
+                            selected: is_selected,
+                            on_select: std::rc::Rc::new(move |_win, app| {
+                                let code = code.clone();
+                                let _ = entity.update(app, |this, cx| {
+                                    this.open_dropdown = None;
+                                    let mut list = this.settings.markets_symbols();
+                                    let changed =
+                                        if let Some(idx) = list.iter().position(|s| s == &code) {
+                                            if list.len() > 1 {
+                                                list.remove(idx);
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        } else if list.len()
+                                            < opentaskbar_core::settings::MAX_MARKETS_SYMBOLS
+                                        {
+                                            list.push(code);
+                                            true
+                                        } else {
+                                            false
+                                        };
+                                    if changed {
+                                        this.settings.set_markets_symbols(&list);
+                                        this.auto_save(cx);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        }
+                    })
+                    .collect();
+                let mut controls =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(self.make_dropdown_labeled(
+                            "markets-symbols",
+                            SharedString::from(summary),
+                            t,
+                            options,
+                            cx,
+                        ));
+                if catalog_status == widgets::telemetry::SymbolCatalogStatus::Failed {
+                    controls = controls.child(button(
+                        "btn-markets-catalog-retry",
+                        t,
+                        loc::t("AiUsageRefresh"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|_, _, _, cx| {
+                            widgets::telemetry::reload_markets_catalog();
+                            cx.notify();
+                        }),
+                    ));
+                }
+                let catalog_desc = match catalog_status {
+                    widgets::telemetry::SymbolCatalogStatus::Loading => {
+                        Some(SharedString::from(loc::t("MarketsLoading")))
+                    }
+                    widgets::telemetry::SymbolCatalogStatus::Failed => {
+                        Some(SharedString::from(loc::t("MarketsUnavailable")))
+                    }
+                    _ => None,
+                };
                 vec![
                     self.setting_row(
                         Some("MarketsPrimarySymbol"),
                         t,
                         Some("\u{EB05}"),
                         loc::t("MarketsPrimarySymbol"),
-                        None,
-                        self.enum_dropdown(
-                            "markets-primary-symbol",
-                            t,
-                            choices,
-                            current,
-                            |this, sym, cx| {
-                                sym.code()
-                                    .clone_into(&mut this.settings.markets_primary_symbol);
-                                this.auto_save(cx);
-                            },
-                            cx,
-                        ),
+                        catalog_desc,
+                        controls,
                         SettingRowLayout::Inline,
-                    ),
-                    div()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .text_size(px(fonts::scaled_size(11.0)))
-                        .text_color(rgba(t.text_secondary))
-                        .child(loc::t("MarketsRefreshNote"))
-                        .into_any_element(),
+                    )
+                    .into_any_element(),
                 ]
             }
             "clock" => vec![
@@ -1375,9 +1454,17 @@ impl SettingsView {
                 ]
             }
             "currency" => {
-                let currencies = widgets::telemetry::ECB_REFERENCE_CURRENCIES;
+                widgets::telemetry::ensure_currency_catalog_loaded();
+                let (catalog_status, mut currencies) =
+                    widgets::telemetry::currency_catalog_snapshot();
                 let base = self.settings.currency_base();
                 let quote = self.settings.currency_quote();
+                for code in [&base, &quote] {
+                    if !code.is_empty() && !currencies.iter().any(|c| c == code) {
+                        currencies.push(code.clone());
+                    }
+                }
+                currencies.sort();
                 let base_index = currencies
                     .iter()
                     .position(|code| *code == base && *code != quote)
@@ -1392,30 +1479,51 @@ impl SettingsView {
                     currencies
                         .iter()
                         .enumerate()
-                        .filter(|(_, code)| **code != except)
-                        .map(|(index, code)| ((*code).to_owned(), index))
+                        .filter(|(_, code)| code.as_str() != except)
+                        .map(|(index, code)| (code.clone(), index))
                         .collect::<Vec<_>>()
                 };
+                let base_codes = currencies.clone();
+                let quote_codes = currencies.clone();
+                let mut base_controls =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(self.enum_dropdown(
+                            "currency-base",
+                            t,
+                            currency_options(&quote),
+                            base_index,
+                            move |this, index, cx| {
+                                if let Some(code) = base_codes.get(index) {
+                                    this.settings.set_currency_base(code.clone());
+                                    this.auto_save(cx);
+                                }
+                            },
+                            cx,
+                        ));
+                if catalog_status == widgets::telemetry::SymbolCatalogStatus::Failed {
+                    base_controls = base_controls.child(button(
+                        "btn-currency-catalog-retry",
+                        t,
+                        loc::t("AiUsageRefresh"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|_, _, _, cx| {
+                            widgets::telemetry::reload_currency_catalog();
+                            cx.notify();
+                        }),
+                    ));
+                }
                 let mut rows = vec![
                     self.setting_row(
                         None,
                         t,
                         Some("\u{E8C7}"),
                         loc::t("CurrencyBase"),
-                        Some(loc::t("CurrencyPairDescription").into()),
-                        self.enum_dropdown(
-                            "currency-base",
-                            t,
-                            currency_options(&quote),
-                            base_index,
-                            move |this, index, cx| {
-                                if let Some(code) = currencies.get(index) {
-                                    this.settings.set_currency_base((*code).to_owned());
-                                    this.auto_save(cx);
-                                }
-                            },
-                            cx,
-                        ),
+                        (catalog_status == widgets::telemetry::SymbolCatalogStatus::Loading)
+                            .then(|| SharedString::from(loc::t("CurrencyLoading"))),
+                        base_controls,
                         SettingRowLayout::Inline,
                     )
                     .into_any_element(),
@@ -1424,15 +1532,15 @@ impl SettingsView {
                         t,
                         Some("\u{E8C7}"),
                         loc::t("CurrencyQuote"),
-                        Some(loc::t("CurrencyPairDescription").into()),
+                        None,
                         self.enum_dropdown(
                             "currency-quote",
                             t,
                             currency_options(&base),
                             quote_index,
                             move |this, index, cx| {
-                                if let Some(code) = currencies.get(index) {
-                                    this.settings.set_currency_quote((*code).to_owned());
+                                if let Some(code) = quote_codes.get(index) {
+                                    this.settings.set_currency_quote(code.clone());
                                     this.auto_save(cx);
                                 }
                             },
@@ -1442,7 +1550,7 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ];
-                rows.extend(self.render_currency_extra_pairs(t, cx));
+                rows.extend(self.render_currency_extra_pairs(&currencies, t, cx));
                 rows.extend([
                     self.setting_row(
                         None,
@@ -1494,17 +1602,29 @@ impl SettingsView {
                 rows
             }
             "crypto" => {
+                widgets::telemetry::ensure_crypto_catalog_loaded();
+                let (catalog_status, catalog) = widgets::telemetry::crypto_catalog_snapshot();
                 let watchlist = self.settings.crypto_watchlist();
+                let quote = self.settings.crypto_quote();
+                let mut quotes = catalog.quotes.clone();
+                if !quote.is_empty() && !quotes.iter().any(|q| q == &quote) {
+                    quotes.insert(0, quote.clone());
+                }
+                let mut available_assets: Vec<String> = catalog.assets_for_quote(&quote).to_vec();
+                for sym in &watchlist {
+                    if !available_assets.iter().any(|a| a == sym) {
+                        available_assets.insert(0, sym.clone());
+                    }
+                }
                 let watchlist_summary = if watchlist.len() > 2 {
                     loc::t_fmt("CryptoWatchlistSelected", &[&watchlist.len().to_string()])
                 } else {
                     watchlist.join(", ")
                 };
                 let entity = cx.entity().downgrade();
-                let watchlist_options = opentaskbar_core::settings::CRYPTO_ASSET_SYMBOLS
-                    .iter()
+                let watchlist_options = available_assets
+                    .into_iter()
                     .map(|symbol| {
-                        let symbol = (*symbol).to_owned();
                         let selected = watchlist.iter().any(|item| item == &symbol);
                         let entity = entity.clone();
                         let selected_symbol = symbol.clone();
@@ -1527,9 +1647,13 @@ impl SettingsView {
                                         } else {
                                             false
                                         }
-                                    } else {
+                                    } else if watchlist.len()
+                                        < opentaskbar_core::settings::MAX_CRYPTO_WATCHLIST
+                                    {
                                         watchlist.push(selected_symbol);
                                         true
+                                    } else {
+                                        false
                                     };
                                     if changed {
                                         this.settings.set_crypto_watchlist(watchlist);
@@ -1541,29 +1665,51 @@ impl SettingsView {
                         }
                     })
                     .collect();
-                let quotes: Vec<String> = opentaskbar_core::settings::CRYPTO_QUOTE_SYMBOLS
-                    .iter()
-                    .map(|quote| (*quote).to_owned())
-                    .collect();
-                let quote = self.settings.crypto_quote();
                 let quote_index = quotes
                     .iter()
                     .position(|option| option == &quote)
                     .unwrap_or(0);
+                let mut watchlist_controls =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(self.make_dropdown_labeled(
+                            "crypto-watchlist",
+                            SharedString::from(watchlist_summary),
+                            t,
+                            watchlist_options,
+                            cx,
+                        ));
+                if catalog_status == widgets::telemetry::SymbolCatalogStatus::Failed {
+                    watchlist_controls = watchlist_controls.child(button(
+                        "btn-crypto-catalog-retry",
+                        t,
+                        loc::t("AiUsageRefresh"),
+                        ButtonVariant::Secondary,
+                        cx.listener(|_, _, _, cx| {
+                            widgets::telemetry::reload_crypto_catalog();
+                            cx.notify();
+                        }),
+                    ));
+                }
+                let catalog_desc = match catalog_status {
+                    widgets::telemetry::SymbolCatalogStatus::Loading => {
+                        Some(SharedString::from(loc::t("CryptoLoading")))
+                    }
+                    widgets::telemetry::SymbolCatalogStatus::Failed => {
+                        Some(SharedString::from(loc::t("CryptoFailed")))
+                    }
+                    _ => None,
+                };
                 vec![
                     self.setting_row(
                         None,
                         t,
                         Some("\u{E945}"),
                         loc::t("CryptoWatchlist"),
-                        Some(loc::t("CryptoWatchlistDescription").into()),
-                        self.make_dropdown_labeled(
-                            "crypto-watchlist",
-                            SharedString::from(watchlist_summary),
-                            t,
-                            watchlist_options,
-                            cx,
-                        ),
+                        catalog_desc,
+                        watchlist_controls,
                         SettingRowLayout::Inline,
                     )
                     .into_any_element(),
@@ -1572,7 +1718,7 @@ impl SettingsView {
                         t,
                         Some("\u{E8C7}"),
                         loc::t("CryptoQuote"),
-                        Some(loc::t("CryptoQuoteDescription").into()),
+                        None,
                         self.enum_dropdown(
                             "crypto-quote",
                             t,
@@ -1812,24 +1958,29 @@ impl SettingsView {
 
     /// Additional currency pairs: one row per pair (base, quote, remove) and an Add button.
     /// Each pair becomes its own `currency:<BASE>-<QUOTE>` chip on the dock.
-    fn render_currency_extra_pairs(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let currencies = widgets::telemetry::ECB_REFERENCE_CURRENCIES;
+    fn render_currency_extra_pairs(
+        &self,
+        currencies: &[String],
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let pairs = self.settings.currency_extra_pairs();
-        let can_add = pairs.len() + 1 < opentaskbar_core::settings::MAX_CURRENCY_PAIRS;
+        let can_add = pairs.len() + 1 < opentaskbar_core::settings::MAX_CURRENCY_PAIRS
+            && currencies.len() >= 2;
+        let add_currencies = currencies.to_vec();
         let add_btn = button_with_state(
             "btn-currency-add-pair",
             t,
             loc::t("CurrencyAddPair"),
             ButtonVariant::Secondary,
             can_add,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(move |this, _, _, cx| {
                 let mut pairs = this.settings.currency_extra_pairs();
                 let configured = this.settings.currency_pairs();
                 let quote = this.settings.currency_quote();
-                // Suggest the next unused pair against the primary quote (USD/TRY → EUR/TRY).
-                let next = widgets::telemetry::ECB_REFERENCE_CURRENCIES
+                let next = add_currencies
                     .iter()
-                    .map(|base| ((*base).to_owned(), quote.clone()))
+                    .map(|base| (base.clone(), quote.clone()))
                     .find(|pair| pair.0 != pair.1 && !configured.contains(pair));
                 if let Some(pair) = next {
                     pairs.push(pair);
@@ -1843,7 +1994,7 @@ impl SettingsView {
             t,
             Some("\u{E710}"),
             loc::t("CurrencyExtraPairs"),
-            Some(loc::t("CurrencyExtraPairsDescription").into()),
+            None,
             add_btn,
             SettingRowLayout::Inline,
         )];
@@ -1851,28 +2002,14 @@ impl SettingsView {
             currencies
                 .iter()
                 .enumerate()
-                .filter(|(_, code)| **code != except)
-                .map(|(index, code)| ((*code).to_owned(), index))
+                .filter(|(_, code)| code.as_str() != except)
+                .map(|(index, code)| (code.clone(), index))
                 .collect::<Vec<_>>()
         };
-        let code_index = |code: &str| currencies.iter().position(|known| *known == code);
+        let code_index = |code: &str| currencies.iter().position(|known| known == code);
         for (row, (base, quote)) in pairs.iter().enumerate() {
-            let set_code = move |this: &mut Self, index: usize, is_base: bool| {
-                let Some(code) = currencies.get(index) else {
-                    return false;
-                };
-                let mut pairs = this.settings.currency_extra_pairs();
-                let Some(pair) = pairs.get_mut(row) else {
-                    return false;
-                };
-                if is_base {
-                    (*code).clone_into(&mut pair.0);
-                } else {
-                    (*code).clone_into(&mut pair.1);
-                }
-                this.settings.set_currency_extra_pairs(&pairs);
-                true
-            };
+            let base_codes = currencies.to_vec();
+            let quote_codes = currencies.to_vec();
             let controls = div()
                 .flex()
                 .items_center()
@@ -1883,8 +2020,13 @@ impl SettingsView {
                     code_options(quote),
                     code_index(base).unwrap_or(0),
                     move |this, index, cx| {
-                        if set_code(this, index, true) {
-                            this.auto_save(cx);
+                        if let Some(code) = base_codes.get(index) {
+                            let mut pairs = this.settings.currency_extra_pairs();
+                            if let Some(pair) = pairs.get_mut(row) {
+                                pair.0.clone_from(code);
+                                this.settings.set_currency_extra_pairs(&pairs);
+                                this.auto_save(cx);
+                            }
                         }
                     },
                     cx,
@@ -1895,8 +2037,13 @@ impl SettingsView {
                     code_options(base),
                     code_index(quote).unwrap_or(0),
                     move |this, index, cx| {
-                        if set_code(this, index, false) {
-                            this.auto_save(cx);
+                        if let Some(code) = quote_codes.get(index) {
+                            let mut pairs = this.settings.currency_extra_pairs();
+                            if let Some(pair) = pairs.get_mut(row) {
+                                pair.1.clone_from(code);
+                                this.settings.set_currency_extra_pairs(&pairs);
+                                this.auto_save(cx);
+                            }
                         }
                     },
                     cx,

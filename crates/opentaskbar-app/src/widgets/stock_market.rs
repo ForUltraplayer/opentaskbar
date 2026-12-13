@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use opentaskbar_core::i18n as loc;
-use opentaskbar_core::settings::{DockSettings, StockMarketPeriod};
+use opentaskbar_core::settings::{
+    DockSettings, StockMarketPeriod, parse_stock_market_instance_id, stock_market_instance_id,
+};
 
 use super::telemetry::{StockCandle, StockMarketCache, StockMarketSnapshot, StockMarketStatus};
 
@@ -50,10 +52,105 @@ pub(crate) fn stock_market_display(
     settings: &DockSettings,
     include_candles: bool,
 ) -> StockMarketDisplay {
+    build_stock_market_display(cache, settings, None, include_candles)
+}
+
+impl super::WidgetRuntime {
+    /// Cache behind the Stock Market dock chip `id`: the original cache for the primary
+    /// `stockmarket` chip, an independent per-symbol cache for `stockmarket:<SYMBOL>`.
+    pub(crate) fn stock_market_cache_for(&self, id: &str) -> Arc<Mutex<StockMarketCache>> {
+        if parse_stock_market_instance_id(id).is_none() {
+            return Arc::clone(&self.stock_market);
+        }
+        self.stock_market_extra
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_for(id)
+    }
+
+    pub(crate) fn stock_market_widget_display(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        include_candles: bool,
+    ) -> StockMarketDisplay {
+        let cache = self.stock_market_cache_for(id);
+        let guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fallback_symbol = settings.stock_market_symbol_for_widget(id);
+        build_stock_market_display(
+            &guard,
+            settings,
+            fallback_symbol.as_deref(),
+            include_candles,
+        )
+    }
+
+    /// Refreshes every configured Stock Market symbol and drops caches for removed symbols.
+    pub(crate) fn refresh_stock_market_symbols(&self, settings: &DockSettings, force: bool) {
+        let default_period = settings.stock_market_period();
+        let primary = settings.stock_market_symbol();
+        let primary_period = self.stock_market.lock().map_or(default_period, |cache| {
+            if cache.symbol == primary {
+                cache.period
+            } else {
+                default_period
+            }
+        });
+        super::telemetry::refresh_stock_market(
+            &self.stock_market,
+            &primary,
+            settings.stock_market_credential_revision(),
+            settings.stock_market_refresh_minutes(),
+            primary_period,
+            force,
+            false,
+        );
+
+        let extra = settings.stock_market_extra_symbols();
+        let ids: Vec<String> = extra
+            .iter()
+            .map(|sym| stock_market_instance_id(sym))
+            .collect();
+        let mut caches_guard = self
+            .stock_market_extra
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        caches_guard.retain_ids(&ids);
+        let caches: Vec<_> = ids.iter().map(|id| caches_guard.cache_for(id)).collect();
+        drop(caches_guard);
+        for (sym, cache) in extra.iter().zip(caches) {
+            let period = cache.lock().map_or(default_period, |guard| {
+                if guard.symbol == *sym {
+                    guard.period
+                } else {
+                    default_period
+                }
+            });
+            super::telemetry::refresh_stock_market(
+                &cache,
+                sym,
+                settings.stock_market_credential_revision(),
+                settings.stock_market_refresh_minutes(),
+                period,
+                force,
+                false,
+            );
+        }
+    }
+}
+
+fn build_stock_market_display(
+    cache: &StockMarketCache,
+    settings: &DockSettings,
+    fallback_symbol: Option<&str>,
+    include_candles: bool,
+) -> StockMarketDisplay {
     let snapshot = cache.snapshot.as_ref();
     let mut display = StockMarketDisplay {
         symbol: if cache.symbol.is_empty() {
-            settings.stock_market_symbol()
+            fallback_symbol.map_or_else(|| settings.stock_market_symbol(), str::to_owned)
         } else {
             cache.symbol.clone()
         },

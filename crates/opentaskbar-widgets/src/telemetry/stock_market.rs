@@ -43,15 +43,33 @@ pub struct StockCandle {
     pub close: f64,
 }
 
-pub const ISLAND_STOCKS: [&str; 10] = [
-    "AAPL", "NVDA", "MSFT", "TSLA", "GOOGL", "AMZN", "META", "NFLX", "AMD", "SPOT",
-];
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockListQuote {
     pub symbol: String,
     pub price: f64,
     pub change_percent: Option<f64>,
+}
+
+/// Independent caches of additional Stock Market symbols, keyed by their dock widget ID
+/// (`stockmarket:NVDA`).
+#[derive(Debug, Default)]
+pub struct StockMarketCaches {
+    caches: std::collections::BTreeMap<String, Arc<Mutex<StockMarketCache>>>,
+}
+
+impl StockMarketCaches {
+    pub fn cache_for(&mut self, id: &str) -> Arc<Mutex<StockMarketCache>> {
+        Arc::clone(self.caches.entry(id.to_ascii_lowercase()).or_default())
+    }
+
+    pub fn retain_ids(&mut self, ids: &[String]) {
+        self.caches
+            .retain(|key, _| ids.iter().any(|id| id.eq_ignore_ascii_case(key)));
+    }
+
+    pub fn clear(&mut self) {
+        self.caches.clear();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -328,36 +346,14 @@ fn record_stock_market_failure(
 fn fetch_stock_market_snapshot(
     symbol: String,
     period: StockMarketPeriod,
-    include_list: bool,
+    _include_list: bool,
 ) -> Result<StockMarketSnapshot, StockMarketFetchError> {
     let api_key = read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET)
         .filter(|key| !key.trim().is_empty())
         .ok_or(StockMarketFetchError::Unconfigured)?;
-    let mut symbols = vec![symbol.as_str()];
-    if include_list {
-        symbols.extend(ISLAND_STOCKS.into_iter().filter(|s| *s != symbol));
-    }
-    let path = if include_list {
-        format!("/v1/stocks/prices/?symbols={}", symbols.join(","))
-    } else {
-        format!("/v1/stocks/prices/{symbol}/")
-    };
+    let path = format!("/v1/stocks/prices/{symbol}/");
     let prices = request_market_data(&path, &api_key)?;
-    let list = if include_list {
-        symbols
-            .iter()
-            .filter_map(|ticker| {
-                let price = parse_stock_price(&prices, ticker).ok()?;
-                Some(StockListQuote {
-                    symbol: (*ticker).to_owned(),
-                    price: price.mid,
-                    change_percent: price.change_percent,
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let list = Vec::new();
     let smart_mid = parse_stock_price(&prices, &symbol)?;
     let quotes = request_market_data(&format!("/v1/stocks/quotes/{symbol}/"), &api_key)?;
     let quote = parse_stock_quote(&quotes, &symbol)?;
@@ -611,69 +607,21 @@ pub struct StockSymbolEntry {
 
 #[derive(Default)]
 struct StockSymbolCatalogState {
+    status: SymbolCatalogStatus,
     entries: Vec<StockSymbolEntry>,
-    fetch_started: bool,
 }
 
 static STOCK_SYMBOL_CATALOG: std::sync::OnceLock<Mutex<StockSymbolCatalogState>> =
     std::sync::OnceLock::new();
 
-const DEFAULT_STOCK_SYMBOLS: &[(&str, &str)] = &[
-    ("AAPL", "Apple Inc."),
-    ("MSFT", "Microsoft Corp."),
-    ("NVDA", "NVIDIA Corp."),
-    ("AMZN", "Amazon.com Inc."),
-    ("GOOGL", "Alphabet Inc."),
-    ("META", "Meta Platforms Inc."),
-    ("TSLA", "Tesla Inc."),
-    ("AVGO", "Broadcom Inc."),
-    ("AMD", "Advanced Micro Devices"),
-    ("NFLX", "Netflix Inc."),
-    ("ORCL", "Oracle Corp."),
-    ("CRM", "Salesforce Inc."),
-    ("ADBE", "Adobe Inc."),
-    ("INTC", "Intel Corp."),
-    ("PYPL", "PayPal Holdings"),
-    ("SHOP", "Shopify Inc."),
-    ("UBER", "Uber Technologies"),
-    ("SPOT", "Spotify Technology"),
-    ("COIN", "Coinbase Global"),
-    ("PLTR", "Palantir Technologies"),
-    ("JPM", "JPMorgan Chase"),
-    ("V", "Visa Inc."),
-    ("MA", "Mastercard Inc."),
-    ("WMT", "Walmart Inc."),
-    ("COST", "Costco Wholesale"),
-    ("DIS", "Walt Disney Co."),
-    ("KO", "Coca-Cola Co."),
-    ("PEP", "PepsiCo Inc."),
-    ("NKE", "Nike Inc."),
-    ("SPY", "SPDR S&P 500 ETF"),
-    ("QQQ", "Invesco QQQ Trust"),
-    ("VOO", "Vanguard S&P 500 ETF"),
-];
-
-/// Returns the cached live stock ticker list (fetched from SEC EDGAR when the
-/// Stock Market settings drawer is opened), or the built-in major US tickers
-/// while loading or offline.
+/// Returns the live stock ticker catalog fetched from SEC EDGAR (zero hardcoded fallback).
 #[must_use]
-pub fn stock_symbol_catalog_snapshot() -> Vec<StockSymbolEntry> {
+pub fn stock_symbol_catalog_snapshot() -> (SymbolCatalogStatus, Vec<StockSymbolEntry>) {
     let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
-    {
-        let guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.entries.is_empty() {
-            return guard.entries.clone();
-        }
-    }
-    DEFAULT_STOCK_SYMBOLS
-        .iter()
-        .map(|(symbol, name)| StockSymbolEntry {
-            symbol: (*symbol).to_owned(),
-            name: (*name).to_owned(),
-        })
-        .collect()
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard.status, guard.entries.clone())
 }
 
 /// Starts a one-shot background HTTPS fetch of the SEC US public company ticker
@@ -684,37 +632,56 @@ pub fn ensure_stock_symbol_catalog_loaded() {
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.fetch_started || !guard.entries.is_empty() {
+        if matches!(
+            guard.status,
+            SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
+        ) {
             return;
         }
-        guard.fetch_started = true;
+        guard.status = SymbolCatalogStatus::Loading;
     }
+    spawn_stock_catalog_worker(lock);
+}
+
+/// Forces a retry of the SEC stock symbol catalog fetch.
+pub fn reload_stock_symbol_catalog() {
+    let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.status == SymbolCatalogStatus::Loading {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_stock_catalog_worker(lock);
+}
+
+fn spawn_stock_catalog_worker(lock: &'static Mutex<StockSymbolCatalogState>) {
     let _ = std::thread::Builder::new()
         .name("otb-stock-catalog".to_owned())
         .spawn(move || {
-            let Some((status, body, _)) = winhttp_json(
+            let entries = winhttp_json(
                 "GET",
                 SEC_TICKERS_HOST,
                 SEC_TICKERS_PATH,
                 &[("User-Agent", SEC_USER_AGENT)],
                 None,
-            ) else {
-                return;
-            };
-            if status != 200 {
-                return;
-            }
-            let Ok(value) = serde_json::from_str::<Value>(&body) else {
-                return;
-            };
-            let entries = parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES);
-            if entries.is_empty() {
-                return;
-            }
+            )
+            .filter(|(status, _, _)| *status == 200)
+            .and_then(|(_, body, _)| serde_json::from_str::<Value>(&body).ok())
+            .map(|value| parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES))
+            .unwrap_or_default();
             let mut guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.entries = entries;
+            if entries.is_empty() {
+                guard.status = SymbolCatalogStatus::Failed;
+            } else {
+                guard.entries = entries;
+                guard.status = SymbolCatalogStatus::Ready;
+            }
         });
 }
 

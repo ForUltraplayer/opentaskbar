@@ -82,6 +82,16 @@ mod app_traffic;
 mod audio;
 mod bluetooth;
 mod calendar;
+/// Shared lifecycle status for live-fetched widget symbol catalogs (zero hardcoded fallbacks).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SymbolCatalogStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
 mod crypto;
 mod currency;
 mod detail;

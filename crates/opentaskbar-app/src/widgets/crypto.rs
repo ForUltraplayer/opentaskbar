@@ -21,6 +21,8 @@ pub(crate) struct CryptoDisplay {
     pub symbol: String,
     pub pair: String,
     pub price: Option<String>,
+    pub high_price: Option<String>,
+    pub low_price: Option<String>,
     pub change: Option<String>,
     pub change_positive: bool,
     pub stale: bool,
@@ -33,11 +35,11 @@ pub(crate) struct CryptoDisplay {
 }
 
 pub(crate) fn crypto_display(cache: &CryptoCache, settings: &DockSettings) -> CryptoDisplay {
-    build_crypto_display(cache, settings, false)
+    build_crypto_display(cache, settings, None, false)
 }
 
 pub(crate) fn crypto_flyout_display(cache: &CryptoCache, settings: &DockSettings) -> CryptoDisplay {
-    build_crypto_display(cache, settings, true)
+    build_crypto_display(cache, settings, None, true)
 }
 
 pub(crate) fn crypto_display_from_shared(
@@ -49,6 +51,20 @@ pub(crate) fn crypto_display_from_shared(
         Err(poisoned) => poisoned.into_inner(),
     };
     crypto_display(&guard, settings)
+}
+
+pub(crate) fn crypto_display_for_widget_from_shared(
+    cache: &Arc<Mutex<CryptoCache>>,
+    id: &str,
+    settings: &DockSettings,
+    include_history: bool,
+) -> CryptoDisplay {
+    let guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let target = settings.crypto_symbol_for_widget(id);
+    build_crypto_display(&guard, settings, target.as_deref(), include_history)
 }
 
 pub(crate) fn crypto_flyout_display_from_shared(
@@ -65,6 +81,7 @@ pub(crate) fn crypto_flyout_display_from_shared(
 fn build_crypto_display(
     cache: &CryptoCache,
     settings: &DockSettings,
+    target_symbol: Option<&str>,
     include_history: bool,
 ) -> CryptoDisplay {
     let selected_watchlist = settings.crypto_watchlist();
@@ -75,9 +92,9 @@ fn build_crypto_display(
             && snapshot.quote == quote
             && snapshot.period_hours == period_hours
     });
-    let symbol = selected_watchlist
-        .first()
-        .cloned()
+    let symbol = target_symbol
+        .map(str::to_owned)
+        .or_else(|| selected_watchlist.first().cloned())
         .unwrap_or_else(|| "BTC".to_owned());
     let pair = format!("{symbol}/{quote}");
     let primary =
@@ -141,6 +158,12 @@ fn apply_snapshot(
 fn apply_asset(display: &mut CryptoDisplay, asset: &CryptoAssetSnapshot, quote: &str) {
     display.price = asset
         .close_price
+        .map(|price| format_quote_price(price, quote));
+    display.high_price = asset
+        .high_price
+        .map(|price| format_quote_price(price, quote));
+    display.low_price = asset
+        .low_price
         .map(|price| format_quote_price(price, quote));
     display.change = asset.change_percent.map(format_percent);
     display.change_positive = asset.change_percent.is_some_and(|change| change >= 0.0);

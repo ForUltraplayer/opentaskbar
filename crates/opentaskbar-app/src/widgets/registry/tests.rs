@@ -66,8 +66,7 @@ fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("todo"));
     assert!(widget_has_flyout("filedrop"));
     assert!(widget_has_flyout("clipboardhistory"));
-    // Currency opens no popup; its Dynamic Island card stays inline.
-    assert!(!widget_has_flyout("currency"));
+    assert!(widget_has_flyout("currency"));
     assert!(widget_has_flyout("crypto"));
     assert!(descriptor_has_settings("quicknotes"));
     // Todo has no widget-specific drawer rows, so no gear and no settings flag.

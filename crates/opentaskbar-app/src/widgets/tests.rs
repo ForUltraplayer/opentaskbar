@@ -1956,7 +1956,7 @@ fn dock_expands_one_currency_chip_per_configured_pair() {
     );
     let instance = registry::expand_widget_instances(vec![currency], &settings)[1];
     assert!(!instance.catalog, "instances never add catalog cards");
-    assert!(!instance.has_flyout);
+    assert!(instance.has_flyout);
     // Interned: the same pair always yields the same descriptor.
     assert!(std::ptr::eq(
         instance,
@@ -1965,19 +1965,16 @@ fn dock_expands_one_currency_chip_per_configured_pair() {
 }
 
 #[test]
-fn currency_click_opens_no_dock_popup_while_island_still_expands() {
+fn currency_click_opens_single_pair_flyout() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
-    // The outcome stays `OpenFlyout` only so the Dynamic Island expands its inline card;
-    // the dock gate below turns it into "no popup", exactly as for World Clock.
     assert!(matches!(
         runtime.handle_direct_click("currency", 20.0, 208.0, &mut settings),
         DirectClickOutcome::OpenFlyout
     ));
     for id in ["currency", "currency:EUR-TRY"] {
-        assert!(registry::widget_opens_no_dock_popup(id));
-        assert!(!widget_has_flyout(id));
-        assert!(!widget_has_hover_flyout(id));
+        assert!(!registry::widget_opens_no_dock_popup(id));
+        assert!(widget_has_flyout(id));
     }
     assert!(!registry::widget_opens_no_dock_popup("crypto"));
     assert!(widget_has_flyout("crypto"));
@@ -1997,6 +1994,8 @@ fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() 
             pair: format!("{symbol}/USD"),
             status: telemetry::CryptoAssetStatus::Available,
             close_price: Some(price),
+            high_price: Some(price + 50.0),
+            low_price: Some(price - 50.0),
             change_percent: Some(change),
             day_change_percent: Some(change),
             history: (0..24).map(|index| price - f64::from(index)).collect(),
@@ -2050,11 +2049,21 @@ fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() 
         block,
         FlyoutBlock::HistoryChart { points, .. } if points.len() == 24
     )));
-    assert!(flyout.blocks.iter().any(|block| matches!(
+    // Each coin chip has its own single-coin flyout: BTC's flyout never lists ETH.
+    assert!(!flyout.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::StatRow { label, value }
-            if label == "ETH/USD" && value == "$3,210"
+        FlyoutBlock::StatRow { label, .. } if label == "ETH/USD"
     )));
+    // Separate chip & flyout for `crypto:ETH` shows ETH's own price and stats.
+    assert!(matches!(
+        runtime.chip_spec("crypto:ETH", &settings, false),
+        WidgetChipSpec::Crypto {
+            symbol,
+            pair,
+            price: Some(price),
+            ..
+        } if symbol == "ETH" && pair == "ETH/USD" && price == "$3,210"
+    ));
 
     cache.status = telemetry::CryptoStatus::Stale;
     *runtime.crypto.lock().expect("stale crypto cache fixture") = cache.clone();
@@ -2104,11 +2113,10 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
 }
 
 #[test]
-fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
+fn markets_multi_chip_and_single_instrument_flyout_spec() {
     use crate::dock::dynamic_island::SurfaceAtmosphere;
     use telemetry::{
-        FxRates, MarketSymbol, MarketTrend, MarketsCache, apply_markets_payload,
-        parse_binance_tickers,
+        FxRates, MarketTrend, MarketsCache, apply_markets_payload, parse_binance_tickers,
     };
 
     let opt = WidgetOption::for_id("markets").expect("markets catalog descriptor");
@@ -2116,6 +2124,7 @@ fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
     assert_eq!(opt.descriptor.width_dips, 216.0);
     assert!(opt.has_settings);
     assert!(widget_has_flyout("markets"));
+    assert!(widget_has_flyout("markets:ETH"));
     assert!(widget_has_inline_settings("markets"));
     assert!(opt.matches_search("crypto"));
     assert!(opt.matches_search("btc"));
@@ -2123,46 +2132,49 @@ fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
 
     let mut settings = DockSettings::default();
     settings.set_widget_enabled("markets", true);
+    settings.set_markets_symbols(&["BTC".to_owned(), "ETH".to_owned(), "SOL".to_owned()]);
     let mut runtime = WidgetRuntime::with_settings(&settings);
 
-    // Middle-click cycles through all 5 symbols: BTC -> ETH -> USD/TRY -> EUR/TRY -> GOLD -> BTC.
-    assert_eq!(runtime.active_market_symbol(&settings), MarketSymbol::Btc);
-    for expected in [
-        MarketSymbol::Eth,
-        MarketSymbol::UsdTry,
-        MarketSymbol::EurTry,
-        MarketSymbol::Gold,
-        MarketSymbol::Btc,
-    ] {
-        assert!(runtime.handle_middle_click("markets", &settings));
-        assert_eq!(runtime.active_market_symbol(&settings), expected);
-    }
+    assert_eq!(
+        settings.markets_instance_ids(),
+        vec!["markets", "markets:ETH", "markets:SOL"]
+    );
+    assert_eq!(
+        runtime.market_symbol_for_widget("markets", &settings),
+        "BTC"
+    );
+    assert_eq!(
+        runtime.market_symbol_for_widget("markets:ETH", &settings),
+        "ETH"
+    );
+    assert_eq!(
+        runtime.market_symbol_for_widget("markets:SOL", &settings),
+        "SOL"
+    );
 
     // Seed live quotes with distinct Bullish (BTC), Bearish (ETH), and Flat (GOLD) trends.
     let mut cache = MarketsCache::default();
     let tickers = parse_binance_tickers(
         r#"[
-            {"symbol":"BTCUSDT","lastPrice":"96420","priceChangePercent":"2.4","openPrice":"94000","highPrice":"97000","lowPrice":"93800"},
-            {"symbol":"ETHUSDT","lastPrice":"2684.50","priceChangePercent":"-2.1","openPrice":"2740","highPrice":"2760","lowPrice":"2650"},
-            {"symbol":"PAXGUSDT","lastPrice":"2650.00","priceChangePercent":"0.1"},
-            {"symbol":"USDTTRY","lastPrice":"34.85","priceChangePercent":"0.2"}
+            {"symbol":"BTCUSDT","lastPrice":"96420","priceChangePercent":"2.4","openPrice":"94000","highPrice":"97000","lowPrice":"93800","quoteVolume":"1420000000"},
+            {"symbol":"ETHUSDT","lastPrice":"2684.50","priceChangePercent":"-2.1","openPrice":"2740","highPrice":"2760","lowPrice":"2650","quoteVolume":"810000000"},
+            {"symbol":"PAXGUSDT","lastPrice":"2650.00","priceChangePercent":"0.1"}
         ]"#,
     )
     .unwrap();
+    let req = vec!["BTC".to_owned(), "ETH".to_owned(), "GOLD".to_owned()];
     apply_markets_payload(
         &mut cache,
+        &req,
         Some(&tickers),
-        Some(FxRates {
-            usd_try: 34.85,
-            eur_try: 36.92,
-        }),
+        Some(&FxRates::default()),
         false,
         None,
         Instant::now(),
     );
 
-    // Flyout spec shifts atmosphere & chart accent dynamically per selected ticker.
-    let btc_spec = WidgetRuntime::markets_spec(&cache, MarketSymbol::Btc, true);
+    // Each instrument flyout shows only its own stats and sparkline (no multi-coin switcher or watchlist).
+    let btc_spec = WidgetRuntime::markets_spec(&cache, "BTC", true);
     assert_eq!(
         btc_spec.atmosphere,
         Some(SurfaceAtmosphere::Market(MarketTrend::Bullish))
@@ -2174,44 +2186,48 @@ fn markets_descriptor_middle_click_cycle_and_reactive_flyout_spec() {
     ));
     assert!(matches!(
         &btc_spec.blocks[1],
-        FlyoutBlock::ButtonBar(btns) if btns.len() == 5 && btns[0].primary && !btns[1].primary
-    ));
-    assert!(matches!(
-        &btc_spec.blocks[2],
         FlyoutBlock::Chart { accent, .. } if *accent == (0x34, 0xd3, 0x99)
     ));
-    let watchlist_rows = btc_spec
-        .blocks
-        .iter()
-        .filter(|b| matches!(b, FlyoutBlock::GlyphStatRow { .. }))
-        .count();
-    assert_eq!(watchlist_rows, 5);
+    assert!(
+        btc_spec
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::MetricTiles(tiles) if tiles.len() == 4))
+    );
+    assert!(
+        !btc_spec
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::GlyphStatRow { .. }))
+    );
 
-    let eth_spec = WidgetRuntime::markets_spec(&cache, MarketSymbol::Eth, true);
+    let eth_spec = WidgetRuntime::markets_spec(&cache, "ETH", true);
     assert_eq!(
         eth_spec.atmosphere,
         Some(SurfaceAtmosphere::Market(MarketTrend::Bearish))
     );
     assert!(matches!(
-        &eth_spec.blocks[2],
+        &eth_spec.blocks[1],
         FlyoutBlock::Chart { accent, .. } if *accent == (0xfb, 0x71, 0x85)
     ));
 
-    let gold_spec = WidgetRuntime::markets_spec(&cache, MarketSymbol::Gold, true);
+    let gold_spec = WidgetRuntime::markets_spec(&cache, "GOLD", true);
     assert_eq!(
         gold_spec.atmosphere,
         Some(SurfaceAtmosphere::Market(MarketTrend::Flat))
     );
-    assert!(matches!(
-        &gold_spec.blocks[2],
-        FlyoutBlock::Chart { accent, .. } if *accent == (0xea, 0xb3, 0x08)
-    ));
 
-    // Chip spec carries the matching Market atmosphere when seeded.
+    // Each chip spec reflects its own instrument's atmosphere.
     *runtime.markets.lock().unwrap() = cache;
     assert_eq!(
         runtime.chip_spec("markets", &settings, true).atmosphere(),
         Some(SurfaceAtmosphere::Market(MarketTrend::Bullish))
+    );
+    assert_eq!(
+        runtime
+            .chip_spec("markets:ETH", &settings, true)
+            .atmosphere(),
+        Some(SurfaceAtmosphere::Market(MarketTrend::Bearish))
     );
 
     // Disabling the widget releases its cached quotes immediately.

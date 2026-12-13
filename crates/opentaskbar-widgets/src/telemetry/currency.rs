@@ -1,20 +1,12 @@
 use crate::telemetry::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
 
 const ECB_HOST: &str = "data-api.ecb.europa.eu";
 const OBSERVATIONS_PER_SERIES: usize = 40;
 const MAX_ECB_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_ECB_ROWS: usize = 4_096;
 const HISTORY_POINTS: usize = 30;
-
-/// Current ECB reference-rate currencies. EUR is handled as the unit base and is not an ECB
-/// series. This list also drives the settings pickers so unsupported or retired currencies
-/// cannot be selected as if they had a current rate.
-pub const ECB_REFERENCE_CURRENCIES: &[&str] = &[
-    "AUD", "BRL", "CAD", "CHF", "CNY", "CZK", "DKK", "EUR", "GBP", "HKD", "HUF", "IDR", "ILS",
-    "INR", "ISK", "JPY", "KRW", "MXN", "MYR", "NOK", "NZD", "PHP", "PLN", "RON", "SEK", "SGD",
-    "THB", "TRY", "USD", "ZAR",
-];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CurrencyStatus {
@@ -304,7 +296,9 @@ fn fetch_ecb_currency_snapshot(base: &str, quote: &str) -> Result<CurrencyFetchO
         if status != 200 {
             return Err(format!("ECB returned HTTP {status}"));
         }
-        parse_ecb_rates_csv(&body)
+        let rates = parse_ecb_rates_csv(&body)?;
+        record_currency_catalog_from_rates(&rates);
+        Ok(rates)
     })
 }
 
@@ -359,24 +353,105 @@ impl CurrencyPairCaches {
 }
 
 fn ecb_reference_path() -> String {
-    let currencies = ECB_REFERENCE_CURRENCIES
-        .iter()
-        .copied()
-        .filter(|code| *code != "EUR")
-        .collect::<Vec<_>>()
-        .join("+");
     format!(
-        "/service/data/EXR/D.{currencies}.EUR.SP00.A?lastNObservations={OBSERVATIONS_PER_SERIES}&format=csvdata&detail=dataonly"
+        "/service/data/EXR/D..EUR.SP00.A?lastNObservations={OBSERVATIONS_PER_SERIES}&format=csvdata&detail=dataonly"
     )
+}
+
+fn ecb_catalog_path() -> &'static str {
+    "/service/data/EXR/D..EUR.SP00.A?lastNObservations=1&format=csvdata&detail=dataonly"
 }
 
 pub(super) fn normalize_currency_pair(base: &str, quote: &str) -> Option<(String, String)> {
     let base = base.trim().to_ascii_uppercase();
     let quote = quote.trim().to_ascii_uppercase();
-    (base != quote
-        && ECB_REFERENCE_CURRENCIES.contains(&base.as_str())
-        && ECB_REFERENCE_CURRENCIES.contains(&quote.as_str()))
-    .then_some((base, quote))
+    (base != quote && valid_currency_code(&base) && valid_currency_code(&quote))
+        .then_some((base, quote))
+}
+
+// ---- Live-fetched ECB currency catalog (zero hardcoded fallback) ----
+
+#[derive(Default)]
+struct CurrencyCatalogState {
+    status: SymbolCatalogStatus,
+    codes: Vec<String>,
+}
+
+static CURRENCY_CATALOG: OnceLock<Mutex<CurrencyCatalogState>> = OnceLock::new();
+
+#[must_use]
+pub fn currency_catalog_snapshot() -> (SymbolCatalogStatus, Vec<String>) {
+    let lock = CURRENCY_CATALOG.get_or_init(|| Mutex::new(CurrencyCatalogState::default()));
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard.status, guard.codes.clone())
+}
+
+fn record_currency_catalog_from_rates(rates: &EcbRates) {
+    let mut codes: BTreeSet<String> = rates.keys().cloned().collect();
+    if codes.is_empty() {
+        return;
+    }
+    codes.insert("EUR".to_owned());
+    let lock = CURRENCY_CATALOG.get_or_init(|| Mutex::new(CurrencyCatalogState::default()));
+    let mut guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.codes = codes.into_iter().collect();
+    guard.status = SymbolCatalogStatus::Ready;
+}
+
+/// Starts a one-shot background HTTPS fetch of active ECB reference currencies.
+pub fn ensure_currency_catalog_loaded() {
+    let lock = CURRENCY_CATALOG.get_or_init(|| Mutex::new(CurrencyCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(
+            guard.status,
+            SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
+        ) {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_currency_catalog_worker(lock);
+}
+
+pub fn reload_currency_catalog() {
+    let lock = CURRENCY_CATALOG.get_or_init(|| Mutex::new(CurrencyCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.status == SymbolCatalogStatus::Loading {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_currency_catalog_worker(lock);
+}
+
+fn spawn_currency_catalog_worker(lock: &'static Mutex<CurrencyCatalogState>) {
+    let _ = std::thread::Builder::new()
+        .name("otb-currency-catalog".to_owned())
+        .spawn(move || {
+            let parsed = winhttp_get(ECB_HOST, ecb_catalog_path(), &[("Accept", "text/csv")])
+                .filter(|(status, _)| *status == 200)
+                .and_then(|(_, body)| parse_ecb_rates_csv(&body).ok());
+            if let Some(rates) = parsed
+                && !rates.is_empty()
+            {
+                record_currency_catalog_from_rates(&rates);
+                return;
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.status = SymbolCatalogStatus::Failed;
+        });
 }
 
 pub(super) fn parse_ecb_rates_csv(body: &str) -> Result<EcbRates, String> {

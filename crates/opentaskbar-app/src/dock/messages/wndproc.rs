@@ -1514,13 +1514,14 @@ impl DockState {
             .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
         {
             self.widget_runtime.hover.suppress(wid, Instant::now());
-            // An additional currency chip (`currency:EUR-TRY`) is an instance of the
-            // Currency widget: placement, settings and the menu label belong to `currency`,
-            // so no runtime-only instance ID is ever written to the island placements.
-            let owner: &'static str = if widgets::is_currency_widget_id(wid) {
-                "currency"
-            } else {
-                wid
+            // Additional finance instance chips (`currency:EUR-TRY`, `markets:ETH`, `crypto:SOL`,
+            // `stockmarket:NVDA`) belong to their catalog widget for placement/settings/menu labels.
+            let owner: &'static str = match widgets::canonical_widget_id(wid) {
+                "currency" => "currency",
+                "markets" => "markets",
+                "crypto" => "crypto",
+                "stockmarket" => "stockmarket",
+                _ => wid,
             };
             let reset_label = loc::t("Reset");
             let sound_label = loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]);
@@ -1639,8 +1640,12 @@ impl DockState {
                     }
                 }
                 WidgetContextAction::Remove => {
-                    // Removing an additional currency chip drops only its pair.
-                    if !self.settings.remove_currency_instance(wid) {
+                    // Removing an additional finance instance chip drops only its instrument.
+                    let removed_instance = self.settings.remove_currency_instance(wid)
+                        || self.settings.remove_markets_instance(wid)
+                        || self.settings.remove_crypto_instance(wid)
+                        || self.settings.remove_stock_market_instance(wid);
+                    if !removed_instance {
                         self.settings.set_widget_enabled(wid, false);
                     }
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {

@@ -64,24 +64,19 @@ pub(crate) fn parse_amount(text: &str) -> Option<f64> {
 }
 
 impl WidgetRuntime {
-    /// The Dock's Markets card: the Markets widget's own quotes (BTC, ETH, FX, gold) with the
-    /// chip's selected symbol first. The Island aliases that page to the stock list instead.
+    /// The Dock's Markets card: lists the user's configured Markets quotes (no hardcoded list).
     pub(crate) fn dock_market_quotes(
         &self,
         settings: &DockSettings,
     ) -> (IslandDetailSpec, Vec<QuoteRow>) {
         let cache = self.markets_snapshot();
-        let selected = self.active_market_symbol(settings);
-        let rows = std::iter::once(selected)
-            .chain(
-                telemetry::MarketSymbol::ALL
-                    .into_iter()
-                    .filter(|symbol| *symbol != selected),
-            )
+        let symbols = settings.markets_symbols();
+        let rows = symbols
+            .iter()
             .map(|symbol| {
                 let quote = cache.quote(symbol);
                 QuoteRow::new(
-                    symbol.display_ticker().to_owned(),
+                    telemetry::market_display_ticker(symbol),
                     quote.map(telemetry::MarketQuote::full_price),
                     quote.map(telemetry::MarketQuote::signed_delta),
                 )
@@ -101,10 +96,11 @@ impl WidgetRuntime {
             headline: "—".to_owned(),
             subtitle: loc::t(status),
             rows: Vec::new(),
-            actions: vec![
-                Self::island_detail_action("cycle", selected.display_name(), false),
-                Self::island_detail_action("refresh", loc::t("AiUsageRefresh"), true),
-            ],
+            actions: vec![Self::island_detail_action(
+                "refresh",
+                loc::t("AiUsageRefresh"),
+                true,
+            )],
             has_full_flyout: true,
             stats: None,
             live: None,
@@ -124,36 +120,13 @@ impl WidgetRuntime {
         let mut conversion = String::new();
         let (title, subtitle) = match id {
             "markets" | "stockmarket" => {
-                let cache = self
-                    .stock_market
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let display = stock_market_display(&cache, settings, false);
-                let list = cache
-                    .snapshot
-                    .as_ref()
-                    .map_or_else(Vec::new, |s| s.list.clone());
-                drop(cache);
-                let primary = display.symbol.as_str();
-                for ticker in std::iter::once(primary).chain(
-                    telemetry::ISLAND_STOCKS
-                        .into_iter()
-                        .filter(|ticker| *ticker != primary),
-                ) {
-                    let quote = list.iter().find(|quote| quote.symbol == ticker);
-                    let (price, change) = if ticker == primary {
-                        (display.price.clone(), display.change.clone())
-                    } else if let Some(quote) = quote {
-                        (
-                            Some(stock_market::format_price(quote.price)),
-                            quote.change_percent.map(stock_market::format_stock_percent),
-                        )
-                    } else {
-                        (None, None)
-                    };
-                    rows.push(QuoteRow::new(ticker.to_owned(), price, change));
+                let primary_display =
+                    self.stock_market_widget_display("stockmarket", settings, false);
+                for widget_id in settings.stock_market_instance_ids() {
+                    let display = self.stock_market_widget_display(&widget_id, settings, false);
+                    rows.push(QuoteRow::new(display.symbol, display.price, display.change));
                 }
-                (loc::t("WidgetMarkets"), loc::t(display.status_key))
+                (loc::t("WidgetMarkets"), loc::t(primary_display.status_key))
             }
             "crypto" => {
                 let display = crypto_display_from_shared(&self.crypto, settings);
@@ -268,50 +241,39 @@ impl WidgetRuntime {
 mod tests {
     use super::*;
     #[test]
-    fn stock_aliases_share_one_list_even_before_the_first_quote() {
+    fn stock_aliases_share_configured_symbols_without_hardcoded_list() {
         let runtime = WidgetRuntime::default();
         let mut settings = DockSettings::default();
         settings.set_stock_market_symbol("AAPL".into());
+        settings.set_stock_market_extra_symbols(&["NVDA".to_owned()]);
         for id in ["markets", "stockmarket"] {
             let (_, rows) = runtime.island_quotes(id, &settings).expect("stock page");
-            assert_eq!(rows.len(), telemetry::ISLAND_STOCKS.len());
+            assert_eq!(rows.len(), 2);
             assert_eq!(rows[0].ticker, "AAPL");
+            assert_eq!(rows[1].ticker, "NVDA");
             assert!(rows.iter().all(|q| q.price == "—" && q.change.is_none()));
-            assert!(
-                rows.iter()
-                    .all(|q| design::brand_paths::stock_brand_path(&q.ticker).is_some())
-            );
         }
     }
 
     #[test]
-    fn dock_markets_card_lists_its_own_quotes_with_the_selected_symbol_first() {
-        use telemetry::MarketSymbol;
-        let mut runtime = WidgetRuntime::default();
-        let settings = DockSettings {
-            markets_primary_symbol: MarketSymbol::Eth.display_ticker().to_owned(),
-            ..DockSettings::default()
-        };
-        let symbol = runtime.active_market_symbol(&settings);
-        runtime.markets.lock().expect("markets cache").quotes[symbol.index()] =
-            Some(telemetry::MarketQuote {
-                symbol,
-                price: 3500.0,
-                change_pct: -1.5,
-                history: std::collections::VecDeque::new(),
-            });
+    fn dock_markets_card_lists_only_configured_symbols() {
+        let runtime = WidgetRuntime::default();
+        let mut settings = DockSettings::default();
+        settings.set_markets_symbols(&["ETH".to_owned(), "SOL".to_owned()]);
+        runtime.markets.lock().expect("markets cache").record_quote(
+            "ETH",
+            3500.0,
+            Some(-1.5),
+            telemetry::MarketQuoteStats::default(),
+        );
         let (spec, rows) = runtime.dock_market_quotes(&settings);
         assert_eq!(spec.widget_id, "markets");
-        assert_eq!(rows.len(), MarketSymbol::ALL.len());
-        assert_eq!(rows[0].ticker, symbol.display_ticker());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].ticker, "ETH");
         assert_ne!(rows[0].price, "—");
         assert!(rows[0].change.as_deref().is_some_and(|c| c.contains("1.5")));
-        assert!(rows[1..].iter().all(|row| row.price == "—"));
-
-        // The symbol cycled on the chip wins over the saved one.
-        runtime.markets_selected_symbol = Some(MarketSymbol::Btc);
-        let (_, rows) = runtime.dock_market_quotes(&settings);
-        assert_eq!(rows[0].ticker, MarketSymbol::Btc.display_ticker());
+        assert_eq!(rows[1].ticker, "SOL");
+        assert_eq!(rows[1].price, "—");
     }
 
     #[test]

@@ -1880,33 +1880,27 @@ impl WidgetRuntime {
                     *slot = Some(handle.clone());
                 }
                 flyout::set_next_live_update_handle(Some(handle));
-                if !self.markets_snapshot().has_any_quote() {
+                let symbol = self.market_symbol_for_widget(background_id, settings);
+                let symbols = settings.markets_symbols();
+                if self.markets_snapshot().quote(&symbol).is_none() {
                     telemetry::request_markets_refresh(
                         &self.markets,
+                        &symbols,
                         false,
                         &self.markets_live_update,
                     );
                 }
-                let mut active = self.active_market_symbol(settings);
-                let build = |runtime: &Self, sym: telemetry::MarketSymbol| {
+                let build = |runtime: &Self| {
                     let snap = runtime.markets_snapshot();
-                    Self::markets_spec(&snap, sym, is_dark)
+                    Self::markets_spec(&snap, &symbol, is_dark)
                 };
-                let init = build(self, active);
+                let init = build(self);
                 show_live!("markets", init, |ev| match ev {
                     LiveEvent::Click(1) => {
-                        self.request_markets_manual_refresh();
-                        LiveOutcome::Update(build(self, active))
+                        self.request_markets_manual_refresh(settings);
+                        LiveOutcome::Update(build(self))
                     }
-                    LiveEvent::Click(id @ 10..=14) => {
-                        if let Some(&sym) = telemetry::MarketSymbol::ALL.get((id - 10) as usize) {
-                            active = sym;
-                            self.markets_selected_symbol = Some(sym);
-                            self.tooltip_text = None;
-                        }
-                        LiveOutcome::Update(build(self, active))
-                    }
-                    _ => LiveOutcome::Update(build(self, active)),
+                    _ => LiveOutcome::Update(build(self)),
                 });
                 if let Ok(mut slot) = self.markets_live_update.lock() {
                     *slot = None;
@@ -2284,9 +2278,34 @@ impl WidgetRuntime {
                         Some(Instant::now() + std::time::Duration::from_secs(30 * 60));
                 }
             }
+            "currency" => {
+                let init = Self::currency_spec(
+                    &self.currency_widget_display(background_id, settings),
+                    is_dark,
+                );
+                show_live!("currency", init, |event| match event {
+                    LiveEvent::Click(1) => {
+                        self.refresh_currency_pairs(settings, true);
+                        LiveOutcome::Update(Self::currency_spec(
+                            &self.currency_widget_display(background_id, settings),
+                            is_dark,
+                        ))
+                    }
+                    LiveEvent::Update => LiveOutcome::Update(Self::currency_spec(
+                        &self.currency_widget_display(background_id, settings),
+                        is_dark,
+                    )),
+                    _ => LiveOutcome::Close,
+                });
+            }
             "crypto" => {
                 let init = Self::crypto_spec(
-                    &crypto_flyout_display_from_shared(&self.crypto, settings),
+                    &crypto_display_for_widget_from_shared(
+                        &self.crypto,
+                        background_id,
+                        settings,
+                        true,
+                    ),
                     is_dark,
                 );
                 let cache = Arc::clone(&self.crypto);
@@ -2302,21 +2321,34 @@ impl WidgetRuntime {
                             crate::widgets::island_quotes::island_quote_enabled(settings, "crypto"),
                         );
                         LiveOutcome::Update(Self::crypto_spec(
-                            &crypto_flyout_display_from_shared(&cache, settings),
+                            &crypto_display_for_widget_from_shared(
+                                &cache,
+                                background_id,
+                                settings,
+                                true,
+                            ),
                             is_dark,
                         ))
                     }
                     LiveEvent::Update => LiveOutcome::Update(Self::crypto_spec(
-                        &crypto_flyout_display_from_shared(&cache, settings),
+                        &crypto_display_for_widget_from_shared(
+                            &cache,
+                            background_id,
+                            settings,
+                            true,
+                        ),
                         is_dark,
                     )),
                     _ => LiveOutcome::Close,
                 });
             }
             "stockmarket" => {
-                let display = stock_market_flyout_display_from_shared(&self.stock_market, settings);
+                let symbol = settings
+                    .stock_market_symbol_for_widget(background_id)
+                    .unwrap_or_else(|| settings.stock_market_symbol());
+                let cache = self.stock_market_cache_for(background_id);
+                let display = self.stock_market_widget_display(background_id, settings, true);
                 let init = Self::stock_market_spec(&display, is_dark);
-                let cache = Arc::clone(&self.stock_market);
                 let mut settings_changed = false;
                 show_live!("stockmarket", init, |event| match event {
                     LiveEvent::Click(action_id @ 10..=13) => {
@@ -2332,15 +2364,15 @@ impl WidgetRuntime {
                         }
                         telemetry::refresh_stock_market(
                             &cache,
-                            &settings.stock_market_symbol(),
+                            &symbol,
                             settings.stock_market_credential_revision(),
                             settings.stock_market_refresh_minutes(),
                             period,
                             true,
-                            crate::widgets::stock_market::island_stock_list_enabled(settings),
+                            false,
                         );
                         LiveOutcome::Update(Self::stock_market_spec(
-                            &stock_market_flyout_display_from_shared(&cache, settings),
+                            &self.stock_market_widget_display(background_id, settings, true),
                             is_dark,
                         ))
                     }
@@ -2348,24 +2380,24 @@ impl WidgetRuntime {
                         let period = settings.stock_market_period();
                         telemetry::refresh_stock_market(
                             &cache,
-                            &settings.stock_market_symbol(),
+                            &symbol,
                             settings.stock_market_credential_revision(),
                             settings.stock_market_refresh_minutes(),
                             period,
                             true,
-                            crate::widgets::stock_market::island_stock_list_enabled(settings),
+                            false,
                         );
                         LiveOutcome::Update(Self::stock_market_spec(
-                            &stock_market_flyout_display_from_shared(&cache, settings),
+                            &self.stock_market_widget_display(background_id, settings, true),
                             is_dark,
                         ))
                     }
                     LiveEvent::Update => LiveOutcome::Update(Self::stock_market_spec(
-                        &stock_market_flyout_display_from_shared(&cache, settings),
+                        &self.stock_market_widget_display(background_id, settings, true),
                         is_dark,
                     )),
                     _ => LiveOutcome::Update(Self::stock_market_spec(
-                        &stock_market_flyout_display_from_shared(&cache, settings),
+                        &self.stock_market_widget_display(background_id, settings, true),
                         is_dark,
                     )),
                 });

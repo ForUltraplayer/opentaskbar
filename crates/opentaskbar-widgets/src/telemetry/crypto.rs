@@ -1,6 +1,8 @@
 use crate::telemetry::*;
-use opentaskbar_core::settings::{CRYPTO_ASSET_SYMBOLS, CRYPTO_QUOTE_SYMBOLS};
+use opentaskbar_core::settings::{normalized_crypto_quote, normalized_crypto_symbol};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, OnceLock};
 
 const KRAKEN_HOST: &str = "api.kraken.com";
 const MAX_KRAKEN_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -31,6 +33,8 @@ pub struct CryptoAssetSnapshot {
     pub pair: String,
     pub status: CryptoAssetStatus,
     pub close_price: Option<f64>,
+    pub high_price: Option<f64>,
+    pub low_price: Option<f64>,
     pub change_percent: Option<f64>,
     pub day_change_percent: Option<f64>,
     pub history: Vec<f64>,
@@ -211,19 +215,17 @@ fn normalize_crypto_settings(
 ) -> Option<(Vec<String>, String, u32)> {
     let mut normalized_watchlist = Vec::with_capacity(watchlist.len());
     for symbol in watchlist {
-        let symbol = symbol.trim().to_ascii_uppercase();
-        if !CRYPTO_ASSET_SYMBOLS.contains(&symbol.as_str()) {
-            return None;
-        }
+        let symbol = normalized_crypto_symbol(symbol)?;
         if !normalized_watchlist.contains(&symbol) {
             normalized_watchlist.push(symbol);
         }
     }
-    let quote = quote.trim().to_ascii_uppercase();
-    (!normalized_watchlist.is_empty()
-        && CRYPTO_QUOTE_SYMBOLS.contains(&quote.as_str())
-        && matches!(period_hours, 1 | 24 | 168))
-    .then_some((normalized_watchlist, quote, period_hours))
+    let quote = normalized_crypto_quote(quote)?;
+    (!normalized_watchlist.is_empty() && matches!(period_hours, 1 | 24 | 168)).then_some((
+        normalized_watchlist,
+        quote,
+        period_hours,
+    ))
 }
 
 fn invalidate_crypto_cache(cache: &mut CryptoCache) {
@@ -322,6 +324,8 @@ fn valid_crypto_snapshot(
                         }
                         CryptoAssetStatus::Unavailable => {
                             asset.close_price.is_none()
+                                && asset.high_price.is_none()
+                                && asset.low_price.is_none()
                                 && asset.change_percent.is_none()
                                 && asset.day_change_percent.is_none()
                                 && asset.history.is_empty()
@@ -411,6 +415,8 @@ pub(super) fn parse_kraken_ohlc(
         pair: pair.clone(),
         status: CryptoAssetStatus::Unavailable,
         close_price: None,
+        high_price: None,
+        low_price: None,
         change_percent: None,
         day_change_percent: None,
         history: Vec::new(),
@@ -464,27 +470,43 @@ pub(super) fn parse_kraken_ohlc(
         let opened_at = fields[0]
             .as_u64()
             .ok_or_else(|| "Kraken candle timestamp is invalid".to_owned())?;
+        let high = fields[2]
+            .as_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0);
+        let low = fields[3]
+            .as_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0);
         let close = fields[4]
             .as_str()
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
             .ok_or_else(|| "Kraken candle close is invalid".to_owned())?;
-        if candles
-            .last()
-            .is_some_and(|(previous, _): &(u64, f64)| opened_at <= *previous)
-        {
+        if candles.last().is_some_and(
+            |(previous, _, _, _): &(u64, f64, Option<f64>, Option<f64>)| opened_at <= *previous,
+        ) {
             return Err("Kraken candles are not ordered".to_owned());
         }
-        candles.push((opened_at, close));
+        candles.push((opened_at, close, high, low));
     }
-    let Some((last_opened_at, close_price)) = candles.last().copied() else {
+    let Some((last_opened_at, close_price, _, _)) = candles.last().copied() else {
         return Ok(unavailable());
     };
     let history_start = candles.len().saturating_sub(point_count);
-    let history = candles[history_start..]
+    let window = &candles[history_start..];
+    let history = window
         .iter()
-        .map(|(_, price)| *price)
+        .map(|(_, price, _, _)| *price)
         .collect::<Vec<_>>();
+    let high_price = window
+        .iter()
+        .filter_map(|(_, _, high, _)| *high)
+        .reduce(f64::max);
+    let low_price = window
+        .iter()
+        .filter_map(|(_, _, _, low)| *low)
+        .reduce(f64::min);
     let change_percent = (candles.len() > point_count)
         .then(|| {
             let previous = candles[candles.len() - point_count - 1].1;
@@ -503,10 +525,150 @@ pub(super) fn parse_kraken_ohlc(
         pair,
         status: CryptoAssetStatus::Available,
         close_price: Some(close_price),
+        high_price,
+        low_price,
         change_percent,
         day_change_percent,
         history,
         last_closed_at_unix: Some(last_opened_at.saturating_add(u64::from(interval_minutes) * 60)),
+    })
+}
+
+// ---- Live-fetched Kraken Spot symbol catalog (zero hardcoded fallback) ----
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CryptoCatalog {
+    pub quotes: Vec<String>,
+    pub assets_by_quote: BTreeMap<String, Vec<String>>,
+}
+
+impl CryptoCatalog {
+    #[must_use]
+    pub fn assets_for_quote(&self, quote: &str) -> &[String] {
+        self.assets_by_quote
+            .get(&quote.trim().to_ascii_uppercase())
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+#[derive(Default)]
+struct CryptoCatalogState {
+    status: SymbolCatalogStatus,
+    catalog: CryptoCatalog,
+}
+
+static CRYPTO_CATALOG: OnceLock<Mutex<CryptoCatalogState>> = OnceLock::new();
+
+#[must_use]
+pub fn crypto_catalog_snapshot() -> (SymbolCatalogStatus, CryptoCatalog) {
+    let lock = CRYPTO_CATALOG.get_or_init(|| Mutex::new(CryptoCatalogState::default()));
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard.status, guard.catalog.clone())
+}
+
+/// Starts a one-shot background HTTPS fetch of Kraken's public Spot AssetPairs catalog.
+pub fn ensure_crypto_catalog_loaded() {
+    let lock = CRYPTO_CATALOG.get_or_init(|| Mutex::new(CryptoCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(
+            guard.status,
+            SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
+        ) {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_crypto_catalog_worker(lock);
+}
+
+pub fn reload_crypto_catalog() {
+    let lock = CRYPTO_CATALOG.get_or_init(|| Mutex::new(CryptoCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.status == SymbolCatalogStatus::Loading {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_crypto_catalog_worker(lock);
+}
+
+fn spawn_crypto_catalog_worker(lock: &'static Mutex<CryptoCatalogState>) {
+    let _ = std::thread::Builder::new()
+        .name("otb-crypto-catalog".to_owned())
+        .spawn(move || {
+            let parsed = winhttp_get(
+                KRAKEN_HOST,
+                "/0/public/AssetPairs",
+                &[("Accept", "application/json")],
+            )
+            .filter(|(status, _)| *status == 200)
+            .and_then(|(_, body)| parse_kraken_asset_pairs(&body));
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(catalog) = parsed
+                && !catalog.quotes.is_empty()
+            {
+                guard.catalog = catalog;
+                guard.status = SymbolCatalogStatus::Ready;
+            } else {
+                guard.status = SymbolCatalogStatus::Failed;
+            }
+        });
+}
+
+fn normalize_kraken_ticker(raw: &str) -> String {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "XBT" => "BTC".to_owned(),
+        "XDG" => "DOGE".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub(super) fn parse_kraken_asset_pairs(body: &str) -> Option<CryptoCatalog> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let result = root.get("result")?.as_object()?;
+    let mut by_quote: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in result.values() {
+        if entry
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.eq_ignore_ascii_case("online"))
+        {
+            continue;
+        }
+        let Some(wsname) = entry.get("wsname").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((raw_base, raw_quote)) = wsname.split_once('/') else {
+            continue;
+        };
+        let base = normalize_kraken_ticker(raw_base);
+        let quote = normalize_kraken_ticker(raw_quote);
+        let (Some(base), Some(quote)) = (
+            normalized_crypto_symbol(&base),
+            normalized_crypto_quote(&quote),
+        ) else {
+            continue;
+        };
+        by_quote.entry(quote).or_default().insert(base);
+    }
+    let quotes: Vec<String> = by_quote.keys().cloned().collect();
+    let assets_by_quote: BTreeMap<String, Vec<String>> = by_quote
+        .into_iter()
+        .map(|(q, assets)| (q, assets.into_iter().collect()))
+        .collect();
+    (!quotes.is_empty()).then_some(CryptoCatalog {
+        quotes,
+        assets_by_quote,
     })
 }
 

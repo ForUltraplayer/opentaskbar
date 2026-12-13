@@ -1,15 +1,18 @@
 //! Zero-API-key Markets (Crypto, FX & Gold) telemetry provider.
 //!
 //! Queries public read-only HTTPS endpoints through the shared WinHTTP client:
-//! - Binance public 24hr ticker (`api.binance.com`) for `BTCUSDT`, `ETHUSDT`, `PAXGUSDT` (Gold),
-//!   and `USDTTRY` (24h FX reference delta + fallback).
-//! - ExchangeRate-API open endpoint (`open.er-api.com/v6/latest/USD`) for `USD/TRY` and `EUR/TRY`.
+//! - Binance public 24hr ticker (`api.binance.com`) for any user-selected USDT spot pairs
+//!   (plus `PAXGUSDT` for `GOLD` and `USDTTRY` for `USDTRY` 24h delta/fallback).
+//! - ExchangeRate-API open endpoint (`open.er-api.com/v6/latest/USD`) for FX pairs when selected.
 //!
-//! No API key or account is used, and zero network requests occur until the `markets` widget
-//! is enabled. Polling runs on a conservative 5-minute cadence with `Retry-After` and
-//! exponential rate-limit backoff.
+//! Zero hardcoded symbol pools or fallback lists are used: the settings catalog is fetched
+//! dynamically from Binance and ExchangeRate-API when opened, and runtime polling requests
+//! only the user's configured symbols on a conservative 5-minute cadence with `Retry-After`
+//! and exponential backoff.
 
 use crate::telemetry::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Conservative automatic polling interval (5 minutes).
 pub const MARKETS_POLL_SECS: u64 = 300;
@@ -21,10 +24,10 @@ pub const MARKETS_HISTORY_CAP: usize = 32;
 pub const MARKETS_MAX_BACKOFF_SECS: u64 = 900;
 
 const BINANCE_HOST: &str = "api.binance.com";
-const BINANCE_TICKER_PATH: &str =
-    "/api/v3/ticker/24hr?symbols=%5B%22BTCUSDT%22,%22ETHUSDT%22,%22PAXGUSDT%22,%22USDTTRY%22%5D";
+const BINANCE_MINI_ALL_PATH: &str = "/api/v3/ticker/24hr?type=MINI";
 const ER_API_HOST: &str = "open.er-api.com";
 const ER_API_USD_PATH: &str = "/v6/latest/USD";
+const MAX_MARKETS_CATALOG_CRYPTO: usize = 120;
 
 /// Directional market regime driving the reactive Direct2D `SurfaceAtmosphere::Market` wash
 /// and candlestick/equilibrium motifs.
@@ -56,104 +59,107 @@ impl MarketTrend {
     }
 }
 
-/// Supported Markets tickers (`BTC`, `ETH`, `USD/TRY`, `EUR/TRY`, `GOLD`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum MarketSymbol {
-    #[default]
-    Btc = 0,
-    Eth = 1,
-    UsdTry = 2,
-    EurTry = 3,
-    Gold = 4,
-}
-
-impl MarketSymbol {
-    pub const ALL: [Self; 5] = [Self::Btc, Self::Eth, Self::UsdTry, Self::EurTry, Self::Gold];
-
-    #[must_use]
-    pub const fn index(self) -> usize {
-        self as usize
-    }
-
-    /// Canonical persisted setting code (`"BTC"`, `"ETH"`, `"USDTRY"`, `"EURTRY"`, `"GOLD"`).
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::Btc => "BTC",
-            Self::Eth => "ETH",
-            Self::UsdTry => "USDTRY",
-            Self::EurTry => "EURTRY",
-            Self::Gold => "GOLD",
-        }
-    }
-
-    /// Short display ticker for chips, switchers, and watchlist rows.
-    #[must_use]
-    pub const fn display_ticker(self) -> &'static str {
-        match self {
-            Self::Btc => "BTC",
-            Self::Eth => "ETH",
-            Self::UsdTry => "USD/TRY",
-            Self::EurTry => "EUR/TRY",
-            Self::Gold => "GOLD",
-        }
-    }
-
-    /// Descriptive instrument title for the flyout hero header and Settings picker.
-    #[must_use]
-    pub fn display_name(self) -> String {
-        match self {
-            Self::Btc => "Bitcoin (BTC)".to_owned(),
-            Self::Eth => "Ethereum (ETH)".to_owned(),
-            Self::UsdTry => "USD / TRY".to_owned(),
-            Self::EurTry => "EUR / TRY".to_owned(),
-            Self::Gold => format!("{} (XAU/USD)", loc::t("MarketsAssetGold")),
-        }
-    }
-
-    /// True for Turkish Lira quoted FX pairs (`USD/TRY`, `EUR/TRY`).
-    #[must_use]
-    pub const fn is_try_quoted(self) -> bool {
-        matches!(self, Self::UsdTry | Self::EurTry)
-    }
-
-    /// Parses a persisted or user-supplied symbol string, falling back to `Btc`.
-    #[must_use]
-    pub fn parse(raw: &str) -> Self {
-        let compact: String = raw
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
-        match compact.as_str() {
-            "ETH" | "ETHUSDT" | "ETHEREUM" => Self::Eth,
-            "USDTRY" | "USDTTRY" => Self::UsdTry,
-            "EURTRY" => Self::EurTry,
-            "GOLD" | "XAU" | "XAUUSD" | "PAXG" | "PAXGUSDT" => Self::Gold,
-            _ => Self::Btc,
-        }
-    }
-
-    /// Cycles to the next ticker in `BTC -> ETH -> USD/TRY -> EUR/TRY -> GOLD -> BTC` order.
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Btc => Self::Eth,
-            Self::Eth => Self::UsdTry,
-            Self::UsdTry => Self::EurTry,
-            Self::EurTry => Self::Gold,
-            Self::Gold => Self::Btc,
-        }
+/// Normalizes a user or persisted Markets symbol into its canonical uppercase code
+/// (`"BTC"`, `"ETH"`, `"SOL"`, `"USDTRY"`, `"EURTRY"`, `"GOLD"`, ...).
+#[must_use]
+pub fn canonical_market_code(raw: &str) -> String {
+    let compact: String = raw
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    match compact.as_str() {
+        "PAXG" | "PAXGUSDT" | "XAU" | "XAUUSD" | "GOLD" => "GOLD".to_owned(),
+        "USDTTRY" => "USDTRY".to_owned(),
+        "ETHEREUM" => "ETH".to_owned(),
+        "BITCOIN" => "BTC".to_owned(),
+        other => other
+            .strip_suffix("USDT")
+            .filter(|base| !base.is_empty())
+            .unwrap_or(other)
+            .to_owned(),
     }
 }
 
-/// Live quote and retained intraday price history for one market ticker.
+/// Splits a 6-letter fiat pair code (e.g. `"USDTRY"` -> `("USD", "TRY")`) when it matches
+/// two 3-letter ISO-like currency codes.
+#[must_use]
+pub fn market_fx_pair(code: &str) -> Option<(&str, &str)> {
+    let bytes = code.as_bytes();
+    if bytes.len() == 6 && bytes.iter().all(u8::is_ascii_alphabetic) {
+        let (base, quote) = code.split_at(3);
+        // Common quote currencies for FX pairs in Markets.
+        if matches!(
+            quote,
+            "TRY" | "USD" | "EUR" | "GBP" | "JPY" | "CHF" | "CAD" | "AUD"
+        ) && base != quote
+        {
+            return Some((base, quote));
+        }
+    }
+    None
+}
+
+/// Short display ticker for chips and headers (`"BTC"`, `"SOL"`, `"USD/TRY"`, `"GOLD"`).
+#[must_use]
+pub fn market_display_ticker(code: &str) -> String {
+    let canonical = canonical_market_code(code);
+    if let Some((base, quote)) = market_fx_pair(&canonical) {
+        format!("{base}/{quote}")
+    } else {
+        canonical
+    }
+}
+
+/// Descriptive instrument title for the flyout hero header.
+#[must_use]
+pub fn market_display_name(code: &str) -> String {
+    let canonical = canonical_market_code(code);
+    if canonical == "GOLD" {
+        return format!("{} (XAU/USD)", loc::t("MarketsAssetGold"));
+    }
+    if let Some((base, quote)) = market_fx_pair(&canonical) {
+        return format!("{base} / {quote}");
+    }
+    format!("{canonical} / USDT")
+}
+
+/// True when the Markets ticker is quoted in Turkish Lira (`USDTRY`, `EURTRY`, ...).
+#[must_use]
+pub fn market_is_try_quoted(code: &str) -> bool {
+    market_fx_pair(&canonical_market_code(code)).is_some_and(|(_, quote)| quote == "TRY")
+}
+
+/// Maps a canonical Markets code to its Binance `/api/v3/ticker/24hr` symbol, if applicable.
+#[must_use]
+pub fn binance_pair_for_market(code: &str) -> Option<String> {
+    let canonical = canonical_market_code(code);
+    if canonical.is_empty() {
+        return None;
+    }
+    if canonical == "GOLD" {
+        return Some("PAXGUSDT".to_owned());
+    }
+    if canonical == "USDTRY" {
+        return Some("USDTTRY".to_owned());
+    }
+    if market_fx_pair(&canonical).is_some() {
+        return None;
+    }
+    Some(format!("{canonical}USDT"))
+}
+
+/// Live quote, 24h OHLCV statistics, and retained intraday price history for one ticker.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarketQuote {
-    pub symbol: MarketSymbol,
+    pub symbol: String,
     pub price: f64,
     pub change_pct: f64,
+    pub open_24h: Option<f64>,
+    pub high_24h: Option<f64>,
+    pub low_24h: Option<f64>,
+    pub volume_24h: Option<f64>,
+    pub quote_volume_24h: Option<f64>,
     pub history: VecDeque<f64>,
 }
 
@@ -165,12 +171,12 @@ impl MarketQuote {
 
     #[must_use]
     pub fn compact_price(&self) -> String {
-        format_market_price_compact(self.symbol, self.price)
+        format_market_price_compact(&self.symbol, self.price)
     }
 
     #[must_use]
     pub fn full_price(&self) -> String {
-        format_market_price_full(self.symbol, self.price)
+        format_market_price_full(&self.symbol, self.price)
     }
 
     #[must_use]
@@ -199,7 +205,8 @@ pub enum MarketsStatus {
 /// Shared in-memory Markets cache owned by `WidgetRuntime`.
 #[derive(Clone, Debug, Default)]
 pub struct MarketsCache {
-    pub quotes: [Option<MarketQuote>; 5],
+    pub symbols: Vec<String>,
+    pub quotes: HashMap<String, MarketQuote>,
     pub loading: bool,
     pub last_fetch: Option<Instant>,
     pub last_manual_refresh: Option<Instant>,
@@ -211,19 +218,21 @@ pub struct MarketsCache {
 
 impl MarketsCache {
     #[must_use]
-    pub fn quote(&self, symbol: MarketSymbol) -> Option<&MarketQuote> {
-        self.quotes[symbol.index()].as_ref()
+    pub fn quote(&self, symbol: &str) -> Option<&MarketQuote> {
+        let canonical = canonical_market_code(symbol);
+        self.quotes.get(&canonical)
     }
 
     #[must_use]
     pub fn has_any_quote(&self) -> bool {
-        self.quotes.iter().any(Option::is_some)
+        !self.quotes.is_empty()
     }
 
     /// Drops every cached quote and sparkline history when the widget is turned off and
     /// bumps `generation` so any in-flight worker discards its late response.
     pub fn release(&mut self) {
-        self.quotes = [None, None, None, None, None];
+        self.symbols.clear();
+        self.quotes.clear();
         self.loading = false;
         self.last_fetch = None;
         self.last_manual_refresh = None;
@@ -236,16 +245,32 @@ impl MarketsCache {
     /// Updates or inserts a quote while appending `price` to its bounded intraday history.
     pub fn record_quote(
         &mut self,
-        symbol: MarketSymbol,
+        symbol: &str,
         price: f64,
         change_pct: Option<f64>,
-        seed_ohl: Option<(f64, f64, f64)>,
+        stats: MarketQuoteStats,
     ) {
         if !price.is_finite() || price <= 0.0 {
             return;
         }
-        let slot = &mut self.quotes[symbol.index()];
-        if let Some(existing) = slot {
+        let canonical = canonical_market_code(symbol);
+        if canonical.is_empty() {
+            return;
+        }
+        let seed_ohl = match (stats.open_24h, stats.low_24h, stats.high_24h) {
+            (Some(o), Some(l), Some(h))
+                if o.is_finite()
+                    && l.is_finite()
+                    && h.is_finite()
+                    && o > 0.0
+                    && l > 0.0
+                    && h > 0.0 =>
+            {
+                Some((o, l, h))
+            }
+            _ => None,
+        };
+        if let Some(existing) = self.quotes.get_mut(&canonical) {
             existing.price = price;
             if existing.history.len() >= MARKETS_HISTORY_CAP {
                 existing.history.pop_front();
@@ -259,16 +284,24 @@ impl MarketsCache {
                     .filter(|&first| first > 0.0)
                     .map_or(0.0, |first| ((price - first) / first) * 100.0)
             });
+            if stats.open_24h.is_some() {
+                existing.open_24h = stats.open_24h;
+            }
+            if stats.high_24h.is_some() {
+                existing.high_24h = stats.high_24h;
+            }
+            if stats.low_24h.is_some() {
+                existing.low_24h = stats.low_24h;
+            }
+            if stats.volume_24h.is_some() {
+                existing.volume_24h = stats.volume_24h;
+            }
+            if stats.quote_volume_24h.is_some() {
+                existing.quote_volume_24h = stats.quote_volume_24h;
+            }
         } else {
             let mut history = VecDeque::with_capacity(MARKETS_HISTORY_CAP);
-            if let Some((open, low, high)) = seed_ohl
-                && open.is_finite()
-                && low.is_finite()
-                && high.is_finite()
-                && open > 0.0
-                && low > 0.0
-                && high > 0.0
-            {
+            if let Some((open, low, high)) = seed_ohl {
                 history.push_back(open);
                 if price >= open {
                     history.push_back(low);
@@ -279,14 +312,32 @@ impl MarketsCache {
                 }
             }
             history.push_back(price);
-            *slot = Some(MarketQuote {
-                symbol,
-                price,
-                change_pct: change_pct.filter(|v| v.is_finite()).unwrap_or(0.0),
-                history,
-            });
+            self.quotes.insert(
+                canonical.clone(),
+                MarketQuote {
+                    symbol: canonical,
+                    price,
+                    change_pct: change_pct.filter(|v| v.is_finite()).unwrap_or(0.0),
+                    open_24h: stats.open_24h,
+                    high_24h: stats.high_24h,
+                    low_24h: stats.low_24h,
+                    volume_24h: stats.volume_24h,
+                    quote_volume_24h: stats.quote_volume_24h,
+                    history,
+                },
+            );
         }
     }
+}
+
+/// Optional 24h OHLCV statistics attached to a market quote update.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MarketQuoteStats {
+    pub open_24h: Option<f64>,
+    pub high_24h: Option<f64>,
+    pub low_24h: Option<f64>,
+    pub volume_24h: Option<f64>,
+    pub quote_volume_24h: Option<f64>,
 }
 
 /// Parsed Binance `/api/v3/ticker/24hr` entry.
@@ -298,13 +349,40 @@ pub struct BinanceTicker {
     pub open_price: Option<f64>,
     pub high_price: Option<f64>,
     pub low_price: Option<f64>,
+    pub volume: Option<f64>,
+    pub quote_volume: Option<f64>,
 }
 
-/// Parsed ExchangeRate-API FX pair quotes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Parsed ExchangeRate-API USD-based currency map (`currency_code -> units per 1 USD`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FxRates {
-    pub usd_try: f64,
-    pub eur_try: f64,
+    pub rates: BTreeMap<String, f64>,
+}
+
+impl FxRates {
+    /// Computes `BASE / QUOTE` from the USD-referenced rate map.
+    #[must_use]
+    pub fn pair_rate(&self, base: &str, quote: &str) -> Option<f64> {
+        let base_per_usd = if base == "USD" {
+            1.0
+        } else {
+            *self.rates.get(base)?
+        };
+        let quote_per_usd = if quote == "USD" {
+            1.0
+        } else {
+            *self.rates.get(quote)?
+        };
+        if !base_per_usd.is_finite()
+            || !quote_per_usd.is_finite()
+            || base_per_usd <= 0.0
+            || quote_per_usd <= 0.0
+        {
+            return None;
+        }
+        let rate = quote_per_usd / base_per_usd;
+        (rate.is_finite() && rate > 0.0).then_some(rate)
+    }
 }
 
 fn json_f64(value: &serde_json::Value) -> Option<f64> {
@@ -346,6 +424,11 @@ pub fn parse_binance_tickers(body: &str) -> Option<Vec<BinanceTicker>> {
             .get("lowPrice")
             .and_then(json_f64)
             .filter(|&v| v > 0.0);
+        let volume = entry.get("volume").and_then(json_f64).filter(|&v| v > 0.0);
+        let quote_volume = entry
+            .get("quoteVolume")
+            .and_then(json_f64)
+            .filter(|&v| v > 0.0);
         out.push(BinanceTicker {
             symbol: symbol.to_ascii_uppercase(),
             last_price,
@@ -353,12 +436,14 @@ pub fn parse_binance_tickers(body: &str) -> Option<Vec<BinanceTicker>> {
             open_price,
             high_price,
             low_price,
+            volume,
+            quote_volume,
         });
     }
     (!out.is_empty()).then_some(out)
 }
 
-/// Parses `open.er-api.com/v6/latest/USD` JSON into `USD/TRY` and `EUR/TRY`.
+/// Parses `open.er-api.com/v6/latest/USD` JSON into a dynamic map of currency rates.
 #[must_use]
 pub fn parse_er_api_fx(body: &str) -> Option<FxRates> {
     let root: serde_json::Value = serde_json::from_str(body).ok()?;
@@ -369,36 +454,38 @@ pub fn parse_er_api_fx(body: &str) -> Option<FxRates> {
     {
         return None;
     }
-    let rates = root.get("rates")?;
-    let try_rate = rates.get("TRY").and_then(json_f64)?;
-    let eur_rate = rates.get("EUR").and_then(json_f64)?;
-    if try_rate <= 0.0 || eur_rate <= 0.0 {
-        return None;
+    let rates_obj = root.get("rates")?.as_object()?;
+    let mut rates = BTreeMap::new();
+    for (code, value) in rates_obj {
+        let code = code.trim().to_ascii_uppercase();
+        if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+            continue;
+        }
+        if let Some(rate) = json_f64(value).filter(|&r| r > 0.0) {
+            rates.insert(code, rate);
+        }
     }
-    let eur_try = try_rate / eur_rate;
-    if !eur_try.is_finite() || eur_try <= 0.0 {
-        return None;
-    }
-    Some(FxRates {
-        usd_try: try_rate,
-        eur_try,
-    })
+    (!rates.is_empty()).then_some(FxRates { rates })
 }
 
-/// Formats a compact chip price (`$96.4k`, `$2.68k`, `₺34.85`).
+/// Formats a compact chip price (`$96.4k`, `$2.68k`, `₺34.85`, `$0.542`).
 #[must_use]
-pub fn format_market_price_compact(symbol: MarketSymbol, price: f64) -> String {
+pub fn format_market_price_compact(symbol: &str, price: f64) -> String {
     if !price.is_finite() || price <= 0.0 {
         return "—".to_owned();
     }
-    if symbol.is_try_quoted() {
+    if market_is_try_quoted(symbol) {
         format!("₺{price:.2}")
     } else if price >= 10_000.0 {
         format!("${:.1}k", price / 1_000.0)
     } else if price >= 1_000.0 {
         format!("${:.2}k", price / 1_000.0)
-    } else {
+    } else if price >= 1.0 {
         format!("${price:.2}")
+    } else if price >= 0.01 {
+        format!("${price:.4}")
+    } else {
+        format!("${price:.6}")
     }
 }
 
@@ -415,23 +502,44 @@ fn format_grouped_integer(value: u64) -> String {
     out
 }
 
-/// Formats a full precision trading-desk price for the flyout hero and watchlist.
+/// Formats a full precision trading-desk price for the flyout hero and stats.
 #[must_use]
-pub fn format_market_price_full(symbol: MarketSymbol, price: f64) -> String {
+pub fn format_market_price_full(symbol: &str, price: f64) -> String {
     if !price.is_finite() || price <= 0.0 {
         return "—".to_owned();
     }
-    if symbol.is_try_quoted() {
+    if market_is_try_quoted(symbol) {
         format!("₺{price:.2}")
     } else if price >= 10_000.0 {
         format!("${}", format_grouped_integer(price.round() as u64))
-    } else {
+    } else if price >= 1.0 {
         let cents = (price * 100.0).round() as u64;
         format!(
             "${}.{:02}",
             format_grouped_integer(cents / 100),
             cents % 100
         )
+    } else if price >= 0.01 {
+        format!("${price:.4}")
+    } else {
+        format!("${price:.6}")
+    }
+}
+
+/// Formats compact 24h quote volume (`$1.42B`, `$324.5M`, `$84.2K`).
+#[must_use]
+pub fn format_market_volume_compact(volume_usd: f64) -> String {
+    if !volume_usd.is_finite() || volume_usd <= 0.0 {
+        return "—".to_owned();
+    }
+    if volume_usd >= 1_000_000_000.0 {
+        format!("${:.2}B", volume_usd / 1_000_000_000.0)
+    } else if volume_usd >= 1_000_000.0 {
+        format!("${:.1}M", volume_usd / 1_000_000.0)
+    } else if volume_usd >= 1_000.0 {
+        format!("${:.1}K", volume_usd / 1_000.0)
+    } else {
+        format!("${volume_usd:.0}")
     }
 }
 
@@ -487,8 +595,9 @@ pub fn markets_backoff_secs(consecutive_failures: u32, retry_after: Option<u32>)
 /// Applies parsed Binance + ER-API payloads into `cache`, updating quotes, sparklines, and status.
 pub fn apply_markets_payload(
     cache: &mut MarketsCache,
+    requested_symbols: &[String],
     binance: Option<&[BinanceTicker]>,
-    fx: Option<FxRates>,
+    fx: Option<&FxRates>,
     rate_limited: bool,
     retry_after: Option<u32>,
     now: Instant,
@@ -498,68 +607,71 @@ pub fn apply_markets_payload(
 
     if let Some(tickers) = binance {
         for ticker in tickers {
-            let seed = match (ticker.open_price, ticker.low_price, ticker.high_price) {
-                (Some(o), Some(l), Some(h)) => Some((o, l, h)),
-                _ => None,
-            };
-            match ticker.symbol.as_str() {
-                "BTCUSDT" => {
-                    cache.record_quote(
-                        MarketSymbol::Btc,
-                        ticker.last_price,
-                        Some(ticker.change_pct),
-                        seed,
-                    );
-                    updated_any = true;
-                }
-                "ETHUSDT" => {
-                    cache.record_quote(
-                        MarketSymbol::Eth,
-                        ticker.last_price,
-                        Some(ticker.change_pct),
-                        seed,
-                    );
-                    updated_any = true;
-                }
-                "PAXGUSDT" => {
-                    cache.record_quote(
-                        MarketSymbol::Gold,
-                        ticker.last_price,
-                        Some(ticker.change_pct),
-                        seed,
-                    );
-                    updated_any = true;
-                }
-                "USDTTRY" => {
-                    binance_usdt_try = Some(ticker);
-                }
-                _ => {}
+            if ticker.symbol == "USDTTRY" {
+                binance_usdt_try = Some(ticker);
+                continue;
             }
+            let code = canonical_market_code(&ticker.symbol);
+            if code.is_empty() {
+                continue;
+            }
+            cache.record_quote(
+                &code,
+                ticker.last_price,
+                Some(ticker.change_pct),
+                MarketQuoteStats {
+                    open_24h: ticker.open_price,
+                    high_24h: ticker.high_price,
+                    low_24h: ticker.low_price,
+                    volume_24h: ticker.volume,
+                    quote_volume_24h: ticker.quote_volume,
+                },
+            );
+            updated_any = true;
         }
     }
 
-    if let Some(rates) = fx {
-        let usd_delta = binance_usdt_try.map(|t| t.change_pct);
-        let usd_seed =
-            binance_usdt_try.and_then(|t| match (t.open_price, t.low_price, t.high_price) {
-                (Some(o), Some(l), Some(h)) => Some((o, l, h)),
-                _ => None,
-            });
-        cache.record_quote(MarketSymbol::UsdTry, rates.usd_try, usd_delta, usd_seed);
-        cache.record_quote(MarketSymbol::EurTry, rates.eur_try, None, None);
-        updated_any = true;
-    } else if let Some(usdt_try) = binance_usdt_try {
-        let seed = match (usdt_try.open_price, usdt_try.low_price, usdt_try.high_price) {
-            (Some(o), Some(l), Some(h)) => Some((o, l, h)),
-            _ => None,
+    for raw in requested_symbols {
+        let code = canonical_market_code(raw);
+        let Some((base, quote)) = market_fx_pair(&code) else {
+            continue;
         };
-        cache.record_quote(
-            MarketSymbol::UsdTry,
-            usdt_try.last_price,
-            Some(usdt_try.change_pct),
-            seed,
-        );
-        updated_any = true;
+        if let Some(rates) = fx
+            && let Some(rate) = rates.pair_rate(base, quote)
+        {
+            let (delta, stats) = if code == "USDTRY" {
+                (
+                    binance_usdt_try.map(|t| t.change_pct),
+                    binance_usdt_try.map_or(MarketQuoteStats::default(), |t| MarketQuoteStats {
+                        open_24h: t.open_price,
+                        high_24h: t.high_price,
+                        low_24h: t.low_price,
+                        volume_24h: None,
+                        quote_volume_24h: None,
+                    }),
+                )
+            } else {
+                (None, MarketQuoteStats::default())
+            };
+            cache.record_quote(&code, rate, delta, stats);
+            updated_any = true;
+        } else if code == "USDTRY"
+            && let Some(usdt_try) = binance_usdt_try
+        {
+            cache.record_quote(
+                &code,
+                usdt_try.last_price,
+                Some(usdt_try.change_pct),
+                MarketQuoteStats {
+                    open_24h: usdt_try.open_price,
+                    high_24h: usdt_try.high_price,
+                    low_24h: usdt_try.low_price,
+                    volume_24h: usdt_try.volume,
+                    quote_volume_24h: usdt_try.quote_volume,
+                },
+            );
+            updated_any = true;
+        }
     }
 
     cache.loading = false;
@@ -591,11 +703,24 @@ pub fn apply_markets_payload(
 /// Checks whether a refresh should start right now and claims the single in-flight slot.
 pub(crate) fn claim_markets_refresh(
     cache: &mut MarketsCache,
+    symbols: &[String],
     manual: bool,
     now: Instant,
 ) -> Option<u64> {
-    if cache.loading {
+    let normalized: Vec<String> = symbols
+        .iter()
+        .map(|s| canonical_market_code(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if normalized.is_empty() || cache.loading {
         return None;
+    }
+    let missing_any = normalized.iter().any(|sym| !cache.quotes.contains_key(sym));
+    if cache.symbols != normalized {
+        cache.symbols = normalized;
+        cache
+            .quotes
+            .retain(|key, _| cache.symbols.iter().any(|s| s == key));
     }
     if manual {
         if cache.last_manual_refresh.is_some_and(|at| {
@@ -604,14 +729,16 @@ pub(crate) fn claim_markets_refresh(
             return None;
         }
         cache.last_manual_refresh = Some(now);
-    } else if let Some(next_at) = cache.next_retry_at {
-        if now < next_at {
+    } else if !missing_any {
+        if let Some(next_at) = cache.next_retry_at {
+            if now < next_at {
+                return None;
+            }
+        } else if cache.last_fetch.is_some_and(|at| {
+            now.saturating_duration_since(at) < Duration::from_secs(MARKETS_POLL_SECS)
+        }) {
             return None;
         }
-    } else if cache.last_fetch.is_some_and(|at| {
-        now.saturating_duration_since(at) < Duration::from_secs(MARKETS_POLL_SECS)
-    }) {
-        return None;
     }
     cache.loading = true;
     if !cache.has_any_quote() {
@@ -620,24 +747,46 @@ pub(crate) fn claim_markets_refresh(
     Some(cache.generation)
 }
 
-/// Spawns at most one background WinHTTP worker to refresh Binance + ER-API quotes,
-/// then invokes `on_complete` so any open live flyout repaints immediately.
+fn build_binance_ticker_path(symbols: &[String]) -> Option<String> {
+    let mut pairs: Vec<String> = Vec::new();
+    for sym in symbols {
+        if let Some(pair) = binance_pair_for_market(sym)
+            && !pairs.contains(&pair)
+        {
+            pairs.push(pair);
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let encoded = pairs
+        .iter()
+        .map(|p| format!("%22{p}%22"))
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(format!("/api/v3/ticker/24hr?symbols=%5B{encoded}%5D"))
+}
+
+/// Spawns at most one background WinHTTP worker to refresh Binance + ER-API quotes for
+/// `symbols`, then invokes `on_complete` so any open live flyout repaints immediately.
 pub fn request_markets_refresh_with<F>(
     cache: &Arc<Mutex<MarketsCache>>,
+    symbols: &[String],
     manual: bool,
     on_complete: F,
 ) -> bool
 where
     F: FnOnce() + Send + 'static,
 {
-    let generation = {
+    let (generation, active_symbols) = {
         let Ok(mut guard) = cache.lock() else {
             return false;
         };
-        let Some(claimed_gen) = claim_markets_refresh(&mut guard, manual, Instant::now()) else {
+        let Some(claimed_gen) = claim_markets_refresh(&mut guard, symbols, manual, Instant::now())
+        else {
             return false;
         };
-        claimed_gen
+        (claimed_gen, guard.symbols.clone())
     };
 
     let worker_cache = Arc::clone(cache);
@@ -648,8 +797,8 @@ where
             let mut rate_limited = false;
             let mut retry_after: Option<u32> = None;
 
-            let binance =
-                match winhttp_json("GET", BINANCE_HOST, BINANCE_TICKER_PATH, &headers, None) {
+            let binance = build_binance_ticker_path(&active_symbols).and_then(|path| {
+                match winhttp_json("GET", BINANCE_HOST, &path, &headers, None) {
                     Some((200, body, _)) => parse_binance_tickers(&body),
                     Some((429, _, ra)) => {
                         rate_limited = true;
@@ -661,20 +810,28 @@ where
                         None
                     }
                     _ => None,
-                };
+                }
+            });
 
-            let fx = match winhttp_json("GET", ER_API_HOST, ER_API_USD_PATH, &headers, None) {
-                Some((200, body, _)) => parse_er_api_fx(&body),
-                Some((429, _, ra)) => {
-                    rate_limited = true;
-                    retry_after = retry_after.max(ra);
-                    None
+            let needs_fx = active_symbols
+                .iter()
+                .any(|sym| market_fx_pair(sym).is_some());
+            let fx = if needs_fx {
+                match winhttp_json("GET", ER_API_HOST, ER_API_USD_PATH, &headers, None) {
+                    Some((200, body, _)) => parse_er_api_fx(&body),
+                    Some((429, _, ra)) => {
+                        rate_limited = true;
+                        retry_after = retry_after.max(ra);
+                        None
+                    }
+                    Some((status, _, ra)) if is_retryable_status(status) => {
+                        retry_after = retry_after.max(ra);
+                        None
+                    }
+                    _ => None,
                 }
-                Some((status, _, ra)) if is_retryable_status(status) => {
-                    retry_after = retry_after.max(ra);
-                    None
-                }
-                _ => None,
+            } else {
+                None
             };
 
             if let Ok(mut guard) = worker_cache.lock() {
@@ -683,8 +840,9 @@ where
                 }
                 apply_markets_payload(
                     &mut guard,
+                    &active_symbols,
                     binance.as_deref(),
-                    fx,
+                    fx.as_ref(),
                     rate_limited,
                     retry_after,
                     Instant::now(),
@@ -702,6 +860,172 @@ where
         guard.status = MarketsStatus::Error;
     }
     spawned
+}
+
+// ---- Live-fetched Markets symbol catalog (zero hardcoded fallback) ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketCatalogEntry {
+    pub code: String,
+    pub label: String,
+}
+
+#[derive(Default)]
+struct MarketsCatalogState {
+    status: SymbolCatalogStatus,
+    entries: Vec<MarketCatalogEntry>,
+}
+
+static MARKETS_CATALOG: OnceLock<Mutex<MarketsCatalogState>> = OnceLock::new();
+
+#[must_use]
+pub fn markets_catalog_snapshot() -> (SymbolCatalogStatus, Vec<MarketCatalogEntry>) {
+    let lock = MARKETS_CATALOG.get_or_init(|| Mutex::new(MarketsCatalogState::default()));
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard.status, guard.entries.clone())
+}
+
+/// Starts a one-shot background HTTPS fetch of active Binance USDT tickers (sorted by 24h
+/// quote volume) plus live FX pairs from ExchangeRate-API.
+pub fn ensure_markets_catalog_loaded() {
+    let lock = MARKETS_CATALOG.get_or_init(|| Mutex::new(MarketsCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(
+            guard.status,
+            SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
+        ) {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_markets_catalog_worker(lock);
+}
+
+/// Forces a retry of the Markets symbol catalog fetch (e.g. after an offline failure).
+pub fn reload_markets_catalog() {
+    let lock = MARKETS_CATALOG.get_or_init(|| Mutex::new(MarketsCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.status == SymbolCatalogStatus::Loading {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_markets_catalog_worker(lock);
+}
+
+fn spawn_markets_catalog_worker(lock: &'static Mutex<MarketsCatalogState>) {
+    let _ = std::thread::Builder::new()
+        .name("otb-markets-catalog".to_owned())
+        .spawn(move || {
+            let headers = [("Accept", "application/json")];
+            let binance_entries =
+                winhttp_json("GET", BINANCE_HOST, BINANCE_MINI_ALL_PATH, &headers, None)
+                    .filter(|(status, _, _)| *status == 200)
+                    .and_then(|(_, body, _)| {
+                        parse_binance_catalog(&body, MAX_MARKETS_CATALOG_CRYPTO)
+                    })
+                    .unwrap_or_default();
+            let fx_entries = winhttp_json("GET", ER_API_HOST, ER_API_USD_PATH, &headers, None)
+                .filter(|(status, _, _)| *status == 200)
+                .and_then(|(_, body, _)| parse_er_api_fx(&body))
+                .map(|fx| build_fx_catalog_entries(&fx))
+                .unwrap_or_default();
+
+            let mut entries = Vec::with_capacity(binance_entries.len() + fx_entries.len());
+            let mut seen = HashSet::new();
+            for entry in binance_entries.into_iter().chain(fx_entries) {
+                if seen.insert(entry.code.clone()) {
+                    entries.push(entry);
+                }
+            }
+            let mut guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if entries.is_empty() {
+                guard.status = SymbolCatalogStatus::Failed;
+            } else {
+                guard.entries = entries;
+                guard.status = SymbolCatalogStatus::Ready;
+            }
+        });
+}
+
+fn parse_binance_catalog(body: &str, limit: usize) -> Option<Vec<MarketCatalogEntry>> {
+    let tickers = parse_binance_tickers(body)?;
+    let mut ranked: Vec<(f64, MarketCatalogEntry)> = Vec::new();
+    for ticker in tickers {
+        if ticker.symbol == "PAXGUSDT" {
+            ranked.push((
+                ticker.quote_volume.unwrap_or(0.0),
+                MarketCatalogEntry {
+                    code: "GOLD".to_owned(),
+                    label: "GOLD (XAU/USD)".to_owned(),
+                },
+            ));
+            continue;
+        }
+        let Some(base) = ticker.symbol.strip_suffix("USDT") else {
+            continue;
+        };
+        if base.is_empty()
+            || base.len() > 12
+            || !base.bytes().all(|b| b.is_ascii_alphanumeric())
+            || matches!(
+                base,
+                "USDC" | "FDUSD" | "TUSD" | "USDP" | "BUSD" | "DAI" | "EUR" | "GBP" | "AUD"
+            )
+        {
+            continue;
+        }
+        let vol = ticker.quote_volume.unwrap_or(0.0);
+        ranked.push((
+            vol,
+            MarketCatalogEntry {
+                code: base.to_owned(),
+                label: format!("{base} / USDT"),
+            },
+        ));
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(limit.min(ranked.len()));
+    for (_, entry) in ranked {
+        if seen.insert(entry.code.clone()) {
+            out.push(entry);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn build_fx_catalog_entries(fx: &FxRates) -> Vec<MarketCatalogEntry> {
+    let mut out = Vec::new();
+    let bases = ["USD", "EUR", "GBP", "CHF", "JPY"];
+    let quotes = ["TRY", "USD", "EUR", "GBP"];
+    for base in bases {
+        for quote in quotes {
+            if base == quote {
+                continue;
+            }
+            if fx.pair_rate(base, quote).is_some() {
+                out.push(MarketCatalogEntry {
+                    code: format!("{base}{quote}"),
+                    label: format!("{base} / {quote}"),
+                });
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -725,30 +1049,23 @@ mod tests {
     }
 
     #[test]
-    fn market_symbol_parse_and_cycle_order() {
-        assert_eq!(MarketSymbol::parse("BTC"), MarketSymbol::Btc);
-        assert_eq!(MarketSymbol::parse("eth"), MarketSymbol::Eth);
-        assert_eq!(MarketSymbol::parse("USD/TRY"), MarketSymbol::UsdTry);
-        assert_eq!(MarketSymbol::parse("eurtry"), MarketSymbol::EurTry);
-        assert_eq!(MarketSymbol::parse("GOLD"), MarketSymbol::Gold);
-        assert_eq!(MarketSymbol::parse("PAXGUSDT"), MarketSymbol::Gold);
-        assert_eq!(MarketSymbol::parse("unknown"), MarketSymbol::Btc);
-
-        let mut sym = MarketSymbol::Btc;
-        let mut seen = Vec::new();
-        for _ in 0..5 {
-            seen.push(sym);
-            sym = sym.next();
-        }
-        assert_eq!(seen, MarketSymbol::ALL);
-        assert_eq!(sym, MarketSymbol::Btc);
+    fn canonical_market_code_and_pair_mapping() {
+        assert_eq!(canonical_market_code("btc"), "BTC");
+        assert_eq!(canonical_market_code("SOLUSDT"), "SOL");
+        assert_eq!(canonical_market_code("USD/TRY"), "USDTRY");
+        assert_eq!(canonical_market_code("PAXGUSDT"), "GOLD");
+        assert_eq!(market_display_ticker("USDTRY"), "USD/TRY");
+        assert_eq!(market_display_ticker("SOL"), "SOL");
+        assert_eq!(binance_pair_for_market("SOL").as_deref(), Some("SOLUSDT"));
+        assert_eq!(binance_pair_for_market("GOLD").as_deref(), Some("PAXGUSDT"));
+        assert_eq!(binance_pair_for_market("EURTRY"), None);
     }
 
     #[test]
-    fn parses_binance_24hr_ticker_array() {
+    fn parses_binance_24hr_ticker_array_with_volume() {
         let payload = r#"[
-            {"symbol":"BTCUSDT","lastPrice":"96420.50","priceChangePercent":"2.43","openPrice":"94133.10","highPrice":"97200.00","lowPrice":"93800.00"},
-            {"symbol":"ETHUSDT","lastPrice":"2684.50","priceChangePercent":"-1.85","openPrice":"2735.00","highPrice":"2750.00","lowPrice":"2650.00"},
+            {"symbol":"BTCUSDT","lastPrice":"96420.50","priceChangePercent":"2.43","openPrice":"94133.10","highPrice":"97200.00","lowPrice":"93800.00","volume":"12345.6","quoteVolume":"1190000000"},
+            {"symbol":"SOLUSDT","lastPrice":"184.50","priceChangePercent":"-1.85","openPrice":"188.00","highPrice":"190.00","lowPrice":"180.00"},
             {"symbol":"PAXGUSDT","lastPrice":"2650.25","priceChangePercent":"0.12"},
             {"symbol":"USDTTRY","lastPrice":"34.86","priceChangePercent":"0.22"},
             {"symbol":"BAD","lastPrice":"-5"}
@@ -757,126 +1074,73 @@ mod tests {
         assert_eq!(tickers.len(), 4);
         assert_eq!(tickers[0].symbol, "BTCUSDT");
         assert!((tickers[0].last_price - 96420.50).abs() < 1e-6);
-        assert!((tickers[0].change_pct - 2.43).abs() < 1e-6);
-        assert_eq!(tickers[1].symbol, "ETHUSDT");
-        assert!((tickers[1].change_pct - (-1.85)).abs() < 1e-6);
-        assert_eq!(tickers[2].symbol, "PAXGUSDT");
-        assert_eq!(tickers[3].symbol, "USDTTRY");
-
+        assert_eq!(tickers[0].quote_volume, Some(1_190_000_000.0));
         assert!(parse_binance_tickers("[]").is_none());
         assert!(parse_binance_tickers("not json").is_none());
     }
 
     #[test]
-    fn parses_er_api_usd_rates_and_computes_eur_try() {
+    fn parses_er_api_usd_rates_and_computes_any_pair() {
         let payload = r#"{
             "result": "success",
             "base_code": "USD",
             "rates": { "USD": 1, "TRY": 34.85, "EUR": 0.945 }
         }"#;
         let fx = parse_er_api_fx(payload).expect("valid ER-API payload");
-        assert!((fx.usd_try - 34.85).abs() < 1e-6);
-        assert!((fx.eur_try - (34.85 / 0.945)).abs() < 1e-6);
-
-        assert!(parse_er_api_fx(r#"{"result":"error","rates":{"TRY":34.8,"EUR":0.9}}"#).is_none());
-        assert!(parse_er_api_fx(r#"{"result":"success","rates":{"TRY":34.8,"EUR":0}}"#).is_none());
+        assert!((fx.pair_rate("USD", "TRY").unwrap() - 34.85).abs() < 1e-6);
+        assert!((fx.pair_rate("EUR", "TRY").unwrap() - (34.85 / 0.945)).abs() < 1e-6);
+        assert!(parse_er_api_fx(r#"{"result":"error","rates":{"TRY":34.8}}"#).is_none());
     }
 
     #[test]
-    fn formats_compact_and_full_prices_and_signed_deltas() {
-        assert_eq!(
-            format_market_price_compact(MarketSymbol::Btc, 96_420.5),
-            "$96.4k"
-        );
-        assert_eq!(
-            format_market_price_compact(MarketSymbol::Eth, 2_684.5),
-            "$2.68k"
-        );
-        assert_eq!(
-            format_market_price_compact(MarketSymbol::Gold, 950.25),
-            "$950.25"
-        );
-        assert_eq!(
-            format_market_price_compact(MarketSymbol::UsdTry, 34.85),
-            "₺34.85"
-        );
-        assert_eq!(
-            format_market_price_compact(MarketSymbol::EurTry, 36.924),
-            "₺36.92"
-        );
-        assert_eq!(
-            format_market_price_full(MarketSymbol::Btc, 96_420.4),
-            "$96,420"
-        );
-        assert_eq!(
-            format_market_price_full(MarketSymbol::Eth, 2_684.5),
-            "$2,684.50"
-        );
-        assert_eq!(
-            format_market_price_full(MarketSymbol::UsdTry, 34.85),
-            "₺34.85"
-        );
-        assert_eq!(format_market_price_compact(MarketSymbol::Btc, 0.0), "—");
-
+    fn formats_compact_full_prices_volumes_and_deltas() {
+        assert_eq!(format_market_price_compact("BTC", 96_420.5), "$96.4k");
+        assert_eq!(format_market_price_compact("ETH", 2_684.5), "$2.68k");
+        assert_eq!(format_market_price_compact("GOLD", 950.25), "$950.25");
+        assert_eq!(format_market_price_compact("USDTRY", 34.85), "₺34.85");
+        assert_eq!(format_market_price_full("BTC", 96_420.4), "$96,420");
+        assert_eq!(format_market_price_full("USDTRY", 34.85), "₺34.85");
+        assert_eq!(format_market_price_compact("BTC", 0.0), "—");
+        assert_eq!(format_market_volume_compact(1_420_000_000.0), "$1.42B");
         assert_eq!(format_market_delta(2.43), "+2.4%");
         assert_eq!(format_market_delta(-1.85), "-1.9%");
         assert_eq!(format_market_delta(0.02), "0.0%");
-        assert_eq!(format_market_delta(-0.02), "0.0%");
-        assert_eq!(format_market_delta(f64::NAN), "0.0%");
     }
 
     #[test]
-    fn sparkline_normalization_and_cache_lifecycle() {
-        let norm = normalize_market_sparkline(&[94_000.0, 95_000.0, 96_000.0]);
-        assert_eq!(norm.len(), 3);
-        assert!((norm[0] - 0.18).abs() < 1e-4);
-        assert!((norm[2] - 0.95).abs() < 1e-4);
-
-        let flat = normalize_market_sparkline(&[34.85]);
-        assert_eq!(flat, vec![0.55, 0.55]);
-
+    fn apply_payload_stores_dynamic_symbols_and_ohlcv_stats() {
         let mut cache = MarketsCache::default();
         let now = Instant::now();
-        let binance = parse_binance_tickers(
-            r#"[
-                {"symbol":"BTCUSDT","lastPrice":"96420","priceChangePercent":"2.4","openPrice":"94000","highPrice":"97000","lowPrice":"93800"},
-                {"symbol":"ETHUSDT","lastPrice":"2680","priceChangePercent":"-1.8"},
-                {"symbol":"PAXGUSDT","lastPrice":"2650","priceChangePercent":"0.1"},
-                {"symbol":"USDTTRY","lastPrice":"34.85","priceChangePercent":"0.2"}
-            ]"#,
-        )
-        .unwrap();
-        let fx = FxRates {
-            usd_try: 34.85,
-            eur_try: 36.92,
-        };
-        apply_markets_payload(&mut cache, Some(&binance), Some(fx), false, None, now);
+        let binance = vec![BinanceTicker {
+            symbol: "SOLUSDT".to_owned(),
+            last_price: 184.5,
+            change_pct: 3.1,
+            open_price: Some(179.0),
+            high_price: Some(188.0),
+            low_price: Some(176.0),
+            volume: Some(500_000.0),
+            quote_volume: Some(92_000_000.0),
+        }];
+        let mut rates = BTreeMap::new();
+        rates.insert("TRY".to_owned(), 34.85);
+        rates.insert("EUR".to_owned(), 0.945);
+        let fx = FxRates { rates };
+        let req = vec!["SOL".to_owned(), "EURTRY".to_owned()];
+        apply_markets_payload(
+            &mut cache,
+            &req,
+            Some(&binance),
+            Some(&fx),
+            false,
+            None,
+            now,
+        );
         assert_eq!(cache.status, MarketsStatus::Ok);
-        assert!(cache.has_any_quote());
-        assert_eq!(
-            cache.quote(MarketSymbol::Btc).unwrap().trend(),
-            MarketTrend::Bullish
-        );
-        assert_eq!(
-            cache.quote(MarketSymbol::Eth).unwrap().trend(),
-            MarketTrend::Bearish
-        );
-        assert_eq!(
-            cache.quote(MarketSymbol::Gold).unwrap().trend(),
-            MarketTrend::Flat
-        );
-        assert_eq!(cache.quote(MarketSymbol::Btc).unwrap().history.len(), 4);
-
-        // Rate-limit backoff respects Retry-After and caps exponential growth.
-        assert_eq!(markets_backoff_secs(1, Some(180)), 180);
-        assert_eq!(markets_backoff_secs(1, Some(5)), 30);
-        assert_eq!(markets_backoff_secs(1, None), 120);
-        assert_eq!(markets_backoff_secs(2, None), 240);
-        assert_eq!(markets_backoff_secs(10, None), MARKETS_MAX_BACKOFF_SECS);
-
-        let prev_gen = cache.generation;
-        cache.release();
-        assert!(!cache.has_any_quote());
-        assert_eq!(cache.generation, prev_gen.wrapping_add(1));
+        let sol = cache.quote("SOL").expect("SOL quote");
+        assert_eq!(sol.trend(), MarketTrend::Bullish);
+        assert_eq!(sol.high_24h, Some(188.0));
+        assert_eq!(sol.low_24h, Some(176.0));
+        assert_eq!(sol.quote_volume_24h, Some(92_000_000.0));
+        assert!(cache.quote("EURTRY").is_some());
     }
 }

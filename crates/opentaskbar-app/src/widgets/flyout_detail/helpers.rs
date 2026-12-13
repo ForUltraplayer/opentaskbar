@@ -51,7 +51,7 @@ impl WidgetRuntime {
         if let Some(analytics) = telemetry::analytics_provider_meta(id) {
             return self.build_analytics_spec(analytics.id, settings, is_dark);
         }
-        match id {
+        match canonical_widget_id(id) {
             "worldclock" => self.build_worldclock_spec(settings, is_dark),
             "prayer" => self.prayer_flyout(settings),
             "twitch" => self.twitch_flyout(settings),
@@ -70,7 +70,21 @@ impl WidgetRuntime {
             }
             "markets" => {
                 let snap = self.markets_snapshot();
-                Self::markets_spec(&snap, self.active_market_symbol(settings), is_dark)
+                let sym = self.market_symbol_for_widget(id, settings);
+                Self::markets_spec(&snap, &sym, is_dark)
+            }
+            "crypto" => {
+                let display =
+                    crypto_display_for_widget_from_shared(&self.crypto, id, settings, true);
+                Self::crypto_spec(&display, is_dark)
+            }
+            "stockmarket" => {
+                let display = self.stock_market_widget_display(id, settings, true);
+                Self::stock_market_spec(&display, is_dark)
+            }
+            "currency" => {
+                let display = self.currency_widget_display(id, settings);
+                Self::currency_spec(&display, is_dark)
             }
             "kick" => self.kick_flyout(settings, is_dark),
             "clock" => {

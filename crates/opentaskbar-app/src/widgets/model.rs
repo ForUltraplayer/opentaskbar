@@ -193,7 +193,7 @@ pub struct TooltipTextCache {
 
 pub fn tooltip_settings_key(settings: &DockSettings) -> String {
     format!(
-        "{}|{:?}|{}|{}|{}|{}|{}|{}",
+        "{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
         settings.weather_city,
         weather_unit(settings),
         setting_str(settings, "WeatherUnit").unwrap_or_default(),
@@ -201,7 +201,9 @@ pub fn tooltip_settings_key(settings: &DockSettings) -> String {
         twitch_channels(settings).join(","),
         settings.brightness_unison(),
         settings.youtube_channel_id,
-        settings.markets_primary_symbol
+        settings.markets_symbols().join(","),
+        settings.crypto_watchlist().join(","),
+        settings.stock_market_symbols().join(","),
     )
 }
 
@@ -321,6 +323,8 @@ pub struct WidgetRuntime {
     pub(crate) converter_amount: f64,
     pub(crate) converter_base: usize,
     pub(crate) stock_market: Arc<Mutex<telemetry::StockMarketCache>>,
+    /// Caches of additional Stock Market symbols (`stockmarket:<SYMBOL>` dock chips).
+    pub(crate) stock_market_extra: Arc<Mutex<telemetry::StockMarketCaches>>,
     pub(crate) git_status: Arc<Mutex<telemetry::GitStatusCache>>,
     pub(crate) github_activity: Arc<Mutex<telemetry::GitHubActivityCache>>,
     pub(crate) github_activity_alert_repository: Option<String>,
@@ -347,10 +351,6 @@ pub struct WidgetRuntime {
     /// Live-update handle of the open Markets flyout (`is_closed()` once dismissed).
     pub(crate) markets_live_update:
         std::sync::LazyLock<Arc<Mutex<Option<flyout::LiveUpdateHandle>>>>,
-    /// Session-local symbol override cycled by middle-click or flyout switcher.
-    pub(crate) markets_selected_symbol: Option<telemetry::MarketSymbol>,
-    /// Last persisted `markets_primary_symbol`; a Settings change resets the session override.
-    pub(crate) markets_last_pinned: String,
     pub(crate) bt_battery: Arc<Mutex<telemetry::BluetoothBatteryCache>>,
     /// Revision-gated cache of the rendered `(name, percent)` Bluetooth HUD rows, so the
     /// 400 ms visibility tick clones the existing Vec instead of re-locking, re-labelling
@@ -589,6 +589,7 @@ impl WidgetRuntime {
             converter_amount: 100.0,
             converter_base: 0,
             stock_market: Arc::new(Mutex::new(telemetry::StockMarketCache::default())),
+            stock_market_extra: Arc::new(Mutex::new(telemetry::StockMarketCaches::default())),
             git_status: Arc::new(Mutex::new(telemetry::GitStatusCache::default())),
             github_activity: Arc::new(Mutex::new(telemetry::GitHubActivityCache::default())),
             github_activity_alert_repository: None,
@@ -603,8 +604,6 @@ impl WidgetRuntime {
             prayer_retry_at: None,
             markets: std::sync::LazyLock::new(Default::default),
             markets_live_update: std::sync::LazyLock::new(Default::default),
-            markets_selected_symbol: None,
-            markets_last_pinned: settings.markets_primary_symbol.clone(),
             bt_battery: Arc::new(Mutex::new(telemetry::BluetoothBatteryCache::default())),
             bt_summary_pairs: Mutex::new(None),
             wb_generation: Arc::new(AtomicU64::new(0)),

@@ -13,6 +13,9 @@ pub(crate) struct CurrencyDisplay {
     pub stale: bool,
     pub status_key: &'static str,
     pub published_on: Option<String>,
+    pub high_30d: Option<String>,
+    pub low_30d: Option<String>,
+    pub history: Vec<Option<f32>>,
 }
 
 pub(crate) fn currency_display(cache: &CurrencyCache, settings: &DockSettings) -> CurrencyDisplay {
@@ -138,6 +141,19 @@ fn apply_snapshot(
         display.change_positive = snapshot.change_percent.is_some_and(|value| value >= 0.0);
     }
     display.published_on = format_published_date(&snapshot.published_on, settings);
+    display.history = snapshot
+        .history
+        .iter()
+        .map(|point| {
+            point.value.and_then(|v| {
+                let f = v as f32;
+                (f.is_finite() && f > 0.0).then_some(f)
+            })
+        })
+        .collect();
+    let valid_rates = snapshot.history.iter().filter_map(|p| p.value);
+    display.high_30d = valid_rates.clone().reduce(f64::max).map(format_rate);
+    display.low_30d = valid_rates.reduce(f64::min).map(format_rate);
 }
 
 fn status_key(status: CurrencyStatus) -> &'static str {

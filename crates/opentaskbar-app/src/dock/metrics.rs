@@ -33,11 +33,16 @@ impl EffectiveMetrics {
             let density = settings::widget_density_for(settings, wd.id);
             if density.is_finite() && density > 0.0 {
                 widget_densities.insert(wd.id.to_owned(), density);
-                // Additional currency chips (`currency:EUR-TRY`) share the Currency density.
-                if wd.id == "currency" {
-                    for id in settings.currency_instance_ids().into_iter().skip(1) {
-                        widget_densities.insert(id, density);
-                    }
+                // Additional finance instance chips share their parent widget's density.
+                let extra_ids = match wd.id {
+                    "currency" => settings.currency_instance_ids(),
+                    "markets" => settings.markets_instance_ids(),
+                    "crypto" => settings.crypto_instance_ids(),
+                    "stockmarket" => settings.stock_market_instance_ids(),
+                    _ => Vec::new(),
+                };
+                for id in extra_ids.into_iter().skip(1) {
+                    widget_densities.insert(id, density);
                 }
             }
         }
