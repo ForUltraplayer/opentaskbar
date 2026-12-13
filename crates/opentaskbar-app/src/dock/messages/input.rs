@@ -8,6 +8,22 @@
 use crate::dock::*;
 use crate::touch::{FLICK_MIN_VELOCITY, TouchEvent, TouchGesture};
 
+const DOCK_SCROLL_WIDGET_WHEEL_GUARD: Duration = Duration::from_millis(450);
+
+fn wheel_widget_for_tick(
+    widget: Option<&'static str>,
+    last: Option<Instant>,
+    now: Instant,
+    scrollable: bool,
+) -> Option<&'static str> {
+    if scrollable && last.is_some_and(|at| now.duration_since(at) < DOCK_SCROLL_WIDGET_WHEEL_GUARD)
+    {
+        None
+    } else {
+        widget
+    }
+}
+
 /// App slot chosen for a click point: geometry must actually be over the app
 /// area, and the index must come from `(mx, my)` - never from `hovered_idx`,
 /// which is only refreshed by `WM_MOUSEMOVE` and can be stale after a reveal,
@@ -583,6 +599,7 @@ impl DockState {
     }
 
     pub(crate) fn handle_mouse_leave(&mut self) {
+        self.last_dock_scroll_at = None;
         self.tracking_mouse = false;
         self.pointer_over_content = false;
         // Re-entry at the same coordinates must run hit testing again.
@@ -1740,8 +1757,19 @@ impl DockState {
         if delta == 0 {
             return;
         }
-        let hit_widget = self.wheel_widget_at(mx, my);
+        let now = Instant::now();
+        let sm = self.live_scroll_metrics();
+        let scrollable = sm.max_scroll > 0.5;
+        if !scrollable {
+            self.last_dock_scroll_at = None;
+        }
         if !horizontal {
+            let hit_widget = wheel_widget_for_tick(
+                self.wheel_widget_at(mx, my),
+                self.last_dock_scroll_at,
+                now,
+                scrollable,
+            );
             match hit_widget.map(registry::canonical_widget_id) {
                 // Only the Audio chip owns the volume wheel; Media does not adjust system volume
                 // on scroll. The user can turn the Audio wheel off.
@@ -1768,8 +1796,8 @@ impl DockState {
                 _ => {}
             }
         }
-        let sm = self.live_scroll_metrics();
-        if sm.max_scroll > 0.5 && delta != 0 {
+        if scrollable {
+            self.last_dock_scroll_at = Some(now);
             let step = wheel_scroll_step(self.size_profile().cell, slot_gap(&self.settings));
             let signed =
                 wheel_to_axis_delta(delta, horizontal, effective_edge(&self.settings), step);
@@ -2185,5 +2213,21 @@ mod drag_reorder_tests {
         ] {
             assert!(body.contains(field), "any_drag_active must cover `{field}`");
         }
+    }
+}
+
+#[test]
+fn dock_wheel_burst_expires_after_the_last_tick() {
+    let start = Instant::now();
+    let tick = |ms| start + Duration::from_millis(ms);
+    for id in ["audio", "brightness", "keyboard"] {
+        let widget = Some(id);
+        let route =
+            |last, ms, scrollable| wheel_widget_for_tick(widget, last, tick(ms), scrollable);
+        assert_eq!(route(Some(start), 449, true), None);
+        assert_eq!(route(Some(start), 450, true), widget);
+        assert_eq!(route(Some(tick(449)), 898, true), None);
+        assert_eq!(route(Some(start), 1, false), widget);
+        assert_eq!(route(None, 1, true), widget); // Mouse leave clears the timestamp.
     }
 }
