@@ -236,6 +236,7 @@ impl DockState {
         }
 
         if self.edit.active() {
+            self.edit_move(mx, my);
             return;
         }
         let resize_edge = self.hit_resize_edge(mx, my);
@@ -588,6 +589,7 @@ impl DockState {
         self.last_mouse_move = None;
         // A slider capture keeps the panel open; `on_leave` is a no-op while captured.
         self.cancel_widget_hover();
+        self.edit_mouse_leave();
         if self.interaction_locked() {
             return;
         }

@@ -321,10 +321,6 @@ unsafe extern "system" fn dock_wnd_proc(
         }
     }
 
-    if msg != 0 && msg == SETTINGS_WINDOW_MSG.load(Ordering::Relaxed) {
-        state.sync_settings_presence();
-        return 0;
-    }
     if msg != 0 && msg == state.reload_msg {
         if wparam != state.hwnd {
             state.reload_settings_live();
@@ -399,7 +395,7 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_SETCURSOR => {
             let cursor_id = if state.hovered_resize.is_some() || state.resize_drag.is_some() {
                 IDC_SIZEWE
-            } else if state.edit.active()
+            } else if state.edit.hand_cursor()
                 || state.hovered_shell.is_some()
                 || state.hovered_idx.is_some()
                 || state.hovered_tray
@@ -1294,9 +1290,9 @@ unsafe extern "system" fn dock_wnd_proc(
             if !state.is_secondary {
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }
-            state.check_settings_window_lifetime();
             // Track the user's real target app for the Keyboard Layout widget.
             state.note_external_foreground();
+            state.check_edit_focus();
             state.reconcile_pointer_after_interaction();
             let slots_changed = state.sync_slots(true);
             let tray_changed = state.sync_live_tray_icons();
@@ -1459,6 +1455,9 @@ impl DockState {
     }
 
     pub(crate) fn handle_rbutton_up(&mut self, mx: f32, my: f32) {
+        if self.dismiss_edit_mode() {
+            return;
+        }
         let point = self.click_screen_point(mx, my);
         let anchor = self.menu_anchor_for_click(mx, my);
         let this = &mut *self;
@@ -1963,6 +1962,7 @@ impl DockState {
                 }
                 self.reload_settings_live();
             }
+            ContextAction::EditDock => self.enter_edit_mode(),
             ContextAction::Settings => settings_ui::spawn_settings_window(),
             ContextAction::TaskManager => pins::launch("taskmgr.exe".to_owned()),
             ContextAction::FileExplorer => pins::launch("explorer.exe".to_owned()),

@@ -2027,6 +2027,10 @@ pub(crate) fn compute_window_dips_with_animations(
         // window below the real resting content.
         resting_w = resting_w.max(live).min((mon_w_dips - 16.0).max(200.0));
     }
+    if !full_width_active(settings) {
+        // Edit mode appends Done to the pill in every width mode.
+        resting_w = (resting_w + effective.edit_reserve_dips).min((mon_w_dips - 16.0).max(200.0));
+    }
     let peak = profile_peak_with_animations(settings, animations);
     let expands = magnification_expands_dock(settings);
     // Fixed-width magnification happens in place (zero slot extras), so it
@@ -2113,9 +2117,8 @@ pub fn compute_window_rect_with(
             )
         });
         let available_side_h = (monitor.height() as f32 / dpi - 24.0).max(1.0);
-        let side_h = settings
-            .dock_custom_width_dips
-            .unwrap_or(natural_side_h)
+        let side_h = (settings.dock_custom_width_dips.unwrap_or(natural_side_h)
+            + effective.edit_reserve_dips)
             .clamp(
                 (layout::MIN_CELL_SIZE_DIPS * 2.0).min(available_side_h),
                 available_side_h,

@@ -299,7 +299,6 @@ const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 static RELOAD_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered `OpenTaskBarHotkeyCapture` broadcast message (Settings hotkey recorder).
 static HOTKEY_CAPTURE_MSG: AtomicU32 = AtomicU32::new(0);
-static SETTINGS_WINDOW_MSG: AtomicU32 = AtomicU32::new(0);
 /// Set when monitor topology settings or native display/DPI notifications require
 /// `dock::run()` to recreate dock windows without restarting.
 static REBUILD_DOCKS: AtomicBool = AtomicBool::new(false);

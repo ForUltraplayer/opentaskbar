@@ -1684,6 +1684,9 @@
     "TrayAppNameFallback": "App",
     "TrayFallbackAppName": "App",
     "DockWidthPixelsValue": "{0} ({1}px)",
+    "DockEditEnter": "Modifica dock",
+    "DockEditDone": "Fatto",
+    "DockEditRemoveWidget": "Rimuovi widget",
     "TaskbarReplacementConsentTitle": "Sostituire la barra delle applicazioni di Windows?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar può nascondere la barra delle applicazioni di Windows e usare il dock al suo posto.\n\nLa barra delle applicazioni di Windows torna automaticamente quando OpenTaskbar viene chiuso, e puoi ripristinarla in qualsiasi momento con «Ripristina la barra delle applicazioni di Windows» nelle Impostazioni.\n\nScegli Sì per nascondere la barra delle applicazioni di Windows oppure No per mantenerla e usare il dock accanto. Start, Cerca e Impostazioni rapide si sposteranno accanto al dock quando si aprono."
   },

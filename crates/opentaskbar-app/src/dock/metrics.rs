@@ -22,6 +22,8 @@ pub struct EffectiveMetrics {
     /// trail, and viewport insets). Lets the window grow with dynamic widget widths
     /// (Clock seconds, Stats columns, ...) that the static descriptors don't know.
     pub(crate) live_rest_content_dips: Option<f32>,
+    /// Main-axis span held for the edit-mode Done slot (0 outside edit mode).
+    pub(crate) edit_reserve_dips: f32,
 }
 
 impl EffectiveMetrics {
@@ -84,6 +86,7 @@ impl EffectiveMetrics {
             }),
             widget_densities,
             live_rest_content_dips: None,
+            edit_reserve_dips: 0.0,
         }
     }
 
