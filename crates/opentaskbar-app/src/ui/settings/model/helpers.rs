@@ -982,6 +982,7 @@ pub struct SettingsView {
     /// True while the AI Accounts page is visible; entering it invalidates the cache once.
     pub ai_identity_page_visible: bool,
     pub settings: DockSettings,
+    pub(crate) widget_previews: Option<std::rc::Rc<WidgetPreviews>>,
     pub widget_runtime: widgets::WidgetRuntime,
     /// Localized error message from the last failed custom-widget management action (open/edit/remove),
     /// paired with the widget's manifest hash so stale errors are pruned on external removal/recreation.

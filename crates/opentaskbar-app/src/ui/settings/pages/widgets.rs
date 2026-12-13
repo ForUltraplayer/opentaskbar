@@ -350,7 +350,6 @@ impl SettingsView {
     pub(crate) fn render_widgets(
         &self,
         t: &UiTheme,
-        is_dark: bool,
         width: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -435,7 +434,7 @@ impl SettingsView {
                             .w(px(slot_width))
                             .min_w_0()
                             .flex()
-                            .child(self.render_widget_card(widget.id, t, is_dark, cx)),
+                            .child(self.render_widget_card(widget.id, t, cx)),
                     );
                 }
                 out.push(row.into_any_element());
@@ -489,7 +488,7 @@ impl SettingsView {
                     .child(widget_card_icon(id, &self.settings, t, is_dark))
                     .child(div().flex_1().min_w_0().child(widgets::widget_name(id)))
                     .child(self.widget_enable_switch(id, true, t, cx));
-                body = body.child(self.widget_preview_stage(id, true, t, is_dark));
+                body = body.child(self.widget_preview_stage(id, true, t));
                 if widgets::custom_widgets::is_custom(id) {
                     rows.push(self.custom_widget_controls(id, t, cx));
                 }

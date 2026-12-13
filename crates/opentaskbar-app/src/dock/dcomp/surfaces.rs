@@ -7,7 +7,86 @@
 use crate::dock::dcomp::*;
 
 impl DcompEngine {
+    /// Read back a static chip only when a settings tile first becomes visible.
+    pub(crate) fn preview_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        paint: &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<image::RgbaImage> {
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ,
+            D2D1_BITMAP_OPTIONS_TARGET, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_MAP_OPTIONS_READ,
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+        };
+        if !(1..=4096).contains(&width) || !(1..=1024).contains(&height) {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        let size = D2D_SIZE_U { width, height };
+        let mut props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        // SAFETY: Both bitmaps belong to this context. EndDraw runs even on paint
+        // errors. The mapped BGRA rows are copied before Unmap releases the pointer.
+        unsafe {
+            let dc = self
+                ._d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let target = dc.CreateBitmap(size, None, 0, &raw const props)?;
+            dc.SetTarget(&target);
+            dc.SetDpi(96.0, 96.0);
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.BeginDraw();
+            dc.Clear(None);
+            let result = paint(&dc);
+            let end = dc.EndDraw(None, None);
+            result?;
+            end?;
+            dc.SetTarget(None);
+            props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let staging = dc.CreateBitmap(size, None, 0, &raw const props)?;
+            staging.CopyFromBitmap(None, &target, None)?;
+            let mut pixels = image::RgbaImage::new(width, height);
+            let mapped = staging.Map(D2D1_MAP_OPTIONS_READ)?;
+            for (y, row) in pixels
+                .as_flat_samples_mut()
+                .samples
+                .chunks_exact_mut(width as usize * 4)
+                .enumerate()
+            {
+                let src = mapped.bits.add(y * mapped.pitch as usize);
+                row.copy_from_slice(std::slice::from_raw_parts(src, row.len()));
+            }
+            staging.Unmap()?;
+            // GPUI expects straight-alpha BGRA, while Direct2D premultiplies.
+            for pixel in pixels.pixels_mut() {
+                let alpha = u32::from(pixel[3]);
+                if alpha > 0 && alpha < 255 {
+                    for c in &mut pixel.0[..3] {
+                        *c = ((u32::from(*c) * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                }
+            }
+            Ok(pixels)
+        }
+    }
+
     pub fn new(hwnd: usize) -> Result<Self> {
+        Self::build(Some(hwnd))
+    }
+
+    pub(crate) fn for_previews() -> Result<Self> {
+        Self::build(None)
+    }
+
+    fn build(hwnd: Option<usize>) -> Result<Self> {
         let d3d_device = design::spatial_glass::shared_d3d11_device()?;
         // Stroke styles and device contexts must use the shared device's factory or EndDraw can
         // fail with D2DERR_WRONG_FACTORY.
@@ -77,14 +156,21 @@ impl DcompEngine {
             unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None)?.into() };
 
         let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(&d2d_device)? };
-        let target = unsafe {
-            dcomp_device.CreateTargetForHwnd(HWND(hwnd as *mut core::ffi::c_void), true)?
-        };
+        let target = hwnd
+            .map(|hwnd| {
+                // SAFETY: Only a live dock window supplies a handle. Previews have no HWND target.
+                unsafe {
+                    dcomp_device.CreateTargetForHwnd(HWND(hwnd as *mut core::ffi::c_void), true)
+                }
+            })
+            .transpose()?;
         let root = unsafe { dcomp_device.CreateVisual()? };
         unsafe {
             root.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             root.SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT)?;
-            target.SetRoot(&root)?;
+            if let Some(target) = &target {
+                target.SetRoot(&root)?;
+            }
         }
 
         Ok(Self {
@@ -379,7 +465,9 @@ impl DcompEngine {
     pub fn detach_target(&self) {
         unsafe {
             let _ = self.root.RemoveAllVisuals();
-            let _ = self._target.SetRoot(None);
+            if let Some(target) = &self._target {
+                let _ = target.SetRoot(None);
+            }
             let _ = self.dcomp_device.Commit();
         }
     }

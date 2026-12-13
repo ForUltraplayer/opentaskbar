@@ -1615,7 +1615,7 @@ pub struct DcompEngine {
     /// Cached round-cap/round-join stroke style, immutable for D2D factory lifetime.
     pub(crate) round_stroke: ID2D1StrokeStyle,
     pub(crate) dcomp_device: IDCompositionDevice,
-    pub(crate) _target: IDCompositionTarget,
+    pub(crate) _target: Option<IDCompositionTarget>,
     pub root: IDCompositionVisual,
 }
 

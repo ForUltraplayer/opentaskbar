@@ -341,9 +341,7 @@ impl SettingsView {
         wid: &'static str,
         in_editor: bool,
         t: &UiTheme,
-        is_dark: bool,
     ) -> AnyElement {
-        let dot = if is_dark { 0xffff_ff0d } else { 0x0000_0010 };
         div()
             .relative()
             .w_full()
@@ -359,35 +357,7 @@ impl SettingsView {
             .border_b_1()
             .border_color(rgba(t.border))
             .bg(rgba(t.surface_muted))
-            .child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        let clip = window.content_mask().bounds.intersect(&bounds);
-                        let mut y = bounds.top() + px(6.0);
-                        while y < clip.bottom() {
-                            if y >= clip.top() {
-                                let mut x = bounds.left() + px(6.0);
-                                while x < clip.right() {
-                                    window.paint_quad(gpui::fill(
-                                        gpui::Bounds::new(
-                                            gpui::point(x, y),
-                                            gpui::size(px(1.5), px(1.5)),
-                                        ),
-                                        rgba(dot),
-                                    ));
-                                    x += px(12.0);
-                                }
-                            }
-                            y += px(12.0);
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-            .child(self.render_widget_preview(wid, t, is_dark))
+            .child(self.render_widget_preview(wid))
             .into_any_element()
     }
 
@@ -395,7 +365,6 @@ impl SettingsView {
         &self,
         wid: &'static str,
         t: &UiTheme,
-        is_dark: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let list = self.widget_list_view;
@@ -431,7 +400,7 @@ impl SettingsView {
                         .min_w_0()
                         .max_w(gpui::relative(0.45))
                         .overflow_hidden()
-                        .child(self.render_widget_preview(wid, t, is_dark)),
+                        .child(self.render_widget_preview(wid)),
                 )
             })
             .when(!available && !enabled, |row| {
@@ -467,7 +436,7 @@ impl SettingsView {
             FocusPolicy::FocusVisible,
         )
         .when(!list, |card| {
-            card.child(self.widget_preview_stage(wid, false, t, is_dark))
+            card.child(self.widget_preview_stage(wid, false, t))
         })
         .child(caption)
         .on_click(cx.listener(move |this, _, _, cx| {

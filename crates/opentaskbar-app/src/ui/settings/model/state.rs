@@ -159,9 +159,7 @@ impl SettingsView {
             }
         })
         .detach();
-        let widget_runtime = widgets::WidgetRuntime::with_settings(&settings);
-        // Settings previews render cached values and fixtures; do not start widget
-        // telemetry polling just because the Settings window was opened.
+        let widget_runtime = preview_runtime(&settings);
         let is_dark = match settings.theme {
             AppTheme::Dark => true,
             AppTheme::Light => false,
@@ -384,6 +382,7 @@ impl SettingsView {
             ai_identity_page_visible: false,
             saved_settings: settings.clone(),
             settings,
+            widget_previews: None,
             widget_runtime,
             custom_widget_errors: HashMap::new(),
             last_rendered_page: initial_page,

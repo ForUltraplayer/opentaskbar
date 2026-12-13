@@ -641,7 +641,27 @@ fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
     ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD + 2.0
 }
 
+/// Additional chip data normally supplied by the dock's live caches.
+pub(crate) enum ChipPaintData {
+    Live,
+    Media(crate::widgets::MediaChipHint),
+    Storage(HashMap<String, f32>),
+}
+
+type ChipTarget<R> =
+    fn(&DcompEngine, u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<R>;
+
 impl DcompEngine {
+    fn draw_chip_to<R>(
+        &self,
+        target: ChipTarget<R>,
+        width: u32,
+        height: u32,
+        mut paint: impl FnMut(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<R> {
+        target(self, width, height, &mut paint)
+    }
+
     /// The same tabular DirectWrite metrics are used for chip sizing and drawing.
     pub(crate) fn measure_chip_text(
         &self,
@@ -1024,11 +1044,13 @@ impl DcompEngine {
             border_rgb,
             border_width_dips,
             chrome,
+            &ChipPaintData::Live,
+            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_widget_chip_surface(
+    pub(crate) fn paint_widget_chip_surface<R>(
         &self,
         spec: &WidgetChipSpec,
         width_dips: f32,
@@ -1039,7 +1061,9 @@ impl DcompEngine {
         border_rgb: Option<Rgb>,
         border_width_dips: f32,
         chrome: ChipChrome,
-    ) -> Result<IDCompositionSurface> {
+        data: &ChipPaintData,
+        target: ChipTarget<R>,
+    ) -> Result<R> {
         let pal = design::active_palette_with_border(is_dark, border_rgb);
         let card_style = ChipCardStyle::resolve(chrome);
         // A frameless island chip never paints the per-widget card border.
@@ -1150,7 +1174,7 @@ impl DcompEngine {
             color_rgba(0x00, 0x00, 0x00, 0.05)
         };
 
-        self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
+        self.draw_chip_to(target, w_px, h_px, |dc| unsafe {
             let p_brush = dc.CreateSolidColorBrush(&fg_p, None)?;
             let s_brush = dc.CreateSolidColorBrush(&fg_s, None)?;
             let tr_brush = dc.CreateSolidColorBrush(&track_c, None)?;
@@ -3072,7 +3096,10 @@ impl DcompEngine {
                             if i > 0 {
                                 draw_vdiv(sx - gap * 0.5, 18.0);
                             }
-                            let used_ratio = crate::widgets::chip_storage_ratio(letter);
+                            let used_ratio = match data {
+                                ChipPaintData::Storage(ratios) => ratios.get(letter).copied(),
+                                _ => crate::widgets::chip_storage_ratio(letter),
+                            };
                             let bar_col = match used_ratio {
                                 Some(r) if r >= 0.90 => pal.danger,
                                 Some(r) if r >= 0.75 => pal.warning,
@@ -3103,7 +3130,10 @@ impl DcompEngine {
                     duration_text,
                     progress,
                 } => {
-                    let hint = crate::widgets::chip_media_hint();
+                    let hint = match data {
+                        ChipPaintData::Media(hint) => hint.clone(),
+                        _ => crate::widgets::chip_media_hint(),
+                    };
                     let is_bare = chrome == ChipChrome::Bare;
                     if !is_bare {
                         if hint.adaptive_backdrop_active && hint.has_media {

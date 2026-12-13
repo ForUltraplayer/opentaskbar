@@ -242,7 +242,8 @@ impl Render for SettingsView {
             self.finish_widget_editor(true, window, cx);
             self.clear_search();
         }
-        let motion_enabled = !self.settings_motion_reduced();
+        self.sync_widget_previews(gallery, is_dark, window);
+        let motion_enabled = !gallery && !self.settings_motion_reduced();
         let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
@@ -494,7 +495,7 @@ impl Render for SettingsView {
                     let effective_content_width = (f32::from(content_width)
                         - root_border_width.unwrap_or(0.0) * 2.0)
                         .max(0.0);
-                    self.render_widgets(&t, is_dark, effective_content_width, cx)
+                    self.render_widgets(&t, effective_content_width, cx)
                 }
                 SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
                 SettingsPage::Displays => {
