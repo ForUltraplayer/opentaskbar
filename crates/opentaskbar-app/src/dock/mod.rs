@@ -135,6 +135,7 @@ use opentaskbar_core::wide;
 
 mod autohide;
 pub(crate) mod clipboard_history;
+mod edit_mode;
 mod effects;
 mod flyouts;
 mod genie;
@@ -210,6 +211,7 @@ const TIMER_CLOCK_SECOND: usize = 16;
 /// One-shot fullscreen recheck shortly after a fullscreen change notice: an exclusive
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
+const TIMER_EDIT_HOLD: usize = 18;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
@@ -317,6 +319,7 @@ const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 static RELOAD_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered `OpenTaskBarHotkeyCapture` broadcast message (Settings hotkey recorder).
 static HOTKEY_CAPTURE_MSG: AtomicU32 = AtomicU32::new(0);
+static SETTINGS_WINDOW_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered Win32 `"SHELLHOOK"` message for `HSHELL_FLASH` / `HSHELL_WINDOWACTIVATED`.
 static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
 /// Set when monitor topology settings or native display/DPI notifications require

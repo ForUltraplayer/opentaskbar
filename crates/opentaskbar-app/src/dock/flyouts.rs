@@ -367,7 +367,8 @@ impl DockState {
             scroll_chevron_insets(sm.can_scroll_left, sm.can_scroll_right);
         let clip_main_start = main_start + clip_inset_px / dpi + chevron_left_dips;
         let clip_main_end =
-            (main_end - clip_inset_px / dpi - chevron_right_dips).max(clip_main_start);
+            (main_end - self.edit.reserve(vertical) - clip_inset_px / dpi - chevron_right_dips)
+                .max(clip_main_start);
         let clip_cross_start = cross_start + clip_inset_px / dpi;
         let clip_cross_end = (cross_end - clip_inset_px / dpi).max(clip_cross_start);
         let pill_clip = axis.rect(
@@ -1076,15 +1077,32 @@ impl DockState {
             let (wx, widget_top, right, bottom) = rect;
             let widget_width = right - wx;
             let widget_height = bottom - widget_top;
-            if let Some(wdrag) = active_widget_drag
+            if let Some((scale, opacity)) = self.edit.removal_pose(wv.id) {
+                wv.glass_hover = None;
+                wv.bg.hide();
+                if let Some(ambient) = wv.media_ambient.as_deref_mut() {
+                    ambient.hide_and_pause();
+                }
+                if let Some(live) = wv.live_ambient.as_ref() {
+                    live.anchor.set_opacity(opacity);
+                }
+                wv.pulsing = false;
+                let x = wx + widget_width * (1.0 - scale) * 0.5;
+                let y = widget_top + widget_height * (1.0 - scale) * 0.5;
+                wv.node.set_rect_and_opacity(
+                    scale,
+                    scale,
+                    (x * dpi).round(),
+                    (y * dpi).round(),
+                    opacity,
+                );
+            } else if let Some(wdrag) = active_widget_drag
                 && orig_idx == wdrag.from_index
             {
                 wv.glass_hover = None;
                 wv.bg.hide();
-                let drag_main = (wdrag.current_x - wdrag.grab_offset_x - wv.width_dips * 0.5)
-                    .clamp(sm.vp_left, (sm.vp_right - wv.width_dips).max(sm.vp_left));
                 let drag_rect =
-                    axis.rect(drag_main, cross_start, drag_main + wv.width_dips, cross_end);
+                    edit_mode::dragged_widget_rect(axis, rect, wdrag, &sm, self.edit.active());
                 let (drag_x, drag_y, drag_right, drag_bottom) = drag_rect;
                 if let Some(ambient) = wv.media_ambient.as_deref_mut()
                     && let Some(mode) = media_ambient_mode
@@ -1280,6 +1298,7 @@ impl DockState {
         }
 
         self.sync_keyboard_focus_visual(&content, dpi);
+        self.sync_edit_visuals(&content, pill_rect, &sm);
 
         // 4b. Scroll edge scrim + chevron overlays (only visible when dock content overflows).
         if sm.can_scroll_left {
