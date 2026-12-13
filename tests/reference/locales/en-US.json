@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "Settings",
+    "Settings3dAltTab": "3D window switcher",
+    "SettingDescEnable3dAltTab": "Use a 3D carousel instead of the Windows Alt+Tab switcher. Release Alt to switch windows.",
     "SettingsTitle": "OpenTaskbar settings",
     "ClockSettingsHeading": "Date and time settings",
     "ClockFormatLabel": "Time format",

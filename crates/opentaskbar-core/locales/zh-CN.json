@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "按下音量键时，显示 Dynamic Island 的音量浮层。",
     "SettingDescTrayPinsInFlyoutOnly": "固定的后台应用显示在后台应用菜单顶部，而不是任务栏上。",
     "Settings": "设置",
+    "Settings3dAltTab": "3D 窗口切换器",
+    "SettingDescEnable3dAltTab": "按 Alt+Tab 以 3D 轮播方式查看窗口。松开 Alt 即可切换到所选窗口。",
     "SettingsTitle": "OpenTaskbar 设置",
     "ClockSettingsHeading": "日期与时间设置",
     "ClockFormatLabel": "时间格式",

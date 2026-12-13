@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use o indicador de volume da Dynamic Island ao pressionar as teclas de volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Os apps em segundo plano fixados aparecem no topo do menu de apps em segundo plano em vez de na barra de tarefas.",
     "Settings": "Configurações",
+    "Settings3dAltTab": "Seletor de janelas em 3D",
+    "SettingDescEnable3dAltTab": "Alt+Tab mostra as janelas em um carrossel 3D. Solte Alt para trocar de janela.",
     "SettingsTitle": "Configurações do OpenTaskbar",
     "ClockSettingsHeading": "Configurações de data e hora",
     "ClockFormatLabel": "Formato de hora",

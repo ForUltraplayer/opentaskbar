@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "설정",
+    "Settings3dAltTab": "3D 창 전환기",
+    "SettingDescEnable3dAltTab": "Alt+Tab을 누르면 창이 3D 회전 목록에 표시됩니다. Alt 키를 놓으면 선택한 창으로 전환됩니다.",
     "SettingsTitle": "OpenTaskbar 설정",
     "ClockSettingsHeading": "날짜 및 시간 설정",
     "ClockFormatLabel": "시간 형식",

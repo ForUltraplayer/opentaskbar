@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "設定",
+    "Settings3dAltTab": "3D ウィンドウ切り替え",
+    "SettingDescEnable3dAltTab": "Alt+Tab でウィンドウを 3D カルーセルに表示します。Alt を離すとウィンドウが切り替わります。",
     "SettingsTitle": "OpenTaskbar の設定",
     "ClockSettingsHeading": "日付と時刻の設定",
     "ClockFormatLabel": "時刻形式",

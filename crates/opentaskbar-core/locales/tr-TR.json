@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "Ses tuşlarına bastığınızda Dynamic Island’ın ses düzeyi göstergesini kullan.",
     "SettingDescTrayPinsInFlyoutOnly": "Sabitlenmiş arka plan uygulamaları görev çubuğu yerine arka plan uygulamaları menüsünün en üstünde gösterilir.",
     "Settings": "Ayarlar",
+    "Settings3dAltTab": "3B pencere değiştirici",
+    "SettingDescEnable3dAltTab": "Alt+Tab ile açık pencereler arasında üç boyutlu görünümde gezinin. Seçili pencereye geçmek için Alt tuşunu bırakın.",
     "SettingsTitle": "OpenTaskbar ayarları",
     "ClockSettingsHeading": "Tarih ve saat ayarları",
     "ClockFormatLabel": "Saat biçimi",

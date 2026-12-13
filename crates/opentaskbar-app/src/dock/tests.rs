@@ -340,6 +340,10 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     // Source-level assertion: opening Search/CC must only post the message;
     // the anchor lookup and worker spawn belong to the UI-thread handler.
     let dock_src = concat!(
+        include_str!("alt_tab_3d/capture.rs"),
+        include_str!("alt_tab_3d/layout.rs"),
+        include_str!("alt_tab_3d/mod.rs"),
+        include_str!("alt_tab_3d/scene.rs"),
         include_str!("metrics.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("stacks.rs"),
@@ -2050,6 +2054,10 @@ fn profile_widget_ids_match_canonically() {
 /// must not truncate every file that follows it in the concatenation.
 fn dock_production_sources() -> String {
     [
+        include_str!("alt_tab_3d/capture.rs"),
+        include_str!("alt_tab_3d/layout.rs"),
+        include_str!("alt_tab_3d/mod.rs"),
+        include_str!("alt_tab_3d/scene.rs"),
         include_str!("metrics.rs"),
         include_str!("stacks.rs"),
         include_str!("monitors.rs"),

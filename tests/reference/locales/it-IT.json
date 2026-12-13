@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "Impostazioni",
+    "Settings3dAltTab": "Selettore di finestre 3D",
+    "SettingDescEnable3dAltTab": "Alt+Tab mostra le finestre in una sequenza 3D. Rilascia Alt per cambiare finestra.",
     "SettingsTitle": "Impostazioni di OpenTaskbar",
     "ClockSettingsHeading": "Impostazioni data e ora",
     "ClockFormatLabel": "Formato ora",

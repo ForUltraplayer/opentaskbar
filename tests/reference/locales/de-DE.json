@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "Einstellungen",
+    "Settings3dAltTab": "3D-Fensterwechsel",
+    "SettingDescEnable3dAltTab": "Alt+Tab zeigt die Fenster in einem 3D-Karussell an. Zum Wechseln Alt loslassen.",
     "SettingsTitle": "OpenTaskbar-Einstellungen",
     "ClockSettingsHeading": "Datums- und Zeiteinstellungen",
     "ClockFormatLabel": "Zeitformat",

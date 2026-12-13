@@ -5,6 +5,8 @@
     "SettingDescDynamicIslandReplaceVolumeOsd": "按下音量鍵時，顯示動態島的音量浮層。",
     "SettingDescTrayPinsInFlyoutOnly": "釘選的背景應用程式會顯示在背景應用程式選單頂端，而不是工作列上。",
     "Settings": "設定",
+    "Settings3dAltTab": "3D 視窗切換器",
+    "SettingDescEnable3dAltTab": "按下 Alt+Tab 以 3D 輪播方式檢視視窗。放開 Alt 即可切換至所選視窗。",
     "SettingsTitle": "OpenTaskbar 設定",
     "ClockSettingsHeading": "日期與時間設定",
     "ClockFormatLabel": "時間格式",

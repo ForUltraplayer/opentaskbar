@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn three_dimensional_alt_tab_is_opt_in_and_round_trips() {
+    assert!(!DockSettings::default().enable_3d_alt_tab);
+    let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.enable_3d_alt_tab);
+    settings.enable_3d_alt_tab = true;
+    let encoded = serde_json::to_string(&settings).unwrap();
+    let restored: DockSettings = serde_json::from_str(&encoded).unwrap();
+    assert!(restored.enable_3d_alt_tab);
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ot-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

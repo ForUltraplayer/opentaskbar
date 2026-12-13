@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "設定",
+    "Settings3dAltTab": "3D 視窗切換器",
+    "SettingDescEnable3dAltTab": "按下 Alt+Tab 以 3D 輪播方式檢視視窗。放開 Alt 即可切換至所選視窗。",
     "SettingsTitle": "OpenTaskbar 設定",
     "ClockSettingsHeading": "日期與時間設定",
     "ClockFormatLabel": "時間格式",

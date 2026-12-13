@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "Налаштування",
+    "Settings3dAltTab": "Тривимірний перемикач вікон",
+    "SettingDescEnable3dAltTab": "Alt+Tab показує вікна у тривимірній каруселі. Відпустіть Alt, щоб перейти до вибраного вікна.",
     "SettingsTitle": "Налаштування OpenTaskbar",
     "ClockSettingsHeading": "Налаштування дати й часу",
     "ClockFormatLabel": "Формат часу",

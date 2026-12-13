@@ -2017,6 +2017,7 @@ pub fn run(mut settings: DockSettings) {
         // The Escape hook is installed on demand when a dock item drag starts.
         set_tray_keyboard_gate(&settings);
         sync_keyboard_hook(keyboard_hook_required_for(&settings));
+        let _alt_tab = alt_tab_3d::sync_enabled(&settings);
         let alert_hook = install_notification_alert_hook();
         let minimize_hook = install_minimize_watch_hook();
 

@@ -1018,6 +1018,9 @@ pub struct DockSettings {
     /// Palette or launcher window is foreground.
     #[serde(default = "default_true")]
     pub command_palette_compat_enabled: bool,
+    /// Opt in to replacing the system Alt+Tab switcher.
+    #[serde(default)]
+    pub enable_3d_alt_tab: bool,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1365,6 +1368,7 @@ impl Default for DockSettings {
             taskbar_replacement_consented: false,
             replace_windows_taskbar: true,
             command_palette_compat_enabled: true,
+            enable_3d_alt_tab: false,
 
             language: default_language(),
             ui_font_family: String::new(),

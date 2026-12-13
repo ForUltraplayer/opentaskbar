@@ -83,6 +83,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 
+mod alt_tab_3d;
 pub mod dcomp;
 pub mod dynamic_island;
 pub mod layout;

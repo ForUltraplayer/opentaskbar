@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "Ustawienia",
+    "Settings3dAltTab": "Przełączanie okien w 3D",
+    "SettingDescEnable3dAltTab": "Alt+Tab wyświetla okna w karuzeli 3D. Zwolnij Alt, aby przełączyć okno.",
     "SettingsTitle": "Ustawienia OpenTaskbar",
     "ClockSettingsHeading": "Ustawienia daty i godziny",
     "ClockFormatLabel": "Format godziny",

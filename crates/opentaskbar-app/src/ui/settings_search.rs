@@ -1330,6 +1330,11 @@ pub(crate) fn catalog(
         &[
             ("Startup", "", "run at startup boot launch"),
             (
+                "Settings3dAltTab",
+                "",
+                "alt+tab alt tab 3d window switcher carousel",
+            ),
+            (
                 "CommandPaletteCompat",
                 "",
                 "command palette launcher powertoys cmdpal flow raycast fluent search listary ueli keypirinha everything wox topmost focus flyout",

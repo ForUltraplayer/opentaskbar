@@ -1,6 +1,8 @@
 {
   "settings": {
     "Settings": "Параметры",
+    "Settings3dAltTab": "Объёмное переключение окон",
+    "SettingDescEnable3dAltTab": "Alt+Tab показывает окна в трёхмерной карусели. Отпустите Alt, чтобы перейти к выбранному окну.",
     "SettingsTitle": "Параметры OpenTaskbar",
     "ClockSettingsHeading": "Параметры даты и времени",
     "ClockFormatLabel": "Формат времени",
