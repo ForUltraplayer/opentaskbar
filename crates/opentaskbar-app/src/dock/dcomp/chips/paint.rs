@@ -1908,10 +1908,14 @@ impl DcompEngine {
                         } else {
                             &fmt_sec_r
                         };
-                        let sec_w = measure_text_w(sec, sec_fmt).clamp(18.0, width_dips * 0.48);
-                        let sec_left = (right - sec_w - 2.0).max(tx + 24.0);
+                        let avail_w = (right - tx).max(0.0);
+                        let raw_pri_w = measure_text_w(primary, &pri_fmt);
+                        let raw_sec_w = measure_text_w(sec, sec_fmt);
+                        let gap = 6.0_f32;
                         if let Some(ratio) = progress {
-                            let pri_w = measure_text_w(primary, &pri_fmt).clamp(24.0, 68.0);
+                            let sec_w = raw_sec_w.clamp(18.0, width_dips * 0.48);
+                            let sec_left = (right - sec_w - 2.0).max(tx + 24.0);
+                            let pri_w = raw_pri_w.clamp(24.0, 68.0);
                             let bar_l = tx + pri_w + 8.0;
                             let bar_r = sec_left - 8.0;
                             draw_text(
@@ -1947,32 +1951,57 @@ impl DcompEngine {
                                     );
                                 }
                             }
-                        } else {
+                            if secondary_positive {
+                                let ok_brush = dc.CreateSolidColorBrush(
+                                    &color_rgba(pal.success.0, pal.success.1, pal.success.2, 0.96),
+                                    None,
+                                )?;
+                                draw_text(
+                                    sec,
+                                    sec_fmt,
+                                    rect(sec_left, 0.0, right, height_dips),
+                                    &ok_brush,
+                                );
+                            } else {
+                                draw_text(
+                                    sec,
+                                    sec_fmt,
+                                    rect(sec_left, 0.0, right, height_dips),
+                                    &s_brush,
+                                );
+                            }
+                        } else if raw_pri_w + gap + raw_sec_w <= avail_w + 1.0 {
+                            // Both primary value and delta fit without truncating the primary count.
+                            let sec_left = (right - raw_sec_w - 2.0).max(tx + raw_pri_w + gap);
                             draw_text(
                                 primary,
                                 &pri_fmt,
-                                rect(tx, 0.0, (sec_left - 6.0).max(tx + 12.0), height_dips),
+                                rect(tx, 0.0, (sec_left - 2.0).max(tx + raw_pri_w), height_dips),
                                 &p_brush,
                             );
-                        }
-                        if secondary_positive {
-                            let ok_brush = dc.CreateSolidColorBrush(
-                                &color_rgba(pal.success.0, pal.success.1, pal.success.2, 0.96),
-                                None,
-                            )?;
-                            draw_text(
-                                sec,
-                                sec_fmt,
-                                rect(sec_left, 0.0, right, height_dips),
-                                &ok_brush,
-                            );
+                            if secondary_positive {
+                                let ok_brush = dc.CreateSolidColorBrush(
+                                    &color_rgba(pal.success.0, pal.success.1, pal.success.2, 0.96),
+                                    None,
+                                )?;
+                                draw_text(
+                                    sec,
+                                    sec_fmt,
+                                    rect(sec_left, 0.0, right, height_dips),
+                                    &ok_brush,
+                                );
+                            } else {
+                                draw_text(
+                                    sec,
+                                    sec_fmt,
+                                    rect(sec_left, 0.0, right, height_dips),
+                                    &s_brush,
+                                );
+                            }
                         } else {
-                            draw_text(
-                                sec,
-                                sec_fmt,
-                                rect(sec_left, 0.0, right, height_dips),
-                                &s_brush,
-                            );
+                            // Narrow/compact chip: keep the primary value fully legible instead of
+                            // ellipsizing it into `...` just to show the secondary delta.
+                            draw_text(primary, &pri_fmt, rect(tx, 0.0, right, height_dips), &p_brush);
                         }
                     } else {
                         draw_text(primary, &pri_fmt, rect(tx, 0.0, right, height_dips), &p_brush);

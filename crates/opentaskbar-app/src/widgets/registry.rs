@@ -500,7 +500,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "GitHub Stars",
         "WidgetDevGitHubOverview",
         "Developer",
-        124.0,
+        136.0,
         true,
         true,
         HardwareNeed::None,
