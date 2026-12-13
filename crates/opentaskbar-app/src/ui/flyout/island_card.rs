@@ -2003,8 +2003,6 @@ mod tests {
             "Currency",
             "currency:EUR-TRY",
             "currency:usd-jpy",
-            "markets",
-            "markets:ETH",
             "crypto",
             "crypto:SOL",
             "stockmarket",

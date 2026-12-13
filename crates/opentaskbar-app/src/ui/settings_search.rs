@@ -804,13 +804,6 @@ pub(crate) fn catalog(
             "x twitter followers following social counter handle dynamic island",
         ),
         (
-            "markets",
-            "MarketsPrimarySymbol",
-            "WidgetMarkets",
-            "",
-            "markets finance crypto btc bitcoin eth ethereum fx forex usd try eur gold xau dolar euro altin doviz kripto borsa",
-        ),
-        (
             "stats",
             "Cpu",
             "StatsSettingsHeading",

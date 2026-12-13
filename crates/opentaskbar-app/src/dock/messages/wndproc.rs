@@ -1514,11 +1514,10 @@ impl DockState {
             .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
         {
             self.widget_runtime.hover.suppress(wid, Instant::now());
-            // Additional finance instance chips (`currency:EUR-TRY`, `markets:ETH`, `crypto:SOL`,
+            // Additional finance instance chips (`currency:EUR-TRY`, `crypto:SOL`,
             // `stockmarket:NVDA`) belong to their catalog widget for placement/settings/menu labels.
             let owner: &'static str = match widgets::canonical_widget_id(wid) {
                 "currency" => "currency",
-                "markets" => "markets",
                 "crypto" => "crypto",
                 "stockmarket" => "stockmarket",
                 _ => wid,
@@ -1642,7 +1641,6 @@ impl DockState {
                 WidgetContextAction::Remove => {
                     // Removing an additional finance instance chip drops only its instrument.
                     let removed_instance = self.settings.remove_currency_instance(wid)
-                        || self.settings.remove_markets_instance(wid)
                         || self.settings.remove_crypto_instance(wid)
                         || self.settings.remove_stock_market_instance(wid);
                     if !removed_instance {

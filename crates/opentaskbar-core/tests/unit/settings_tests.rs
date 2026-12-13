@@ -1612,8 +1612,10 @@ fn canonicalize_placements_preserves_recent_alias_updates() {
 
 #[test]
 fn local_productivity_widgets_are_supported_and_retired_ids_stay_rejected() {
-    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 61);
-    assert_eq!(CATALOG_WIDGET_COUNT, 59);
+    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 60);
+    assert_eq!(CATALOG_WIDGET_COUNT, 58);
+    assert!(!is_supported_widget_id("Markets"));
+    assert!(!is_supported_widget_id("markets"));
     assert!(is_supported_widget_id("Calendar"));
     assert!(is_supported_widget_id("calendar"));
     // Pack 7 retired Privacy (and Uptime + fin_*): no longer supported.

@@ -57,7 +57,6 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("social_kick", "Productivity"),
     ("social_instagram", "Productivity"),
     ("social_x", "Productivity"),
-    ("markets", "Finance"),
     ("calendar", "Productivity"),
     ("kick", "Productivity"),
 ];
@@ -1968,16 +1967,24 @@ fn dock_expands_one_currency_chip_per_configured_pair() {
 fn currency_click_opens_single_pair_flyout() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
-    assert!(matches!(
-        runtime.handle_direct_click("currency", 20.0, 208.0, &mut settings),
-        DirectClickOutcome::OpenFlyout
-    ));
-    for id in ["currency", "currency:EUR-TRY"] {
+    for id in [
+        "currency",
+        "currency:EUR-TRY",
+        "crypto",
+        "crypto:ETH",
+        "stockmarket",
+        "stockmarket:NVDA",
+    ] {
+        assert!(
+            matches!(
+                runtime.handle_direct_click(id, 20.0, 208.0, &mut settings),
+                DirectClickOutcome::OpenFlyout
+            ),
+            "{id} click must open its own flyout"
+        );
         assert!(!registry::widget_opens_no_dock_popup(id));
         assert!(widget_has_flyout(id));
     }
-    assert!(!registry::widget_opens_no_dock_popup("crypto"));
-    assert!(widget_has_flyout("crypto"));
 }
 
 #[test]
@@ -2113,128 +2120,12 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
 }
 
 #[test]
-fn markets_multi_chip_and_single_instrument_flyout_spec() {
-    use crate::dock::dynamic_island::SurfaceAtmosphere;
-    use telemetry::{
-        FxRates, MarketTrend, MarketsCache, apply_markets_payload, parse_binance_tickers,
-    };
-
-    let opt = WidgetOption::for_id("markets").expect("markets catalog descriptor");
-    assert_eq!(opt.descriptor.category, "Finance");
-    assert_eq!(opt.descriptor.width_dips, 216.0);
-    assert!(opt.has_settings);
-    assert!(widget_has_flyout("markets"));
-    assert!(widget_has_flyout("markets:ETH"));
-    assert!(widget_has_inline_settings("markets"));
-    assert!(opt.matches_search("crypto"));
-    assert!(opt.matches_search("btc"));
-    assert!(opt.matches_search("gold"));
-
-    let mut settings = DockSettings::default();
-    settings.set_widget_enabled("markets", true);
-    settings.set_markets_symbols(&["BTC".to_owned(), "ETH".to_owned(), "SOL".to_owned()]);
-    let mut runtime = WidgetRuntime::with_settings(&settings);
-
-    assert_eq!(
-        settings.markets_instance_ids(),
-        vec!["markets", "markets:ETH", "markets:SOL"]
-    );
-    assert_eq!(
-        runtime.market_symbol_for_widget("markets", &settings),
-        "BTC"
-    );
-    assert_eq!(
-        runtime.market_symbol_for_widget("markets:ETH", &settings),
-        "ETH"
-    );
-    assert_eq!(
-        runtime.market_symbol_for_widget("markets:SOL", &settings),
-        "SOL"
-    );
-
-    // Seed live quotes with distinct Bullish (BTC), Bearish (ETH), and Flat (GOLD) trends.
-    let mut cache = MarketsCache::default();
-    let tickers = parse_binance_tickers(
-        r#"[
-            {"symbol":"BTCUSDT","lastPrice":"96420","priceChangePercent":"2.4","openPrice":"94000","highPrice":"97000","lowPrice":"93800","quoteVolume":"1420000000"},
-            {"symbol":"ETHUSDT","lastPrice":"2684.50","priceChangePercent":"-2.1","openPrice":"2740","highPrice":"2760","lowPrice":"2650","quoteVolume":"810000000"},
-            {"symbol":"PAXGUSDT","lastPrice":"2650.00","priceChangePercent":"0.1"}
-        ]"#,
-    )
-    .unwrap();
-    let req = vec!["BTC".to_owned(), "ETH".to_owned(), "GOLD".to_owned()];
-    apply_markets_payload(
-        &mut cache,
-        &req,
-        Some(&tickers),
-        Some(&FxRates::default()),
-        false,
-        None,
-        Instant::now(),
-    );
-
-    // Each instrument flyout shows only its own stats and sparkline (no multi-coin switcher or watchlist).
-    let btc_spec = WidgetRuntime::markets_spec(&cache, "BTC", true);
-    assert_eq!(
-        btc_spec.atmosphere,
-        Some(SurfaceAtmosphere::Market(MarketTrend::Bullish))
-    );
-    assert!(matches!(
-        &btc_spec.blocks[0],
-        FlyoutBlock::HeroHeader { title, right_value: Some(price), subtitle: Some(sub), .. }
-            if title.contains("BTC") && price == "$96,420" && sub.contains("+2.4%")
+fn markets_widget_is_retired_from_catalog() {
+    assert!(WidgetOption::for_id("markets").is_none());
+    assert!(opentaskbar_core::settings::is_retired_widget("Markets"));
+    assert!(!opentaskbar_core::settings::is_supported_widget_id(
+        "Markets"
     ));
-    assert!(matches!(
-        &btc_spec.blocks[1],
-        FlyoutBlock::Chart { accent, .. } if *accent == (0x34, 0xd3, 0x99)
-    ));
-    assert!(
-        btc_spec
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::MetricTiles(tiles) if tiles.len() == 4))
-    );
-    assert!(
-        !btc_spec
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::GlyphStatRow { .. }))
-    );
-
-    let eth_spec = WidgetRuntime::markets_spec(&cache, "ETH", true);
-    assert_eq!(
-        eth_spec.atmosphere,
-        Some(SurfaceAtmosphere::Market(MarketTrend::Bearish))
-    );
-    assert!(matches!(
-        &eth_spec.blocks[1],
-        FlyoutBlock::Chart { accent, .. } if *accent == (0xfb, 0x71, 0x85)
-    ));
-
-    let gold_spec = WidgetRuntime::markets_spec(&cache, "GOLD", true);
-    assert_eq!(
-        gold_spec.atmosphere,
-        Some(SurfaceAtmosphere::Market(MarketTrend::Flat))
-    );
-
-    // Each chip spec reflects its own instrument's atmosphere.
-    *runtime.markets.lock().unwrap() = cache;
-    assert_eq!(
-        runtime.chip_spec("markets", &settings, true).atmosphere(),
-        Some(SurfaceAtmosphere::Market(MarketTrend::Bullish))
-    );
-    assert_eq!(
-        runtime
-            .chip_spec("markets:ETH", &settings, true)
-            .atmosphere(),
-        Some(SurfaceAtmosphere::Market(MarketTrend::Bearish))
-    );
-
-    // Disabling the widget releases its cached quotes immediately.
-    runtime.release_disabled_widget_state(&settings);
-    settings.set_widget_enabled("markets", false);
-    runtime.release_disabled_widget_state(&settings);
-    assert!(!runtime.markets_snapshot().has_any_quote());
 }
 
 #[test]

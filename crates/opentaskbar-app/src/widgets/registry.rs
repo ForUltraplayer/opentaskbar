@@ -829,18 +829,6 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
-    // Finance
-    catalog_wd(
-        "markets",
-        "Markets",
-        "WidgetMarkets",
-        "Finance",
-        216.0,
-        true,
-        true,
-        HardwareNeed::None,
-        ShrinkPriority::Early,
-    ),
     catalog_wd(
         "calendar",
         "Calendar",
@@ -1102,15 +1090,6 @@ pub fn expand_widget_instances(
                         .iter()
                         .skip(1)
                         .filter_map(|id| finance_instance_descriptor("currency", id)),
-                );
-            }
-            "markets" => {
-                out.extend(
-                    settings
-                        .markets_instance_ids()
-                        .iter()
-                        .skip(1)
-                        .filter_map(|id| finance_instance_descriptor("markets", id)),
                 );
             }
             "crypto" => {

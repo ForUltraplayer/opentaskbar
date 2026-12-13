@@ -2251,7 +2251,7 @@ impl WidgetRuntime {
         {
             return DirectClickOutcome::OpenFlyout;
         }
-        match id {
+        match canonical_widget_id(id) {
             "media" => {
                 let has_media = !self.media_snapshot().title.is_empty();
                 let command = if !has_media {
@@ -2381,7 +2381,7 @@ impl WidgetRuntime {
             super::developer::request_refresh(widget);
             return true;
         }
-        match id {
+        match canonical_widget_id(id) {
             "audio" => {
                 toggle_audio_mute();
                 (self.audio_vol, self.audio_muted) = get_audio_state();

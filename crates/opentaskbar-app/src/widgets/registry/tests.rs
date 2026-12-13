@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn builtin_registry_metadata_is_well_formed() {
-    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 59);
+    assert_eq!(BUILTINS.iter().filter(|widget| widget.catalog).count(), 58);
     let categories: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|w| w.catalog)
