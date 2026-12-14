@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub struct WidgetVisual {
+    pub(crate) order_token: String,
     pub(crate) id: &'static str,
     pub(crate) slide_x: f32,
     pub(crate) slide_vel_x: f32,
@@ -284,6 +285,7 @@ pub(crate) struct GlassChipHover {
 
 /// One folder stack drawn as its own native folder icon.
 pub struct StackVisual {
+    pub(crate) order_token: String,
     pub(crate) path: String,
     pub(crate) slide_x: f32,
     pub(crate) slide_vel_x: f32,
@@ -843,6 +845,7 @@ pub(crate) struct FrameScratch {
     pub(crate) app_centers: Vec<f32>,
     pub(crate) stack_rects: Vec<DipRect>,
     pub(crate) widget_rects: Vec<(usize, DipRect)>,
+    pub(crate) placed_cells: Vec<layout::PlacedCell>,
 }
 
 impl FrameScratch {
@@ -856,6 +859,8 @@ impl FrameScratch {
 }
 
 pub struct DockState {
+    pub(crate) content_order_cache: RefCell<layout::ContentOrderCache>,
+    pub(crate) tray_order_cache: RefCell<Option<(Vec<String>, bool)>>,
     pub(crate) frame_scratch: FrameScratch,
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
@@ -1631,6 +1636,8 @@ impl DockState {
             bin_is_full,
             widget_visuals: Vec::new(),
             frame_scratch: FrameScratch::default(),
+            content_order_cache: RefCell::default(),
+            tray_order_cache: RefCell::default(),
             stack_visuals: Vec::new(),
             folder_snapshots: FolderSnapshotCache::default(),
             pending_folder_snapshots: Arc::new(Mutex::new(Vec::new())),

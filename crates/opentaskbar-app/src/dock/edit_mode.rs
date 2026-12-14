@@ -806,6 +806,22 @@ impl DockState {
             }
         }
     }
+
+    pub(super) fn close_widget_gap_placed(&self, cells: &mut [layout::PlacedCell]) {
+        let Some(r) = self.edit.removal else { return };
+        let mut delta = 0.0;
+        for cell in cells {
+            let (l, rgt) = cell.axis.main_span(cell.rect);
+            let (top, bottom) = cell.axis.cross_span(cell.rect);
+            if let ContentItem::Widget(index) = cell.item
+                && self.widget_visuals[index].id == r.id
+            {
+                delta = r.gap(rgt - l, widget_gap(&self.settings));
+            } else if delta > 0.0 {
+                cell.rect = cell.axis.rect(l - delta, top, rgt - delta, bottom);
+            }
+        }
+    }
 }
 
 /// The last widget also takes the lead gap before the widget section with it.

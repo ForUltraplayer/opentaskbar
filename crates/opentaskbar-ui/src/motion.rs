@@ -160,6 +160,9 @@ pub fn step_scalar_spring(
     }
 
     let goal = bounded(target);
+    if *value == goal && *vel == 0.0 {
+        return false;
+    }
     let omega = params.omega;
     let offset = *value - goal;
     let velocity = *vel;

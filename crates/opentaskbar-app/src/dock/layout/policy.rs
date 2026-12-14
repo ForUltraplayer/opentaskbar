@@ -29,14 +29,17 @@ pub(crate) const TRAY_GROUP_TOKEN: &str = "tray-group";
 /// Whether the saved order leaves the background-apps group behind every
 /// visible widget, in its classic trailing place. Mirrors `resolve_content_order`:
 /// an unlisted group goes last, and unlisted widgets join before the group.
-pub(crate) fn tray_group_trails(saved: &[String], widget_tokens: &[String]) -> bool {
+pub(crate) fn tray_group_trails<'a>(
+    saved: &[String],
+    widget_tokens: impl IntoIterator<Item = &'a String>,
+) -> bool {
     let Some(tray) = saved
         .iter()
         .position(|token| token.trim().eq_ignore_ascii_case(TRAY_GROUP_TOKEN))
     else {
         return true;
     };
-    widget_tokens.iter().all(|widget| {
+    widget_tokens.into_iter().all(|widget| {
         saved
             .iter()
             .position(|token| content_token_matches(token, widget))
@@ -53,6 +56,21 @@ pub(crate) struct ContentCell {
 }
 
 impl ContentCell {
+    pub(crate) fn center(&self) -> f32 {
+        let (start, end) = self.axis.main_span(self.rect);
+        (start + end) * 0.5
+    }
+}
+
+/// Geometry-only cell used on hot per-frame paths so layout never clones token strings.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacedCell {
+    pub(crate) item: ContentItem,
+    pub(crate) rect: crate::dock::DipRect,
+    pub(crate) axis: DockAxis,
+}
+
+impl PlacedCell {
     pub(crate) fn center(&self) -> f32 {
         let (start, end) = self.axis.main_span(self.rect);
         (start + end) * 0.5
@@ -155,7 +173,8 @@ fn resolve_content_order(mut cells: Vec<ContentCell>, saved: &[String]) -> Vec<C
 
 /// Preserve the available extent, spacing and reserved Start position while
 /// resolving the one shared order used by rendering, input and magnification.
-pub(crate) fn ordered_content_cells(
+#[cfg(test)]
+pub(crate) fn baseline_content_cells(
     mut cells: Vec<ContentCell>,
     saved: &[String],
 ) -> Vec<ContentCell> {
@@ -183,6 +202,143 @@ pub(crate) fn ordered_content_cells(
         cell.rect = axis.rect(cursor, cross_start, cursor + main_size, cross_end);
         cursor += main_size + gaps.get(index).copied().unwrap_or(0.0);
     }
+    cells
+}
+
+/// Only identity and saved order determine the permutation. Keep geometry live:
+/// widths, gaps and even the main axis can change between two frames.
+#[derive(Default)]
+pub(crate) struct ContentOrderCache {
+    natural: Vec<(ContentItem, String)>,
+    saved: Vec<String>,
+    swaps: Vec<(usize, usize)>,
+    gaps: Vec<f32>,
+}
+
+impl ContentOrderCache {
+    pub(crate) fn place(&mut self, cells: &mut [ContentCell], saved: &[String]) {
+        if cells.len() < 2 || saved.is_empty() {
+            return;
+        }
+        if self.saved != saved
+            || !self
+                .natural
+                .iter()
+                .map(|(item, token)| (*item, token))
+                .eq(cells.iter().map(|cell| (cell.item, &cell.token)))
+        {
+            self.rebuild(cells, saved);
+        }
+        let axis = cells[0].axis;
+        let mut cursor = axis.main_span(cells[0].rect).0;
+        self.gaps.clear();
+        self.gaps.extend(
+            cells
+                .windows(2)
+                .map(|pair| axis.main_span(pair[1].rect).0 - axis.main_span(pair[0].rect).1),
+        );
+        for &(a, b) in &self.swaps {
+            cells.swap(a, b);
+        }
+        for (index, cell) in cells.iter_mut().enumerate() {
+            let (main_start, main_end) = axis.main_span(cell.rect);
+            let (cross_start, cross_end) = axis.cross_span(cell.rect);
+            let main_size = main_end - main_start;
+            cell.rect = axis.rect(cursor, cross_start, cursor + main_size, cross_end);
+            cursor += main_size + self.gaps.get(index).copied().unwrap_or(0.0);
+        }
+    }
+
+    /// Reorders `cells` in place using borrowed tokens so cache hits do zero
+    /// `String` allocations.
+    pub(crate) fn place_placed(
+        &mut self,
+        cells: &mut [PlacedCell],
+        tokens: &[&str],
+        saved: &[String],
+    ) {
+        if cells.len() < 2 || saved.is_empty() {
+            return;
+        }
+        debug_assert_eq!(cells.len(), tokens.len());
+        if self.saved != saved
+            || !self
+                .natural
+                .iter()
+                .map(|(item, token)| (*item, token.as_str()))
+                .eq(cells
+                    .iter()
+                    .map(|cell| cell.item)
+                    .zip(tokens.iter().copied()))
+        {
+            let owned: Vec<ContentCell> = cells
+                .iter()
+                .zip(tokens.iter().copied())
+                .map(|(cell, token)| ContentCell {
+                    item: cell.item,
+                    token: token.to_owned(),
+                    rect: cell.rect,
+                    axis: cell.axis,
+                })
+                .collect();
+            self.rebuild(&owned, saved);
+        }
+        let axis = cells[0].axis;
+        let mut cursor = axis.main_span(cells[0].rect).0;
+        self.gaps.clear();
+        self.gaps.extend(
+            cells
+                .windows(2)
+                .map(|pair| axis.main_span(pair[1].rect).0 - axis.main_span(pair[0].rect).1),
+        );
+        for &(a, b) in &self.swaps {
+            cells.swap(a, b);
+        }
+        for (index, cell) in cells.iter_mut().enumerate() {
+            let (main_start, main_end) = axis.main_span(cell.rect);
+            let (cross_start, cross_end) = axis.cross_span(cell.rect);
+            let main_size = main_end - main_start;
+            cell.rect = axis.rect(cursor, cross_start, cursor + main_size, cross_end);
+            cursor += main_size + self.gaps.get(index).copied().unwrap_or(0.0);
+        }
+    }
+
+    fn rebuild(&mut self, cells: &[ContentCell], saved: &[String]) {
+        saved.clone_into(&mut self.saved);
+        self.natural = cells
+            .iter()
+            .map(|cell| (cell.item, cell.token.clone()))
+            .collect();
+        self.swaps.clear();
+        let mut items: Vec<_> = cells.iter().map(|cell| cell.item).collect();
+        let mut ordered = cells.to_vec();
+        let start = ordered
+            .iter()
+            .position(|cell| cell.item == ContentItem::Start)
+            .map(|index| (index, ordered.remove(index)));
+        ordered = resolve_content_order(ordered, saved);
+        if let Some((index, cell)) = start {
+            ordered.insert(index, cell);
+        }
+        // Indices distinguish multiple instances with identical persisted tokens.
+        for (i, cell) in ordered.iter().enumerate() {
+            if items[i] != cell.item
+                && let Some(offset) = items[i + 1..].iter().position(|item| *item == cell.item)
+            {
+                let j = i + 1 + offset;
+                items.swap(i, j);
+                self.swaps.push((i, j));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn ordered_content_cells(
+    mut cells: Vec<ContentCell>,
+    saved: &[String],
+) -> Vec<ContentCell> {
+    ContentOrderCache::default().place(&mut cells, saved);
     cells
 }
 

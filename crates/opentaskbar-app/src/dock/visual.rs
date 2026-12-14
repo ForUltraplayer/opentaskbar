@@ -431,13 +431,7 @@ impl DockState {
         }
         let active_drag = self.drag.filter(|d| d.active);
         let merge_target = active_drag.and_then(|d| d.merge_target);
-        let fisheye_on = fisheye_enabled(&self.settings)
-            && active_drag.is_none()
-            && !self.stack_drag.is_some_and(|drag| drag.active)
-            && !self.widget_drag.is_some_and(|drag| drag.active);
-        let rest_sm = self.rest_scroll_metrics();
-        let budget = self.fisheye_budget_at(now);
-        let resting_centers = self.slot_centers(&rest_sm, true);
+        let (scale_targets, stack_targets) = self.fisheye_targets(now);
 
         for (idx, slot) in self.slots.iter().enumerate() {
             if slot.exit_finished(now) {
@@ -491,12 +485,8 @@ impl DockState {
             }
             let scale_target = if merge_target == Some(idx) {
                 MERGE_TARGET_SCALE
-            } else if fisheye_on {
-                resting_centers
-                    .get(idx)
-                    .map_or(1.0, |&c| self.target_scale_with(c, &budget))
             } else {
-                1.0
+                scale_targets.get(idx).copied().unwrap_or(1.0)
             };
             if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
                 return true;
@@ -529,28 +519,8 @@ impl DockState {
             }
         }
         if !self.stack_visuals.is_empty() {
-            let hover_x = if active_drag.is_some() {
-                None
-            } else {
-                self.stack_hover_x.or(self.hover_mouse_x)
-            };
-            let rest_sm = self.rest_scroll_metrics();
-            let centers = self.rest_stack_centers(&rest_sm, now);
             for (idx, sv) in self.stack_visuals.iter().enumerate() {
-                let target = if fisheye_on && hover_x.is_some() {
-                    centers.get(idx).map_or(1.0, |&center| {
-                        layout::fisheye_target_scale_with_animations(
-                            &self.settings,
-                            &self.icon_animations,
-                            hover_x,
-                            center,
-                            budget.effective_max_scale,
-                            0.0,
-                        )
-                    })
-                } else {
-                    1.0
-                };
+                let target = stack_targets.get(idx).copied().unwrap_or(1.0);
                 if (sv.scale - target).abs() >= 0.004 || sv.scale_velocity.abs() >= 0.02 {
                     return true;
                 }
@@ -954,6 +924,7 @@ impl DockState {
             icon.add_child(&backdrop);
             icon.add_child(&glyph);
             self.stack_visuals.push(StackVisual {
+                order_token: format!("stack:{path}"),
                 slide_x: 0.0,
                 slide_vel_x: 0.0,
                 label: layout::stack_label(&path),
@@ -1021,18 +992,30 @@ impl DockState {
         )
     }
 
-    /// Live chip width: settings-driven dynamic width times the density override,
-    /// narrowed while a collapsible chip is closed.
-    pub(crate) fn widget_width_for(&self, id: &str) -> f32 {
-        self.widget_open_width_for(id)
-    }
-
     /// Chip width when fully expanded.
     pub(crate) fn widget_open_width_for(&self, id: &str) -> f32 {
         if layout::is_vertical(effective_edge(&self.settings)) {
             return 60.0;
         }
         self.widget_full_width_for(id) * self.widget_shrink.get(id).copied().unwrap_or(1.0)
+    }
+
+    /// Pointer changes do not invalidate measurements or the runtime snapshot.
+    /// A pressed chip also reads the hovered sub-control.
+    pub(crate) fn repaint_widget_interaction(
+        &mut self,
+        previous: Option<&str>,
+        pressed: Option<&str>,
+    ) {
+        if dynamic_island::is_modal_flyout_active() {
+            return;
+        }
+        for index in 0..self.widget_visuals.len() {
+            let id = Some(self.widget_visuals[index].id);
+            if id == previous || id == self.hovered_widget || id == pressed {
+                self.paint_dock_widget_chip(index);
+            }
+        }
     }
 
     /// Draws widget `index` if its content, size or interaction changed since
@@ -1165,9 +1148,25 @@ impl DockState {
 
     /// Recomputes ShrinkPriority compaction from the resting overflow. Widgets that do
     /// not fit the available pill width compact lowest-priority first (`ShrinkPriority`
-    /// bias), before the dock falls back to scroll chevrons. Returns `true` on change.
-    pub(crate) fn update_widget_shrink(&mut self) -> bool {
-        let next = if layout::is_vertical(effective_edge(&self.settings))
+    /// bias), before the dock falls back to scroll chevrons. Reuse the same
+    /// text measurements to size the surfaces and detect reflow.
+    pub(crate) fn measured_widget_widths(&mut self) -> Vec<(&'static str, f32)> {
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
+        let mut full: Vec<_> = self
+            .widget_visuals
+            .iter()
+            .map(|wv| {
+                (
+                    wv.id,
+                    if vertical {
+                        60.0
+                    } else {
+                        self.widget_full_width_for(wv.id)
+                    },
+                )
+            })
+            .collect();
+        let next = if vertical
             || self.widget_visuals.is_empty()
             || layout::themed_full_width_active(&self.settings)
             || layout::split_island_capsule(&self.settings)
@@ -1176,11 +1175,6 @@ impl DockState {
             // padded strip exceeds the viewport, scroll the strip instead.
             HashMap::new()
         } else {
-            let full: Vec<(&'static str, f32)> = self
-                .widget_visuals
-                .iter()
-                .map(|wv| (wv.id, self.widget_full_width_for(wv.id)))
-                .collect();
             let full_sum: f32 = full.iter().map(|(_, w)| *w).sum();
             let current_sum: f32 = self.widget_visuals.iter().map(|wv| wv.width_dips).sum();
             let fit = self.widget_fit_scale();
@@ -1205,11 +1199,11 @@ impl DockState {
                 clock_min_width,
             )
         };
-        if next == self.widget_shrink {
-            return false;
-        }
         self.widget_shrink = next;
-        true
+        for (id, width) in &mut full {
+            *width *= self.widget_shrink.get(*id).copied().unwrap_or(1.0);
+        }
+        full
     }
 
     /// Reconciles `widget_visuals` with the enabled widgets. Returns `true` when
@@ -1226,6 +1220,7 @@ impl DockState {
             return false;
         }
         self.widget_visuals.clear();
+        *self.tray_order_cache.get_mut() = None;
         for wd in active {
             if let (Ok(bg), Ok(node)) = (self.dcomp.create_node(), self.dcomp.create_node()) {
                 bg.hide();
@@ -1237,6 +1232,7 @@ impl DockState {
                     None
                 };
                 self.widget_visuals.push(WidgetVisual {
+                    order_token: format!("widget:{}", settings::canonical_widget_setting_id(wd.id)),
                     slide_x: 0.0,
                     slide_vel_x: 0.0,
                     id: wd.id,
@@ -1433,26 +1429,21 @@ impl DockState {
             }
             return changed;
         }
-        self.update_widget_shrink();
+        let live_widths = self.measured_widget_widths();
         let mut changed = false;
         let mut width_changed = false;
-        let live_widths: Vec<f32> = self
-            .widget_visuals
-            .iter()
-            .map(|wv| self.widget_width_for(wv.id))
-            .collect();
         // A resizing widget reflows the strip: its neighbours and the pill
         // glide from where they show (captured only when a width changes).
         let reflow = if live_widths
             .iter()
             .zip(&self.widget_visuals)
-            .any(|(live_w, wv)| (live_w - wv.width_dips).abs() > 0.5)
+            .any(|((_, live_w), wv)| (live_w - wv.width_dips).abs() > 0.5)
         {
             self.reflow_snapshot()
         } else {
             None
         };
-        for (index, live_w) in live_widths.into_iter().enumerate() {
+        for (index, (_, live_w)) in live_widths.into_iter().enumerate() {
             let wv = &mut self.widget_visuals[index];
             if (live_w - wv.width_dips).abs() > 0.5 {
                 wv.width_dips = live_w;
@@ -2019,7 +2010,7 @@ impl DockState {
         self.reload_settings_live();
     }
 
-    pub(crate) fn sync_keyboard_focus_visual(&mut self, cells: &[layout::ContentCell], dpi: f32) {
+    pub(crate) fn sync_keyboard_focus_visual(&mut self, cells: &[layout::PlacedCell], dpi: f32) {
         let Some(token) = self.keyboard_focus.as_deref() else {
             self.keyboard_focus_scroll_node.hide();
             self.keyboard_focus_pill_node.hide();
@@ -2028,16 +2019,20 @@ impl DockState {
         let (item, rect, slide_x) = if let Some(rect) = self.tray_keyboard_rect() {
             (layout::ContentItem::Tray, rect, 0.0)
         } else {
-            let Some(cell) = cells.iter().find(|cell| {
-                cell.token == token
-                    && match cell.item {
-                        layout::ContentItem::App(index) => {
-                            self.slots.get(index).is_some_and(|slot| !slot.is_exiting())
-                        }
-                        layout::ContentItem::Stack(index) => index < self.stack_visuals.len(),
-                        layout::ContentItem::Widget(index) => index < self.widget_visuals.len(),
-                        layout::ContentItem::Start | layout::ContentItem::Tray => false,
-                    }
+            let Some(cell) = cells.iter().find(|cell| match cell.item {
+                layout::ContentItem::App(index) => self
+                    .slots
+                    .get(index)
+                    .is_some_and(|slot| !slot.is_exiting() && slot.key == token),
+                layout::ContentItem::Stack(index) => self
+                    .stack_visuals
+                    .get(index)
+                    .is_some_and(|stack| stack.order_token == token),
+                layout::ContentItem::Widget(index) => self
+                    .widget_visuals
+                    .get(index)
+                    .is_some_and(|widget| widget.order_token == token),
+                layout::ContentItem::Start | layout::ContentItem::Tray => false,
             }) else {
                 self.keyboard_focus = None;
                 self.keyboard_hovered_app = None;

@@ -294,10 +294,7 @@ impl DockState {
         if chip_geometry_changed {
             self.rebuild_theme_surfaces();
         }
-        self.update_widget_shrink();
-        for index in 0..self.widget_visuals.len() {
-            let id = self.widget_visuals[index].id;
-            let width_dips = self.widget_width_for(id);
+        for (index, (_, width_dips)) in self.measured_widget_widths().into_iter().enumerate() {
             let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips;
             self.widget_visuals[index].width_dips = width_dips;
             if chip_geometry_changed || widget_geometry_changed {

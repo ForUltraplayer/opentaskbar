@@ -186,6 +186,7 @@ impl DcompEngine {
             tooltip_format,
             fallback_format,
             text_formats: Mutex::new(HashMap::new()),
+            chip_text_widths: RefCell::new(HashMap::new()),
             tnum_typo,
             round_stroke,
             dcomp_device,
@@ -486,6 +487,7 @@ impl DcompEngine {
     /// `InterfaceFont` changes apply on the next redraw instead of after a restart.
     pub fn clear_text_format_cache(&self) {
         self.glyph_formats.borrow_mut().clear();
+        self.chip_text_widths.borrow_mut().clear();
         self.text_formats
             .lock()
             .unwrap_or_else(|e| e.into_inner())

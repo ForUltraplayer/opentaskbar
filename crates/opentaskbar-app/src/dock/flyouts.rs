@@ -462,7 +462,6 @@ impl DockState {
 
         // 3. Unified main strip (apps, folder stacks, widgets) computed once per frame.
         let active_drag = self.drag.filter(|d| d.active);
-        let content = self.content_cells(&sm, pill_top, pill_h, now, false);
         let slot_count = self.slots.len().min(self.slot_visuals.len());
         let mut scratch = std::mem::take(&mut self.frame_scratch);
         scratch.reset(slot_count, sm.apps_start_x, self.stack_visuals.len());
@@ -470,8 +469,10 @@ impl DockState {
             app_centers,
             stack_rects,
             widget_rects,
+            placed_cells: content,
         } = &mut scratch;
-        for cell in &content {
+        self.placed_content_cells_into(content, &sm, pill_top, pill_h, now, false);
+        for cell in content.iter() {
             match cell.item {
                 layout::ContentItem::App(index) if index < slot_count => {
                     app_centers[index] = cell.center();
@@ -508,21 +509,19 @@ impl DockState {
             let slide_x = self.slots[idx].slide_x;
             // `ApplicationIconProvider.UseHoverIcon`: only swap when a hover
             // variant actually exists and the icon is magnified by the pointer.
-            let base_source = slot_icon_key(&self.slots[idx])
-                .map(Cow::into_owned)
-                .unwrap_or_default();
-            let hover_key = icon_cache::hover_variant_key(&base_source, true);
-            let has_hover_variant = self.icon_surfaces.contains_key(&hover_key);
-            let source_key = if use_hover_icon(
-                self.hovered_idx == Some(idx),
-                self.slots[idx].scale > 1.05,
-                has_hover_variant,
-            ) {
-                hover_key
+            let base_source = slot_icon_key(&self.slots[idx]).unwrap_or(Cow::Borrowed(""));
+            let source_key = if self.hovered_idx == Some(idx) && self.slots[idx].scale > 1.05 {
+                let hover_key = icon_cache::hover_variant_key(&base_source, true);
+                let has_hover_variant = self.icon_surfaces.contains_key(&hover_key);
+                if use_hover_icon(true, true, has_hover_variant) {
+                    Cow::Owned(hover_key)
+                } else {
+                    base_source
+                }
             } else {
                 base_source
             };
-            let source_ref = source_key.as_str();
+            let source_ref = source_key.as_ref();
             let close = close_progress(
                 self.slots[idx].close_started,
                 self.slots[idx].close_duration,
@@ -1299,7 +1298,7 @@ impl DockState {
                 self.bin_node.hide();
             }
 
-            if let Some(tray_rect) = self.tray_button_rect_in(&content, pill_top, pill_h) {
+            if let Some(tray_rect) = self.tray_button_rect_in(content, pill_top, pill_h) {
                 let (tray_main_start, tray_main_end) = axis.main_span(tray_rect);
                 let tray_main_center = (tray_main_start + tray_main_end) * 0.5;
                 let tray_cross_center = if vertical {
@@ -1386,7 +1385,7 @@ impl DockState {
             }
 
             let divider_x = self
-                .trail_divider_x(&content, &sm)
+                .trail_divider_x(content, &sm)
                 .filter(|x| show_dividers && !tray_span.is_some_and(|(left, _)| *x < left));
             if let Some(wdiv_x) = divider_x {
                 if vertical {
@@ -1422,8 +1421,8 @@ impl DockState {
             self.bin_node.hide();
         }
 
-        self.sync_keyboard_focus_visual(&content, dpi);
-        self.sync_edit_visuals(&content, pill_rect, &sm);
+        self.sync_keyboard_focus_visual(content, dpi);
+        self.sync_edit_visuals(content, pill_rect, &sm);
 
         // 4b. Scroll edge scrim + chevron overlays (only visible when dock content overflows).
         if sm.can_scroll_left {
@@ -1674,12 +1673,12 @@ impl DockState {
             let cx = bin_rc.map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("RecycleBin")), cx, pill_top - 8.0))
         } else if self.hovered_tray {
-            let tray_rc = self.tray_button_rect_in(&content, pill_top, pill_h);
+            let tray_rc = self.tray_button_rect_in(content, pill_top, pill_h);
             let cx = tray_rc.map_or(pill_left + pill_w - 110.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
             && self.active_tray_pins.get(index).is_some()
-            && let Some(tray) = self.tray_button_rect_in(&content, pill_top, pill_h)
+            && let Some(tray) = self.tray_button_rect_in(content, pill_top, pill_h)
         {
             let (left, _, right, _) = tray_pin_rect(
                 tray,
