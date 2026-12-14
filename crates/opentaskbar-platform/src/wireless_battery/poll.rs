@@ -143,6 +143,14 @@ pub fn read_hid_string(handle: Handle, is_serial: bool) -> String {
 }
 
 pub fn enumerate_hid_devices() -> Vec<HidDevice> {
+    enumerate_collections(false)
+}
+
+pub(super) fn enumerate_collection_metadata() -> Vec<HidDevice> {
+    enumerate_collections(true)
+}
+
+fn enumerate_collections(metadata_only: bool) -> Vec<HidDevice> {
     let mut guid = HID_CLASS_GUID;
     unsafe { HidD_GetHidGuid(&mut guid) };
     let set = unsafe {
@@ -202,9 +210,13 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
         if path.is_empty() {
             continue;
         }
-        let container = setupdi_prop_container(set, &devinfo)
-            .filter(|c| !c.eq_ignore_ascii_case(LOCAL_MACHINE_CONTAINER))
-            .unwrap_or_default();
+        let container = if metadata_only {
+            String::new()
+        } else {
+            setupdi_prop_container(set, &devinfo)
+                .filter(|c| !c.eq_ignore_ascii_case(LOCAL_MACHINE_CONTAINER))
+                .unwrap_or_default()
+        };
         let path_wide = wide(&path);
         let meta = unsafe {
             OwnedHandle::new(CreateFileW(
@@ -231,7 +243,8 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
         }
         let mut caps: HidpCaps = unsafe { std::mem::zeroed() };
         let mut battery_caps = Vec::new();
-        if unsafe { HidP_GetCaps(pp, &mut caps) } == HIDP_STATUS_SUCCESS {
+        let valid_caps = unsafe { HidP_GetCaps(pp, &mut caps) } == HIDP_STATUS_SUCCESS;
+        if valid_caps && !metadata_only {
             extract_value_caps(
                 pp,
                 HIDP_FEATURE,
@@ -248,6 +261,9 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
             );
         }
         unsafe { HidD_FreePreparsedData(pp) };
+        if metadata_only && !valid_caps {
+            continue;
+        }
         result.push(HidDevice {
             path,
             vid: attrs.vendor_id,
@@ -258,7 +274,11 @@ pub fn enumerate_hid_devices() -> Vec<HidDevice> {
             output_len: caps.output_report_byte_length,
             feature_len: caps.feature_report_byte_length,
             product: read_hid_string(meta.raw(), false),
-            serial: read_hid_string(meta.raw(), true),
+            serial: if metadata_only {
+                String::new()
+            } else {
+                read_hid_string(meta.raw(), true)
+            },
             container,
             battery_caps,
         });

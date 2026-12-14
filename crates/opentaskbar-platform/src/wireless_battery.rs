@@ -35,12 +35,14 @@ use opentaskbar_core::settings::DockSettings;
 use crate::win32_helpers::wide;
 
 mod aggregate;
+mod diagnostics;
 mod helpers;
 mod model;
 mod poll;
 mod vendors;
 
 pub use self::aggregate::*;
+pub use self::diagnostics::request_hid_collection_dump;
 pub use self::helpers::*;
 pub use self::model::*;
 pub use self::poll::*;
