@@ -606,6 +606,32 @@ impl Card {
         Ok(true)
     }
 
+    fn paint_desktop(&mut self, engine: &DcompEngine, l: Layout) -> Result<()> {
+        let (sw, sh) = preview_surface_dims(l);
+        if self.surface.is_none() {
+            self.surface = Some(preview_surface(engine, l)?);
+        }
+        if let Some(refl) = &mut self.reflection
+            && refl.surface.is_none()
+        {
+            refl.surface = Some(preview_surface(engine, l)?);
+        }
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(());
+        };
+        let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
+        if capture::paint_desktop(surface, mirror, sw, sh)? {
+            self.image.try_set_content(Some(surface))?;
+            self.icon.set_opacity(0.0);
+            if let Some(refl) = &self.reflection {
+                refl.image.try_set_content(mirror)?;
+                refl.icon.set_opacity(0.0);
+            }
+        }
+        self.sampled = true;
+        Ok(())
+    }
+
     fn fallback(&mut self) -> Result<()> {
         self.image.try_set_content(None)?;
         self.icon.set_opacity(1.0);
@@ -1436,7 +1462,12 @@ impl Scene {
             return Ok(());
         };
         let window = &windows[selected];
-        if !capture::available(window) {
+        if window.hwnd == 0 {
+            self.stream = None;
+            if !card.sampled {
+                card.paint_desktop(&self.engine, self.layout)?;
+            }
+        } else if !capture::available(window) {
             self.stream = None;
             card.fallback()?;
         } else if let Some(stream) = &mut self.stream {
@@ -1480,7 +1511,11 @@ impl Scene {
                     .then_some(i)
                 });
                 let Some(i) = next else { break };
-                if capture::available(&windows[i])
+                if windows[i].hwnd == 0 {
+                    if let Some(card) = self.cards.get_mut(&i) {
+                        let _ = card.paint_desktop(&self.engine, self.layout);
+                    }
+                } else if capture::available(&windows[i])
                     && let Ok(stream) = Capture::start(&windows[i])
                 {
                     self.snapshots.push((i, stream, Instant::now()));

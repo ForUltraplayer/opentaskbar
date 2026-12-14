@@ -1,5 +1,6 @@
 //! Window-only capture. Never fall back to sampling the desktop behind a protected window.
 use std::mem::ManuallyDrop;
+use std::sync::Mutex;
 
 use crate::design::{d2d::d2d_rect as rect, spatial_glass};
 use crate::dock::dcomp::{DcompEngine, color_rgba};
@@ -26,11 +27,12 @@ use windows_sys::Win32::{
         DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
         DwmUpdateThumbnailProperties,
     },
+    Graphics::Gdi::{COLOR_DESKTOP, GetSysColor},
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, GetSystemMetrics, GetWindowDisplayAffinity,
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-        WS_POPUP,
+        SPI_GETDESKWALLPAPER, SW_SHOWNOACTIVATE, ShowWindow, SystemParametersInfoW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 
@@ -435,6 +437,159 @@ fn paint(
             });
             mirror.EndDraw()?;
             result?;
+        }
+    }
+    Ok(true)
+}
+
+struct CachedWallpaper {
+    path: String,
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+static WALLPAPER_CACHE: Mutex<Option<CachedWallpaper>> = Mutex::new(None);
+
+fn current_wallpaper_path() -> Option<String> {
+    let mut buf = [0u16; 520];
+    // SAFETY: `buf` is a caller-owned UTF-16 buffer for `SPI_GETDESKWALLPAPER`.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            buf.as_mut_ptr().cast(),
+            0,
+        ) != 0
+    };
+    if !ok {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = String::from_utf16_lossy(&buf[..len]);
+    (!path.is_empty()).then_some(path)
+}
+
+fn load_wallpaper_bgra(path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    if let Ok(guard) = WALLPAPER_CACHE.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.path == path
+    {
+        return Some((cached.width, cached.height, cached.bgra.clone()));
+    }
+    let img = image::open(path).ok()?;
+    // Downscale huge 4K/8K wallpapers once on load so subsequent opens are instant.
+    let img = if img.width() > 1280 || img.height() > 1280 {
+        img.resize(1280, 1280, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    for px in rgba.chunks_exact(4) {
+        let a = px[3] as u16;
+        let r = ((px[0] as u16 * a) / 255) as u8;
+        let g = ((px[1] as u16 * a) / 255) as u8;
+        let b = ((px[2] as u16 * a) / 255) as u8;
+        bgra.extend_from_slice(&[b, g, r, px[3]]);
+    }
+    if let Ok(mut guard) = WALLPAPER_CACHE.lock() {
+        *guard = Some(CachedWallpaper {
+            path: path.to_owned(),
+            width,
+            height,
+            bgra: bgra.clone(),
+        });
+    }
+    Some((width, height, bgra))
+}
+
+/// Paints the user's current Windows desktop wallpaper (or solid desktop color)
+/// edge-to-edge into the Desktop card surface.
+pub(super) fn paint_desktop(
+    surface: &IDCompositionSurface,
+    mirror: Option<&IDCompositionSurface>,
+    surface_w: f32,
+    surface_h: f32,
+) -> Result<bool> {
+    let wallpaper = current_wallpaper_path().and_then(|p| load_wallpaper_bgra(&p));
+    let dest = rect(0.0, 0.0, surface_w, surface_h);
+    // SAFETY: `surface` and `mirror` are valid DComp surfaces drawn within BeginDraw/EndDraw.
+    unsafe {
+        if let Some((iw, ih, bgra)) = wallpaper {
+            let (w, h) = (iw as f32, ih as f32);
+            let scale = (surface_w / w).max(surface_h / h);
+            let src_w = (surface_w / scale).min(w);
+            let src_h = (surface_h / scale).min(h);
+            let src_x = (w - src_w) * 0.5;
+            let src_y = (h - src_h) * 0.5;
+            let cover_src = rect(src_x, src_y, src_x + src_w, src_y + src_h);
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
+                    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode:
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            let draw_bmp = |dc: &ID2D1DeviceContext, mode: D2D1_INTERPOLATION_MODE| -> Result<()> {
+                let bmp = dc.CreateBitmap(
+                    windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                        width: iw,
+                        height: ih,
+                    },
+                    Some(bgra.as_ptr().cast()),
+                    iw * 4,
+                    &props,
+                )?;
+                dc.DrawBitmap(
+                    &bmp,
+                    Some(&raw const dest),
+                    1.0,
+                    mode,
+                    Some(&raw const cover_src),
+                    None,
+                );
+                Ok(())
+            };
+            let dc = begin(surface)?;
+            let res = draw_bmp(&dc, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+            surface.EndDraw()?;
+            res?;
+            if let Some(mirror) = mirror {
+                let dc = begin(mirror)?;
+                let res = draw_faded(&dc, surface_w, surface_h, || {
+                    draw_bmp(&dc, D2D1_INTERPOLATION_MODE_LINEAR)
+                });
+                mirror.EndDraw()?;
+                res?;
+            }
+        } else {
+            let rgb = GetSysColor(COLOR_DESKTOP);
+            let color = color_rgba(
+                (rgb & 0xFF) as u8,
+                ((rgb >> 8) & 0xFF) as u8,
+                ((rgb >> 16) & 0xFF) as u8,
+                1.0,
+            );
+            let dc = begin(surface)?;
+            let brush = dc.CreateSolidColorBrush(&raw const color, None)?;
+            dc.FillRectangle(&raw const dest, &brush);
+            surface.EndDraw()?;
+            if let Some(mirror) = mirror {
+                let dc = begin(mirror)?;
+                let res = draw_faded(&dc, surface_w, surface_h, || {
+                    let brush = dc.CreateSolidColorBrush(&raw const color, None)?;
+                    dc.FillRectangle(&raw const dest, &brush);
+                    Ok(())
+                });
+                mirror.EndDraw()?;
+                res?;
+            }
         }
     }
     Ok(true)
