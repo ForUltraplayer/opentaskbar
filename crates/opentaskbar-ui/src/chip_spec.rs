@@ -362,11 +362,12 @@ pub enum WidgetChipSpec {
         delta: String,
         status: Option<String>,
     },
-    /// `DayProgressWidget.cs`: `[22px RingMeter (WidgetBlue)] [13px SemiBold %] [11.5px "day"]`
+    /// `DayProgressWidget.cs`: localized percentage and/or 10-segment progress bar
     DayProgress {
         ratio: f32,
         percent: String,
         unit: String,
+        mode: opentaskbar_core::settings::PeriodProgressChipMode,
     },
     /// `TimedWidgetTile.xaml` & `FocusWidget.xaml`: `[Icon 16px] [13px Tabular Time] [26x26 Play/Pause]`
     Timed {

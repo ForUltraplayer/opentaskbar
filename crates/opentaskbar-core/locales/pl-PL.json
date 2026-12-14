@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Talia z odbiciem",
     "AltTabStyleOverviewGrid": "Siatka podglądu",
     "AltTabStyleIconStrip": "Pasek ikon",
-    "AltTabStyleRadialWheel": "Koło radialne"
+    "AltTabStyleRadialWheel": "Koło radialne",
+    "PeriodProgressChipMode": "Widok w docku",
+    "PeriodProgressChipModeBoth": "Pasek i procent",
+    "PeriodProgressChipModeBar": "Tylko pasek",
+    "PeriodProgressChipModePercent": "Tylko procent"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nie przeszkadzaÄ",

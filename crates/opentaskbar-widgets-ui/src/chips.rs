@@ -742,6 +742,7 @@ impl WidgetRuntime {
                     ratio: day,
                     percent: day_progress_percent_text(day),
                     unit: format!("{} · {left_suffix}", loc::t("DayProgressUnit")),
+                    mode: settings.period_progress_chip_mode("dayprogress"),
                 }
             }
             "weekprogress" | "monthprogress" | "yearprogress" => {
@@ -768,6 +769,7 @@ impl WidgetRuntime {
                     ratio,
                     percent: day_progress_percent_text(ratio),
                     unit: format!("{} · {left_suffix}", loc::t(unit_key)),
+                    mode: settings.period_progress_chip_mode(id),
                 }
             }
             "prayer" => {
@@ -1817,21 +1819,41 @@ impl WidgetRuntime {
             }
             "dayprogress" => {
                 let (day, _, _, left) = day_progress_metrics();
-                loc::t_fmt(
-                    "WidgetDayProgressTooltip",
-                    &[&format!("{:.0}", day * 100.0), &left.to_string()],
+                format!(
+                    "{} · {}",
+                    loc::t("DayProgressUnit"),
+                    loc::t_fmt(
+                        "WidgetDayProgressTooltip",
+                        &[&format!("{:.0}", day * 100.0), &left.to_string()],
+                    )
                 )
             }
             "weekprogress" | "monthprogress" | "yearprogress" => {
                 let detail = telemetry::day_progress_detail();
-                let (ratio, left_days) = match id {
-                    "weekprogress" => (detail.week_ratio, detail.week_remaining_days()),
-                    "monthprogress" => (detail.month_ratio, detail.month_remaining_days()),
-                    _ => (detail.year_ratio, detail.year_remaining_days()),
+                let (ratio, unit_key, left_days) = match id {
+                    "weekprogress" => (
+                        detail.week_ratio,
+                        "WeekProgressUnit",
+                        detail.week_remaining_days(),
+                    ),
+                    "monthprogress" => (
+                        detail.month_ratio,
+                        "MonthProgressUnit",
+                        detail.month_remaining_days(),
+                    ),
+                    _ => (
+                        detail.year_ratio,
+                        "YearProgressUnit",
+                        detail.year_remaining_days(),
+                    ),
                 };
-                loc::t_fmt(
-                    "WidgetPeriodProgressTooltip",
-                    &[&format!("{:.0}", ratio * 100.0), &left_days.to_string()],
+                format!(
+                    "{} · {}",
+                    loc::t(unit_key),
+                    loc::t_fmt(
+                        "WidgetPeriodProgressTooltip",
+                        &[&format!("{:.0}", ratio * 100.0), &left_days.to_string()],
+                    )
                 )
             }
             "stopwatch" | "countdown" | "focus" => {

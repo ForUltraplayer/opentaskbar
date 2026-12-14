@@ -308,13 +308,17 @@ pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "Se
 /// canonicalization drops any `extra` copy so it cannot round-trip.
 /// `AiUsageRingOverrides` is deliberately absent: it is an `extra`-only
 /// per-provider map and stays the authority for per-provider resolution.
-pub const TYPED_AUTHORITY_KEYS: [&str; 6] = [
+pub const TYPED_AUTHORITY_KEYS: [&str; 10] = [
     "WeatherUnit",
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
     "WorldclockCities",
     "CryptoPinnedSymbol",
+    "DayProgressChipMode",
+    "WeekProgressChipMode",
+    "MonthProgressChipMode",
+    "YearProgressChipMode",
 ];
 
 /// `extra` string-list keys behind the multi-instance chips (one dock chip
@@ -341,7 +345,7 @@ pub const INSTANCE_LIST_KEYS: [&str; 7] = [
 /// canonicalization, so old files keep loading (unknown keys are tolerated by serde)
 /// without carrying the dead keys forward on the next save. `AiUsageProviders` is in
 /// the list too, but only after the AiUsage migration has read its bits.
-pub const RETIRED_SETTINGS_KEYS: [&str; 38] = [
+pub const RETIRED_SETTINGS_KEYS: [&str; 42] = [
     "ShowMedia",
     "ShowFocus",
     "ShowAudio",
@@ -373,6 +377,10 @@ pub const RETIRED_SETTINGS_KEYS: [&str; 38] = [
     "IgnoredWirelessDevices",
     "AiUsageRing",
     "WorldclockCities",
+    "DayProgressChipMode",
+    "WeekProgressChipMode",
+    "MonthProgressChipMode",
+    "YearProgressChipMode",
     // `full_width` bool/alias retired in favour of `DockWidthMode::Fill` (migrated on load).
     "FullWidth",
     "Layout",
@@ -522,6 +530,13 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             .as_str()
             .and_then(normalized_crypto_symbol)
             .map(Value::String),
+        "DayProgressChipMode"
+        | "WeekProgressChipMode"
+        | "MonthProgressChipMode"
+        | "YearProgressChipMode" => value
+            .as_str()
+            .and_then(PeriodProgressChipMode::parse)
+            .map(|mode| Value::String(mode.as_str().to_owned())),
         _ => None,
     }
 }
@@ -852,6 +867,7 @@ impl DockSettings {
 
     /// Re-applies the legacy migrations to already-deserialized settings (no raw JSON needed).
     pub fn migrate_legacy(&mut self) {
+        self.normalize_period_progress_fields();
         // The onboarding flow has been removed, so discard its persisted progress when an
         // older settings file is loaded instead of carrying it forward as an unknown key.
         self.extra.remove("OpenTaskbarGettingStarted");
@@ -1355,6 +1371,7 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.normalize_analytics_fields();
     settings.normalize_markets_fields();
     settings.normalize_crypto_fields();
+    settings.normalize_period_progress_fields();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);

@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "倒影卡组",
     "AltTabStyleOverviewGrid": "总览网格",
     "AltTabStyleIconStrip": "图标条",
-    "AltTabStyleRadialWheel": "径向轮盘"
+    "AltTabStyleRadialWheel": "径向轮盘",
+    "PeriodProgressChipMode": "停靠栏显示",
+    "PeriodProgressChipModeBoth": "进度条和百分比",
+    "PeriodProgressChipModeBar": "仅进度条",
+    "PeriodProgressChipModePercent": "仅百分比"
   },
   "widgets": {
     "IslandDoNotDisturb": "è¯·å¿ææ°",

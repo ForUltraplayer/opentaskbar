@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Spiegeldeck",
     "AltTabStyleOverviewGrid": "Übersichtsraster",
     "AltTabStyleIconStrip": "Symbolleiste",
-    "AltTabStyleRadialWheel": "Radialrad"
+    "AltTabStyleRadialWheel": "Radialrad",
+    "PeriodProgressChipMode": "Dock-Ansicht",
+    "PeriodProgressChipModeBoth": "Balken und Prozent",
+    "PeriodProgressChipModeBar": "Nur Balken",
+    "PeriodProgressChipModePercent": "Nur Prozent"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nicht stören",

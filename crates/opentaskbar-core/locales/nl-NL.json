@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Spiegelend deck",
     "AltTabStyleOverviewGrid": "Overzichtsraster",
     "AltTabStyleIconStrip": "Pictogramstrook",
-    "AltTabStyleRadialWheel": "Radiaal wiel"
+    "AltTabStyleRadialWheel": "Radiaal wiel",
+    "PeriodProgressChipMode": "Dock-weergave",
+    "PeriodProgressChipModeBoth": "Balk en percentage",
+    "PeriodProgressChipModeBar": "Alleen balk",
+    "PeriodProgressChipModePercent": "Alleen percentage"
   },
   "widgets": {
     "IslandDoNotDisturb": "Niet storen",

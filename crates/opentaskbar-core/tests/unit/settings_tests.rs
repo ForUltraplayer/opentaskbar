@@ -2949,3 +2949,69 @@ fn legacy_single_currency_file_opens_as_one_instance_and_keeps_its_keys() {
     assert!(reloaded.is_widget_enabled("Currency"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn period_progress_chip_mode_keys_round_trip_and_sanitize() {
+    let dir = temp_dir("cfg-period-progress-modes");
+    let path = dir.join("settings.json");
+
+    // Defaults to "both" for all four period progress widgets.
+    let mut s = DockSettings::default();
+    for id in [
+        "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
+    ] {
+        assert_eq!(
+            s.period_progress_chip_mode(id),
+            PeriodProgressChipMode::Both
+        );
+    }
+
+    // Typed round-trip through JSON with all valid modes.
+    s.set_period_progress_chip_mode("dayprogress", PeriodProgressChipMode::Bar);
+    s.set_period_progress_chip_mode("weekprogress", PeriodProgressChipMode::Percent);
+    s.set_period_progress_chip_mode("monthprogress", PeriodProgressChipMode::Both);
+    s.set_period_progress_chip_mode("yearprogress", PeriodProgressChipMode::Bar);
+    save_to(&path, &s).unwrap();
+    let reloaded = try_load_from(&path).unwrap();
+    assert_eq!(reloaded.day_progress_chip_mode, "bar");
+    assert_eq!(reloaded.week_progress_chip_mode, "percent");
+    assert_eq!(reloaded.month_progress_chip_mode, "both");
+    assert_eq!(reloaded.year_progress_chip_mode, "bar");
+    assert_eq!(
+        reloaded.period_progress_chip_mode("dayprogress"),
+        PeriodProgressChipMode::Bar
+    );
+    assert_eq!(
+        reloaded.period_progress_chip_mode("weekprogress"),
+        PeriodProgressChipMode::Percent
+    );
+    assert_eq!(
+        reloaded.period_progress_chip_mode("monthprogress"),
+        PeriodProgressChipMode::Both
+    );
+    assert_eq!(
+        reloaded.period_progress_chip_mode("yearprogress"),
+        PeriodProgressChipMode::Bar
+    );
+
+    // Invalid values sanitize to "both"; legacy snake_case / mixed-case variants adopt cleanly.
+    let messy = r#"{
+        "DayProgressChipMode": "  PERCENT ",
+        "week_progress_chip_mode": "Bar",
+        "MonthProgressChipMode": "unknown_mode",
+        "year_progress_chip_mode": "invalid"
+    }"#;
+    fs::write(&path, messy).unwrap();
+    let sanitized = try_load_from(&path).unwrap();
+    assert_eq!(sanitized.day_progress_chip_mode, "percent");
+    assert_eq!(sanitized.week_progress_chip_mode, "bar");
+    assert_eq!(sanitized.month_progress_chip_mode, "both");
+    assert_eq!(sanitized.year_progress_chip_mode, "both");
+    assert!(!sanitized.extra.contains_key("week_progress_chip_mode"));
+    assert!(!sanitized.extra.contains_key("year_progress_chip_mode"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

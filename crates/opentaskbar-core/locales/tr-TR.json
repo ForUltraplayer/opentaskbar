@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Yansımalı deste",
     "AltTabStyleOverviewGrid": "Genel bakış ızgarası",
     "AltTabStyleIconStrip": "Simge şeridi",
-    "AltTabStyleRadialWheel": "Dairesel çark"
+    "AltTabStyleRadialWheel": "Dairesel çark",
+    "PeriodProgressChipMode": "Dock görünümü",
+    "PeriodProgressChipModeBoth": "Çubuk ve yüzde",
+    "PeriodProgressChipModeBar": "Yalnızca çubuk",
+    "PeriodProgressChipModePercent": "Yalnızca yüzde"
   },
   "widgets": {
     "IslandDoNotDisturb": "Rahatsız etme",

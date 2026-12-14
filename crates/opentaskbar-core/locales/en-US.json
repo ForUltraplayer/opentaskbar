@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Reflective deck",
     "AltTabStyleOverviewGrid": "Overview grid",
     "AltTabStyleIconStrip": "Icon strip",
-    "AltTabStyleRadialWheel": "Radial wheel"
+    "AltTabStyleRadialWheel": "Radial wheel",
+    "PeriodProgressChipMode": "Dock display",
+    "PeriodProgressChipModeBoth": "Bar and percentage",
+    "PeriodProgressChipModeBar": "Segmented bar only",
+    "PeriodProgressChipModePercent": "Percentage only"
   },
   "widgets": {
     "IslandDoNotDisturb": "Do not disturb",

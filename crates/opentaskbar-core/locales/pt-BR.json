@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Baralho reflexivo",
     "AltTabStyleOverviewGrid": "Grade panorâmica",
     "AltTabStyleIconStrip": "Faixa de ícones",
-    "AltTabStyleRadialWheel": "Roda radial"
+    "AltTabStyleRadialWheel": "Roda radial",
+    "PeriodProgressChipMode": "Exibição no dock",
+    "PeriodProgressChipModeBoth": "Barra e porcentagem",
+    "PeriodProgressChipModeBar": "Somente barra",
+    "PeriodProgressChipModePercent": "Somente porcentagem"
   },
   "widgets": {
     "IslandDoNotDisturb": "Não incomodar",

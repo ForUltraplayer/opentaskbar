@@ -91,6 +91,7 @@ fn preview_width_for_spec(
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
         }
+        WidgetChipSpec::DayProgress { mode, .. } => widgets::period_progress_width_dips(*mode),
         WidgetChipSpec::Media { .. } => return default_width,
         WidgetChipSpec::WorldClock { .. } | WidgetChipSpec::Analytics { .. } => default_width,
         WidgetChipSpec::Social {
@@ -1100,7 +1101,8 @@ mod tests {
 
     #[test]
     fn period_progress_previews_render_day_progress_specs() {
-        let settings = DockSettings::default();
+        use opentaskbar_core::settings::PeriodProgressChipMode;
+        let mut settings = DockSettings::default();
         let runtime = preview_runtime(&settings);
         for id in [
             "dayprogress",
@@ -1108,8 +1110,23 @@ mod tests {
             "monthprogress",
             "yearprogress",
         ] {
-            let (spec, _) = preview_spec(&runtime, id, &settings, true);
-            assert!(matches!(spec, WidgetChipSpec::DayProgress { .. }), "{id}");
+            for (mode, expected_w) in [
+                (PeriodProgressChipMode::Both, 112.0),
+                (PeriodProgressChipMode::Bar, 76.0),
+                (PeriodProgressChipMode::Percent, 52.0),
+            ] {
+                settings.set_period_progress_chip_mode(id, mode);
+                let (spec, _) = preview_spec(&runtime, id, &settings, true);
+                assert!(
+                    matches!(spec, WidgetChipSpec::DayProgress { mode: actual, .. } if actual == mode),
+                    "{id} {mode:?}"
+                );
+                let width = preview_width_for_spec(&spec, 112.0, &settings, 1.0);
+                assert!(
+                    (width - expected_w).abs() < f32::EPSILON,
+                    "{id} {mode:?} preview width: {width}"
+                );
+            }
         }
     }
 }

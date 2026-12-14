@@ -975,6 +975,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
                 s(34.0)
             }
         }
+        FlyoutBlock::MiniProgressBar { .. } => s(18.0),
         FlyoutBlock::ActionRow { subtitle, .. } => {
             (if subtitle.is_some() { s(42.0) } else { s(34.0) }) + s(4.0)
         }
@@ -1444,6 +1445,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     s(34.0)
                 };
             }
+            FlyoutBlock::MiniProgressBar { .. } => y += s(18.0),
             FlyoutBlock::ActionRow { id, subtitle, .. } => {
                 let h = if subtitle.is_some() { s(42.0) } else { s(34.0) };
                 targets.push(HitTarget::click(
@@ -1719,6 +1721,12 @@ mod height_parity_tests {
                 label: "progress".to_owned(),
                 value_text: "10%".to_owned(),
                 ratio: 0.1,
+                tone: BarTone::Accent,
+            },
+            FlyoutBlock::MiniProgressBar {
+                label: "mini".to_owned(),
+                value_text: "42%".to_owned(),
+                ratio: 0.42,
                 tone: BarTone::Accent,
             },
             FlyoutBlock::ActionRow {

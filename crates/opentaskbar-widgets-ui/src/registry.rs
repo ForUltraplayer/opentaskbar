@@ -228,9 +228,9 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Day Progress",
         "WidgetDayProgress",
         "Time & Weather",
-        146.0,
+        112.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::First,
     ),
@@ -239,9 +239,9 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Week Progress",
         "WidgetWeekProgress",
         "Time & Weather",
-        146.0,
+        112.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::First,
     ),
@@ -250,9 +250,9 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Month Progress",
         "WidgetMonthProgress",
         "Time & Weather",
-        146.0,
+        112.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::First,
     ),
@@ -261,9 +261,9 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Year Progress",
         "WidgetYearProgress",
         "Time & Weather",
-        146.0,
+        112.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::First,
     ),
@@ -1342,6 +1342,18 @@ pub fn netspeed_width_dips(compact: bool) -> f32 {
 #[must_use]
 pub fn brightness_width_dips(show_percent: bool) -> f32 {
     if show_percent { 136.0 } else { 48.0 }
+}
+
+/// Dynamic Period Progress chip width (`112` bar + percentage, `76` bar only, `52` percentage only).
+#[must_use]
+pub const fn period_progress_width_dips(
+    mode: opentaskbar_core::settings::PeriodProgressChipMode,
+) -> f32 {
+    match mode {
+        opentaskbar_core::settings::PeriodProgressChipMode::Both => 112.0,
+        opentaskbar_core::settings::PeriodProgressChipMode::Bar => 76.0,
+        opentaskbar_core::settings::PeriodProgressChipMode::Percent => 52.0,
+    }
 }
 
 /// Dynamic Prayer chip width (`152` full two-line layout, `90` compact single time line).

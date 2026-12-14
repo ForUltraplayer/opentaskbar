@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Дзеркальна колода",
     "AltTabStyleOverviewGrid": "Оглядова сітка",
     "AltTabStyleIconStrip": "Стрічка значків",
-    "AltTabStyleRadialWheel": "Радіальне колесо"
+    "AltTabStyleRadialWheel": "Радіальне колесо",
+    "PeriodProgressChipMode": "Відображення в доці",
+    "PeriodProgressChipModeBoth": "Шкала і відсоток",
+    "PeriodProgressChipModeBar": "Лише шкала",
+    "PeriodProgressChipModePercent": "Лише відсоток"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ ÑÑÑÐ±ÑÐ²Ð°ÑÐ¸",

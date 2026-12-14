@@ -351,6 +351,7 @@ fn vertical_widget_summary(
             ratio,
             percent,
             unit,
+            ..
         } => (percent.clone(), unit.clone(), Some(*ratio)),
         WidgetChipSpec::Timed {
             is_focus,
@@ -856,9 +857,8 @@ impl DcompEngine {
                 let date_w = measure(&date_label, 12.0, false)?;
                 Some(island_clock_row_width(time_w, date_w))
             }
-            WidgetChipSpec::DayProgress { percent, unit, .. } => {
-                let percent_w = measure(percent, 12.0, true)?.max(measure("100%", 12.0, true)?);
-                Some(44.0 + percent_w.max(measure(unit, 10.0, false)?))
+            WidgetChipSpec::DayProgress { mode, .. } => {
+                Some(crate::widgets::period_progress_width_dips(*mode))
             }
             _ => None,
         }
@@ -2583,16 +2583,19 @@ impl DcompEngine {
                 WidgetChipSpec::DayProgress {
                     ratio,
                     percent,
-                    unit,
+                    mode,
+                    ..
                 } => {
                     draw_card(border_rgb)?;
-                    let short_label = unit.split(" · ").next().unwrap_or(unit).trim().to_owned();
-                    let pill = crate::widgets::island_system::SystemPill::Day {
-                        label: short_label,
-                        percent: percent.clone(),
-                        ratio: *ratio,
-                    };
-                    self.draw_system_pill(dc, &pill, width_dips, height_dips, is_dark)?;
+                    self.draw_period_progress_chip(
+                        dc,
+                        percent,
+                        *ratio,
+                        *mode,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                    )?;
                 }
                 WidgetChipSpec::Timed {
                     is_focus,

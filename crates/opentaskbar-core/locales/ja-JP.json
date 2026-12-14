@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "リフレクティブデッキ",
     "AltTabStyleOverviewGrid": "オーバービューグリッド",
     "AltTabStyleIconStrip": "アイコンストリップ",
-    "AltTabStyleRadialWheel": "ラジアルホイール"
+    "AltTabStyleRadialWheel": "ラジアルホイール",
+    "PeriodProgressChipMode": "ドック表示",
+    "PeriodProgressChipModeBoth": "バーとパーセント",
+    "PeriodProgressChipModeBar": "バーのみ",
+    "PeriodProgressChipModePercent": "パーセントのみ"
   },
   "widgets": {
     "IslandDoNotDisturb": "å¿ç­ä¸å¯",

@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "倒影卡組",
     "AltTabStyleOverviewGrid": "總覽格線",
     "AltTabStyleIconStrip": "圖示條",
-    "AltTabStyleRadialWheel": "放射輪盤"
+    "AltTabStyleRadialWheel": "放射輪盤",
+    "PeriodProgressChipMode": "停靠列顯示",
+    "PeriodProgressChipModeBoth": "進度條與百分比",
+    "PeriodProgressChipModeBar": "僅進度條",
+    "PeriodProgressChipModePercent": "僅百分比"
   },
   "widgets": {
     "IslandDoNotDisturb": "è«å¿ææ¾",

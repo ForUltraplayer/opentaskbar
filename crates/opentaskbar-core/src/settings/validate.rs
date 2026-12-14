@@ -249,6 +249,48 @@ impl DockSettings {
             normalized_crypto_symbol(&self.crypto_pinned_symbol).unwrap_or_default();
     }
 
+    /// Returns the sanitized dock chip display mode for a period progress widget.
+    pub fn period_progress_chip_mode(&self, widget_id: &str) -> PeriodProgressChipMode {
+        let raw = if eq_compact_ascii(widget_id, "weekprogress") {
+            &self.week_progress_chip_mode
+        } else if eq_compact_ascii(widget_id, "monthprogress") {
+            &self.month_progress_chip_mode
+        } else if eq_compact_ascii(widget_id, "yearprogress") {
+            &self.year_progress_chip_mode
+        } else {
+            &self.day_progress_chip_mode
+        };
+        PeriodProgressChipMode::from_str_sanitized(raw)
+    }
+
+    /// Updates the dock chip display mode for a period progress widget.
+    pub fn set_period_progress_chip_mode(&mut self, widget_id: &str, mode: PeriodProgressChipMode) {
+        let value = mode.as_str().to_owned();
+        if eq_compact_ascii(widget_id, "weekprogress") {
+            self.week_progress_chip_mode = value;
+        } else if eq_compact_ascii(widget_id, "monthprogress") {
+            self.month_progress_chip_mode = value;
+        } else if eq_compact_ascii(widget_id, "yearprogress") {
+            self.year_progress_chip_mode = value;
+        } else {
+            self.day_progress_chip_mode = value;
+        }
+    }
+
+    /// Sanitizes all four period-progress chip mode strings to `"both" | "bar" | "percent"`.
+    pub fn normalize_period_progress_fields(&mut self) {
+        for field in [
+            &mut self.day_progress_chip_mode,
+            &mut self.week_progress_chip_mode,
+            &mut self.month_progress_chip_mode,
+            &mut self.year_progress_chip_mode,
+        ] {
+            PeriodProgressChipMode::from_str_sanitized(field)
+                .as_str()
+                .clone_into(field);
+        }
+    }
+
     /// The validated Aladhan calculation method, or `None` while auto is selected.
     pub fn prayer_method_id(&self) -> Option<u8> {
         self.prayer_method.filter(|m| PRAYER_METHOD_IDS.contains(m))

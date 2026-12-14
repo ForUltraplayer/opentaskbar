@@ -78,6 +78,8 @@ pub fn run_background_tick() {
 /// One second matches the clock's second hand, the stopwatch/countdown display,
 /// stats sampling and the network speed-test progress (no sub-second repaint).
 pub const LIVE_TICK_MS: u32 = 1000;
+/// One-minute cadence for slow period-progress flyouts that never need 1 s ticks.
+pub const LIVE_MINUTE_TICK_MS: u32 = 60_000;
 /// Sub-second live tick used only while a running centisecond display (an
 /// active stopwatch `mm:ss.cc` hero) is on screen, so the hundredths column
 /// stays live without speeding up every other live flyout.
@@ -459,7 +461,12 @@ pub fn live_tick_delay_now(interval: u32) -> u32 {
 /// Pure spec-driven policy, so the `FlyoutSpec` contract stays unchanged.
 #[must_use]
 pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> u32 {
-    if spec_shows_centiseconds(spec) && spec_timer_is_running(spec) {
+    if matches!(
+        spec.atmosphere,
+        Some(crate::atmosphere::SurfaceAtmosphere::DayProgress(_))
+    ) {
+        LIVE_MINUTE_TICK_MS
+    } else if spec_shows_centiseconds(spec) && spec_timer_is_running(spec) {
         LIVE_FAST_TICK_MS
     } else {
         LIVE_TICK_MS
@@ -953,6 +960,13 @@ pub enum FlyoutBlock {
         ratio: f32,
         tone: BarTone,
     },
+    /// Compact 18 DIP single-line progress bar (label, thin meter, value).
+    MiniProgressBar {
+        label: String,
+        value_text: String,
+        ratio: f32,
+        tone: BarTone,
+    },
     ActionRow {
         id: u32,
         title: String,
@@ -1183,5 +1197,20 @@ mod live_tick_tests {
     fn only_quick_notes_uses_a_live_tick_for_draft_recovery() {
         assert!(live_tick_tag("quicknotes"));
         assert!(!live_tick_tag("todo"));
+    }
+
+    #[test]
+    fn period_progress_does_not_drive_one_second_ticks() {
+        let spec = FlyoutSpec {
+            atmosphere: Some(crate::atmosphere::SurfaceAtmosphere::DayProgress(
+                crate::atmosphere::DayArcPhase::Midday,
+            )),
+            title: "Day progress".to_owned(),
+            subtitle: None,
+            width_dips: 264.0,
+            blocks: Vec::new(),
+        };
+        assert_eq!(live_tick_ms_for_spec(&spec), LIVE_MINUTE_TICK_MS);
+        assert_ne!(live_tick_ms_for_spec(&spec), LIVE_TICK_MS);
     }
 }

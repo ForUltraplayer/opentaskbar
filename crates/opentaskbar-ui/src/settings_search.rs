@@ -767,6 +767,13 @@ pub fn catalog(
     // Widgets — inline card settings
     const WIDGET_SETTINGS: &[(&str, &str, &str, &str, &str)] = &[
         (
+            "dayprogress",
+            "PeriodProgressChipMode",
+            "WidgetDayProgress",
+            "",
+            "day week month year progress dock chip bar percent display",
+        ),
+        (
             "dev_resend",
             "AiUsageApiKeyLabel",
             "WidgetDevResend",

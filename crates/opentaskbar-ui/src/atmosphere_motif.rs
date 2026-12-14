@@ -2122,3 +2122,261 @@ pub fn draw_builtin_motif(
         Ok(())
     }
 }
+
+/// Static sky/horizon motif painted inside the Period Progress flyout header band:
+/// phase-tuned horizon glow, crisp horizon rule, celestial arc, sun/crescent moon
+/// positioned by `progress` (`0.0..=1.0`), and 7 fixed stars at `DayArcPhase::Night`.
+///
+/// Rendered once on flyout open (zero per-second timers or redraws).
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dc` must be between `BeginDraw` and `EndDraw`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_sky_horizon_motif(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    width: f32,
+    height: f32,
+    dpi: f32,
+    phase: DayArcPhase,
+    pal: AmbientPalette,
+    is_dark: bool,
+    progress: f32,
+) -> Result<()> {
+    let s = |d: f32| d * dpi;
+    let t = progress.clamp(0.0, 1.0);
+    let horizon_y = (height * 0.54).min(s(74.0)).max(s(40.0));
+    let x_left = (width * 0.42).max(s(96.0));
+    let x_right = (width - s(14.0)).max(x_left + s(48.0));
+    let arc_cx = (x_left + x_right) * 0.5;
+    let arc_rx = ((x_right - x_left) * 0.44).max(s(22.0));
+    let arc_ry = (horizon_y - s(16.0)).clamp(s(16.0), s(36.0));
+
+    let (sky_top, sky_horizon, body_rgb) = match phase {
+        DayArcPhase::Dawn => ((51, 23, 39), (253, 186, 116), (253, 186, 116)),
+        DayArcPhase::Morning => ((12, 47, 79), (125, 211, 252), (254, 240, 138)),
+        DayArcPhase::Midday => ((15, 46, 89), (147, 197, 253), (253, 224, 71)),
+        DayArcPhase::Sunset => ((46, 18, 51), (251, 146, 60), (251, 146, 60)),
+        DayArcPhase::Night => ((11, 16, 38), (99, 102, 241), (226, 232, 240)),
+    };
+
+    // SAFETY: all brushes and geometries are created and consumed on the caller's live target.
+    unsafe {
+        // Soft sky-to-horizon vertical accent wash in the right sky pocket.
+        let sky_stops = dc.CreateGradientStopCollection(
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: color_rgba(
+                        sky_top.0,
+                        sky_top.1,
+                        sky_top.2,
+                        if is_dark { 0.16 } else { 0.10 },
+                    ),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.78,
+                    color: color_rgba(
+                        sky_horizon.0,
+                        sky_horizon.1,
+                        sky_horizon.2,
+                        if is_dark { 0.22 } else { 0.16 },
+                    ),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: color_rgba(sky_horizon.0, sky_horizon.1, sky_horizon.2, 0.0),
+                },
+            ],
+            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        let sky_brush = dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: 0.0, Y: 0.0 },
+                endPoint: Vector2 {
+                    X: 0.0,
+                    Y: horizon_y + s(12.0),
+                },
+            },
+            None,
+            &sky_stops,
+        )?;
+        dc.FillRectangle(&rect(0.0, 0.0, width, horizon_y + s(12.0)), &sky_brush);
+
+        // Fixed deterministic starfield at night (7 stars, zero animation).
+        if phase == DayArcPhase::Night {
+            let star_brush = dc.CreateSolidColorBrush(
+                &color_rgba(226, 232, 240, if is_dark { 0.72 } else { 0.56 }),
+                None,
+            )?;
+            let stars: [(f32, f32, f32); 7] = [
+                (0.48, 0.16, 1.05),
+                (0.56, 0.28, 0.85),
+                (0.64, 0.12, 1.20),
+                (0.73, 0.24, 0.90),
+                (0.81, 0.15, 1.15),
+                (0.89, 0.30, 0.80),
+                (0.60, 0.38, 0.75),
+            ];
+            for (nx, ny, radius) in stars {
+                let sx = width * nx;
+                let sy = horizon_y * ny;
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: sx, Y: sy },
+                        radiusX: s(radius),
+                        radiusY: s(radius),
+                    },
+                    &star_brush,
+                );
+            }
+        }
+
+        // Subtle semicircular celestial path above the horizon.
+        let arc_path: ID2D1PathGeometry = factory.CreatePathGeometry()?.into();
+        let sink = arc_path.Open()?;
+        sink.BeginFigure(
+            Vector2 {
+                X: arc_cx - arc_rx,
+                Y: horizon_y,
+            },
+            D2D1_FIGURE_BEGIN_HOLLOW,
+        );
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: Vector2 {
+                X: arc_cx + arc_rx,
+                Y: horizon_y,
+            },
+            size: D2D_SIZE_F {
+                width: arc_rx,
+                height: arc_ry,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        let arc_brush = dc.CreateSolidColorBrush(
+            &color_rgba(
+                pal.accent.0,
+                pal.accent.1,
+                pal.accent.2,
+                if is_dark { 0.34 } else { 0.28 },
+            ),
+            None,
+        )?;
+        dc.DrawGeometry(&arc_path, &arc_brush, s(1.1), None);
+
+        // Crisp horizon line fading cleanly across the sky pocket.
+        let horizon_brush = dc.CreateSolidColorBrush(
+            &color_rgba(
+                sky_horizon.0,
+                sky_horizon.1,
+                sky_horizon.2,
+                if is_dark { 0.42 } else { 0.34 },
+            ),
+            None,
+        )?;
+        dc.DrawLine(
+            Vector2 {
+                X: x_left - s(8.0),
+                Y: horizon_y,
+            },
+            Vector2 {
+                X: x_right + s(4.0),
+                Y: horizon_y,
+            },
+            &horizon_brush,
+            s(1.0),
+            None,
+        );
+
+        // Sun or crescent moon positioned along the arc by normalized progress.
+        let angle = PI * (1.0 - t);
+        let body_x = arc_cx + arc_rx * angle.cos();
+        let body_y = horizon_y - arc_ry * angle.sin();
+
+        let glow_stops = dc.CreateGradientStopCollection(
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: color_rgba(
+                        body_rgb.0,
+                        body_rgb.1,
+                        body_rgb.2,
+                        if is_dark { 0.42 } else { 0.32 },
+                    ),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: color_rgba(body_rgb.0, body_rgb.1, body_rgb.2, 0.0),
+                },
+            ],
+            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        let glow_r = s(13.0);
+        let glow_brush = dc.CreateRadialGradientBrush(
+            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 {
+                    X: body_x,
+                    Y: body_y,
+                },
+                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                radiusX: glow_r,
+                radiusY: glow_r,
+            },
+            None,
+            &glow_stops,
+        )?;
+        dc.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: Vector2 {
+                    X: body_x,
+                    Y: body_y,
+                },
+                radiusX: glow_r,
+                radiusY: glow_r,
+            },
+            &glow_brush,
+        );
+
+        if phase == DayArcPhase::Night {
+            draw_chip_crescent(
+                factory,
+                dc,
+                body_x,
+                body_y,
+                s(5.2),
+                body_rgb,
+                if is_dark { 0.92 } else { 0.84 },
+            )?;
+        } else {
+            let disc_brush = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    body_rgb.0,
+                    body_rgb.1,
+                    body_rgb.2,
+                    if is_dark { 0.95 } else { 0.88 },
+                ),
+                None,
+            )?;
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 {
+                        X: body_x,
+                        Y: body_y,
+                    },
+                    radiusX: s(4.6),
+                    radiusY: s(4.6),
+                },
+                &disc_brush,
+            );
+        }
+
+        Ok(())
+    }
+}
