@@ -358,6 +358,21 @@ fn day_progress_respects_leap_year_and_first_day_of_week() {
 }
 
 #[test]
+fn period_remaining_days_follow_calendar_boundaries() {
+    let leap_day = day_progress_detail_for(2024, 2, 29, 4, 12, 0, 1);
+    assert_eq!(leap_day.month_remaining_days(), 0);
+    assert_eq!(leap_day.year_remaining_days(), 306);
+    assert!((leap_day.month_ratio - 28.5 / 29.0).abs() < 0.001);
+    let sunday = day_progress_detail_for(2023, 12, 31, 0, 23, 59, 1);
+    assert_eq!(sunday.week_remaining_days(), 0);
+    assert_eq!(sunday.year_remaining_days(), 0);
+    let monday = day_progress_detail_for(2024, 1, 1, 1, 0, 0, 1);
+    assert_eq!(monday.week_remaining_days(), 6);
+    assert_eq!(monday.month_remaining_days(), 30);
+    assert_eq!(monday.year_remaining_days(), 365);
+}
+
+#[test]
 fn numeric_system_date_is_numeric_not_text_month() {
     let settings = DockSettings {
         date_style: ClockDateStyle::NumericDate,

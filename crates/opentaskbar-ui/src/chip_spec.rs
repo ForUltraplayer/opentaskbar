@@ -562,7 +562,8 @@ pub enum WidgetChipSpec {
         /// Detail rows supplied by the widget for the Dynamic Island panel.
         details: Vec<(String, String)>,
     },
-    /// GitHub PR & Issues: `[GitHub icon] [PR icon + count] | [Issue icon + count]`.
+    /// GitHub PR & Issues: `[PR icon + count] | [Issue icon + count]`, zero counts included.
+    /// Wide chips also lead with the GitHub mark.
     GitHubPrIssues {
         prs: String,
         issues: String,
@@ -601,7 +602,8 @@ pub enum WidgetChipSpec {
         secondary_positive: bool,
         primary_mono: bool,
         progress: Option<f32>,
-        heatmap_strip: Option<[u8; 14]>,
+        /// 30 recent days (oldest to newest) stacked column-major into 3 rows.
+        heatmap_strip: Option<[u8; 30]>,
     },
 }
 

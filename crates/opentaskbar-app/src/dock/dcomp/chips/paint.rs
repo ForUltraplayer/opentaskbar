@@ -235,6 +235,9 @@ fn vertical_widget_summary(
         "stockmarket" => WidgetIcon::Glyph(0xE9D9),
         "prayer" => WidgetIcon::Glyph(0xE708),
         "dayprogress" => WidgetIcon::Glyph(0xE916),
+        "weekprogress" => WidgetIcon::Glyph(0xE8C0),
+        "monthprogress" => WidgetIcon::Glyph(0xE8BF),
+        "yearprogress" => WidgetIcon::Glyph(0xE81E),
         "stopwatch" => WidgetIcon::Glyph(0xE916),
         "countdown" => WidgetIcon::Glyph(0xE823),
         "focus" => WidgetIcon::Glyph(0xE7C1),
@@ -1904,7 +1907,7 @@ impl DcompEngine {
                                  secondary_positive: bool,
                                  primary_mono: bool,
                                  progress: Option<f32>,
-                                 heatmap_strip: Option<&[u8; 14]>|
+                                 heatmap_strip: Option<&[u8; 30]>|
              -> Result<()> {
                 draw_card(border_rgb)?;
                 let pad = 10.0_f32;
@@ -1917,7 +1920,7 @@ impl DcompEngine {
                     island_dev_brand_color(icon, &pal)
                 };
                 if let Some(strip) = heatmap_strip {
-                    let text_w = measure_text_w(primary, &fmt_11_b_r).clamp(28.0, 64.0);
+                    let text_w = measure_text_w(primary, &fmt_11_b_r).clamp(24.0, 56.0);
                     let show_logo = width_dips >= 150.0;
                     let strip_left = if show_logo {
                         let mark_sz = 15.0_f32;
@@ -1934,12 +1937,10 @@ impl DcompEngine {
                         pad
                     };
                     let strip_right = (right - text_w - 8.0).max(strip_left + 20.0);
-                    let avail_w = (strip_right - strip_left).max(14.0);
-                    let count = strip.len();
-                    let gap = 2.0_f32;
-                    let cell =
-                        ((avail_w - gap * (count as f32 - 1.0)) / count as f32).clamp(4.0, 8.0);
-                    let cell_y = (cy - cell * 0.5).round();
+                    const ROWS: usize = 3;
+                    const COLS: usize = 10;
+                    let layout =
+                        stacked_heatmap_layout(strip_left, strip_right, height_dips, ROWS, COLS);
                     let palette = design::HeatmapPalette::GitHubGreen;
                     let mut brushes = Vec::with_capacity(5);
                     for level in 0..=4u8 {
@@ -1949,16 +1950,20 @@ impl DcompEngine {
                             None,
                         )?);
                     }
-                    for (i, &raw) in strip.iter().enumerate() {
-                        let x = (strip_left + i as f32 * (cell + gap)).round();
-                        if x + cell > strip_right + 1.0 {
+                    for col in 0..COLS {
+                        let x = layout.origin_x + col as f32 * (layout.cell + layout.gap);
+                        if x + layout.cell > strip_right + 1.0 {
                             break;
                         }
-                        let level = usize::from(raw.min(4));
-                        dc.FillRoundedRectangle(
-                            &rrect(x, cell_y, x + cell, cell_y + cell, 1.5),
-                            &brushes[level],
-                        );
+                        for row in 0..ROWS {
+                            let idx = col * ROWS + row;
+                            let level = usize::from(strip[idx].min(4));
+                            let y = layout.origin_y + row as f32 * (layout.cell + layout.gap);
+                            dc.FillRoundedRectangle(
+                                &rrect(x, y, x + layout.cell, y + layout.cell, layout.radius),
+                                &brushes[level],
+                            );
+                        }
                     }
                     draw_text(
                         primary,
@@ -4879,15 +4884,21 @@ impl DcompEngine {
                 } => {
                     draw_card(border_rgb)?;
                     let pad = 9.0_f32;
-                    let logo_sz = 14.0_f32;
-                    let _ = design::brand_paths::draw_brand_logo(
-                        &self.d2d_factory,
-                        dc,
-                        "dev_github_notifications",
-                        rect(pad, cy - logo_sz * 0.5, pad + logo_sz, cy + logo_sz * 0.5),
-                        pal.text_primary,
-                        if *available { 0.96 } else { 0.65 },
-                    );
+                    let show_logo = github_pr_issues_show_logo(width_dips);
+                    let rx = if show_logo {
+                        let logo_sz = 14.0_f32;
+                        let _ = design::brand_paths::draw_brand_logo(
+                            &self.d2d_factory,
+                            dc,
+                            "dev_github_notifications",
+                            rect(pad, cy - logo_sz * 0.5, pad + logo_sz, cy + logo_sz * 0.5),
+                            pal.text_primary,
+                            if *available { 0.96 } else { 0.65 },
+                        );
+                        pad + logo_sz + 7.0
+                    } else {
+                        pad
+                    };
                     let pr_col = if *available {
                         if is_dark { (0x3f, 0xb9, 0x50) } else { (0x1a, 0x7f, 0x37) }
                     } else {
@@ -4898,7 +4909,6 @@ impl DcompEngine {
                     } else {
                         pal.text_secondary
                     };
-                    let rx = pad + logo_sz + 7.0;
                     let right = (width_dips - pad).max(rx + 40.0);
                     let div_x = rx + (right - rx) * 0.5;
                     let icon_sz = 11.5_f32;
@@ -5561,4 +5571,71 @@ mod vertical_icon_tests {
         assert_eq!(secondary, "Del-15");
         assert_eq!(vertical_primary_font_size("stockmarket"), 12.0);
     }
+
+    #[test]
+    fn stacked_github_heatmap_fits_three_rows_by_ten_columns() {
+        let layout = stacked_heatmap_layout(32.0, 146.0, 38.0, 3, 10);
+        assert!(layout.cell >= 3.0 && layout.cell <= 7.5);
+        assert!(layout.origin_x >= 32.0);
+        assert!(layout.origin_x + layout.grid_w <= 147.0);
+        assert!(layout.origin_y >= 0.0);
+        assert!(layout.origin_y + layout.grid_h <= 38.0);
+
+        let compact = stacked_heatmap_layout(10.0, 92.0, 36.0, 3, 10);
+        assert!(compact.cell >= 3.0);
+        assert!(compact.origin_x + compact.grid_w <= 93.0);
+        assert!(compact.origin_y + compact.grid_h <= 36.0);
+    }
+
+    #[test]
+    fn github_pr_issues_leads_with_mark_only_on_wide_chips() {
+        assert!(!github_pr_issues_show_logo(104.0));
+        assert!(!github_pr_issues_show_logo(125.0));
+        assert!(github_pr_issues_show_logo(126.0));
+        assert!(github_pr_issues_show_logo(148.0));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StackedHeatmapLayout {
+    cell: f32,
+    gap: f32,
+    grid_w: f32,
+    grid_h: f32,
+    origin_x: f32,
+    origin_y: f32,
+    radius: f32,
+}
+
+fn stacked_heatmap_layout(
+    strip_left: f32,
+    strip_right: f32,
+    height_dips: f32,
+    rows: usize,
+    cols: usize,
+) -> StackedHeatmapLayout {
+    let gap = 2.0_f32;
+    let avail_w = (strip_right - strip_left).max(20.0);
+    let avail_h = (height_dips - 12.0).max(12.0);
+    let cell = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols.max(1) as f32)
+        .min((avail_h - gap * (rows.saturating_sub(1) as f32)) / rows.max(1) as f32)
+        .clamp(3.0, 7.5);
+    let grid_w = cell * cols as f32 + gap * (cols.saturating_sub(1) as f32);
+    let grid_h = cell * rows as f32 + gap * (rows.saturating_sub(1) as f32);
+    let origin_x = (strip_left + ((avail_w - grid_w) * 0.5).max(0.0)).round();
+    let origin_y = ((height_dips - grid_h) * 0.5).round();
+    let radius = (cell * 0.24).clamp(1.0, 2.0);
+    StackedHeatmapLayout {
+        cell,
+        gap,
+        grid_w,
+        grid_h,
+        origin_x,
+        origin_y,
+        radius,
+    }
+}
+
+fn github_pr_issues_show_logo(width_dips: f32) -> bool {
+    width_dips >= 126.0
 }

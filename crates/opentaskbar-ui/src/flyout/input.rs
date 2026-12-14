@@ -155,6 +155,58 @@ impl Drop for FlyoutDispatchGuard {
     }
 }
 
+/// Resolves the hit target at client `(x, y)` accounting for vertical flyout scroll
+/// and horizontal `ImageStrip` scroll.
+#[must_use]
+pub fn resolve_hit_target(
+    targets: &[HitTarget],
+    strip_viewport: Option<RECT>,
+    content_top_px: i32,
+    viewport_h_px: i32,
+    scroll_y: i32,
+    strip_scroll_x: i32,
+    (x, y): (i32, i32),
+) -> Option<HitTarget> {
+    if y < content_top_px || y >= content_top_px + viewport_h_px {
+        return None;
+    }
+    let cy = y + scroll_y;
+    targets
+        .iter()
+        .find(|t| {
+            if t.in_image_strip() {
+                strip_viewport.is_some_and(|vp| pt_in_rect(&vp, x, cy))
+                    && pt_in_rect(&t.rect, x + strip_scroll_x, cy)
+            } else {
+                pt_in_rect(&t.rect, x, cy)
+            }
+        })
+        .copied()
+}
+
+/// Computes the next horizontal scroll offset for an `ImageStrip` given wheel `delta`.
+/// When `horizontal_wheel` is `false` (`WM_MOUSEWHEEL`), negative delta scrolls right;
+/// when `true` (`WM_MOUSEHWHEEL`), positive delta scrolls right.
+#[must_use]
+pub fn next_strip_scroll_x(
+    current: i32,
+    max_scroll: i32,
+    delta: i16,
+    step_px: i32,
+    horizontal_wheel: bool,
+) -> i32 {
+    if max_scroll <= 0 {
+        return 0;
+    }
+    let offset = (i32::from(delta) * step_px) / 120;
+    let next = if horizontal_wheel {
+        current + offset
+    } else {
+        current - offset
+    };
+    next.clamp(0, max_scroll)
+}
+
 /// Resolves whether a mouse-wheel event over `hit` should dispatch `LiveEvent::Wheel`
 /// for a slider instead of scrolling the flyout.
 #[must_use]
@@ -365,7 +417,11 @@ impl FlyoutState<'_> {
         if self.spec == next {
             return;
         }
-        self.icon_bitmaps.end_revision();
+        if self.strip_viewport.is_some() {
+            self.icon_bitmaps.clear();
+        } else {
+            self.icon_bitmaps.end_revision();
+        }
         let focused = self
             .keyboard_index
             .and_then(|index| self.targets.get(index))
@@ -389,6 +445,10 @@ impl FlyoutState<'_> {
         self.content_top_px = ct;
         self.content_h_px = ch;
         self.viewport_h_px = (new_height_px - ct - pad).max(1);
+        let (strip_vp, strip_w) = image_strip_bounds(&self.spec, width_px, self.dpi)
+            .map_or((None, 0), |(vp, w)| (Some(vp), w));
+        self.strip_viewport = strip_vp;
+        self.strip_content_w_px = strip_w;
         self.targets = targets;
         self.keyboard_index = focused.and_then(|old| matching_target_index(&self.targets, old));
         if width_px != self.width_px || new_height_px != self.height_px {
@@ -448,6 +508,7 @@ impl FlyoutState<'_> {
             }
         }
         self.scroll_y = self.scroll_y.clamp(0, self.max_scroll());
+        self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
         if self.tick_enabled {
             // A running stopwatch switches the live cadence to 100 ms so its
             // centiseconds stay live; pausing it restores the 1 s cadence.
@@ -767,15 +828,22 @@ impl FlyoutState<'_> {
         (self.content_h_px - self.viewport_h_px).max(0)
     }
 
+    pub(crate) fn max_strip_scroll_x(&self) -> i32 {
+        self.strip_viewport.map_or(0, |vp| {
+            (self.strip_content_w_px - (vp.right - vp.left)).max(0)
+        })
+    }
+
     pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<HitTarget> {
-        if y < self.content_top_px || y >= self.content_top_px + self.viewport_h_px {
-            return None;
-        }
-        let cy = y + self.scroll_y;
-        self.targets
-            .iter()
-            .find(|t| pt_in_rect(&t.rect, x, cy))
-            .copied()
+        resolve_hit_target(
+            &self.targets,
+            self.strip_viewport,
+            self.content_top_px,
+            self.viewport_h_px,
+            self.scroll_y,
+            self.strip_scroll_x,
+            (x, y),
+        )
     }
 
     fn tray_primary_hit(&self, x: i32, y: i32) -> Option<u32> {
@@ -1148,6 +1216,17 @@ impl FlyoutState<'_> {
             .max(start)
             .min(end)
             .clamp(0, self.max_scroll());
+        if self.targets[index].in_image_strip()
+            && let Some(vp) = self.strip_viewport
+        {
+            let h_start = rect.right - vp.right;
+            let h_end = rect.left - vp.left;
+            self.strip_scroll_x = self
+                .strip_scroll_x
+                .max(h_start)
+                .min(h_end)
+                .clamp(0, self.max_strip_scroll_x());
+        }
         unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
     }
 }
@@ -1240,27 +1319,47 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if state.dragging_slider.is_some() {
                 return 0;
             }
+            // Wheel coordinates are in screen space.
+            let mut pt = POINT {
+                x: i32::from((lparam & 0xffff) as i16),
+                y: i32::from(((lparam >> 16) & 0xffff) as i16),
+            };
+            unsafe {
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+            }
             if (state.wheel_slider.is_some() || state.wheel_any_slider_step.is_some())
                 && state.on_live.is_some()
-            {
-                // Wheel coordinates are in screen space.
-                let mut pt = POINT {
-                    x: i32::from((lparam & 0xffff) as i16),
-                    y: i32::from(((lparam >> 16) & 0xffff) as i16),
-                };
-                unsafe {
-                    windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
-                }
-                if let Some((slider_id, step)) = wheel_slider_dispatch(
+                && let Some((slider_id, step)) = wheel_slider_dispatch(
                     state.hit_at(pt.x, pt.y),
                     state.wheel_slider,
                     state.wheel_any_slider_step,
-                ) {
-                    state.dispatch_live(LiveEvent::Wheel {
-                        id: slider_id,
-                        step,
-                        delta,
-                    });
+                )
+            {
+                state.dispatch_live(LiveEvent::Wheel {
+                    id: slider_id,
+                    step,
+                    delta,
+                });
+                return 0;
+            }
+            if state
+                .strip_viewport
+                .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_y))
+            {
+                let max_sx = state.max_strip_scroll_x();
+                if max_sx > 0 {
+                    let step = (48.0 * state.dpi).round() as i32;
+                    let next =
+                        next_strip_scroll_x(state.strip_scroll_x, max_sx, delta, step, false);
+                    if next != state.strip_scroll_x {
+                        state.strip_scroll_x = next;
+                        if state.keyboard_navigation {
+                            state.hovered_id = state.hit_at(pt.x, pt.y).map(|t| t.id);
+                        }
+                        unsafe {
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                        }
+                    }
                     return 0;
                 }
             }
@@ -1275,6 +1374,39 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                     }
                     unsafe {
                         InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                }
+            }
+            0
+        }
+        WM_MOUSEHWHEEL => {
+            let delta = ((wparam >> 16) & 0xffff) as i16;
+            if state.dragging_slider.is_some() {
+                return 0;
+            }
+            let mut pt = POINT {
+                x: i32::from((lparam & 0xffff) as i16),
+                y: i32::from(((lparam >> 16) & 0xffff) as i16),
+            };
+            unsafe {
+                windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+            }
+            if state
+                .strip_viewport
+                .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_y))
+            {
+                let max_sx = state.max_strip_scroll_x();
+                if max_sx > 0 {
+                    let step = (48.0 * state.dpi).round() as i32;
+                    let next = next_strip_scroll_x(state.strip_scroll_x, max_sx, delta, step, true);
+                    if next != state.strip_scroll_x {
+                        state.strip_scroll_x = next;
+                        if state.keyboard_navigation {
+                            state.hovered_id = state.hit_at(pt.x, pt.y).map(|t| t.id);
+                        }
+                        unsafe {
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                        }
                     }
                 }
             }

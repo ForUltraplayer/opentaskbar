@@ -923,6 +923,9 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
     // A new drawer arm must be added here as filled, never as empty.
     const EMPTY_DRAWER_WIDGETS: &[&str] = &[
         "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
         "stopwatch",
         "battery",
         "quicksettings",

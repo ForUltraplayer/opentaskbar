@@ -113,6 +113,66 @@ fn clipboard_history_rejects_unbounded_content_and_clear_removes_pins_too() {
 }
 
 #[test]
+fn clipboard_entry_delete_removes_single_item_and_persists() {
+    let path = temp_file("widget-data.json");
+    let mut data = LocalWidgetData::default();
+    let mut ids = [0u64; 3];
+    for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+        if let Ok(id) = data.add_clipboard_entry(
+            ClipboardEntryContent::Text(text.to_owned()),
+            None,
+            index as u64 + 1,
+            MAX_CLIPBOARD_HISTORY_ITEMS,
+        ) {
+            ids[index] = id;
+        }
+    }
+    assert!(
+        ids.iter().all(|id| *id != 0),
+        "all three clipboard entries should be captured"
+    );
+
+    assert!(data.delete_clipboard_entry(ids[1]).is_ok());
+    let remaining: Vec<u64> = data
+        .clipboard_history_entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.contains(&ids[0]));
+    assert!(remaining.contains(&ids[2]));
+    assert!(!remaining.contains(&ids[1]));
+
+    assert_eq!(
+        data.delete_clipboard_entry(u64::MAX)
+            .map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+
+    assert!(save_to(&path, &data).is_ok());
+    let reloaded_ids: Vec<u64> = load_from(&path)
+        .map(|loaded| {
+            loaded
+                .clipboard_history_entries()
+                .iter()
+                .map(|entry| entry.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        reloaded_ids.len(),
+        2,
+        "saved store should keep the two remaining entries"
+    );
+    assert!(reloaded_ids.contains(&ids[0]));
+    assert!(reloaded_ids.contains(&ids[2]));
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::remove_dir_all(parent);
+    }
+}
+
+#[test]
 fn clipboard_history_shrinks_to_a_lowered_limit_without_evicting_pins() {
     let mut data = LocalWidgetData::default();
     data.add_clipboard_entry(

@@ -157,9 +157,15 @@ pub enum SystemCard {
     Day {
         percent: String,
         hours: f32,
-        /// Hours left today, shown beside the title.
+        /// Number of timeline segments (24 hours, 7 days, days in month, or 12 months).
+        segments: u32,
+        /// Start label beneath the timeline (e.g. `"00:00"` or `"1/7"`).
+        start_label: String,
+        /// End label beneath the timeline (e.g. `"24:00"` or `"7/7"`).
+        end_label: String,
+        /// Remaining time shown beside the title.
         remaining: String,
-        /// Week and year progress as `(value, label)`.
+        /// Secondary progress metrics as `(value, label)`.
         metrics: [(String, String); 2],
     },
 }
@@ -265,6 +271,9 @@ pub fn is_system_widget(canonical_id: &str) -> bool {
             | "stopwatch"
             | "countdown"
             | "dayprogress"
+            | "weekprogress"
+            | "monthprogress"
+            | "yearprogress"
     )
 }
 
@@ -619,10 +628,58 @@ impl WidgetRuntime {
                 let detail = telemetry::day_progress_detail();
                 let metric =
                     |ratio: f32, key: &str| (day_progress_percent_text(ratio), loc::t(key));
-                (
-                    SystemCard::Day {
+                let card = match id {
+                    "weekprogress" => SystemCard::Day {
+                        percent: day_progress_percent_text(detail.week_ratio),
+                        hours: detail.week_ratio.clamp(0.0, 1.0) * 7.0,
+                        segments: 7,
+                        start_label: "1/7".to_owned(),
+                        end_label: "7/7".to_owned(),
+                        remaining: loc::t_fmt(
+                            "PeriodProgressRemainingDays",
+                            &[&detail.week_remaining_days().to_string()],
+                        ),
+                        metrics: [
+                            metric(detail.day_ratio, "DayProgressDay"),
+                            metric(detail.month_ratio, "DayProgressMonth"),
+                        ],
+                    },
+                    "monthprogress" => SystemCard::Day {
+                        percent: day_progress_percent_text(detail.month_ratio),
+                        hours: detail.month_ratio.clamp(0.0, 1.0) * detail.days_in_month as f32,
+                        segments: detail.days_in_month,
+                        start_label: "1".to_owned(),
+                        end_label: detail.days_in_month.to_string(),
+                        remaining: loc::t_fmt(
+                            "PeriodProgressRemainingDays",
+                            &[&detail.month_remaining_days().to_string()],
+                        ),
+                        metrics: [
+                            metric(detail.week_ratio, "DayProgressWeek"),
+                            metric(detail.year_ratio, "DayProgressYear"),
+                        ],
+                    },
+                    "yearprogress" => SystemCard::Day {
+                        percent: day_progress_percent_text(detail.year_ratio),
+                        hours: detail.year_ratio.clamp(0.0, 1.0) * 12.0,
+                        segments: 12,
+                        start_label: telemetry::month_name(1),
+                        end_label: telemetry::month_name(12),
+                        remaining: loc::t_fmt(
+                            "PeriodProgressRemainingDays",
+                            &[&detail.year_remaining_days().to_string()],
+                        ),
+                        metrics: [
+                            metric(detail.day_ratio, "DayProgressDay"),
+                            metric(detail.month_ratio, "DayProgressMonth"),
+                        ],
+                    },
+                    _ => SystemCard::Day {
                         percent: day_progress_percent_text(detail.day_ratio),
                         hours: day_hours(detail.day_ratio),
+                        segments: 24,
+                        start_label: "00:00".to_owned(),
+                        end_label: "24:00".to_owned(),
                         remaining: loc::t_fmt(
                             "DayProgressRemaining",
                             &[&detail.remaining_hours.to_string()],
@@ -632,8 +689,8 @@ impl WidgetRuntime {
                             metric(detail.year_ratio, "DayProgressYear"),
                         ],
                     },
-                    Vec::new(),
-                )
+                };
+                (card, Vec::new())
             }
         };
         let spec = IslandDetailSpec {
@@ -731,6 +788,19 @@ impl WidgetRuntime {
                     label: loc::t("DayProgressDay"),
                     percent: day_progress_percent_text(day),
                     ratio: day.clamp(0.0, 1.0),
+                }
+            }
+            "weekprogress" | "monthprogress" | "yearprogress" => {
+                let detail = telemetry::day_progress_detail();
+                let (label_key, ratio) = match id {
+                    "weekprogress" => ("DayProgressWeek", detail.week_ratio),
+                    "monthprogress" => ("DayProgressMonth", detail.month_ratio),
+                    _ => ("DayProgressYear", detail.year_ratio),
+                };
+                SystemPill::Day {
+                    label: loc::t(label_key),
+                    percent: day_progress_percent_text(ratio),
+                    ratio: ratio.clamp(0.0, 1.0),
                 }
             }
             _ => return None,

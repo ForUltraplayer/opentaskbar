@@ -6,6 +6,9 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("prayer", "Time & Weather"),
     ("weather", "Time & Weather"),
     ("dayprogress", "Time & Weather"),
+    ("weekprogress", "Time & Weather"),
+    ("monthprogress", "Time & Weather"),
+    ("yearprogress", "Time & Weather"),
     ("stopwatch", "Time & Weather"),
     ("countdown", "Time & Weather"),
     ("stats", "System & Hardware"),
@@ -107,6 +110,9 @@ fn builtin_catalog_entries_have_valid_categories() {
     assert!(widget_descriptor("aiusage_cursor").is_some());
     assert!(widget_descriptor("bluetoothbattery").is_some());
     assert!(widget_descriptor("dayprogress").is_some());
+    assert!(widget_descriptor("weekprogress").is_some());
+    assert!(widget_descriptor("monthprogress").is_some());
+    assert!(widget_descriptor("yearprogress").is_some());
     assert!(widget_descriptor("keyboard").is_some());
 }
 
@@ -895,6 +901,9 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         "clock",
         "weather",
         "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
         "stats",
         "netspeed",
         "storage",
@@ -2216,15 +2225,44 @@ fn git_instance_chips_render_from_seeded_snapshots() {
     );
 
     let spec = runtime.chip_spec("githubactivity:1", &settings, true);
-    let WidgetChipSpec::IslandDevPill { primary, .. } = &spec else {
-        panic!("expected IslandDevPill for githubactivity:1, got {spec:?}");
-    };
-    assert_eq!(primary, "7");
+    assert!(
+        matches!(
+            spec,
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true
+            } if prs == "7" && issues == "2"
+        ),
+        "expected GitHubPrIssues for githubactivity:1, got {spec:?}"
+    );
     assert!(
         runtime
             .build_hover_tooltip("githubactivity:1", None, &settings)
             .starts_with("octocat ·")
     );
+
+    if let Ok(mut guard) = runtime.github_activity.lock() {
+        guard.snapshot = Some(telemetry::GitHubActivitySnapshot {
+            repository: "owner/repo".to_owned(),
+            account_login: "octocat".to_owned(),
+            open_pull_requests: 0,
+            open_issues: 0,
+            reviews_requested: 0,
+            latest_workflow: None,
+            retrieved_at_unix: 0,
+        });
+        guard.state = telemetry::GitHubActivityState::Available;
+    }
+    let zero_spec = runtime.chip_spec("githubactivity", &settings, true);
+    assert!(matches!(
+        zero_spec,
+        WidgetChipSpec::GitHubPrIssues {
+            ref prs,
+            ref issues,
+            available: true
+        } if prs == "0" && issues == "0"
+    ));
 
     // Flyout specs are built from the same per-instance snapshot.
     let git_spec = runtime.git_status_spec(
@@ -4100,4 +4138,53 @@ fn clock_detail_has_no_empty_state() {
     let mut runtime = WidgetRuntime::default();
     let spec = runtime.island_detail_spec("clock", &DockSettings::default());
     assert!(spec.empty.is_none());
+}
+
+#[test]
+fn period_progress_widgets_render_chips_flyouts_and_island_cards() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    assert_eq!(registry::canonical_widget_id("date"), "clock");
+    assert_eq!(
+        registry::canonical_widget_id("week_progress"),
+        "weekprogress"
+    );
+    assert_eq!(
+        registry::canonical_widget_id("month_progress"),
+        "monthprogress"
+    );
+    assert_eq!(
+        registry::canonical_widget_id("year_progress"),
+        "yearprogress"
+    );
+
+    for (id, min_seg, max_seg) in [
+        ("dayprogress", 24u32, 24u32),
+        ("weekprogress", 7, 7),
+        ("monthprogress", 28, 31),
+        ("yearprogress", 12, 12),
+    ] {
+        let chip = runtime.chip_spec(id, &settings, true);
+        assert!(matches!(chip, WidgetChipSpec::DayProgress { .. }), "{id}");
+        let tip = runtime.build_hover_tooltip(id, None, &settings);
+        assert!(!tip.is_empty(), "{id}");
+        let flyout = WidgetRuntime::build_period_progress_spec(id);
+        assert!(!flyout.blocks.is_empty(), "{id}");
+        assert!(
+            matches!(
+                runtime.island_system_pill(id, &settings),
+                Some(island_system::SystemPill::Day { .. })
+            ),
+            "{id}"
+        );
+        let detail = runtime.island_system_detail(id, &settings);
+        assert!(
+            matches!(
+                detail,
+                Some((_, island_system::SystemCard::Day { segments, .. }))
+                    if (min_seg..=max_seg).contains(&segments)
+            ),
+            "{id}"
+        );
+    }
 }

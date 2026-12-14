@@ -336,6 +336,14 @@ impl LocalWidgetData {
         Ok(())
     }
 
+    pub fn delete_clipboard_entry(&mut self, id: u64) -> io::Result<()> {
+        remove_record(
+            &mut self.clipboard_history_entries,
+            id,
+            "clipboard_entry_not_found",
+        )
+    }
+
     pub fn clear_clipboard_history(&mut self) {
         self.clipboard_history_entries.clear();
     }

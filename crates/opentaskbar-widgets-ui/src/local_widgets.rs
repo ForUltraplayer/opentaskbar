@@ -46,6 +46,10 @@ pub const CLIPBOARD_SEARCH_ID: u32 = 5;
 pub const CLIPBOARD_RETRY_ID: u32 = 6;
 pub const CLIPBOARD_COPY_BASE: u32 = 1_000;
 pub const CLIPBOARD_PIN_BASE: u32 = 2_000;
+pub const CLIPBOARD_DELETE_BASE: u32 = 3_000;
+pub const CLIPBOARD_IMAGE_COPY_BASE: u32 = 4_000;
+pub const CLIPBOARD_IMAGE_DELETE_BASE: u32 = 5_000;
+pub const CLIPBOARD_ACTION_STRIDE: u32 = 1_000;
 
 #[derive(Default)]
 enum StoreState {
@@ -166,28 +170,34 @@ pub struct FileDropView {
     pub message: Option<String>,
 }
 
-const MAX_CLIPBOARD_B64_BYTES: usize = 11 * 1024 * 1024;
-const MAX_CLIPBOARD_PNG_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CLIPBOARD_IMAGE_DIM: u32 = 4096;
-const MAX_CLIPBOARD_IMAGE_PIXELS: u64 = 16_777_216;
-const CLIPBOARD_PREVIEW_CACHE_CAP: usize = 8;
-const CLIPBOARD_PREVIEW_MAX_EDGE: u32 = 144;
-
-#[derive(Clone)]
-struct ClipboardDecodedImage {
-    icon: opentaskbar_ui::flyout::FlyoutIcon,
-    preview: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
-    orig_w: u32,
-    orig_h: u32,
-}
-
 #[derive(Default)]
 pub struct ClipboardHistoryView {
     pub search: String,
     pub confirm_clear: bool,
     pub message_key: Option<&'static str>,
-    /// Bounded per-flyout-session decoded image cache; dropped automatically on flyout close.
-    image_cache: std::cell::RefCell<std::collections::HashMap<u64, Option<ClipboardDecodedImage>>>,
+    /// Bounded per-flyout-session RAM-limited thumbnail cache; dropped on flyout close
+    /// and cleared immediately on delete/clear/disable.
+    thumb_cache: std::cell::RefCell<crate::clipboard_cache::ClipboardThumbnailCache>,
+}
+
+impl ClipboardHistoryView {
+    pub fn evict_cached_image(&self, entry_id: u64) {
+        self.thumb_cache.borrow_mut().remove(entry_id);
+    }
+
+    pub fn clear_cache(&self) {
+        self.thumb_cache.borrow_mut().clear();
+    }
+
+    #[must_use]
+    pub fn cached_image_bytes(&self) -> usize {
+        self.thumb_cache.borrow().total_bytes()
+    }
+
+    #[must_use]
+    pub fn cached_image_count(&self) -> usize {
+        self.thumb_cache.borrow().len()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -509,93 +519,6 @@ fn clean_source_app_label(source_app: Option<&str>) -> String {
         .to_owned()
 }
 
-fn decode_clipboard_image_bounded(
-    b64: &str,
-    include_preview: bool,
-) -> Option<ClipboardDecodedImage> {
-    use base64::Engine as _;
-    use std::io::Cursor;
-
-    if b64.is_empty() || b64.len() > MAX_CLIPBOARD_B64_BYTES {
-        return None;
-    }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    if bytes.len() > MAX_CLIPBOARD_PNG_BYTES {
-        return None;
-    }
-    // Validate PNG header dimensions before allocating any full pixel buffer.
-    let (orig_w, orig_h) =
-        image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png)
-            .into_dimensions()
-            .ok()?;
-    if orig_w == 0
-        || orig_h == 0
-        || orig_w > MAX_CLIPBOARD_IMAGE_DIM
-        || orig_h > MAX_CLIPBOARD_IMAGE_DIM
-        || u64::from(orig_w) * u64::from(orig_h) > MAX_CLIPBOARD_IMAGE_PIXELS
-    {
-        return None;
-    }
-    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
-    let thumb = img
-        .resize_to_fill(24, 24, image::imageops::FilterType::Triangle)
-        .to_rgba8();
-    let mut icon_bgra = Vec::with_capacity(thumb.as_raw().len());
-    for px in thumb.as_raw().as_chunks::<4>().0 {
-        icon_bgra.push(px[2]);
-        icon_bgra.push(px[1]);
-        icon_bgra.push(px[0]);
-        icon_bgra.push(px[3]);
-    }
-    let preview = include_preview.then(|| {
-        let scaled = img
-            .thumbnail(CLIPBOARD_PREVIEW_MAX_EDGE, CLIPBOARD_PREVIEW_MAX_EDGE)
-            .to_rgba8();
-        let mut premul_bgra = Vec::with_capacity(scaled.as_raw().len());
-        for px in scaled.as_raw().as_chunks::<4>().0 {
-            let a = u16::from(px[3]);
-            let r = ((u16::from(px[0]) * a + 127) / 255) as u8;
-            let g = ((u16::from(px[1]) * a + 127) / 255) as u8;
-            let b = ((u16::from(px[2]) * a + 127) / 255) as u8;
-            premul_bgra.push(b);
-            premul_bgra.push(g);
-            premul_bgra.push(r);
-            premul_bgra.push(px[3]);
-        }
-        std::sync::Arc::new((scaled.width(), scaled.height(), premul_bgra))
-    });
-    Some(ClipboardDecodedImage {
-        icon: opentaskbar_ui::flyout::FlyoutIcon {
-            width: thumb.width(),
-            height: thumb.height(),
-            bgra: icon_bgra,
-        },
-        preview,
-        orig_w,
-        orig_h,
-    })
-}
-
-fn cached_clipboard_image(
-    view: &ClipboardHistoryView,
-    entry_id: u64,
-    b64: &str,
-    include_preview: bool,
-) -> Option<ClipboardDecodedImage> {
-    if let Some(hit) = view.image_cache.borrow().get(&entry_id)
-        && (!include_preview || hit.as_ref().is_none_or(|d| d.preview.is_some()))
-    {
-        return hit.clone();
-    }
-    let decoded = decode_clipboard_image_bounded(b64, include_preview);
-    let mut cache = view.image_cache.borrow_mut();
-    if cache.len() >= CLIPBOARD_PREVIEW_CACHE_CAP && !cache.contains_key(&entry_id) {
-        cache.clear();
-    }
-    cache.insert(entry_id, decoded.clone());
-    decoded
-}
-
 pub fn clipboard_history_spec(
     store: &LocalWidgetStore,
     view: &ClipboardHistoryView,
@@ -603,6 +526,7 @@ pub fn clipboard_history_spec(
     _is_dark: bool,
 ) -> FlyoutSpec {
     if store.failed() {
+        view.clear_cache();
         return failed_store_spec("WidgetClipboard", CLIPBOARD_RETRY_ID);
     }
     let entries = store
@@ -613,6 +537,7 @@ pub fn clipboard_history_spec(
     let count_label = localized_clipboard_count(count);
     let mut blocks = Vec::new();
     if !collection_enabled {
+        view.clear_cache();
         blocks.push(FlyoutBlock::Paragraph(loc::t("ClipboardConsentQuestion")));
         blocks.push(FlyoutBlock::Paragraph(loc::t("ClipboardConsentBody")));
         blocks.push(FlyoutBlock::Paragraph(loc::t(
@@ -649,12 +574,24 @@ pub fn clipboard_history_spec(
             max: 0.0,
         });
         let has_entries = !entries.is_empty();
-        let filtered = entries
-            .into_iter()
-            .filter(|entry| clipboard_entry_matches(entry, &view.search))
-            .take(12)
-            .collect::<Vec<_>>();
-        if filtered.is_empty() {
+        let mut live_image_ids = std::collections::HashSet::new();
+        let mut image_entries = Vec::new();
+        let mut text_entries = Vec::new();
+        for entry in entries {
+            if matches!(entry.content, ClipboardEntryContent::PngBase64(_)) {
+                live_image_ids.insert(entry.id);
+            }
+            if !clipboard_entry_matches(entry, &view.search) {
+                continue;
+            }
+            match &entry.content {
+                ClipboardEntryContent::PngBase64(b64) => image_entries.push((entry, b64.as_str())),
+                ClipboardEntryContent::Text(_) => text_entries.push(entry),
+            }
+        }
+        view.thumb_cache.borrow_mut().retain_ids(&live_image_ids);
+
+        if image_entries.is_empty() && text_entries.is_empty() {
             if has_entries && !view.search.trim().is_empty() {
                 blocks.push(FlyoutBlock::Note(loc::t("SearchNoResults")));
             } else {
@@ -662,50 +599,44 @@ pub fn clipboard_history_spec(
                 blocks.push(FlyoutBlock::Paragraph(loc::t("DetailClipboardCopyHint")));
             }
         } else {
-            let mut featured_preview: Option<std::sync::Arc<(u32, u32, Vec<u8>)>> = None;
-            let mut row_blocks = Vec::with_capacity(filtered.len());
-            for (index, entry) in filtered.iter().enumerate() {
-                let (title, icon) = match &entry.content {
-                    ClipboardEntryContent::PngBase64(b64) => {
+            if !image_entries.is_empty() {
+                let mut cache = view.thumb_cache.borrow_mut();
+                let strip_items = image_entries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (entry, b64))| {
                         let source = clean_source_app_label(entry.source_app.as_deref());
-                        let want_preview = featured_preview.is_none();
-                        if let Some(decoded) =
-                            cached_clipboard_image(view, entry.id, b64, want_preview)
-                        {
-                            if featured_preview.is_none() {
-                                featured_preview = decoded.preview;
-                            }
-                            (
-                                format!("{source} · {}×{}", decoded.orig_w, decoded.orig_h),
-                                Some(decoded.icon),
-                            )
-                        } else {
-                            (format!("{source} · {}", loc::t("ClipboardImage")), None)
+                        let decoded = cache.get_or_decode(entry.id, b64);
+                        let (label, thumbnail) = match decoded {
+                            Some(thumb) => (
+                                format!("{source} · {}×{}", thumb.orig_w, thumb.orig_h),
+                                Some(thumb.icon),
+                            ),
+                            None => (format!("{source} · {}", loc::t("ClipboardImage")), None),
+                        };
+                        opentaskbar_ui::flyout::ImageStripItem {
+                            id: CLIPBOARD_IMAGE_COPY_BASE + index as u32,
+                            delete_id: CLIPBOARD_IMAGE_DELETE_BASE + index as u32,
+                            label,
+                            thumbnail,
                         }
-                    }
-                    ClipboardEntryContent::Text(_) => (clipboard_entry_preview(entry), None),
-                };
-                row_blocks.push(FlyoutBlock::AppRow {
+                    })
+                    .collect();
+                drop(cache);
+                blocks.push(FlyoutBlock::ImageStrip(strip_items));
+            }
+            for (index, entry) in text_entries.iter().enumerate() {
+                blocks.push(FlyoutBlock::AppRow {
                     id: CLIPBOARD_COPY_BASE + index as u32,
                     identity: None,
-                    title,
-                    icon,
+                    title: clipboard_entry_preview(entry),
+                    icon: None,
                     pin_id: CLIPBOARD_PIN_BASE + index as u32,
                     pinned: entry.pinned,
                     stop_id: None,
-                    close_id: None,
+                    close_id: Some(CLIPBOARD_DELETE_BASE + index as u32),
                 });
             }
-            if let Some(preview_pixels) = featured_preview {
-                blocks.push(FlyoutBlock::Image {
-                    glyph: 0xE91B,
-                    path: None,
-                    pixels: Some(preview_pixels),
-                    size_dips: 112.0,
-                    centered: true,
-                });
-            }
-            blocks.extend(row_blocks);
         }
         if has_entries {
             blocks.push(FlyoutBlock::Separator);
@@ -778,6 +709,44 @@ pub fn clipboard_entry_at(
     ordered_clipboard_entries(data)
         .into_iter()
         .filter(|entry| clipboard_entry_matches(entry, search))
+        .nth(index)
+        .map(|entry| (entry.id, entry.content.clone(), entry.pinned))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))
+}
+
+pub fn clipboard_text_entry_at(
+    store: &LocalWidgetStore,
+    index: usize,
+    search: &str,
+) -> io::Result<(u64, ClipboardEntryContent, bool)> {
+    let data = store
+        .data()
+        .ok_or_else(|| io::Error::other("local widget data is unavailable"))?;
+    ordered_clipboard_entries(data)
+        .into_iter()
+        .filter(|entry| {
+            matches!(entry.content, ClipboardEntryContent::Text(_))
+                && clipboard_entry_matches(entry, search)
+        })
+        .nth(index)
+        .map(|entry| (entry.id, entry.content.clone(), entry.pinned))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))
+}
+
+pub fn clipboard_image_entry_at(
+    store: &LocalWidgetStore,
+    index: usize,
+    search: &str,
+) -> io::Result<(u64, ClipboardEntryContent, bool)> {
+    let data = store
+        .data()
+        .ok_or_else(|| io::Error::other("local widget data is unavailable"))?;
+    ordered_clipboard_entries(data)
+        .into_iter()
+        .filter(|entry| {
+            matches!(entry.content, ClipboardEntryContent::PngBase64(_))
+                && clipboard_entry_matches(entry, search)
+        })
         .nth(index)
         .map(|entry| (entry.id, entry.content.clone(), entry.pinned))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))

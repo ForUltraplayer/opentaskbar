@@ -2758,7 +2758,7 @@ pub fn widget_shrink_priority(id: &str) -> u8 {
             "Todo" => 46,
             "Focus" => 50,
             "Awake" => 52,
-            "DayProgress" => 60,
+            "DayProgress" | "WeekProgress" | "MonthProgress" | "YearProgress" => 60,
             "KeyboardLayout" => 75,
             "Clock" => 80,
             other if other.starts_with("AiUsage") => 40,

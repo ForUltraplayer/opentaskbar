@@ -2,6 +2,12 @@
 use crate::flyout::*;
 
 #[derive(Clone, Copy)]
+pub(crate) enum TargetSpace {
+    Content,
+    ImageStrip,
+}
+
+#[derive(Clone, Copy)]
 pub struct HitTarget {
     pub(crate) id: u32,
     pub(crate) rect: RECT,
@@ -14,11 +20,23 @@ pub struct HitTarget {
     /// Rows sharing a group can be dragged into a new order (`LiveEvent::Reorder`);
     /// their order in the target list is their order in the group.
     pub(crate) drag_group: Option<u32>,
+    /// Target belongs to a horizontally scrollable `ImageStrip` block.
+    pub(crate) space: TargetSpace,
 }
 
 impl HitTarget {
+    pub(crate) const fn in_image_strip(&self) -> bool {
+        matches!(self.space, TargetSpace::ImageStrip)
+    }
     pub(crate) const fn click(id: u32, rect: RECT) -> Self {
         Self::with_menu(id, id, rect)
+    }
+
+    pub(crate) const fn h_scroll_click(id: u32, rect: RECT) -> Self {
+        Self {
+            space: TargetSpace::ImageStrip,
+            ..Self::click(id, rect)
+        }
     }
 
     pub(crate) const fn with_menu(id: u32, menu_id: u32, rect: RECT) -> Self {
@@ -30,6 +48,7 @@ impl HitTarget {
             is_seek: false,
             is_text: false,
             drag_group: None,
+            space: TargetSpace::Content,
         }
     }
 
@@ -42,6 +61,7 @@ impl HitTarget {
             is_seek,
             is_text: false,
             drag_group: None,
+            space: TargetSpace::Content,
         }
     }
 
@@ -54,6 +74,7 @@ impl HitTarget {
             is_seek: false,
             is_text: true,
             drag_group: None,
+            space: TargetSpace::Content,
         }
     }
 
@@ -695,6 +716,81 @@ pub fn action_row_badge_width(badge: &str, content_wf: f32, dpi: f32) -> f32 {
     estimated.clamp(min_w, max_w)
 }
 
+/// Geometry tokens (DIP) for [`FlyoutBlock::ImageStrip`].
+pub const IMAGE_STRIP_TILE_W_DIPS: f32 = 84.0;
+pub const IMAGE_STRIP_TILE_H_DIPS: f32 = 72.0;
+pub const IMAGE_STRIP_GAP_DIPS: f32 = 8.0;
+pub const IMAGE_STRIP_DELETE_SIZE_DIPS: f32 = 20.0;
+pub const IMAGE_STRIP_TRACK_H_DIPS: f32 = 10.0;
+
+#[must_use]
+pub fn image_strip_height_px(item_count: usize, dpi: f32) -> i32 {
+    if item_count == 0 {
+        return 0;
+    }
+    let s = |v: f32| (v * dpi).round() as i32;
+    s(IMAGE_STRIP_TILE_H_DIPS) + s(IMAGE_STRIP_TRACK_H_DIPS)
+}
+
+#[must_use]
+pub fn image_strip_content_width_px(item_count: usize, dpi: f32) -> i32 {
+    if item_count == 0 {
+        return 0;
+    }
+    let s = |v: f32| (v * dpi).round() as i32;
+    let tile_w = s(IMAGE_STRIP_TILE_W_DIPS);
+    let gap = s(IMAGE_STRIP_GAP_DIPS);
+    item_count as i32 * tile_w + (item_count as i32 - 1).max(0) * gap
+}
+
+#[must_use]
+pub fn image_strip_tile_rects(index: usize, pad: i32, top: i32, dpi: f32) -> (RECT, RECT) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let tile_w = s(IMAGE_STRIP_TILE_W_DIPS);
+    let tile_h = s(IMAGE_STRIP_TILE_H_DIPS);
+    let gap = s(IMAGE_STRIP_GAP_DIPS);
+    let del = s(IMAGE_STRIP_DELETE_SIZE_DIPS);
+    let inset = s(4.0);
+    let left = pad + index as i32 * (tile_w + gap);
+    let tile = rect_i32(left, top, left + tile_w, top + tile_h);
+    let delete = rect_i32(
+        tile.right - inset - del,
+        top + inset,
+        tile.right - inset,
+        top + inset + del,
+    );
+    (tile, delete)
+}
+
+fn flyout_content_top(spec: &FlyoutSpec, dpi: f32) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let pad = s(FLYOUT_PAD_DIPS);
+    if spec.title.is_empty() {
+        return pad;
+    }
+    pad + s(if spec.subtitle.is_some() { 42.0 } else { 24.0 }) + s(8.0)
+}
+
+#[must_use]
+pub fn image_strip_bounds(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> Option<(RECT, i32)> {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let pad = s(FLYOUT_PAD_DIPS);
+    let content_w = (width_px - pad - pad).max(s(120.0));
+    let mut y = flyout_content_top(spec, dpi);
+    for block in &spec.blocks {
+        if let FlyoutBlock::ImageStrip(items) = block {
+            if items.is_empty() {
+                return None;
+            }
+            let h = image_strip_height_px(items.len(), dpi);
+            let total_w = image_strip_content_width_px(items.len(), dpi);
+            return Some((rect_i32(pad, y, pad + content_w, y + h), total_w));
+        }
+        y += block_height_px_for_width(block, dpi, content_w);
+    }
+    None
+}
+
 /// Vertical advance (physical px) of one `FlyoutBlock` in both `layout_flyout` and `paint`.
 /// Keeping layout and viewport culling on a single helper ensures culled rows stay pixel-exact.
 #[must_use]
@@ -841,6 +937,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::Chart { series, .. } => chart_height_px(series.len(), dpi),
         FlyoutBlock::HistoryChart { .. } | FlyoutBlock::CandlestickChart { .. } => s(80.0),
         FlyoutBlock::Image { size_dips, .. } => s(image_size_dips(*size_dips)) + s(8.0),
+        FlyoutBlock::ImageStrip(items) => image_strip_height_px(items.len(), dpi),
         FlyoutBlock::IconBar { buttons, columns } => {
             if buttons.is_empty() {
                 0
@@ -960,20 +1057,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
     let pad = s(FLYOUT_PAD_DIPS);
     // Equal 16 DIP margins on both sides (the scrollbar overlays the right margin).
     let content_right_pad = pad;
-    let has_header = !spec.title.is_empty();
-    let header_h = if !has_header {
-        0
-    } else if spec.subtitle.is_some() {
-        s(42.0)
-    } else {
-        s(24.0)
-    };
-    let content_top_px = if has_header {
-        pad + header_h + s(8.0)
-    } else {
-        pad
-    };
-
+    let content_top_px = flyout_content_top(spec, dpi);
     let mut y = content_top_px;
     let mut targets = Vec::new();
     let content_w = (width_px - pad - content_right_pad).max(s(120.0));
@@ -1402,6 +1486,16 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += s(80.0);
             }
             FlyoutBlock::Image { size_dips, .. } => y += s(image_size_dips(*size_dips)) + s(8.0),
+            FlyoutBlock::ImageStrip(items) => {
+                if !items.is_empty() {
+                    for (index, item) in items.iter().enumerate() {
+                        let (tile_rect, delete_rect) = image_strip_tile_rects(index, pad, y, dpi);
+                        targets.push(HitTarget::h_scroll_click(item.delete_id, delete_rect));
+                        targets.push(HitTarget::h_scroll_click(item.id, tile_rect));
+                    }
+                    y += image_strip_height_px(items.len(), dpi);
+                }
+            }
             FlyoutBlock::IconBar { buttons, columns } => {
                 if !buttons.is_empty() {
                     let cols = i32::from((*columns).clamp(1, 4));
@@ -1627,6 +1721,12 @@ mod height_parity_tests {
                 size_dips: 48.0,
                 centered: false,
             },
+            FlyoutBlock::ImageStrip(vec![ImageStripItem {
+                id: 100,
+                delete_id: 200,
+                label: "shot".to_owned(),
+                thumbnail: None,
+            }]),
             FlyoutBlock::IconBar {
                 buttons: vec![
                     (17, "b1".to_owned(), 0xE71D, true),
