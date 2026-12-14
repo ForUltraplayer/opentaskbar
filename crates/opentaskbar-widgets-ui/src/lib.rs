@@ -158,14 +158,15 @@ pub use media_ext::{
 };
 pub use opentaskbar_widgets::{MediaTimelineRowLayout, media_timeline_row_layout};
 pub use registry::{
-    BLUETOOTH_MAX_TILES, STATS_MIN_COLUMN_DIPS, StatsColumnLayout, StatsRowLayout, WIDGET_ALIASES,
-    WIDGET_CATEGORIES, WidgetDescriptor, active_widgets, bluetooth_tile_at, bluetooth_tile_span,
-    bluetooth_width_dips, brightness_width_dips, calendar_width_dips, canonical_widget_id,
-    catalog_widgets, category_i18n_key, clock_width_dips, descriptor_for, netspeed_compact,
-    netspeed_width_dips, prayer_width_dips, prayer_width_dips_for, stats_column_layout,
-    stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
-    weather_icon_only, weather_show_range, weather_width_dips, weather_width_dips_for,
-    widget_descriptor, widget_has_flyout, widget_has_hover_flyout, widget_name,
+    BLUETOOTH_MAX_TILES, SOCIAL_CHIP_CHROME_DIPS, STATS_MIN_COLUMN_DIPS, StatsColumnLayout,
+    StatsRowLayout, WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDescriptor, active_widgets,
+    bluetooth_tile_at, bluetooth_tile_span, bluetooth_width_dips, brightness_width_dips,
+    calendar_width_dips, canonical_widget_id, catalog_widgets, category_i18n_key, clock_width_dips,
+    descriptor_for, netspeed_compact, netspeed_width_dips, prayer_width_dips,
+    prayer_width_dips_for, social_chip_width_dips, stats_column_layout, stats_row_layout,
+    stats_width_dips, storage_width_dips, storage_width_dips_for, weather_icon_only,
+    weather_show_range, weather_width_dips, weather_width_dips_for, widget_descriptor,
+    widget_has_flyout, widget_has_hover_flyout, widget_name,
 };
 pub use telemetry::{
     WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,

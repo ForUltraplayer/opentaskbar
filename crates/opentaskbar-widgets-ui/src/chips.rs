@@ -15,6 +15,20 @@ pub const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
 pub const TIMED_CHIP_BUTTON_MAX_DIPS: f32 = 25.0;
 pub const TIMED_CHIP_BUTTON_INSET_DIPS: f32 = 7.0;
 
+/// Formats a configured YouTube handle or `UC...` channel ID as the chip's fallback
+/// label while live channel statistics are unavailable or awaiting an API token.
+pub(crate) fn format_youtube_channel_label(channel_id: &str) -> String {
+    let trimmed = channel_id.trim();
+    if telemetry::normalize_social_handle(trimmed).is_none() {
+        return loc::t("WidgetSocialYouTube");
+    }
+    if trimmed.starts_with("UC") {
+        trimmed.to_owned()
+    } else {
+        telemetry::format_social_handle(trimmed)
+    }
+}
+
 /// Horizontal span of the dock Media chip's seek bar, in chip-relative DIP.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MediaSeekBar {
@@ -352,7 +366,7 @@ impl WidgetRuntime {
             };
             (stats.title, count)
         } else {
-            (loc::t("WidgetSocialYouTube"), "—".to_owned())
+            (format_youtube_channel_label(channel_id), "—".to_owned())
         };
         WidgetChipSpec::Social {
             widget_id: telemetry::SOCIAL_YOUTUBE_ID,
@@ -1314,7 +1328,7 @@ impl WidgetRuntime {
                     }
                 };
                 let handle = telemetry::format_social_handle(raw_handle);
-                let configured = !handle.is_empty();
+                let configured = telemetry::social_is_configured(platform.widget_id(), raw_handle);
                 let snap = self
                     .social
                     .lock()
@@ -1940,11 +1954,15 @@ impl WidgetRuntime {
                     telemetry::SOCIAL_YOUTUBE_ID,
                     &settings.youtube_channel_id,
                 ) {
-                    format!(
-                        "{} · {}",
-                        loc::t("WidgetSocialYouTube"),
-                        loc::t("SocialStatusConfigure")
-                    )
+                    let status_key =
+                        if telemetry::normalize_social_handle(&settings.youtube_channel_id)
+                            .is_some()
+                        {
+                            "SocialStatusApiKeyRequired"
+                        } else {
+                            "SocialStatusConfigure"
+                        };
+                    format!("{} · {}", loc::t("WidgetSocialYouTube"), loc::t(status_key))
                 } else {
                     loc::t("WidgetSocialYouTube")
                 }
@@ -2005,11 +2023,23 @@ impl WidgetRuntime {
                             loc::t(platform.primary_label_key())
                         )
                     }
+                } else if let Some(err) = snap.error {
+                    format!(
+                        "{} · {}",
+                        loc::t(platform.title_key()),
+                        loc::t(err.status_key())
+                    )
                 } else if handle.is_empty() {
                     format!(
                         "{} · {}",
                         loc::t(platform.title_key()),
                         loc::t("SocialStatusConfigure")
+                    )
+                } else if !telemetry::social_is_configured(platform.widget_id(), raw_handle) {
+                    format!(
+                        "{} · {}",
+                        loc::t(platform.title_key()),
+                        loc::t("SocialStatusApiKeyRequired")
                     )
                 } else {
                     format!("{} · {handle}", loc::t(platform.title_key()))

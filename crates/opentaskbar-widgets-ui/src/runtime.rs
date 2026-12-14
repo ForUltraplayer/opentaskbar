@@ -1881,6 +1881,95 @@ impl WidgetRuntime {
                 widget_descriptor(canonical).map_or(96.0, |d| d.width_dips)
                     + opentaskbar_ui::chip_spec::ai_dual_percent_dips()
             }
+            "social_youtube" | "social_twitch" | "social_kick" | "social_instagram"
+            | "social_x" => self.social_widget_width_dips(canonical, settings),
+            _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
+        }
+    }
+
+    fn social_widget_width_dips(&self, canonical: &str, settings: &DockSettings) -> f32 {
+        let lang = loc::language();
+        match canonical {
+            "social_youtube" => {
+                let (label, value_text) = self
+                    .social
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.youtube.data.clone())
+                    .map_or_else(
+                        || {
+                            (
+                                crate::chips::format_youtube_channel_label(
+                                    &settings.youtube_channel_id,
+                                ),
+                                "—".to_owned(),
+                            )
+                        },
+                        |stats| {
+                            let count = if stats.hidden_subscriber_count {
+                                "—".to_owned()
+                            } else {
+                                telemetry::format_social_compact_count(stats.subscriber_count)
+                            };
+                            (stats.title, count)
+                        },
+                    );
+                social_chip_width_dips(&label, &value_text, false)
+            }
+            "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
+                let platform = telemetry::SocialFollowerPlatform::from_widget_id(canonical)
+                    .unwrap_or(telemetry::SocialFollowerPlatform::Twitch);
+                let raw_handle = match platform {
+                    telemetry::SocialFollowerPlatform::Twitch => {
+                        settings.social_twitch_handle.as_str()
+                    }
+                    telemetry::SocialFollowerPlatform::Kick => settings.social_kick_handle.as_str(),
+                    telemetry::SocialFollowerPlatform::Instagram => {
+                        settings.social_instagram_handle.as_str()
+                    }
+                    telemetry::SocialFollowerPlatform::X => settings.social_x_handle.as_str(),
+                    telemetry::SocialFollowerPlatform::YouTube => {
+                        settings.youtube_channel_id.as_str()
+                    }
+                };
+                let handle = telemetry::format_social_handle(raw_handle);
+                let value_display = self
+                    .social
+                    .lock()
+                    .ok()
+                    .and_then(|g| match platform {
+                        telemetry::SocialFollowerPlatform::Twitch => g.twitch.data.clone(),
+                        telemetry::SocialFollowerPlatform::Kick => g.kick.data.clone(),
+                        telemetry::SocialFollowerPlatform::Instagram => g.instagram.data.clone(),
+                        telemetry::SocialFollowerPlatform::X => g.x.data.clone(),
+                        telemetry::SocialFollowerPlatform::YouTube => None,
+                    })
+                    .map_or_else(
+                        || {
+                            if platform.has_following() {
+                                "—  |  —".to_owned()
+                            } else {
+                                "—".to_owned()
+                            }
+                        },
+                        |stats| {
+                            let primary = telemetry::format_social_compact_count_for_locale(
+                                stats.followers,
+                                lang,
+                            );
+                            if platform.has_following() {
+                                let sec = stats.following.map_or_else(
+                                    || "—".to_owned(),
+                                    |c| telemetry::format_social_compact_count_for_locale(c, lang),
+                                );
+                                format!("{sec}  |  {primary}")
+                            } else {
+                                primary
+                            }
+                        },
+                    );
+                social_chip_width_dips(&handle, &value_display, platform.has_following())
+            }
             _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
         }
     }
