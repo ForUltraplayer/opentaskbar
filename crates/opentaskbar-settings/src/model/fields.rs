@@ -504,6 +504,14 @@ impl SettingsView {
                 if self.last_glass_sync != Some(sync_key) {
                     self.last_glass_sync = Some(sync_key);
                     g.apply_config(glass_cfg);
+                    // Remote Desktop can return a flat HostBackdropBrush even with effects
+                    // enabled. Fade only the glass visual so the desktop shows through
+                    // without reducing the contrast of the GPUI controls above it.
+                    if window_chrome::is_remote_session() {
+                        g.set_opacity(opentaskbar_design::theme::clamp_opacity(
+                            self.settings.settings_opacity,
+                        ) as f32);
+                    }
                     let radius_px =
                         (settings_corner_radius(window_chrome::is_windows_11()) * dpi).round();
                     g.sync_rect(0.0, 0.0, w_px, h_px, radius_px, dpi, 0.0, 0.0);
