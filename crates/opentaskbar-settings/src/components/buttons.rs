@@ -1,16 +1,11 @@
 #![allow(clippy::unreadable_literal)]
 use gpui::CursorStyle;
-use plainui::components::{Button, ButtonStyleOverride, ButtonVariant as PlainButtonVariant};
+use plainui::components::{
+    Button, ButtonStyleOverride, ButtonVariant as PlainButtonVariant, SegmentedControl, Tooltip,
+};
 use plainui::style::{Style, StyleColor};
 
 use crate::components::*;
-
-struct SidebarTooltip {
-    label: SharedString,
-    background: u32,
-    foreground: u32,
-    border: u32,
-}
 
 struct ButtonConfig {
     variant: ButtonVariant,
@@ -25,21 +20,6 @@ pub struct SidebarNavState {
     pub count_badge: Option<String>,
     pub active: bool,
     pub icon_only: bool,
-}
-
-impl Render for SidebarTooltip {
-    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgba(self.border))
-            .bg(rgba(self.background))
-            .text_size(px(fonts::scaled_size(12.0)))
-            .text_color(rgba(self.foreground))
-            .child(self.label.clone())
-    }
 }
 
 /// ON switches keep a crisp opaque thumb; OFF switches mute it (78% alpha) so the
@@ -302,6 +282,103 @@ pub(crate) fn button_colors(theme: &UiTheme, variant: ButtonVariant) -> ButtonCo
     }
 }
 
+pub(crate) fn action_button(
+    id: impl Into<gpui::ElementId>,
+    label: SharedString,
+    theme: &UiTheme,
+    bg: u32,
+    hover: u32,
+    fg: u32,
+    border: u32,
+) -> Button {
+    let ring = if theme.focus_visible {
+        theme.focus_indicator
+    } else {
+        border
+    };
+    Button::with_id(id, label)
+        .variant(PlainButtonVariant::Secondary)
+        .style_override(ButtonStyleOverride {
+            background: Some(crate::plainui_theme::rgba_u32_to_hsla(bg)),
+            foreground: Some(crate::plainui_theme::rgba_u32_to_hsla(fg)),
+            border_color: Some(crate::plainui_theme::rgba_u32_to_hsla(border)),
+            hover_background: None,
+            active_background: None,
+        })
+        .hover_style(Style::new().bg(button_paint(hover)))
+        .active_style(
+            Style::new()
+                .bg(button_paint(hover))
+                .opacity(BUTTON_ACTIVE_OPACITY),
+        )
+        .focus_style(
+            Style::new()
+                .border_width(1.0)
+                .border_color(button_paint(ring)),
+        )
+}
+
+fn card_action(
+    id: SharedString,
+    theme: &UiTheme,
+    label: SharedString,
+    glyph: Option<&'static str>,
+    size: ButtonSize,
+    variant: ButtonVariant,
+) -> Button {
+    let metrics = size.metrics();
+    let mut colors = button_colors(theme, variant);
+    match variant {
+        ButtonVariant::Primary => {
+            colors.bg = theme.accent_soft;
+            colors.hover_bg = theme.accent_soft;
+            colors.fg = theme.accent;
+            if size == ButtonSize::Card {
+                colors.border = theme.line_strong;
+            }
+        }
+        ButtonVariant::Secondary => colors.fg = theme.text_secondary,
+        _ => {}
+    }
+    let content = div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .when_some(glyph, |row, g| {
+            row.child(icon_glyph(g, metrics.font_size, colors.fg))
+        })
+        .child(
+            div()
+                .when(size == ButtonSize::Card, |text| {
+                    text.whitespace_nowrap()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                })
+                .text_size(px(fonts::scaled_size(metrics.font_size)))
+                .text_color(rgba(colors.fg))
+                .child(label.clone()),
+        );
+    action_button(
+        id,
+        label,
+        theme,
+        colors.bg,
+        colors.hover_bg,
+        colors.fg,
+        colors.border,
+    )
+    .variant(plain_button_variant(variant))
+    .style(
+        Style::new()
+            .h_auto()
+            .min_h(metrics.min_height().unwrap_or_default().max(26.0))
+            .px(metrics.px)
+            .py(metrics.py)
+            .rounded(metrics.radius)
+            .border_width(1.0),
+    )
+    .content(content)
+}
+
 /// Settings widget-card pill: glyph + label with the card click suppressed.
 pub fn card_button(
     id: impl Into<SharedString>,
@@ -310,61 +387,21 @@ pub fn card_button(
     label: impl Into<SharedString>,
     selected: bool,
     on_press: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<Div> {
-    let id: SharedString = id.into();
-    let metrics = ButtonSize::Card.metrics();
-    let bg = if selected {
-        theme.accent_soft
+) -> Button {
+    let variant = if selected {
+        ButtonVariant::Primary
     } else {
-        theme.surface_muted
+        ButtonVariant::Secondary
     };
-    let border = if selected {
-        theme.line_strong
-    } else {
-        theme.border
-    };
-    let fg = if selected {
-        theme.accent
-    } else {
-        theme.text_secondary
-    };
-    let hover = if selected {
-        theme.accent_soft
-    } else {
-        theme.surface_hover
-    };
-    let mut row = apply_focus_ring(
-        div()
-            .id(id)
-            .when_some(metrics.min_height(), |el, min_h| el.min_h(px(min_h)))
-            .px(px(metrics.px))
-            .py(px(metrics.py))
-            .rounded(px(metrics.radius))
-            .bg(rgba(bg))
-            .border_1()
-            .border_color(rgba(border))
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .cursor_pointer()
-            .tab_index(0),
+    card_action(
+        id.into(),
         theme,
-        FocusPolicy::FocusVisible,
+        label.into(),
+        glyph,
+        ButtonSize::Card,
+        variant,
     )
-    .hover(move |s| s.bg(rgba(hover)))
-    .active(|s| s.opacity(BUTTON_ACTIVE_OPACITY))
-    .on_click(on_press);
-    if let Some(g) = glyph {
-        row = row.child(icon_glyph(g, metrics.font_size, fg));
-    }
-    row.child(
-        div()
-            .whitespace_nowrap()
-            .text_size(px(fonts::scaled_size(metrics.font_size)))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(rgba(fg))
-            .child(label.into()),
-    )
+    .on_click(on_press)
 }
 
 /// Text-only compact card action (Approve / Folder / Edit / Remove / Clear).
@@ -377,67 +414,19 @@ pub fn compact_card_button(
     label: impl Into<SharedString>,
     variant: ButtonVariant,
     on_press: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<Div> {
-    let id: SharedString = id.into();
-    let metrics = ButtonSize::Compact.metrics();
-    let (bg, hover_bg, fg, border) = match variant {
-        ButtonVariant::Primary => (
-            theme.accent_soft,
-            theme.accent_soft,
-            theme.accent,
-            theme.accent,
-        ),
-        ButtonVariant::Secondary => (
-            theme.surface_muted,
-            theme.surface_hover,
-            theme.text_secondary,
-            theme.border,
-        ),
-        ButtonVariant::Danger => (
-            theme.destructive,
-            theme.destructive_hover_solid,
-            theme.destructive_fg,
-            theme.destructive,
-        ),
-        ButtonVariant::DangerSubtle => (
-            theme.destructive_soft,
-            theme.destructive_hover,
-            theme.destructive,
-            theme.destructive,
-        ),
-        ButtonVariant::Warning => (
-            theme.warning_soft,
-            theme.warning_hover,
-            theme.warning_fg,
-            theme.warning,
-        ),
-    };
-    apply_focus_ring(
-        div()
-            .id(id)
-            .when_some(metrics.min_height(), |el, min_h| el.min_h(px(min_h)))
-            .px(px(metrics.px))
-            .py(px(metrics.py))
-            .rounded(px(metrics.radius))
-            .bg(rgba(bg))
-            .border_1()
-            .border_color(rgba(border))
-            .cursor_pointer()
-            .tab_index(0),
+) -> Button {
+    card_action(
+        id.into(),
         theme,
-        FocusPolicy::FocusVisible,
+        label.into(),
+        None,
+        ButtonSize::Compact,
+        variant,
     )
-    .hover(move |s| s.bg(rgba(hover_bg)))
-    .active(|s| s.opacity(BUTTON_ACTIVE_OPACITY))
     .on_click(on_press)
-    .child(
-        div()
-            .text_size(px(fonts::scaled_size(metrics.font_size)))
-            .text_color(rgba(fg))
-            .child(label.into()),
-    )
 }
 
+/// Icon segments need custom children, which SegmentedControl does not accept.
 pub fn segmented_track(theme: &UiTheme, items: Vec<AnyElement>) -> Div {
     let mut track = div()
         .flex()
@@ -455,64 +444,44 @@ pub fn segmented_track(theme: &UiTheme, items: Vec<AnyElement>) -> Div {
     track
 }
 
+/// Text choices share one tab stop and a controlled selection.
 pub fn segmented_item(
-    id: impl Into<gpui::ElementId>,
     theme: &UiTheme,
+    is_dark: bool,
     label: impl Into<SharedString>,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let bg = if active { theme.surface } else { 0x00000000 };
-    let fg = if active {
-        theme.text_primary
+    focus: gpui::FocusHandle,
+    selected: usize,
+    options: impl IntoIterator<Item = (&'static str, String)>,
+    on_change: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> SegmentedControl {
+    let mut palette = crate::plainui_theme::from_ui_theme(theme, is_dark);
+    palette.tokens.spacing_unit = 3.0;
+    palette.tokens.radius_sm = CONTROL_INNER_RADIUS;
+    let ring = if theme.focus_visible {
+        theme.focus_indicator
     } else {
-        theme.text_secondary
+        theme.border
     };
-    let hover_bg = if active {
-        theme.surface
-    } else {
-        theme.surface_hover
-    };
-    apply_focus_ring(
-        div()
-            .id(id)
-            .px(px(9.0))
-            .py(px(5.0))
-            .rounded(px(CONTROL_INNER_RADIUS))
-            .border_1()
-            .border_color(rgba(if active { theme.border } else { 0 }))
-            .bg(rgba(bg))
-            .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
-            .font_weight(if active {
-                gpui::FontWeight::SEMIBOLD
-            } else {
-                gpui::FontWeight::MEDIUM
-            })
-            .text_color(rgba(fg))
-            .cursor_pointer()
-            .tab_index(0),
-        theme,
-        FocusPolicy::FocusVisible,
-    )
-    .hover(move |s| s.bg(rgba(hover_bg)))
-    .active(|s| s.opacity(BUTTON_ACTIVE_OPACITY))
-    .on_click(on_click)
-    .child(label.into())
-    .into_any_element()
+    options
+        .into_iter()
+        .fold(SegmentedControl::new(selected), |control, (id, text)| {
+            control.option(id, text)
+        })
+        .theme(palette)
+        .typeahead(false)
+        .accessible_label(label)
+        .focus_handle(focus)
+        .style(Style::new().border_color(button_paint(theme.border)))
+        .focus_style(
+            Style::new()
+                .border_width(1.0)
+                .border_color(button_paint(ring)),
+        )
+        .on_change(on_change)
 }
 
-/// Maps a normalized `[0.0, 1.0]` pointer position on a slider track to a bounded step index.
-#[cfg(test)]
-pub(crate) fn slider_step_from_ratio(ratio: f32, steps: usize) -> usize {
-    let count = steps.max(2);
-    let max_idx = count - 1;
-    let clamped = if ratio.is_finite() {
-        ratio.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    ((clamped * max_idx as f32).round() as usize).min(max_idx)
-}
+// Keep the value column within the same right-hand rail as the stepper.
+const _: () = assert!(SLIDER_VALUE_WIDTH <= CONTROL_RAIL_WIDTH);
 
 pub type StepHandler = dyn Fn(&StepKind, &mut gpui::Window, &mut gpui::App);
 pub type StepReleaseHandler = dyn Fn(&mut gpui::Window, &mut gpui::App);
@@ -702,14 +671,17 @@ fn hold_stepper_button(
     .child(label)
 }
 
+// NavigationMenuItem has a fixed text slot and menu-level arrow handling.
+// A Button keeps each glyph, ellipsized label and badge on its own tab stop.
 pub fn sidebar_nav_item(
     id: impl Into<gpui::ElementId>,
     theme: &UiTheme,
     glyph: &'static str,
     label: impl Into<SharedString>,
     state: SidebarNavState,
+    min_height: f32,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<Div> {
+) -> Tooltip {
     let label = label.into();
     let SidebarNavState {
         count_badge,
@@ -732,84 +704,71 @@ pub fn sidebar_nav_item(
         theme.surface_hover
     };
 
-    let mut row = apply_focus_ring(
-        div()
-            .id(id)
-            .relative()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(10.0))
-            .min_h(px(38.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgba(0))
-            .bg(rgba(bg))
-            .when(icon_only, |item| {
-                item.w(px(40.0))
-                    .h(px(40.0))
-                    .min_h(px(40.0))
-                    .px(px(0.0))
-                    .justify_center()
-            })
-            .tab_index(0),
-        theme,
-        FocusPolicy::FocusVisible,
-    )
-    .cursor_pointer()
-    .hover(move |s| s.bg(rgba(hover)))
-    .active(|s| s.opacity(0.86))
-    .on_click(on_click)
-    .child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(if icon_only { 0.0 } else { 9.0 }))
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .child(icon_glyph(glyph, 16.0, fg))
-            .when(!icon_only, |item| {
-                item.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fonts::scaled_size(13.0)))
-                        .font_weight(if active {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::MEDIUM
-                        })
-                        .text_color(rgba(fg))
-                        .child(label.clone()),
-                )
-            }),
-    );
-
-    // The full label stays reachable on hover in both layouts: localized names can
-    // be ellipsized in the expanded sidebar just as they are hidden in the icon rail.
-    {
-        let tooltip_label = label.clone();
-        let background = theme.surface;
-        let foreground = theme.text_primary;
-        let border = theme.border;
-        row = row.tooltip(move |_, cx| {
-            cx.new(|_| SidebarTooltip {
-                label: tooltip_label.clone(),
-                background,
-                foreground,
-                border,
-            })
-            .into()
-        });
-    }
+    let id = id.into();
+    let mut content = div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .min_w_0()
+        .w_full()
+        .when(icon_only, gpui::Styled::justify_center)
+        .when(!icon_only, gpui::Styled::justify_between)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(if icon_only { 0.0 } else { 9.0 }))
+                .when(!icon_only, gpui::Styled::flex_1)
+                .min_w_0()
+                .overflow_hidden()
+                .child(icon_glyph(glyph, 16.0, fg))
+                .when(!icon_only, |item| {
+                    item.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(fonts::scaled_size(13.0)))
+                            .font_weight(if active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .text_color(rgba(fg))
+                            .child(label.clone()),
+                    )
+                }),
+        );
 
     if let Some(cnt) = count_badge.filter(|_| !icon_only) {
-        row = row.child(badge(theme, cnt, active));
+        content = content.child(badge(theme, cnt, active));
     }
-    row
+    let row = action_button(id.clone(), label.clone(), theme, bg, hover, fg, 0)
+        .style(
+            Style::new()
+                .h_auto()
+                .min_h(if icon_only {
+                    min_height.max(40.0)
+                } else {
+                    min_height
+                })
+                .rounded(6.0)
+                .px(if icon_only { 0.0 } else { 10.0 }),
+        )
+        .customize(move |row| {
+            let row = row.flex_col().items_stretch().min_w_0().flex_shrink_0();
+            if icon_only {
+                row.w(px(40.0))
+            } else {
+                row.w_full()
+            }
+        })
+        .active_style(Style::new().opacity(0.86))
+        .content(content)
+        .on_click(on_click);
+    Tooltip::new((id, "tooltip"), label)
+        .hover_delay(std::time::Duration::from_millis(500))
+        .child(row)
 }

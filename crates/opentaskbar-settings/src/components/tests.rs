@@ -498,19 +498,160 @@ fn bounded_popover_shrinks_inside_tiny_viewports() {
     }
 }
 
-#[test]
-fn slider_step_mapping_is_monotonic_and_bounded() {
-    for steps in [2usize, 40, 41, 226] {
-        assert_eq!(super::slider_step_from_ratio(0.0, steps), 0);
-        assert_eq!(super::slider_step_from_ratio(1.0, steps), steps - 1);
-        assert_eq!(super::slider_step_from_ratio(-0.5, steps), 0);
-        assert_eq!(super::slider_step_from_ratio(1.5, steps), steps - 1);
-        let mut prev = 0;
-        for i in 0..=100 {
-            let idx = super::slider_step_from_ratio(i as f32 / 100.0, steps);
-            assert!(idx >= prev && idx < steps);
-            prev = idx;
+#[gpui::test]
+fn text_segments_follow_arrow_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    struct Choices {
+        focus: gpui::FocusHandle,
+        selected: usize,
+    }
+    impl gpui::Render for Choices {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let select = cx.listener(|this, index: &usize, _, cx| {
+                this.selected = *index;
+                cx.notify();
+            });
+            super::segmented_item(
+                &super::UiTheme::new(false),
+                false,
+                "Scope",
+                self.focus.clone(),
+                self.selected,
+                [("first", "One".into()), ("second", "Two".into())],
+                move |index, win, app| select(&index, win, app),
+            )
         }
+    }
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Choices { focus, selected: 0 }
+    });
+    cx.run_until_parked();
+    for (key, expected) in [("right", 1), ("left", 0)] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(cx.update(|_, app| host.read(app).selected), expected);
+    }
+}
+
+#[gpui::test]
+fn sidebar_and_card_actions_activate_once_per_key(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{div, px};
+    fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke {
+            key: key.into(),
+            ..Default::default()
+        };
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+    struct Actions([std::rc::Rc<std::cell::Cell<usize>>; 3]);
+    impl gpui::Render for Actions {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let t = super::UiTheme::new(false);
+            let [nav, card, compact] = self.0.clone();
+            let slot = |top: f32, item: gpui::AnyElement| {
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(0.0))
+                    .h(px(60.0))
+                    .w(px(200.0))
+                    .flex()
+                    .items_start()
+                    .child(item)
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(slot(
+                    0.0,
+                    super::sidebar_nav_item(
+                        "nav",
+                        &t,
+                        "+",
+                        "Widgets",
+                        super::SidebarNavState {
+                            count_badge: Some("3".into()),
+                            active: true,
+                            icon_only: false,
+                        },
+                        42.0,
+                        move |_, _, _| nav.set(nav.get() + 1),
+                    )
+                    .into_any_element(),
+                ))
+                .child(slot(
+                    60.0,
+                    super::card_button("card", &t, Some("+"), "Icons", true, move |_, _, _| {
+                        card.set(card.get() + 1);
+                    })
+                    .into_any_element(),
+                ))
+                .child(slot(
+                    120.0,
+                    super::compact_card_button(
+                        "compact",
+                        &t,
+                        "Edit",
+                        super::ButtonVariant::Secondary,
+                        move |_, _, _| compact.set(compact.get() + 1),
+                    )
+                    .into_any_element(),
+                ))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Actions(Default::default()));
+    cx.run_until_parked();
+    for index in 0..3 {
+        cx.update(gpui::Window::focus_next);
+        cx.run_until_parked();
+        for (key, expected) in [("enter", 1), ("space", 2)] {
+            press(cx, key);
+            assert_eq!(
+                cx.update(|_, app| host.read(app).0[index].get()),
+                expected,
+                "{key} {index}"
+            );
+        }
+    }
+    // Draw the hover frame before clicking so hit testing uses the new pointer position.
+    for (index, y) in [10.0, 70.0, 130.0].into_iter().enumerate() {
+        let position = gpui::point(px(10.0), px(y));
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        cx.simulate_click(position, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| host.read(app).0[index].get()),
+            3,
+            "click {index} at {position:?}"
+        );
+        press(cx, "enter");
+        assert_eq!(
+            cx.update(|_, app| host.read(app).0[index].get()),
+            4,
+            "focus after click {index}"
+        );
     }
 }
 

@@ -354,33 +354,37 @@ fn sidebar_back_item(
     icon_rail: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let hover = t.surface_hover;
-    apply_focus_ring(
-        div()
-            .id(id)
-            .tab_index(0)
-            .flex()
-            .items_center()
-            .flex_shrink_0()
+    let content = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
+        .when(!icon_rail, |row| {
+            row.child(
+                div()
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgba(t.text_primary))
+                    .child(loc::t("Settings")),
+            )
+        });
+    crate::components::action_button(
+        id,
+        loc::t("Settings").into(),
+        t,
+        0,
+        t.surface_hover,
+        t.text_primary,
+        0,
+    )
+    .content(content)
+    .customize(|row| {
+        row.flex_shrink_0()
             .h(px(42.0))
-            .gap(px(10.0))
             .px(px(10.0))
             .rounded(px(8.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgba(hover))),
-        t,
-        FocusPolicy::FocusVisible,
-    )
-    .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
-    .when(!icon_rail, |row| {
-        row.child(
-            div()
-                .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
-                .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgba(t.text_primary))
-                .child(loc::t("Settings")),
-        )
+            .justify_start()
     })
     .on_click(on_click)
     .into_any_element()
@@ -552,6 +556,7 @@ impl Render for SettingsView {
                     active: self.page == p,
                     icon_only: icon_rail,
                 },
+                38.0,
                 cx.listener(move |this, _, window, cx| {
                     this.open_dropdown = None;
                     this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
@@ -633,6 +638,7 @@ impl Render for SettingsView {
                             active: self.widget_category == category,
                             icon_only: icon_rail,
                         },
+                        42.0,
                         cx.listener(move |this, _, _, cx| {
                             this.clear_search();
                             this.widget_category = category;
@@ -640,8 +646,6 @@ impl Render for SettingsView {
                             cx.notify();
                         }),
                     )
-                    .min_h(px(42.0))
-                    .flex_shrink_0()
                     .into_any_element(),
                 );
             }
@@ -655,6 +659,7 @@ impl Render for SettingsView {
                     active: false,
                     icon_only: icon_rail,
                 },
+                38.0,
                 cx.listener(|this, _, _, cx| this.open_widget_editor(WidgetEditor::General, cx)),
             )
             .into_any_element();
@@ -700,6 +705,7 @@ impl Render for SettingsView {
                         active: self.theme_nav_filter == filter,
                         icon_only: icon_rail,
                     },
+                    40.0,
                     cx.listener(move |this, _, _, cx| {
                         this.open_dropdown = None;
                         this.theme_nav_filter = filter;
@@ -707,8 +713,6 @@ impl Render for SettingsView {
                         cx.notify();
                     }),
                 )
-                .min_h(px(40.0))
-                .flex_shrink_0()
                 .into_any_element()
             };
             items.push(make_theme_nav(
@@ -784,6 +788,7 @@ impl Render for SettingsView {
                         active: self.theme_studio_open,
                         icon_only: icon_rail,
                     },
+                    38.0,
                     cx.listener(|this, _, win, cx| {
                         this.open_theme_studio(true, win, cx);
                     }),
@@ -799,6 +804,7 @@ impl Render for SettingsView {
                         active: false,
                         icon_only: icon_rail,
                     },
+                    38.0,
                     cx.listener(|this, _, _, cx| this.import_theme(cx)),
                 )
                 .into_any_element(),
@@ -812,6 +818,7 @@ impl Render for SettingsView {
                         active: false,
                         icon_only: icon_rail,
                     },
+                    38.0,
                     cx.listener(|_, _, _, _| {
                         pins::launch(Self::themes_root().to_string_lossy().into_owned());
                     }),
@@ -1209,6 +1216,7 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .when(gallery, |main| {
+                // These options combine glyphs and text. SegmentedControl takes text only.
                 let views = [
                     (false, "WidgetViewCards", "\u{E80A}"),
                     (true, "WidgetViewList", "\u{EA37}"),
@@ -1282,38 +1290,42 @@ impl Render for SettingsView {
                 )
             })
             .when(theme_gallery, |main| {
-                let mode_items = [
-                    (AppTheme::System, "theme-mode-system", loc::t("ThemeSystem")),
-                    (AppTheme::Light, "theme-mode-light", loc::t("Light")),
-                    (AppTheme::Dark, "theme-mode-dark", loc::t("Dark")),
-                ]
-                .into_iter()
-                .map(|(mode, id, label)| {
-                    segmented_item(
-                        id,
-                        &t,
-                        label,
-                        self.settings.theme == mode,
-                        cx.listener(move |this, _, win, cx| {
-                            if this.settings.theme != mode {
-                                this.settings.theme = mode;
-                                this.theme_preview_bg = match mode {
-                                    AppTheme::Light => ThemePreviewBg::Light,
-                                    AppTheme::Dark => ThemePreviewBg::Dark,
-                                    AppTheme::System | AppTheme::Unknown => {
-                                        if opentaskbar_design::windows_palette::system_is_dark() {
-                                            ThemePreviewBg::Dark
-                                        } else {
-                                            ThemePreviewBg::Light
-                                        }
-                                    }
-                                };
-                                this.apply_theme_change(Some(win), cx);
+                let modes = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
+                let selected = modes
+                    .iter()
+                    .position(|mode| *mode == self.settings.theme)
+                    .unwrap_or(0);
+                let select = cx.listener(move |this, index: &usize, win, cx| {
+                    let mode = modes[*index];
+                    if this.settings.theme != mode {
+                        this.settings.theme = mode;
+                        this.theme_preview_bg = match mode {
+                            AppTheme::Light => ThemePreviewBg::Light,
+                            AppTheme::Dark => ThemePreviewBg::Dark,
+                            AppTheme::System | AppTheme::Unknown => {
+                                if opentaskbar_design::windows_palette::system_is_dark() {
+                                    ThemePreviewBg::Dark
+                                } else {
+                                    ThemePreviewBg::Light
+                                }
                             }
-                        }),
-                    )
-                })
-                .collect();
+                        };
+                        this.apply_theme_change(Some(win), cx);
+                    }
+                });
+                let mode_items = segmented_item(
+                    &t,
+                    is_dark,
+                    loc::t("SectionTheme"),
+                    self.switch_focus_handle(&"theme-mode".into(), cx),
+                    selected,
+                    [
+                        ("theme-mode-system", loc::t("ThemeSystem")),
+                        ("theme-mode-light", loc::t("Light")),
+                        ("theme-mode-dark", loc::t("Dark")),
+                    ],
+                    move |index, win, app| select(&index, win, app),
+                );
                 main.child(
                     div()
                         .w_full()
@@ -1341,7 +1353,7 @@ impl Render for SettingsView {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(10.0))
-                                .child(segmented_track(&t, mode_items))
+                                .child(mode_items)
                                 .children(search_field.take())
                                 .child(button(
                                     "btn-theme-header-new",

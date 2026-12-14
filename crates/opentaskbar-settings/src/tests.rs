@@ -2845,28 +2845,19 @@ fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
         "the slider must be focusable"
     );
 
-    // Three distinct arrow presses must fire on_step three times, once per step,
-    // walking the clamped step indices — the exact path the E0507 fix protects.
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.run_until_parked();
-    assert_eq!(
-        *steps.borrow(),
-        vec![1, 2, 3],
-        "each arrow keypress must step the slider exactly once"
-    );
-
-    // Holding a key past the last step keeps firing without panicking or
-    // regressing the captured callback; the index clamps at max (steps - 1).
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.run_until_parked();
-    assert_eq!(
-        *steps.borrow(),
-        vec![1, 2, 3, 3, 3],
-        "repeated presses past the end clamp at the last step and keep firing"
-    );
+    // The controlled slider captures its value during render. Draining the
+    // executor alone doesn't guarantee a frame between consecutive inputs.
+    for (press, expected) in [1, 2, 3, 3, 3].into_iter().enumerate() {
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            assert!(slider_focus.is_focused(window));
+        });
+        cx.simulate_keystrokes("right");
+        let observed = steps.borrow();
+        assert_eq!(observed.len(), press + 1, "one callback per press");
+        assert_eq!(observed[press], expected, "step after press {}", press + 1);
+    }
 
     // Drop the window-change waker while this test's scheduler is alive.
     crate::window_chrome::reset_window_change_signal();
