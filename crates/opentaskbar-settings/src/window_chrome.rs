@@ -517,21 +517,10 @@ pub fn acquire_settings_instance() -> Option<SettingsInstanceLock> {
     None
 }
 
-/// Primary monitor work area in DIP, derived from GPUI's logical display bounds and the
-/// physical monitor/work rectangles (so taskbars and docks are excluded).
-pub fn primary_work_area(
+fn work_area_from_monitor_info(
+    info: &MONITORINFO,
     display: gpui::Bounds<gpui::Pixels>,
 ) -> Option<gpui::Bounds<gpui::Pixels>> {
-    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
-    info.cbSize = size_of::<MONITORINFO>() as u32;
-    // SAFETY: querying the primary monitor into a correctly sized MONITORINFO.
-    let ok = unsafe {
-        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0
-    };
-    if !ok {
-        return None;
-    }
     let mon_w = (info.rcMonitor.right - info.rcMonitor.left) as f32;
     let mon_h = (info.rcMonitor.bottom - info.rcMonitor.top) as f32;
     let dip_w = f32::from(display.size.width);
@@ -549,4 +538,75 @@ pub fn primary_work_area(
         origin: gpui::point(gpui::px(left), gpui::px(top)),
         size: gpui::size(gpui::px(width), gpui::px(height)),
     })
+}
+
+/// Primary monitor work area in DIP, derived from GPUI's logical display bounds and the
+/// physical monitor/work rectangles (so taskbars and docks are excluded).
+pub fn primary_work_area(
+    display: gpui::Bounds<gpui::Pixels>,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: querying the primary monitor into a correctly sized MONITORINFO.
+    let ok = unsafe {
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0
+    };
+    if !ok {
+        return None;
+    }
+    work_area_from_monitor_info(&info, display)
+}
+
+/// Active (cursor) monitor work area in DIP for multi-monitor setups, falling back to
+/// `primary_work_area` if the cursor monitor cannot be matched to a GPUI display.
+pub fn active_work_area(
+    displays: &[gpui::Bounds<gpui::Pixels>],
+    primary_display: Option<gpui::Bounds<gpui::Pixels>>,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let mut cursor = POINT { x: 0, y: 0 };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    // SAFETY: read-only Win32 cursor and monitor queries into initialized buffers.
+    let ok = unsafe {
+        if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) == 0 {
+            false
+        } else {
+            let monitor = MonitorFromPoint(
+                cursor,
+                windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+            );
+            !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0
+        }
+    };
+    if ok && !displays.is_empty() {
+        // Match the cursor's physical monitor to its GPUI logical display using
+        // aspect-ratio + relative position (or direct containment when at 100% DPI).
+        let mon_x = info.rcMonitor.left as f32;
+        let mon_y = info.rcMonitor.top as f32;
+        let mon_w = (info.rcMonitor.right - info.rcMonitor.left) as f32;
+        let mon_h = (info.rcMonitor.bottom - info.rcMonitor.top) as f32;
+        if mon_w > 0.0 && mon_h > 0.0 {
+            let target_aspect = mon_w / mon_h;
+            let matched = displays.iter().copied().min_by(|a, b| {
+                let score = |d: gpui::Bounds<gpui::Pixels>| {
+                    let dw = f32::from(d.size.width).max(1.0);
+                    let dh = f32::from(d.size.height).max(1.0);
+                    let sx = dw / mon_w;
+                    let sy = dh / mon_h;
+                    let dx = (f32::from(d.origin.x) - mon_x * sx).abs();
+                    let dy = (f32::from(d.origin.y) - mon_y * sy).abs();
+                    let aspect_diff = ((dw / dh) - target_aspect).abs() * 500.0;
+                    dx + dy + aspect_diff
+                };
+                score(*a).total_cmp(&score(*b))
+            });
+            if let Some(display) = matched
+                && let Some(work) = work_area_from_monitor_info(&info, display)
+            {
+                return Some(work);
+            }
+        }
+    }
+    primary_display.and_then(primary_work_area)
 }

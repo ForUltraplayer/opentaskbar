@@ -224,12 +224,16 @@ fn settings_window_is_transparent_and_fits_small_work_areas() {
         gpui::WindowBackgroundAppearance::Opaque
     ));
 
-    // Unknown work area keeps the fixed dialog size.
+    // Unknown work area keeps the default dialog size.
     assert_eq!(fit_settings_size(None), size(px(WIN_W), px(WIN_H)));
-    // Large work area: unchanged.
+    // 1080p work area scales proportionally (~72% width × 80% height).
+    let fhd = fit_settings_size(Some(size(px(1920.0), px(1040.0))));
+    assert!(fhd.width > px(WIN_W) && fhd.width <= px(1560.0));
+    assert!(fhd.height > px(WIN_H) && fhd.height <= px(980.0));
+    // Large 1440p work area caps at the upper design bounds (1560×980).
     assert_eq!(
         fit_settings_size(Some(size(px(2560.0), px(1400.0)))),
-        size(px(WIN_W), px(WIN_H))
+        size(px(1560.0), px(980.0))
     );
     // 1080p at 150% with a 48 px taskbar ≈ 1280×688 DIP: the height must shrink.
     let fitted = fit_settings_size(Some(size(px(1280.0), px(688.0))));

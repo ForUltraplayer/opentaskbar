@@ -503,12 +503,18 @@ pub fn settings_root_draws_border(glass_rim_active: bool) -> bool {
     !glass_rim_active
 }
 
-/// Clamps the fixed 1040×740 dialog so it always fits inside the monitor work area (e.g.
-/// 1080p at 150% leaves only ~1280×672 DIP of work area). `work` is in DIP.
+/// Sizes the Settings dialog to a responsive percentage of the target monitor's
+/// work area (72% width × 80% height, clamped between `WIN_W×WIN_H` and
+/// `MAX_WIN_W×MAX_WIN_H`) while still shrinking to fit small/high-DPI work areas.
+/// `work` is in DIP.
 pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<gpui::Pixels> {
     pub(crate) const MARGIN: f32 = 16.0;
     pub(crate) const FLOOR_W: f32 = 360.0;
     pub(crate) const FLOOR_H: f32 = 320.0;
+    pub(crate) const WIDTH_RATIO: f32 = 0.72;
+    pub(crate) const HEIGHT_RATIO: f32 = 0.80;
+    pub(crate) const MAX_WIN_W: f32 = 1560.0;
+    pub(crate) const MAX_WIN_H: f32 = 980.0;
     let Some(work) = work else {
         return size(px(WIN_W), px(WIN_H));
     };
@@ -517,8 +523,12 @@ pub fn fit_settings_size(work: Option<gpui::Size<gpui::Pixels>>) -> gpui::Size<g
     if !(work_w.is_finite() && work_h.is_finite()) || work_w <= 0.0 || work_h <= 0.0 {
         return size(px(WIN_W), px(WIN_H));
     }
-    let w = WIN_W.min((work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w)));
-    let h = WIN_H.min((work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h)));
+    let avail_w = (work_w - MARGIN * 2.0).max(FLOOR_W.min(work_w));
+    let avail_h = (work_h - MARGIN * 2.0).max(FLOOR_H.min(work_h));
+    let target_w = (work_w * WIDTH_RATIO).clamp(WIN_W, MAX_WIN_W);
+    let target_h = (work_h * HEIGHT_RATIO).clamp(WIN_H, MAX_WIN_H);
+    let w = target_w.min(avail_w);
+    let h = target_h.min(avail_h);
     size(px(w.floor()), px(h.floor()))
 }
 

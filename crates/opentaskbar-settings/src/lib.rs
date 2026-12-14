@@ -268,11 +268,12 @@ pub fn run_settings_window() {
                 KeyBinding::new("shift-tab", TabPrevious, None),
                 KeyBinding::new("escape", CloseWidgetPanel, None),
             ]);
-            // Fit the fixed dialog into the primary work area (high DPI on small screens) and
-            // center it there instead of on the full display (which ignores the taskbar).
-            let work = cx
-                .primary_display()
-                .and_then(|display| window_chrome::primary_work_area(display.bounds()));
+            // Size Settings proportionally to the active (cursor) monitor's work area
+            // and center it on that monitor for full multi-monitor support.
+            let display_bounds: Vec<gpui::Bounds<gpui::Pixels>> =
+                cx.displays().into_iter().map(|d| d.bounds()).collect();
+            let primary_bounds = cx.primary_display().map(|d| d.bounds());
+            let work = window_chrome::active_work_area(&display_bounds, primary_bounds);
             let settings_window_size = fit_settings_size(work.map(|w| w.size));
             let win_size = settings_window_size;
             let bounds = match work {
