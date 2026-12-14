@@ -2288,10 +2288,22 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_center()
                     .overflow_hidden()
-                    .text_size(px(fonts::scaled_size(11.5)))
-                    .text_color(rgba(t.text_secondary))
-                    .child(loc::t("SocialHandlePlaceholder"))
+                    .when(is_focused, |line| {
+                        line.child(opentaskbar_ui::text_input::blinking_caret(
+                            SharedString::from(format!("social-id-caret-{wid}")),
+                            t.text_primary,
+                            is_focused,
+                        ))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_color(rgba(t.text_secondary))
+                            .child(loc::t("SocialHandlePlaceholder")),
+                    )
             };
 
             let focus_for_click = id_focus.clone();
@@ -2553,10 +2565,22 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_center()
                     .overflow_hidden()
-                    .text_size(px(fonts::scaled_size(11.5)))
-                    .text_color(rgba(t.text_secondary))
-                    .child(loc::t(id_placeholder_key))
+                    .when(is_focused, |line| {
+                        line.child(opentaskbar_ui::text_input::blinking_caret(
+                            SharedString::from(format!("social-id-caret-{wid}")),
+                            t.text_primary,
+                            is_focused,
+                        ))
+                    })
+                    .child(
+                        div()
+                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_color(rgba(t.text_secondary))
+                            .child(loc::t(id_placeholder_key)),
+                    )
             };
 
             let focus_for_click = id_focus.clone();

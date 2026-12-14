@@ -75,7 +75,6 @@ const BUTTON_ACTIVE_OPACITY: f32 = 0.84;
 /// controls form one aligned vertical rail.
 const CONTROL_RAIL_WIDTH: f32 = 164.0;
 /// Fixed, right-aligned slider readout column wide enough for localized mode + value labels.
-const SLIDER_VALUE_WIDTH: f32 = 144.0;
 const STEPPER_BUTTON_W: f32 = 28.0;
 const STEPPER_READOUT_MIN_W: f32 = 46.0;
 // Stepper = 2 x STEPPER_BUTTON_W buttons + STEPPER_READOUT_MIN_W readout + gaps/padding/border;

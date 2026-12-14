@@ -168,75 +168,12 @@ impl SettingsView {
                 el.border(px(island_border_w))
                     .border_color(rgba(dock_border_color))
             })
-            .px(px(if island_expanded { 14.0 } else { 12.0 }))
-            .py(px(if island_expanded { 8.0 } else { 5.0 }))
+            .px(px(if island_expanded { 12.0 } else { 8.0 }))
+            .py(px(if island_expanded { 6.0 } else { 3.0 }))
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .child(
-                        div()
-                            .size(px(if island_expanded { 24.0 } else { 18.0 }))
-                            .rounded(px(5.0))
-                            .bg(rgba(with_alpha(accent, 0.24)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon_glyph("\u{E8D6}", 10.0, accent.to_gpui())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(fonts::scaled_size(11.0)))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgba(text.to_gpui()))
-                                    .child("Midnight Echo"),
-                            )
-                            .when(island_expanded, |col| {
-                                col.child(
-                                    div()
-                                        .text_size(px(fonts::scaled_size(10.0)))
-                                        .text_color(rgba(text_dim))
-                                        .child("2:14 / 3:48"),
-                                )
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(px(2.0))
-                    .h(px(12.0))
-                    .child(
-                        div()
-                            .w(px(2.5))
-                            .h(px(6.0))
-                            .rounded(px(2.0))
-                            .bg(rgba(accent.to_gpui())),
-                    )
-                    .child(
-                        div()
-                            .w(px(2.5))
-                            .h(px(11.0))
-                            .rounded(px(2.0))
-                            .bg(rgba(accent.to_gpui())),
-                    )
-                    .child(
-                        div()
-                            .w(px(2.5))
-                            .h(px(8.0))
-                            .rounded(px(2.0))
-                            .bg(rgba(accent.to_gpui())),
-                    ),
-            )
+            .gap(px(8.0))
+            .child(self.render_widget_preview("media"))
             .when(island_expanded, |el| {
                 el.child(
                     div()
@@ -251,8 +188,11 @@ impl SettingsView {
             });
 
         // -----------------------------------------------------------------
-        // Dock preview (bottom center, deterministic preview fixtures)
+        // Dock preview (bottom center, real D2D widget chips + size_profile)
         // -----------------------------------------------------------------
+        let dock_profile = opentaskbar_ui::layout::size_profile(&self.settings);
+        let tile_size = (dock_profile.cell * 0.72).clamp(26.0, 38.0);
+        let icon_glyph_size = (tile_size * 0.46).clamp(13.0, 18.0);
         let icon_radius = if self.settings.dock_corner_style == DockCornerStyle::Subtle {
             6.0
         } else {
@@ -276,13 +216,13 @@ impl SettingsView {
                 };
             div()
                 .relative()
-                .size(px(32.0))
+                .size(px(tile_size))
                 .rounded(px(icon_radius))
                 .bg(rgba(tile_bg))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon_glyph(glyph, 15.0, text.to_gpui()))
+                .child(icon_glyph(glyph, icon_glyph_size, text.to_gpui()))
                 .when(
                     active && self.settings.active_indicator_style != ActiveIndicatorStyle::Tile,
                     |el| {
@@ -305,71 +245,18 @@ impl SettingsView {
                 .into_any_element()
         };
 
-        let chip_bg = with_alpha(card_base, 0.65);
-        let chip_border = with_alpha(border_default, 0.55);
-        let clock_chip = || -> AnyElement {
-            div()
-                .h(px(30.0))
-                .px(px(9.0))
-                .rounded(px(icon_radius))
-                .bg(rgba(chip_bg))
-                .border_1()
-                .border_color(rgba(chip_border))
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(11.5)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgba(text.to_gpui()))
-                        .child("22:18"),
-                )
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(10.5)))
-                        .text_color(rgba(text_dim))
-                        .child("13 Ara"),
-                )
-                .into_any_element()
-        };
+        let clock_chip = || -> AnyElement { self.render_widget_preview("clock") };
         let market_chip = |id: &'static str, cx: &mut Context<Self>| -> AnyElement {
             div()
                 .id(id)
                 .cursor_pointer()
-                .h(px(30.0))
-                .px(px(9.0))
-                .rounded(px(icon_radius))
-                .bg(rgba(chip_bg))
-                .border_1()
-                .border_color(rgba(chip_border))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.theme_preview_flyout_open = !this.theme_preview_flyout_open;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(11.5)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgba(accent.to_gpui()))
-                        .child("ETH"),
-                )
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(11.5)))
-                        .text_color(rgba(text.to_gpui()))
-                        .child("$1.468"),
-                )
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(10.5)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgba(0x66d6_acff))
-                        .child("+1,8%"),
-                )
+                .child(self.render_widget_preview("crypto"))
                 .into_any_element()
         };
 

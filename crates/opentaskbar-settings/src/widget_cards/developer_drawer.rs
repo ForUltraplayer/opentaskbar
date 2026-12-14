@@ -75,10 +75,22 @@ impl SettingsView {
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .items_center()
                 .overflow_hidden()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .text_color(rgba(t.text_secondary))
-                .child(placeholder)
+                .when(is_focused, |line| {
+                    line.child(opentaskbar_ui::text_input::blinking_caret(
+                        SharedString::from(format!("widget-input-caret-{wid}")),
+                        t.text_primary,
+                        is_focused,
+                    ))
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(placeholder),
+                )
         };
 
         let focus_for_click = focus_handle.clone();
@@ -151,10 +163,30 @@ impl SettingsView {
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .items_center()
                 .overflow_hidden()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .text_color(rgba(t.text_secondary))
-                .child(placeholder)
+                .when(is_focused, |line| {
+                    line.child(match &caret_id {
+                        Some(caret_id) => opentaskbar_ui::text_input::blinking_caret(
+                            caret_id.clone(),
+                            t.text_primary,
+                            is_focused,
+                        ),
+                        None => div()
+                            .flex_shrink_0()
+                            .w(px(1.0))
+                            .h(px(13.0))
+                            .bg(rgba(t.text_primary))
+                            .into_any_element(),
+                    })
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(placeholder),
+                )
         } else {
             let masked = "\u{2022}".repeat(raw_buf.chars().count());
             div()

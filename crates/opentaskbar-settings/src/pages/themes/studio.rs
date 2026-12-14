@@ -203,9 +203,22 @@ impl SettingsView {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(fonts::scaled_size(12.5)))
-                .text_color(rgba(t.text_secondary))
-                .child(loc::t("ThemePackNewDefault"))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .when(name_focused, |line| {
+                    line.child(opentaskbar_ui::text_input::blinking_caret(
+                        "studio-theme-name-caret",
+                        t.text_primary,
+                        name_focused,
+                    ))
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(12.5)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(loc::t("ThemePackNewDefault")),
+                )
         } else {
             div()
                 .flex_1()

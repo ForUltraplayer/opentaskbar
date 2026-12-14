@@ -460,7 +460,7 @@ impl Render for SettingsView {
         if theme_gallery {
             self.ensure_theme_packs_cache(is_dark);
         }
-        self.sync_widget_previews(gallery, is_dark, window);
+        self.sync_widget_previews(dedicated_gallery, is_dark, window);
         let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
@@ -1038,13 +1038,26 @@ impl Render for SettingsView {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                .text_color(rgba(t.text_secondary))
-                .child(loc::t(if gallery {
-                    "WidgetGallerySearch"
-                } else {
-                    "SettingsSearchPlaceholder"
-                }))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .when(search_focused, |line| {
+                    line.child(blinking_caret(
+                        "settings-search-caret",
+                        t.text_primary,
+                        search_focused,
+                    ))
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(loc::t(if gallery {
+                            "WidgetGallerySearch"
+                        } else {
+                            "SettingsSearchPlaceholder"
+                        })),
+                )
         } else {
             div()
                 .flex_1()
