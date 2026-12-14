@@ -1,8 +1,12 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones)]
-use crate::components::setting_section;
+use crate::components::{CONTROL_INNER_RADIUS, setting_section};
 use crate::*;
+use plainui::components::{
+    Button, ButtonStyleOverride, ButtonVariant as PlainButtonVariant, SegmentedControl,
+};
+use plainui::style::{Style, StyleColor};
 
 use crate::pages::themes::ThemeCardSpec;
 
@@ -25,6 +29,172 @@ pub(crate) fn theme_grid_columns(available_width: f32) -> usize {
     } else {
         1
     }
+}
+
+fn paint(hex: u32) -> StyleColor {
+    crate::plainui_theme::rgba_u32_to_hsla(hex).into()
+}
+
+/// Paint override that keeps a PlainUI button on OpenTaskbar colours.
+fn theme_paint(bg: u32, hover_bg: u32, fg: u32, border: u32) -> ButtonStyleOverride {
+    let hsla = crate::plainui_theme::rgba_u32_to_hsla;
+    ButtonStyleOverride {
+        background: Some(hsla(bg)),
+        foreground: Some(hsla(fg)),
+        border_color: Some(hsla(border)),
+        hover_background: Some(hsla(hover_bg)),
+        active_background: Some(hsla(hover_bg)),
+    }
+}
+
+/// Material preset card. A PlainUI button rather than a chip: chips take no
+/// click handler or focus and clamp their icon slot below the 20 px swatch.
+pub(crate) fn theme_preset_card(
+    t: &UiTheme,
+    preset_id: &str,
+    label: String,
+    swatch: u32,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let ring = if t.focus_visible {
+        t.focus_indicator
+    } else {
+        t.border
+    };
+    let content = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(9.0))
+        .child(
+            div()
+                .size(px(20.0))
+                .flex_shrink_0()
+                .rounded(px(5.0))
+                .bg(rgba(swatch))
+                .border_1()
+                .border_color(rgba(t.border)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(fonts::scaled_size(12.5)))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgba(t.text_primary))
+                .child(label.clone()),
+        );
+    Button::with_id(
+        SharedString::from(format!("theme-preset-{preset_id}")),
+        label,
+    )
+    .variant(PlainButtonVariant::Secondary)
+    .style_override(theme_paint(
+        t.surface,
+        t.surface_hover,
+        t.text_primary,
+        t.border,
+    ))
+    .style(Style::new().h_auto().px(11.0).py(9.0).rounded(9.0))
+    .content(content)
+    .hover_style(Style::new().border_color(paint(t.accent)))
+    .focus_style(Style::new().border_width(1.0).border_color(paint(ring)))
+    .on_click(on_click)
+    // A column lets the content stretch so long names still ellipsize.
+    .customize(|el| el.flex_col().items_stretch().flex_1().min_w_0())
+    .into_any_element()
+}
+
+/// Round accent swatch. PlainUI `ColorSwatch` is a square, non-interactive
+/// preview, so the swatch stays a circle built on a PlainUI button.
+pub(crate) fn theme_accent_swatch(
+    t: &UiTheme,
+    slug: &str,
+    hex: &str,
+    color: u32,
+    selected: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let border = if selected { t.text_primary } else { t.border };
+    let ring = if t.focus_visible {
+        t.focus_indicator
+    } else {
+        border
+    };
+    Button::with_id(
+        SharedString::from(format!("studio-accent-{slug}")),
+        hex.to_owned(),
+    )
+    .variant(PlainButtonVariant::Secondary)
+    .style_override(theme_paint(color, color, color, border))
+    .style(
+        Style::new()
+            .w(22.0)
+            .h(22.0)
+            .px(0.0)
+            .py(0.0)
+            .rounded(99.0)
+            .border_width(2.0),
+    )
+    .content(div())
+    .hover_style(Style::new().opacity(0.88))
+    .focus_style(Style::new().border_width(2.0).border_color(paint(ring)))
+    .on_click(on_click)
+    .customize(gpui::Styled::flex_shrink_0)
+    .into_any_element()
+}
+
+/// Surface selector: one focus stop, arrow / Home / End keys move the selection.
+pub(crate) fn theme_surface_tabs(
+    t: &UiTheme,
+    is_dark: bool,
+    selected: ThemeSurfaceTab,
+    focus: FocusHandle,
+    on_select: impl Fn(ThemeSurfaceTab, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let tabs = [
+        (ThemeSurfaceTab::Dock, "surf-tab-dock", "SurfaceDock"),
+        (ThemeSurfaceTab::Menu, "surf-tab-menu", "SurfaceMenu"),
+        (ThemeSurfaceTab::Widget, "surf-tab-widget", "SurfaceWidget"),
+        (
+            ThemeSurfaceTab::Settings,
+            "surf-tab-settings",
+            "SurfaceSettings",
+        ),
+    ];
+    // Spacing and inner radius tuned to the other segmented controls.
+    let mut theme = crate::plainui_theme::from_ui_theme(t, is_dark);
+    theme.tokens.spacing_unit = 3.0;
+    theme.tokens.radius_sm = CONTROL_INNER_RADIUS;
+    let ring = if t.focus_visible {
+        t.focus_indicator
+    } else {
+        t.border
+    };
+    let index = tabs
+        .iter()
+        .position(|(tab, _, _)| *tab == selected)
+        .unwrap_or(0);
+    tabs.iter()
+        .fold(SegmentedControl::new(index), |control, tab| {
+            control.option(tab.1, loc::t(tab.2))
+        })
+        .theme(theme)
+        .style(Style::new().border_color(paint(t.border)))
+        .focus_style(Style::new().border_width(1.0).border_color(paint(ring)))
+        .typeahead(false)
+        .accessible_label(loc::t("SectionSurfaces"))
+        .focus_handle(focus)
+        .on_change(move |index, win, app| {
+            if let Some((tab, _, _)) = tabs.get(index) {
+                on_select(*tab, win, app);
+            }
+        })
+        .into_any_element()
 }
 
 impl SettingsView {
@@ -282,62 +452,16 @@ impl SettingsView {
                 let mut row = div().w_full().flex().gap(px(preset_gap));
                 for &(preset_id, label_key, swatch_col) in chunk {
                     let pid: &'static str = preset_id;
-                    let hover_bg = t.surface_hover;
-                    let hover_bd = t.accent;
-                    row = row.child(
-                        apply_focus_ring(
-                            div()
-                                .id(SharedString::from(format!("theme-preset-{preset_id}")))
-                                .tab_index(0)
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(11.0))
-                                .py(px(9.0))
-                                .rounded(px(9.0))
-                                .bg(rgba(t.surface))
-                                .border_1()
-                                .border_color(rgba(t.border))
-                                .flex()
-                                .items_center()
-                                .gap(px(9.0)),
-                            t,
-                            FocusPolicy::FocusVisible,
-                        )
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgba(hover_bg)).border_color(rgba(hover_bd)))
-                        .on_click(cx.listener(move |this, _, win, cx| {
+                    row = row.child(theme_preset_card(
+                        t,
+                        preset_id,
+                        loc::t(label_key),
+                        swatch_col,
+                        cx.listener(move |this, _, win, cx| {
                             this.snapshot_theme_for_undo();
                             this.apply_theme_preset(pid, win, cx);
-                        }))
-                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, win, cx| {
-                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                                this.snapshot_theme_for_undo();
-                                this.apply_theme_preset(pid, win, cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .child(
-                            div()
-                                .size(px(20.0))
-                                .flex_shrink_0()
-                                .rounded(px(5.0))
-                                .bg(rgba(swatch_col))
-                                .border_1()
-                                .border_color(rgba(t.border)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_size(px(fonts::scaled_size(12.5)))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgba(t.text_primary))
-                                .child(loc::t(label_key)),
-                        ),
-                    );
+                        }),
+                    ));
                 }
                 preset_grid = preset_grid.child(row);
             }
@@ -367,39 +491,16 @@ impl SettingsView {
                 let color_u32 = parse_hex_color(hex).unwrap_or(t.accent);
                 let is_selected = (color_u32 & 0xFFFF_FF00) == (active_accent_u32 & 0xFFFF_FF00);
                 let hex_click = hex.to_owned();
-                let hex_key = hex.to_owned();
-                swatch_bar = swatch_bar.child(
-                    apply_focus_ring(
-                        div()
-                            .id(SharedString::from(format!("studio-accent-{slug}")))
-                            .tab_index(0)
-                            .size(px(22.0))
-                            .flex_shrink_0()
-                            .rounded(px(99.0))
-                            .bg(rgba(color_u32))
-                            .border_2()
-                            .border_color(rgba(if is_selected {
-                                t.text_primary
-                            } else {
-                                t.border
-                            })),
-                        t,
-                        FocusPolicy::FocusVisible,
-                    )
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.88))
-                    .on_click(cx.listener(move |this, _, win, cx| {
+                swatch_bar = swatch_bar.child(theme_accent_swatch(
+                    t,
+                    slug,
+                    hex,
+                    color_u32,
+                    is_selected,
+                    cx.listener(move |this, _, win, cx| {
                         this.apply_accent_swatch(&hex_click, win, cx);
-                    }))
-                    .on_key_down(cx.listener(
-                        move |this, ev: &KeyDownEvent, win, cx| {
-                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                                this.apply_accent_swatch(&hex_key, win, cx);
-                                cx.stop_propagation();
-                            }
-                        },
-                    )),
-                );
+                    }),
+                ));
             }
             swatch_bar = swatch_bar.child(compact_card_button(
                 "btn-accent-custom-picker",
@@ -636,45 +737,17 @@ impl SettingsView {
         // SECTION 3: Surfaces & Geometry (tabbed per surface + Dock shell geometry)
         // ---------------------------------------------------------------------
         if show_surfaces {
-            let surface_tabs = segmented_track(
+            let select_tab = cx.listener(|this, tab: &ThemeSurfaceTab, _, cx| {
+                this.open_dropdown = None;
+                this.theme_surface_tab = *tab;
+                cx.notify();
+            });
+            let surface_tabs = theme_surface_tabs(
                 t,
-                [
-                    (
-                        ThemeSurfaceTab::Dock,
-                        "surf-tab-dock",
-                        loc::t("SurfaceDock"),
-                    ),
-                    (
-                        ThemeSurfaceTab::Menu,
-                        "surf-tab-menu",
-                        loc::t("SurfaceMenu"),
-                    ),
-                    (
-                        ThemeSurfaceTab::Widget,
-                        "surf-tab-widget",
-                        loc::t("SurfaceWidget"),
-                    ),
-                    (
-                        ThemeSurfaceTab::Settings,
-                        "surf-tab-settings",
-                        loc::t("SurfaceSettings"),
-                    ),
-                ]
-                .into_iter()
-                .map(|(tab, id, label)| {
-                    segmented_item(
-                        id,
-                        t,
-                        label,
-                        self.theme_surface_tab == tab,
-                        cx.listener(move |this, _, _, cx| {
-                            this.open_dropdown = None;
-                            this.theme_surface_tab = tab;
-                            cx.notify();
-                        }),
-                    )
-                })
-                .collect(),
+                is_dark,
+                self.theme_surface_tab,
+                self.switch_focus_handle(&gpui::ElementId::from("theme-surface-tabs"), cx),
+                move |tab, win, app| select_tab(&tab, win, app),
             );
 
             let (

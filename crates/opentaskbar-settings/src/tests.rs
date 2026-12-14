@@ -2859,3 +2859,142 @@ fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
     // Drop the window-change waker while this test's scheduler is alive.
     crate::window_chrome::reset_window_change_signal();
 }
+
+#[gpui::test]
+fn theme_preset_swatch_and_tool_button_activate_once_per_keypress(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, Window, div, point};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::components::UiTheme;
+    use crate::pages::themes::{theme_accent_swatch, theme_preset_card, theme_tool_button};
+
+    struct ThemeControlsHarness {
+        clicks: [Rc<Cell<usize>>; 3],
+    }
+
+    impl gpui::Render for ThemeControlsHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = UiTheme::new(false);
+            let [preset, swatch, tool] = self.clicks.clone();
+            let slot = |top: f32| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(top))
+                    .w(px(200.0))
+                    .h(px(50.0))
+                    .flex()
+                    .items_start()
+            };
+            div()
+                .size_full()
+                .child(slot(0.0).child(theme_preset_card(
+                    &theme,
+                    "minimal",
+                    "Minimal".into(),
+                    0x1a1d_24ff,
+                    move |_, _, _| preset.set(preset.get() + 1),
+                )))
+                .child(slot(60.0).child(theme_accent_swatch(
+                    &theme,
+                    "nord",
+                    "#FF88C0D0",
+                    0x88c0_d0ff,
+                    true,
+                    move |_, _, _| swatch.set(swatch.get() + 1),
+                )))
+                .child(slot(120.0).child(theme_tool_button(
+                    &theme,
+                    "theme-edit-test".to_owned(),
+                    "\u{E70F}",
+                    theme.text_secondary,
+                    "Edit".to_owned(),
+                    move |_, _, _| tool.set(tool.get() + 1),
+                )))
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, _| ThemeControlsHarness {
+        clicks: Default::default(),
+    });
+    cx.run_until_parked();
+
+    for (index, top) in [0.0, 60.0, 120.0].into_iter().enumerate() {
+        let clicks = cx.update(|_, app| harness.read(app).clicks[index].clone());
+        // A pointer click focuses the control, so the keys below reach it.
+        cx.simulate_click(point(px(10.0), px(top + 10.0)), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), 1, "control {index} must be clickable");
+        for (expected, key) in [(2, "enter"), (3, "space")] {
+            let keystroke = gpui::Keystroke {
+                key: key.into(),
+                ..Default::default()
+            };
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert_eq!(clicks.get(), expected, "control {index} on {key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn theme_surface_tabs_follow_arrow_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div};
+
+    use crate::ThemeSurfaceTab;
+    use crate::components::UiTheme;
+    use crate::pages::themes::theme_surface_tabs;
+
+    struct TabsHarness {
+        selected: ThemeSurfaceTab,
+        focus: gpui::FocusHandle,
+    }
+
+    impl gpui::Render for TabsHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let select = cx.listener(|this, tab: &ThemeSurfaceTab, _, cx| {
+                this.selected = *tab;
+                cx.notify();
+            });
+            div().size_full().child(theme_surface_tabs(
+                &UiTheme::new(false),
+                false,
+                self.selected,
+                self.focus.clone(),
+                move |tab, window, app| select(&tab, window, app),
+            ))
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, cx| TabsHarness {
+        selected: ThemeSurfaceTab::Dock,
+        focus: cx.focus_handle().tab_stop(true),
+    });
+    cx.run_until_parked();
+
+    let focus = cx.update(|_, app| harness.read(app).focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+
+    for (key, expected) in [
+        ("right", ThemeSurfaceTab::Menu),
+        ("end", ThemeSurfaceTab::Settings),
+        ("left", ThemeSurfaceTab::Widget),
+        ("home", ThemeSurfaceTab::Dock),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, app| harness.read(app).selected == expected),
+            "{key}"
+        );
+    }
+}
