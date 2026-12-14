@@ -1,6 +1,9 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+use plainui::components::{Button, ButtonSize, ButtonVariant as PlainButtonVariant};
+
 use crate::components::DisabledReasons;
+use crate::components::setting_section;
 use crate::*;
 
 impl SettingsView {
@@ -180,9 +183,9 @@ impl SettingsView {
             )
             .into_any_element(),
         ];
+        let open_displays_entity = cx.entity().downgrade();
         vec![
-            section_card(
-                t,
+            setting_section(
                 loc::t("DynamicIslandTitle"),
                 vec![
                     self.setting_row(
@@ -371,22 +374,23 @@ impl SettingsView {
                             Some("\u{E7F4}"),
                             loc::t("SectionDisplays"),
                             Some(loc::t("SettingsPageDisplaysDescription").into()),
-                            button(
-                                "di-open-displays",
-                                t,
-                                loc::t("DisplayOpenSettings"),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_dropdown = None;
-                                    this.finish_stepper_edit(cx);
-                                    this.page = SettingsPage::Displays;
-                                    this.refresh_display_monitors(cx);
-                                    this.highlight_row = None;
-                                    this.scroll_anchor = None;
-                                    this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-                                    cx.notify();
+                            Button::with_id("di-open-displays", loc::t("DisplayOpenSettings"))
+                                .variant(PlainButtonVariant::Secondary)
+                                .size(ButtonSize::Md)
+                                .style_override(crate::plainui_theme::secondary_button_override(t))
+                                .on_click(move |_, _, app| {
+                                    let _ = open_displays_entity.update(app, |this, cx| {
+                                        this.open_dropdown = None;
+                                        this.finish_stepper_edit(cx);
+                                        this.page = SettingsPage::Displays;
+                                        this.refresh_display_monitors(cx);
+                                        this.highlight_row = None;
+                                        this.scroll_anchor = None;
+                                        this.scroll_handle
+                                            .set_offset(gpui::point(px(0.0), px(0.0)));
+                                        cx.notify();
+                                    });
                                 }),
-                            ),
                             SettingRowLayout::Inline,
                         ),
                         self.disabled_hint_state(),
@@ -671,11 +675,9 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ],
-            )
-            .into_any_element(),
-            section_card(t, loc::t("Appearance"), appearance_rows).into_any_element(),
-            section_card(
-                t,
+            ),
+            setting_section(loc::t("Appearance"), appearance_rows),
+            setting_section(
                 loc::t("SectionIslandHuds"),
                 vec![
                     disabled_hint(
@@ -1118,8 +1120,7 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 ],
-            )
-            .into_any_element(),
+            ),
         ]
     }
 }

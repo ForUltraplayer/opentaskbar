@@ -4,7 +4,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use opentaskbar_core::settings::{DISPLAY_DOCK_SCALE_RANGE, DockEdge};
+use plainui::components::{
+    Button, ButtonSize, ButtonVariant as PlainButtonVariant, Orientation, Separator,
+};
 
+use crate::components::setting_section;
 use crate::components::{CONTROL_RADIUS, DisabledReasons, ROW_INSET};
 use crate::*;
 use opentaskbar_platform::monitors::MonitorInfo;
@@ -510,9 +514,9 @@ impl SettingsView {
                             .absolute()
                             .top(px(0.0))
                             .left(px(rect.width * 0.5 - 0.5))
-                            .w(px(1.0))
                             .h(px(13.0))
-                            .bg(rgba(t.separator)),
+                            .flex()
+                            .child(Separator::new().orientation(Orientation::Vertical)),
                     )
                     // Full-width hairline under the capsule keeps the drag range
                     // readable on every theme, including High Contrast.
@@ -819,6 +823,7 @@ impl SettingsView {
                 .border_color(rgba(t.separator)),
         );
 
+        let refresh_entity = cx.entity().downgrade();
         let layout_row = div()
             .w_full()
             .px(px(ROW_INSET))
@@ -843,15 +848,17 @@ impl SettingsView {
                                 loc::t("SettingsPageDisplaysDescription")
                             }),
                     )
-                    .child(button(
-                        "displays-refresh",
-                        t,
-                        loc::t("WirelessBatteryRefresh"),
-                        ButtonVariant::Secondary,
-                        cx.listener(|this, _, _, cx| {
-                            this.refresh_display_monitors(cx);
-                        }),
-                    )),
+                    .child(
+                        Button::with_id("displays-refresh", loc::t("WirelessBatteryRefresh"))
+                            .variant(PlainButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
+                            .style_override(crate::plainui_theme::secondary_button_override(t))
+                            .on_click(move |_, _, app| {
+                                let _ = refresh_entity.update(app, |this, cx| {
+                                    this.refresh_display_monitors(cx);
+                                });
+                            }),
+                    ),
             )
             .child(
                 // Matching centered inner box: the stage renders at exactly the
@@ -860,9 +867,10 @@ impl SettingsView {
             )
             .into_any_element();
 
-        let mut cards = vec![
-            section_card(t, loc::t("DisplayLayoutHeading"), vec![layout_row]).into_any_element(),
-        ];
+        let mut cards = vec![setting_section(
+            loc::t("DisplayLayoutHeading"),
+            vec![layout_row],
+        )];
 
         // Section 2: Selected Display Settings (single panel reflecting the selected monitor).
         if let Some(idx) = selected_idx
@@ -895,36 +903,48 @@ impl SettingsView {
 
             let mut target_controls = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
             if explicit_target.is_some() {
-                target_controls = target_controls.child(button(
-                    "display-follow-primary",
-                    t,
-                    loc::t("DisplayFollowPrimary"),
-                    ButtonVariant::Secondary,
-                    cx.listener(|this, _, _, cx| {
-                        this.settings.target_display = None;
-                        this.auto_save(cx);
-                    }),
-                ));
+                let follow_primary_entity = cx.entity().downgrade();
+                target_controls = target_controls.child(
+                    Button::with_id("display-follow-primary", loc::t("DisplayFollowPrimary"))
+                        .variant(PlainButtonVariant::Secondary)
+                        .size(ButtonSize::Md)
+                        .style_override(crate::plainui_theme::secondary_button_override(t))
+                        .on_click(move |_, _, app| {
+                            let _ = follow_primary_entity.update(app, |this, cx| {
+                                this.settings.target_display = None;
+                                this.auto_save(cx);
+                            });
+                        }),
+                );
             }
-            target_controls = target_controls.child(button_with_state(
+            let set_main_entity = cx.entity().downgrade();
+            let set_main_btn = Button::with_id(
                 "display-set-main-dock",
-                t,
                 if already_main {
                     loc::t("DisplayMainDockBadge")
                 } else {
                     loc::t("DisplaySetMainDock")
                 },
-                if can_set_main {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                can_set_main,
-                cx.listener(move |this, _, _, cx| {
+            )
+            .variant(if can_set_main {
+                PlainButtonVariant::Solid
+            } else {
+                PlainButtonVariant::Secondary
+            })
+            .size(ButtonSize::Md)
+            .disabled(!can_set_main)
+            .on_click(move |_, _, app| {
+                let _ = set_main_entity.update(app, |this, cx| {
                     this.settings.target_display = Some(set_main_device.clone());
                     this.auto_save(cx);
-                }),
-            ));
+                });
+            });
+            let set_main_btn = if can_set_main {
+                set_main_btn
+            } else {
+                set_main_btn.style_override(crate::plainui_theme::secondary_button_override(t))
+            };
+            target_controls = target_controls.child(set_main_btn);
 
             let mut selected_rows: Vec<AnyElement> = vec![
                 div()
@@ -998,24 +1018,27 @@ impl SettingsView {
             );
             let slider_device = sel_device.clone();
             let scale_reset_device = sel_device.clone();
+            let scale_reset_entity = cx.entity().downgrade();
             let scale_controls = div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .flex_shrink_0()
                 .when(scale_pct != 100, |row| {
-                    row.child(button_with_state(
-                        "display-dock-scale-reset",
-                        t,
-                        loc::t("Reset"),
-                        ButtonVariant::Secondary,
-                        has_dock,
-                        cx.listener(move |this, _, _, cx| {
-                            this.settings
-                                .set_display_dock_scale(&scale_reset_device, 1.0);
-                            this.auto_save(cx);
-                        }),
-                    ))
+                    row.child(
+                        Button::with_id("display-dock-scale-reset", loc::t("Reset"))
+                            .variant(PlainButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
+                            .style_override(crate::plainui_theme::secondary_button_override(t))
+                            .disabled(!has_dock)
+                            .on_click(move |_, _, app| {
+                                let _ = scale_reset_entity.update(app, |this, cx| {
+                                    this.settings
+                                        .set_display_dock_scale(&scale_reset_device, 1.0);
+                                    this.auto_save(cx);
+                                });
+                            }),
+                    )
                 })
                 .child(self.setting_slider(
                     "display-dock-scale",
@@ -1116,18 +1139,21 @@ impl SettingsView {
             let mut island_toggle_controls =
                 div().flex().items_center().gap(px(8.0)).flex_shrink_0();
             if has_override {
-                island_toggle_controls = island_toggle_controls.child(button_with_state(
-                    "display-island-override-reset",
-                    t,
-                    loc::t("Reset"),
-                    ButtonVariant::Secondary,
-                    island_toggle_enabled,
-                    cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .clear_dynamic_island_display_override(&clear_device);
-                        this.auto_save(cx);
-                    }),
-                ));
+                let clear_override_entity = cx.entity().downgrade();
+                island_toggle_controls = island_toggle_controls.child(
+                    Button::with_id("display-island-override-reset", loc::t("Reset"))
+                        .variant(PlainButtonVariant::Secondary)
+                        .size(ButtonSize::Md)
+                        .style_override(crate::plainui_theme::secondary_button_override(t))
+                        .disabled(!island_toggle_enabled)
+                        .on_click(move |_, _, app| {
+                            let _ = clear_override_entity.update(app, |this, cx| {
+                                this.settings
+                                    .clear_dynamic_island_display_override(&clear_device);
+                                this.auto_save(cx);
+                            });
+                        }),
+                );
             }
             island_toggle_controls = island_toggle_controls.child(self.bool_switch(
                 "display-island-enabled",
@@ -1246,6 +1272,7 @@ impl SettingsView {
                 );
 
             let reset_device = sel_device.clone();
+            let reset_pos_entity = cx.entity().downgrade();
             let pos_controls = div()
                 .flex()
                 .flex_wrap()
@@ -1258,18 +1285,20 @@ impl SettingsView {
                     false,
                 ))
                 .child(segmented)
-                .child(button_with_state(
-                    "display-island-reset",
-                    t,
-                    loc::t("Reset"),
-                    ButtonVariant::Secondary,
-                    pos_enabled,
-                    cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .clear_dynamic_island_custom_position(&reset_device);
-                        this.auto_save(cx);
-                    }),
-                ));
+                .child(
+                    Button::with_id("display-island-reset", loc::t("Reset"))
+                        .variant(PlainButtonVariant::Secondary)
+                        .size(ButtonSize::Md)
+                        .style_override(crate::plainui_theme::secondary_button_override(t))
+                        .disabled(!pos_enabled)
+                        .on_click(move |_, _, app| {
+                            let _ = reset_pos_entity.update(app, |this, cx| {
+                                this.settings
+                                    .clear_dynamic_island_custom_position(&reset_device);
+                                this.auto_save(cx);
+                            });
+                        }),
+                );
 
             selected_rows.push(
                 disabled_hint(
@@ -1318,9 +1347,10 @@ impl SettingsView {
                 .into_any_element(),
             );
 
-            cards.push(
-                section_card(t, loc::t("DisplaySelectedHeading"), selected_rows).into_any_element(),
-            );
+            cards.push(setting_section(
+                loc::t("DisplaySelectedHeading"),
+                selected_rows,
+            ));
         }
 
         // Section 3: General Dock Display Behavior (moved from Dock page).
@@ -1347,186 +1377,176 @@ impl SettingsView {
             cx,
         );
 
-        cards.push(
-            section_card(
-                t,
-                loc::t("DisplayDockBehaviorHeading"),
-                vec![
-                    disabled_hint(
-                        SharedString::from("hint-displays-4"),
-                        t,
-                        single_monitor,
-                        loc::t("DisabledReasonSingleDisplay"),
-                        self.setting_row(
-                            Some("AllMonitors"),
-                            t,
-                            Some("\u{E7F4}"),
-                            loc::t("AllMonitors"),
-                            Some(loc::t("AllMonitorsDescription").into()),
-                            self.bool_switch(
-                                "sw-allmon",
-                                t,
-                                BoolSwitchBinding::Custom {
-                                    checked: self.settings.show_on_all_monitors,
-                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                        if single_monitor {
-                                            return;
-                                        }
-                                        this.settings.show_on_all_monitors =
-                                            !this.settings.show_on_all_monitors;
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    disabled_hint(
-                        SharedString::from("hint-displays-5"),
-                        t,
-                        !multi_dock_enabled,
-                        loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")]),
-                        self.setting_row(
-                            Some("MirrorMainDock"),
-                            t,
-                            Some("\u{E7F4}"),
-                            loc::t("MirrorMainDock"),
-                            Some(loc::t("MirrorMainDockDescription").into()),
-                            self.bool_switch(
-                                "sw-mirror-dock",
-                                t,
-                                BoolSwitchBinding::Custom {
-                                    checked: self.settings.mirror_main_dock,
-                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                        if !multi_dock_enabled {
-                                            return;
-                                        }
-                                        this.settings.mirror_main_dock =
-                                            !this.settings.mirror_main_dock;
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    disabled_hint(
-                        SharedString::from("hint-displays-6"),
-                        t,
-                        !secondary_controls_enabled,
-                        DisabledReasons::from_reasons(
-                            [
-                                (!multi_dock_enabled).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("AllMonitors")],
-                                    )
-                                }),
-                                self.settings.mirror_main_dock.then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonTurnOffAbove",
-                                        &[&loc::t("MirrorMainDock")],
-                                    )
-                                }),
-                            ]
-                            .into_iter()
-                            .flatten(),
-                        ),
-                        self.setting_row(
-                            Some("SecondaryApps"),
-                            t,
-                            Some("\u{E7C4}"),
-                            loc::t("SecondaryApps"),
-                            Some(loc::t("SecondaryAppsDescription").into()),
-                            secondary_apps_dd,
-                            SettingRowLayout::Inline,
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    disabled_hint(
-                        SharedString::from("hint-displays-7"),
-                        t,
-                        !secondary_controls_enabled,
-                        DisabledReasons::from_reasons(
-                            [
-                                (!multi_dock_enabled).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("AllMonitors")],
-                                    )
-                                }),
-                                self.settings.mirror_main_dock.then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonTurnOffAbove",
-                                        &[&loc::t("MirrorMainDock")],
-                                    )
-                                }),
-                            ]
-                            .into_iter()
-                            .flatten(),
-                        ),
-                        self.setting_row(
-                            Some("SecondaryWidgets"),
-                            t,
-                            Some("\u{E74C}"),
-                            loc::t("SecondaryWidgets"),
-                            Some(loc::t("SecondaryWidgetsDescription").into()),
-                            self.bool_switch(
-                                "sw-secondary-widgets",
-                                t,
-                                BoolSwitchBinding::Custom {
-                                    checked: self.settings.secondary_widgets,
-                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                        if !secondary_controls_enabled {
-                                            return;
-                                        }
-                                        this.settings.secondary_widgets =
-                                            !this.settings.secondary_widgets;
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
-                        self.disabled_hint_state(),
-                        cx,
-                    )
-                    .into_any_element(),
-                    // Moved from the Dock page: window-scope behavior belongs
-                    // with the multi-display page.
+        cards.push(setting_section(
+            loc::t("DisplayDockBehaviorHeading"),
+            vec![
+                disabled_hint(
+                    SharedString::from("hint-displays-4"),
+                    t,
+                    single_monitor,
+                    loc::t("DisabledReasonSingleDisplay"),
                     self.setting_row(
-                        Some("CurrentDesktopOnly"),
+                        Some("AllMonitors"),
                         t,
-                        Some("\u{E7C4}"),
-                        loc::t("CurrentDesktopOnly"),
-                        Some(loc::t("CurrentDesktopOnlyDescription").into()),
+                        Some("\u{E7F4}"),
+                        loc::t("AllMonitors"),
+                        Some(loc::t("AllMonitorsDescription").into()),
                         self.bool_switch(
-                            "sw-vdesk",
+                            "sw-allmon",
                             t,
-                            BoolSwitchBinding::Field {
-                                checked: self.settings.current_desktop_only,
-                                field: |s| &mut s.current_desktop_only,
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.show_on_all_monitors,
+                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                    if single_monitor {
+                                        return;
+                                    }
+                                    this.settings.show_on_all_monitors =
+                                        !this.settings.show_on_all_monitors;
+                                    this.auto_save(cx);
+                                }),
                             },
                             cx,
                         ),
                         SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
-                ],
-            )
-            .into_any_element(),
-        );
+                    ),
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
+                disabled_hint(
+                    SharedString::from("hint-displays-5"),
+                    t,
+                    !multi_dock_enabled,
+                    loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")]),
+                    self.setting_row(
+                        Some("MirrorMainDock"),
+                        t,
+                        Some("\u{E7F4}"),
+                        loc::t("MirrorMainDock"),
+                        Some(loc::t("MirrorMainDockDescription").into()),
+                        self.bool_switch(
+                            "sw-mirror-dock",
+                            t,
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.mirror_main_dock,
+                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                    if !multi_dock_enabled {
+                                        return;
+                                    }
+                                    this.settings.mirror_main_dock =
+                                        !this.settings.mirror_main_dock;
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
+                disabled_hint(
+                    SharedString::from("hint-displays-6"),
+                    t,
+                    !secondary_controls_enabled,
+                    DisabledReasons::from_reasons(
+                        [
+                            (!multi_dock_enabled).then(|| {
+                                loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")])
+                            }),
+                            self.settings.mirror_main_dock.then(|| {
+                                loc::t_fmt(
+                                    "DisabledReasonTurnOffAbove",
+                                    &[&loc::t("MirrorMainDock")],
+                                )
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
+                    self.setting_row(
+                        Some("SecondaryApps"),
+                        t,
+                        Some("\u{E7C4}"),
+                        loc::t("SecondaryApps"),
+                        Some(loc::t("SecondaryAppsDescription").into()),
+                        secondary_apps_dd,
+                        SettingRowLayout::Inline,
+                    ),
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
+                disabled_hint(
+                    SharedString::from("hint-displays-7"),
+                    t,
+                    !secondary_controls_enabled,
+                    DisabledReasons::from_reasons(
+                        [
+                            (!multi_dock_enabled).then(|| {
+                                loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")])
+                            }),
+                            self.settings.mirror_main_dock.then(|| {
+                                loc::t_fmt(
+                                    "DisabledReasonTurnOffAbove",
+                                    &[&loc::t("MirrorMainDock")],
+                                )
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
+                    self.setting_row(
+                        Some("SecondaryWidgets"),
+                        t,
+                        Some("\u{E74C}"),
+                        loc::t("SecondaryWidgets"),
+                        Some(loc::t("SecondaryWidgetsDescription").into()),
+                        self.bool_switch(
+                            "sw-secondary-widgets",
+                            t,
+                            BoolSwitchBinding::Custom {
+                                checked: self.settings.secondary_widgets,
+                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                    if !secondary_controls_enabled {
+                                        return;
+                                    }
+                                    this.settings.secondary_widgets =
+                                        !this.settings.secondary_widgets;
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
+                // Moved from the Dock page: window-scope behavior belongs
+                // with the multi-display page.
+                self.setting_row(
+                    Some("CurrentDesktopOnly"),
+                    t,
+                    Some("\u{E7C4}"),
+                    loc::t("CurrentDesktopOnly"),
+                    Some(loc::t("CurrentDesktopOnlyDescription").into()),
+                    self.bool_switch(
+                        "sw-vdesk",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.current_desktop_only,
+                            field: |s| &mut s.current_desktop_only,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )
+                .into_any_element(),
+            ],
+        ));
 
         cards
     }

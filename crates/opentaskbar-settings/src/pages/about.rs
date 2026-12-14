@@ -4,6 +4,7 @@ use plainui::components::{
 use plainui::semantic::SemanticColor;
 use plainui::style::{Style, StyleColor};
 
+use crate::components::setting_section;
 use crate::*;
 
 impl SettingsView {
@@ -11,8 +12,7 @@ impl SettingsView {
         let data_dir = settings::app_data_dir().to_string_lossy().into_owned();
         let log_file = paths::rust_log_path().to_string_lossy().into_owned();
         vec![
-            section_card(
-                t,
+            setting_section(
                 loc::t("Application"),
                 vec![
                     self.setting_row(
@@ -32,8 +32,7 @@ impl SettingsView {
                                     .text_color(StyleColor::Semantic(SemanticColor::Foreground)),
                             ),
                         SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
+                    ),
                     self.setting_row(
                         Some("GitHubRepository"),
                         t,
@@ -66,13 +65,10 @@ impl SettingsView {
                                 );
                             }),
                         SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
+                    ),
                 ],
-            )
-            .into_any_element(),
-            section_card(
-                t,
+            ),
+            setting_section(
                 loc::t("Diagnostics"),
                 vec![
                     self.setting_row(
@@ -87,8 +83,7 @@ impl SettingsView {
                             .style_override(crate::plainui_theme::secondary_button_override(t))
                             .on_click(move |_, _, _| pins::launch(data_dir.clone())),
                         SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
+                    ),
                     self.setting_row(
                         Some("OpenLogFile"),
                         t,
@@ -101,8 +96,7 @@ impl SettingsView {
                             .style_override(crate::plainui_theme::secondary_button_override(t))
                             .on_click(move |_, _, _| pins::launch(log_file.clone())),
                         SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
+                    ),
                     self.setting_row(
                         Some("WindowsTaskbar"),
                         t,
@@ -117,11 +111,9 @@ impl SettingsView {
                             |_, _, _| opentaskbar_shell::taskbar::restore_from_journal(),
                         ),
                         SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
+                    ),
                 ],
-            )
-            .into_any_element(),
+            ),
         ]
     }
 }

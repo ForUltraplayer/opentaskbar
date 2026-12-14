@@ -17,6 +17,7 @@ const MIN_MARKER_FREQUENCY: usize = 2;
 /// Helper name → indices of arguments that are user-visible text.
 const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("button", &[2]),
+    ("Button::with_id", &[1]),
     ("button_with_state", &[2]),
     ("card_button", &[3]),
     ("compact_card_button", &[2]),
@@ -25,6 +26,7 @@ const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("stepper", &[3]),
     ("sidebar_nav_item", &[3]),
     ("section_card", &[1]),
+    ("setting_section", &[0]),
     ("setting_row", &[2]),
     ("setting_row_desc", &[2, 3]),
     ("setting_row_inner", &[3]),
