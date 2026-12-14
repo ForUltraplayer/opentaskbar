@@ -550,25 +550,17 @@ impl Pose {
 
     /// Exact 2D projected-quad point-in-polygon hit-testing.
     pub fn contains(self, layout: Layout, x: f32, y: f32) -> bool {
-        self.contains_local_rect(layout, 0.0, 0.0, layout.width, layout.height, x, y)
+        self.contains_local_rect(layout, [0.0, 0.0, layout.width, layout.height], x, y)
     }
 
     /// Exact 2D projected-quad hit-testing for the card's top-right close button.
     pub fn contains_close_button(self, layout: Layout, x: f32, y: f32) -> bool {
         let (bx, by, bw, bh) = layout.close_button_rect();
-        self.contains_local_rect(layout, bx, by, bx + bw, by + bh, x, y)
+        self.contains_local_rect(layout, [bx, by, bx + bw, by + bh], x, y)
     }
 
-    fn contains_local_rect(
-        self,
-        layout: Layout,
-        u0: f32,
-        v0: f32,
-        u1: f32,
-        v1: f32,
-        x: f32,
-        y: f32,
-    ) -> bool {
+    fn contains_local_rect(self, layout: Layout, local: [f32; 4], x: f32, y: f32) -> bool {
+        let [u0, v0, u1, v1] = local;
         let m = self.matrix(layout);
         let (Some(p0), Some(p1), Some(p2), Some(p3)) = (
             project_with_matrix(m, u0, v0),
