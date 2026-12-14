@@ -2253,6 +2253,9 @@ fn git_instance_chips_render_from_seeded_snapshots() {
             open_issues: 0,
             reviews_requested: 0,
             latest_workflow: None,
+            pull_requests: Vec::new(),
+            issues: Vec::new(),
+            reviews: Vec::new(),
             retrieved_at_unix: 0,
         });
         guard.state = telemetry::GitHubActivityState::Available;

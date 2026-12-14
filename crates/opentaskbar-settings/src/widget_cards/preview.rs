@@ -1093,6 +1093,9 @@ mod tests {
                 open_issues: 0,
                 reviews_requested: 0,
                 latest_workflow: None,
+                pull_requests: Vec::new(),
+                issues: Vec::new(),
+                reviews: Vec::new(),
                 retrieved_at_unix: 0,
             });
             guard.state = widgets::telemetry::GitHubActivityState::Available;
