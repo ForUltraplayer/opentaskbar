@@ -142,6 +142,13 @@ impl SettingsView {
                 opentaskbar_design::windows_palette::system_is_dark()
             }
         };
+        let initial_theme = UiTheme::for_settings_background(
+            is_dark,
+            settings.settings_background,
+            settings.settings_opacity,
+        )
+        .with_focus_visible(false);
+        crate::plainui_theme::sync_global_theme(&initial_theme, is_dark);
         let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
         let glass_cfg = SpatialGlassConfig::from_settings(
             &settings,

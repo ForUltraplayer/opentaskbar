@@ -189,6 +189,7 @@ mod backup;
 pub mod components;
 mod model;
 mod pages;
+mod plainui_theme;
 mod render;
 mod theme_editor;
 mod widget_cards;

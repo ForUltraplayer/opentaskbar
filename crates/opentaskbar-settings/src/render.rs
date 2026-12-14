@@ -303,6 +303,7 @@ impl Render for SettingsView {
             t.switch_on = t.accent;
             t.switch_off = 0x484d_55ff;
         }
+        crate::plainui_theme::sync_global_theme(&t, is_dark);
         // Outer chrome: 8 DIP rounded surface on Windows 11 (matching DWMWCP_ROUND and the
         // SpatialGlassHost clip), square on Windows 10. Exactly one crisp border: the glass
         // host's optical rim when it is active, otherwise a GPUI border on the root.
