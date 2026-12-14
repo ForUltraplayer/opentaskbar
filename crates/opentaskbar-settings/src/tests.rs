@@ -3256,3 +3256,170 @@ fn display_tile_arrows_wrap_and_activation_selects_focused_display(cx: &mut gpui
     }
     assert_eq!(*selections.borrow(), [2, 1, 2, 1, 0, 0]);
 }
+
+#[test]
+fn brush_track_slider_values_map_to_whole_degrees_and_alpha() {
+    use crate::pages::themes::{brush_alpha_from_slider, brush_hue_from_slider};
+
+    assert!((brush_hue_from_slider(120.4) - 120.0).abs() < f64::EPSILON);
+    assert!((brush_hue_from_slider(359.6) - 359.0).abs() < f64::EPSILON);
+    assert!(brush_hue_from_slider(-3.0).abs() < f64::EPSILON);
+    assert_eq!(brush_alpha_from_slider(127.5), 128);
+    assert_eq!(brush_alpha_from_slider(300.0), 255);
+    assert_eq!(brush_alpha_from_slider(-1.0), 0);
+}
+
+/// The brush picker's hue and opacity pills take their input from an invisible
+/// PlainUI `Slider`: each arrow press steps one unit and End jumps to the top.
+#[gpui::test]
+fn brush_track_slider_steps_hue_and_alpha_by_keyboard(cx: &mut gpui::TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{FocusHandle, div};
+
+    use crate::pages::themes::{BRUSH_ALPHA_MAX, BRUSH_HUE_MAX, brush_track_slider};
+
+    struct TrackHost {
+        focus: FocusHandle,
+        max: f32,
+        value: Rc<Cell<f32>>,
+        seen: Rc<RefCell<Vec<f32>>>,
+    }
+
+    impl gpui::Render for TrackHost {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let value = self.value.clone();
+            let seen = self.seen.clone();
+            div()
+                .relative()
+                .w(px(312.0))
+                .h(px(14.0))
+                .child(div().absolute().inset_0().child(brush_track_slider(
+                    "test-brush-track",
+                    self.max,
+                    self.value.get(),
+                    self.focus.clone(),
+                    None,
+                    move |next, _, _| {
+                        seen.borrow_mut().push(next);
+                        value.set(next);
+                    },
+                )))
+        }
+    }
+
+    for (max, start, expected) in [
+        (BRUSH_HUE_MAX, 120.0, [121.0, 122.0, 121.0, BRUSH_HUE_MAX]),
+        (BRUSH_ALPHA_MAX, 10.0, [11.0, 12.0, 11.0, BRUSH_ALPHA_MAX]),
+    ] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (host, window_cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle().tab_stop(true);
+            focus.focus(window, cx);
+            TrackHost {
+                focus,
+                max,
+                value: Rc::new(Cell::new(start)),
+                seen: seen.clone(),
+            }
+        });
+        window_cx.run_until_parked();
+        let focus = window_cx.update(|_, app| host.read(app).focus.clone());
+        for key in ["right", "right", "left", "end"] {
+            // The slider is controlled, so draw a frame before each press to
+            // pick up the value the previous press stored.
+            window_cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                assert!(focus.is_focused(window), "the slider keeps keyboard focus");
+            });
+            window_cx.simulate_keystrokes(key);
+        }
+        assert_eq!(*seen.borrow(), expected, "steps for a 0..={max} track");
+    }
+}
+
+/// Closing the theme studio (close button or backdrop) hands focus back to the
+/// control that held it before the studio opened, and clears the saved opener.
+#[gpui::test]
+fn closing_theme_studio_restores_focus_to_the_opener(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{FocusHandle, div};
+
+    use crate::pages::themes::restore_overlay_focus;
+
+    struct OpenerHost {
+        opener: FocusHandle,
+        dialog: FocusHandle,
+        saved: Option<FocusHandle>,
+    }
+
+    impl gpui::Render for OpenerHost {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("opener")
+                        .track_focus(&self.opener)
+                        .w(px(40.0))
+                        .h(px(20.0)),
+                )
+                .child(
+                    div()
+                        .id("dialog")
+                        .track_focus(&self.dialog)
+                        .w(px(40.0))
+                        .h(px(20.0)),
+                )
+        }
+    }
+
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let opener = cx.focus_handle().tab_stop(true);
+        let dialog = cx.focus_handle().tab_stop(true);
+        dialog.focus(window, cx);
+        OpenerHost {
+            saved: Some(opener.clone()),
+            opener,
+            dialog,
+        }
+    });
+    cx.run_until_parked();
+    let (opener, dialog) = cx.update(|_, app| {
+        let host = host.read(app);
+        (host.opener.clone(), host.dialog.clone())
+    });
+    assert!(cx.update(|window, _| dialog.is_focused(window)));
+
+    cx.update(|window, app| {
+        host.update(app, |host, cx| {
+            restore_overlay_focus(&mut host.saved, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, _| opener.is_focused(window)),
+        "focus returns to the opener"
+    );
+    assert!(cx.update(|_, app| host.read(app).saved.is_none()));
+
+    // A second close with nothing saved leaves focus where it is.
+    cx.update(|window, app| {
+        dialog.focus(window, app);
+        host.update(app, |host, cx| {
+            restore_overlay_focus(&mut host.saved, window, cx);
+        });
+    });
+    assert!(cx.update(|window, _| dialog.is_focused(window)));
+}

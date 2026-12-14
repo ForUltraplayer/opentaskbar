@@ -10,6 +10,66 @@ const SV_FIELD_COLS: usize = 24;
 const SV_FIELD_ROWS: usize = 12;
 const SV_FIELD_W: f32 = 312.0;
 const SV_FIELD_H: f32 = 144.0;
+/// Height of the hue and opacity pills; the input slider's hit area matches it.
+const BRUSH_TRACK_H: f32 = 14.0;
+pub(crate) const BRUSH_HUE_MAX: f32 = 359.0;
+pub(crate) const BRUSH_ALPHA_MAX: f32 = 255.0;
+
+/// Hue in degrees for a hue-slider value (one-degree steps).
+pub(crate) fn brush_hue_from_slider(value: f32) -> f64 {
+    f64::from(value.round().clamp(0.0, BRUSH_HUE_MAX))
+}
+
+/// 8-bit alpha for an opacity-slider value.
+pub(crate) fn brush_alpha_from_slider(value: f32) -> u8 {
+    value.round().clamp(0.0, BRUSH_ALPHA_MAX) as u8
+}
+
+/// PlainUI theme for the hue/opacity input layer. Every role the slider paints
+/// is transparent so the hand-painted gradient and thumb stay as they are; only
+/// the keyboard focus ring shows, shaped like the 14 DIP pill.
+fn brush_track_slider_theme() -> plainui::theme::Theme {
+    use plainui::semantic::SemanticColor;
+    let mut theme = plainui::theme::global_theme().unwrap_or_default();
+    let clear = gpui::transparent_black();
+    for role in [
+        SemanticColor::Muted,
+        SemanticColor::Primary,
+        SemanticColor::Surface,
+        SemanticColor::Border,
+        SemanticColor::Disabled,
+        SemanticColor::DisabledForeground,
+    ] {
+        theme.colors.set(role, clear);
+    }
+    theme.colors.hover = clear;
+    let density = theme.tokens.density.factor().max(f32::EPSILON);
+    theme.tokens.control_sm = BRUSH_TRACK_H / density;
+    theme.tokens.radius_sm = BRUSH_TRACK_H * 0.5 / density;
+    theme
+}
+
+/// Invisible PlainUI `Slider` that drives a hue or opacity pill: whole-unit
+/// steps over `0..=max`, pointer capture while dragging, arrow/Page/Home/End
+/// keys when focused.
+pub(crate) fn brush_track_slider(
+    id: &'static str,
+    max: f32,
+    value: f32,
+    focus: FocusHandle,
+    label: Option<SharedString>,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> plainui::components::Slider {
+    let slider = plainui::components::Slider::new(id, 0.0, max, value.clamp(0.0, max))
+        .step(1.0)
+        .theme(brush_track_slider_theme())
+        .focus_handle(focus)
+        .on_change(on_change);
+    match label {
+        Some(label) => slider.accessible_label(label),
+        None => slider,
+    }
+}
 
 impl SettingsView {
     /// Shared Figma-style floating Color & Gradient Brush Picker modal (used by both
@@ -138,27 +198,7 @@ impl SettingsView {
         for i in 0..HUE_STEPS {
             let hue = (i as f64 * 359.0) / (HUE_STEPS - 1) as f64;
             let seg_color = Hsv::new(hue, 1.0, 1.0).to_rgba(255).to_gpui();
-            hue_bar = hue_bar.child(
-                div()
-                    .id(SharedString::from(format!("figma-hue-{i}")))
-                    .flex_1()
-                    .h_full()
-                    .cursor_pointer()
-                    .bg(rgba(seg_color))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            let cur = this.brush_active_hsv();
-                            this.set_brush_hsv(Hsv::new(hue, cur.s, cur.v), cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                        if ev.dragging() {
-                            let cur = this.brush_active_hsv();
-                            this.set_brush_hsv(Hsv::new(hue, cur.s, cur.v), cx);
-                        }
-                    })),
-            );
+            hue_bar = hue_bar.child(div().flex_1().h_full().bg(rgba(seg_color)));
         }
         let hue_thumb_x = ((active_hsv.h / 359.0) * f64::from(BAR_W) - 7.0)
             .clamp(0.0, f64::from(BAR_W) - 14.0) as f32;
@@ -176,6 +216,23 @@ impl SettingsView {
                     Hsv::new(active_hsv.h, 1.0, 1.0).to_rgba(255).to_gpui(),
                 )),
         );
+        // Pointer and keyboard input come from a PlainUI `Slider` laid over the
+        // hand-painted spectrum: it keeps tracking a drag outside the bar
+        // (pointer capture) and steps one degree per arrow key.
+        let entity = cx.entity().downgrade();
+        hue_bar = hue_bar.child(div().absolute().inset_0().child(brush_track_slider(
+            "figma-hue-slider",
+            BRUSH_HUE_MAX,
+            active_hsv.h as f32,
+            self.switch_focus_handle(&gpui::ElementId::from("figma-hue-slider"), cx),
+            None,
+            move |value, _, app| {
+                let _ = entity.update(app, |this, cx| {
+                    let cur = this.brush_active_hsv();
+                    this.set_brush_hsv(Hsv::new(brush_hue_from_slider(value), cur.s, cur.v), cx);
+                });
+            },
+        )));
 
         // Opacity gradient bar (24 steps) with circular thumb.
         const ALPHA_STEPS: usize = 24;
@@ -199,25 +256,7 @@ impl SettingsView {
                 alpha,
             )
             .to_gpui();
-            alpha_bar = alpha_bar.child(
-                div()
-                    .id(SharedString::from(format!("figma-alpha-{i}")))
-                    .flex_1()
-                    .h_full()
-                    .cursor_pointer()
-                    .bg(rgba(seg_color))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_brush_alpha(alpha, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                        if ev.dragging() {
-                            this.set_brush_alpha(alpha, cx);
-                        }
-                    })),
-            );
+            alpha_bar = alpha_bar.child(div().flex_1().h_full().bg(rgba(seg_color)));
         }
         let alpha_thumb_x =
             ((f32::from(self.brush_alpha) / 255.0) * BAR_W - 7.0).clamp(0.0, BAR_W - 14.0);
@@ -233,6 +272,22 @@ impl SettingsView {
                 .border_color(rgba(0xFFFF_FFFF))
                 .bg(rgba(active_color.to_gpui())),
         );
+        let entity = cx.entity().downgrade();
+        alpha_bar = alpha_bar.child(div().absolute().inset_0().child(brush_track_slider(
+            "figma-alpha-slider",
+            BRUSH_ALPHA_MAX,
+            f32::from(self.brush_alpha),
+            self.switch_focus_handle(&gpui::ElementId::from("figma-alpha-slider"), cx),
+            Some(loc::t("SurfaceOpacity").into()),
+            move |value, _, app| {
+                let _ = entity.update(app, |this, cx| {
+                    let alpha = brush_alpha_from_slider(value);
+                    if this.brush_alpha != alpha {
+                        this.set_brush_alpha(alpha, cx);
+                    }
+                });
+            },
+        )));
 
         let mut modal = div()
             .id("figma-brush-modal")
