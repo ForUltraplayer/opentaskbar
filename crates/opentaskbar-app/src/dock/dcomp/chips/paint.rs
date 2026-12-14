@@ -5791,6 +5791,7 @@ fn github_pr_issues_show_logo(width_dips: f32) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)] // every field is a horizontal span
 struct GitHubPrIssuesLayout {
     logo_x: Option<(f32, f32)>,
     pr_icon_x: (f32, f32),
