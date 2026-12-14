@@ -14,13 +14,18 @@ pub(crate) const MIN_CARD_H: f32 = 132.0;
 pub(crate) const CARD_TOP: f32 = 34.0;
 /// Left and right content inset.
 pub(crate) const CARD_PAD_X: f32 = 24.0;
-pub(crate) const ACTION_H: f32 = 32.0;
+/// Left and right content inset of compact empty/paused/setup cards.
+pub(crate) const EMPTY_CARD_PAD_X: f32 = 18.0;
+pub(crate) const EMPTY_CARD_MIN_W: f32 = 240.0;
+pub(crate) const EMPTY_CARD_MAX_W: f32 = 276.0;
+pub(crate) const ACTION_H: f32 = 30.0;
 pub(crate) const CHIP_H: f32 = 28.0;
-const ACTION_MIN_W: f32 = 88.0;
+const ACTION_MIN_W: f32 = 74.0;
+pub(crate) const ACTION_MAX_SINGLE_W: f32 = 168.0;
 const BLOCK_GAP: f32 = 8.0;
 
 /// Point sizes of the empty state, shared by its layout and painter.
-pub(crate) const EMPTY_MESSAGE_PT: f32 = 15.0;
+pub(crate) const EMPTY_MESSAGE_PT: f32 = 14.0;
 pub(crate) const EMPTY_CAPTION_PT: f32 = 12.0;
 
 /// Tallest quote card; longer lists scroll inside it.
@@ -38,14 +43,18 @@ pub(crate) struct CardStack {
 
 impl CardStack {
     pub(crate) fn new(width: f32) -> Self {
+        Self::with_pad_x(width, CARD_PAD_X)
+    }
+
+    pub(crate) fn with_pad_x(width: f32, pad_x: f32) -> Self {
         let width = if width.is_finite() {
             width.max(160.0)
         } else {
             crate::dock::dynamic_island::FIXED_WIDTH_DIPS
         };
         Self {
-            l: CARD_PAD_X,
-            r: width - CARD_PAD_X,
+            l: pad_x,
+            r: width - pad_x,
             y: CARD_TOP,
         }
     }
@@ -86,10 +95,12 @@ pub(crate) fn system_card_height(card: &SystemCard, bottom_inset: f32) -> f32 {
 
 /// Pages whose card may be shorter than the height of their widget id.
 pub(crate) fn may_be_measured(widget_id: &str) -> bool {
+    let canonical = crate::widgets::registry::canonical_widget_id(widget_id);
     matches!(
-        crate::widgets::registry::canonical_widget_id(widget_id),
+        canonical,
         "battery" | "brightness" | "calendar" | "clipboardhistory" | "crypto" | "currency"
-    ) || crate::dock::dynamic_island::is_dev_analytics_widget(widget_id)
+    ) || canonical.starts_with("social_")
+        || crate::dock::dynamic_island::is_dev_analytics_widget(widget_id)
 }
 
 /// `count` equal columns of `rect` separated by `gap`.
@@ -130,14 +141,29 @@ pub(crate) fn text_width(text: &str, size: f32) -> f32 {
     em * size
 }
 
+fn action_button_width(label: &str, single: bool) -> f32 {
+    let width = (text_width(label, 12.0) + 26.0).max(ACTION_MIN_W);
+    if single {
+        width.min(ACTION_MAX_SINGLE_W)
+    } else {
+        width
+    }
+}
+
 /// Left-aligned buttons sized to their labels, sharing the row when they would overflow.
 pub(crate) fn action_bar(rect: DipRect, labels: &[&str]) -> Vec<DipRect> {
+    let single = labels.len() == 1;
     let widths: Vec<f32> = labels
         .iter()
-        .map(|label| (text_width(label, 13.0) + 28.0).max(ACTION_MIN_W))
+        .map(|label| action_button_width(label, single))
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + BLOCK_GAP * labels.len().saturating_sub(1) as f32;
-    if total > rect.2 - rect.0 {
+    let available = rect.2 - rect.0;
+    if total > available {
+        if single {
+            let width = available.clamp(1.0, ACTION_MAX_SINGLE_W);
+            return vec![(rect.0, rect.1, rect.0 + width, rect.3)];
+        }
         return split(rect, labels.len(), BLOCK_GAP);
     }
     let mut x = rect.0;
@@ -149,6 +175,39 @@ pub(crate) fn action_bar(rect: DipRect, labels: &[&str]) -> Vec<DipRect> {
             button
         })
         .collect()
+}
+
+/// Compact width for an expanded empty, paused, or setup Island card, sized to its content
+/// with `EMPTY_CARD_PAD_X` horizontal padding and clamped to `240.0..=276.0` DIP.
+pub(crate) fn empty_card_width(
+    title: &str,
+    empty: &IslandEmptyState,
+    action_labels: &[&str],
+) -> f32 {
+    let meta_w = if empty.meta.is_empty() {
+        0.0
+    } else {
+        8.0 + text_width(&empty.meta, EMPTY_CAPTION_PT) + 4.0
+    };
+    let header_w = 28.0 + 8.0 + text_width(title, 13.0) + meta_w;
+    let message_w = text_width(&empty.message, EMPTY_MESSAGE_PT);
+    let caption_w = if empty.caption.is_empty() {
+        0.0
+    } else {
+        text_width(&empty.caption, EMPTY_CAPTION_PT)
+    };
+    let actions_w = if action_labels.is_empty() {
+        0.0
+    } else {
+        let single = action_labels.len() == 1;
+        action_labels
+            .iter()
+            .map(|label| action_button_width(label, single))
+            .sum::<f32>()
+            + BLOCK_GAP * action_labels.len().saturating_sub(1) as f32
+    };
+    let content_w = header_w.max(message_w).max(caption_w).max(actions_w);
+    (content_w + 2.0 * EMPTY_CARD_PAD_X).clamp(EMPTY_CARD_MIN_W, EMPTY_CARD_MAX_W)
 }
 
 /// Detail layout whose panel covers a stacked card of window height `height`.
@@ -190,7 +249,7 @@ pub(crate) fn empty_state_layout(
     width: f32,
     bottom_inset: f32,
 ) -> (IslandDetailLayout, f32) {
-    let mut stack = CardStack::new(width);
+    let mut stack = CardStack::with_pad_x(width, EMPTY_CARD_PAD_X);
     stack.gap(2.0);
     let head = stack.row(28.0);
     let badge = (head.0, head.1, head.0 + 28.0, head.3);
@@ -200,7 +259,12 @@ pub(crate) fn empty_state_layout(
         text_width(&empty.meta, EMPTY_CAPTION_PT).min((head.2 - head.0) * 0.45) + 4.0
     };
     let meta = (head.2 - meta_w, head.1, head.2, head.3);
-    let title = (badge.2 + 8.0, head.1, meta.0 - 8.0, head.3);
+    let title_r = if empty.meta.is_empty() {
+        head.2
+    } else {
+        meta.0 - 8.0
+    };
+    let title = (badge.2 + 8.0, head.1, title_r, head.3);
 
     stack.gap(BLOCK_GAP);
     let available = stack.r - stack.l;
@@ -348,7 +412,7 @@ mod tests {
         let spec = spec(&["Set up calendar"]);
         let message = empty("API key required", "");
         let (layout, height) = empty_state_layout(&spec, &message, None, 440.0, 12.0);
-        assert!((height - 150.0).abs() < 0.01, "{height}");
+        assert!((height - 148.0).abs() < 0.01, "{height}");
         assert!((height - layout.buttons[0].3 - PAD_BOTTOM).abs() < 0.01);
 
         for (rows, row_height, converter, expected) in [
@@ -392,5 +456,76 @@ mod tests {
                 assert!(layout.subtitle.3 <= layout.buttons[0].1);
             }
         }
+    }
+
+    #[test]
+    fn empty_card_width_clamps_to_compact_band_and_social_is_measured() {
+        let short = IslandEmptyState {
+            glyph: "\u{E8C8}",
+            message: "Paused".to_owned(),
+            caption: String::new(),
+            meta: String::new(),
+        };
+        assert!((empty_card_width("Clip", &short, &["Enable"]) - EMPTY_CARD_MIN_W).abs() < 0.01);
+
+        let paused_tr = IslandEmptyState {
+            glyph: "\u{E8C8}",
+            message: "Pano gecmisi duraklatildi".to_owned(),
+            caption: String::new(),
+            meta: String::new(),
+        };
+        let paused_w =
+            empty_card_width("Pano Gecmisi", &paused_tr, &["Pano gecmisini etkinlestir"]);
+        assert!(
+            (EMPTY_CARD_MIN_W..=EMPTY_CARD_MAX_W).contains(&paused_w),
+            "paused_w={paused_w}"
+        );
+
+        let long = empty(
+            "Fuer diese Karte wird ein gueltiger API-Schluessel benoetigt, bitte hinterlegen",
+            "Display 1",
+        );
+        assert!(
+            (empty_card_width(
+                "X Followers",
+                &long,
+                &["Einstellungen oeffnen", "Nutzungsseite oeffnen"],
+            ) - EMPTY_CARD_MAX_W)
+                .abs()
+                < 0.01
+        );
+
+        for id in [
+            "clipboardhistory",
+            "social_x",
+            "social_instagram",
+            "social_youtube",
+            "social_twitch",
+            "social_kick",
+        ] {
+            assert!(may_be_measured(id), "{id} should be measured");
+        }
+    }
+
+    #[test]
+    fn action_bar_uses_proportional_30_dip_buttons_with_single_button_cap() {
+        assert!((ACTION_H - 30.0).abs() < 0.01);
+        let row = (24.0, 100.0, 416.0, 100.0 + ACTION_H);
+
+        let short = action_bar(row, &["Yenile"]);
+        assert_eq!(short.len(), 1);
+        assert!((short[0].3 - short[0].1 - 30.0).abs() < 0.01);
+        assert!((short[0].2 - short[0].0 - ACTION_MIN_W).abs() < 0.01);
+
+        let long = action_bar(row, &["Pano gecmisini ayarlardan etkinlestir"]);
+        assert_eq!(long.len(), 1);
+        assert!((long[0].2 - long[0].0 - ACTION_MAX_SINGLE_W).abs() < 0.01);
+        assert!(long[0].2 < row.2);
+
+        let narrow_row = (18.0, 100.0, 222.0, 100.0 + ACTION_H);
+        let pair = action_bar(narrow_row, &["Refresh now", "Open settings"]);
+        assert_eq!(pair.len(), 2);
+        assert!(pair[0].2 <= pair[1].0);
+        assert!(pair[1].2 <= narrow_row.2 + 0.01);
     }
 }

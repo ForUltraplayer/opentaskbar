@@ -4194,3 +4194,13 @@ fn period_progress_widgets_render_chips_flyouts_and_island_cards() {
         );
     }
 }
+
+#[test]
+fn unconfigured_social_widgets_use_compact_empty_state() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    for id in ["social_x", "social_instagram", "social_youtube"] {
+        let spec = runtime.island_detail_spec(id, &settings);
+        assert!(spec.empty.is_some(), "{id} should use IslandEmptyState");
+    }
+}

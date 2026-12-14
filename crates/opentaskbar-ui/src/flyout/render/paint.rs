@@ -3154,11 +3154,12 @@ impl FlyoutState<'_> {
                         y = app.bottom + s(3.0);
                     }
                     FlyoutBlock::ButtonBar(buttons) => {
-                        let h = s(34.0);
+                        let h = s(BUTTON_BAR_HEIGHT_DIPS);
                         let hf = h as f32;
                         let gap = s(6.0);
-                        let bw = button_bar_item_width(content_w, buttons.len(), gap);
+                        let bw = button_bar_button_width(buttons, content_w, gap, dpi);
                         let bwf = bw as f32;
+                        let pad_x = sf(12.0).min((bwf - sf(8.0)).max(0.0) * 0.5);
                         for (i, button) in buttons.iter().enumerate() {
                             let FlyoutButton {
                                 id, label, primary, ..
@@ -3204,9 +3205,9 @@ impl FlyoutState<'_> {
                                         DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                         false,
                                     )
-                                    .min(bwf - sf(12.0) - icon_w - gap_w);
+                                    .min((bwf - pad_x * 2.0 - icon_w - gap_w).max(0.0));
                                 let start =
-                                    left + ((bwf - icon_w - gap_w - text_w) * 0.5).max(sf(6.0));
+                                    left + ((bwf - icon_w - gap_w - text_w) * 0.5).max(pad_x);
                                 d2d.draw_glyph(
                                     glyph,
                                     d2d_rect(start, yf, start + icon_w, yf + hf),
@@ -3218,7 +3219,7 @@ impl FlyoutState<'_> {
                                     d2d_rect(
                                         start + icon_w + gap_w,
                                         yf,
-                                        left + bwf - sf(6.0),
+                                        left + bwf - pad_x,
                                         yf + hf,
                                     ),
                                     sf(12.0),
@@ -3231,7 +3232,7 @@ impl FlyoutState<'_> {
                             }
                             d2d.draw_text(
                                 label,
-                                d2d_rect(left + sf(6.0), yf, left + bwf - sf(6.0), yf + hf),
+                                d2d_rect(left + pad_x, yf, left + bwf - pad_x, yf + hf),
                                 sf(12.0),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 TextAlign::Center,

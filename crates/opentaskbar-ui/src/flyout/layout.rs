@@ -548,11 +548,47 @@ pub fn audio_slider_track_bounds(pad: i32, content_w: i32, mute_sz: i32, dpi: f3
     (slider_l, slider_r)
 }
 
+/// Height of a `ButtonBar` row (DIPs), excluding its bottom gap.
+pub const BUTTON_BAR_HEIGHT_DIPS: f32 = 31.0;
+
 /// Shared item width for `ButtonBar` so paint and hit-test never overflow `content_w`.
 #[must_use]
 pub fn button_bar_item_width(content_w: i32, count: usize, gap: i32) -> i32 {
     let count = count.max(1) as i32;
     ((content_w - gap * (count - 1)) / count).max(1)
+}
+
+fn estimate_button_label_width_dips(label: &str, has_glyph: bool) -> f32 {
+    let em: f32 = label
+        .chars()
+        .map(|c| match c {
+            c if is_wide_character(c) => 1.0,
+            ' ' | '.' | ',' | ':' | 'i' | 'l' | 'j' | 'I' => 0.3,
+            'm' | 'w' | 'M' | 'W' => 0.85,
+            c if c.is_uppercase() => 0.68,
+            _ => 0.55,
+        })
+        .sum();
+    let text_w = em * 12.0;
+    if has_glyph { text_w + 20.0 } else { text_w }
+}
+
+/// Shared button width for `ButtonBar`. Single-button bars size proportionally to their
+/// label (`min(content_w, max(label_w + 28.0, 124.0))` in DIPs) instead of stretching
+/// across wide flyouts; multi-button bars share `content_w` evenly.
+#[must_use]
+pub fn button_bar_button_width(
+    buttons: &[FlyoutButton],
+    content_w: i32,
+    gap: i32,
+    dpi: f32,
+) -> i32 {
+    if let [only] = buttons {
+        let label_w = estimate_button_label_width_dips(&only.label, only.glyph.is_some());
+        let preferred = ((label_w + 28.0).max(124.0) * dpi).round() as i32;
+        return preferred.min(content_w).max(1);
+    }
+    button_bar_item_width(content_w, buttons.len(), gap)
 }
 
 /// Height of a `TransportBar` row (DIPs), including its bottom gap.
@@ -927,7 +963,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             (if subtitle.is_some() { s(42.0) } else { s(34.0) }) + s(4.0)
         }
         FlyoutBlock::AppRow { .. } => s(42.0) + s(3.0),
-        FlyoutBlock::ButtonBar(_) => s(34.0) + s(6.0),
+        FlyoutBlock::ButtonBar(_) => s(BUTTON_BAR_HEIGHT_DIPS) + s(6.0),
         FlyoutBlock::TransportBar(_) => s(TRANSPORT_BAR_HEIGHT_DIPS),
         FlyoutBlock::SeekSlider { .. } => s(44.0),
         FlyoutBlock::TextInput { .. } => s(56.0),
@@ -1419,9 +1455,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += s(42.0) + s(3.0);
             }
             FlyoutBlock::ButtonBar(buttons) => {
-                let h = s(34.0);
+                let h = s(BUTTON_BAR_HEIGHT_DIPS);
                 let gap = s(6.0);
-                let bw = button_bar_item_width(content_w, buttons.len(), gap);
+                let bw = button_bar_button_width(buttons, content_w, gap, dpi);
                 for (i, FlyoutButton { id, .. }) in buttons.iter().enumerate() {
                     let left = pad + (i as i32) * (bw + gap);
                     targets.push(HitTarget::click(*id, rect_i32(left, y, left + bw, y + h)));

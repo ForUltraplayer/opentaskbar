@@ -3036,3 +3036,18 @@ fn github_three_column_layout_and_empty_column_geometry() {
     assert_eq!(empty_layout.buttons.len(), 1);
     assert!((empty_h - 228.0).abs() < 0.5, "empty height: {empty_h}");
 }
+
+#[test]
+fn detail_layout_uses_30_dip_action_buttons_capped_at_168_dips() {
+    let layout = island_detail_layout(
+        FIXED_WIDTH_DIPS,
+        COMPACT_HEIGHT_DIPS,
+        EXPANDED_HEIGHT_DIPS,
+        2,
+        1,
+    );
+    assert_eq!(layout.buttons.len(), 1);
+    let btn = layout.buttons[0];
+    assert!((btn.3 - btn.1 - 30.0).abs() < 0.01, "btn={btn:?}");
+    assert!((btn.2 - btn.0 - 168.0).abs() < 0.01, "btn={btn:?}");
+}

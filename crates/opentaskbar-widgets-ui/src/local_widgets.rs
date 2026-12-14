@@ -551,7 +551,7 @@ pub fn clipboard_history_spec(
             atmosphere: None,
             title: loc::t("WidgetClipboard"),
             subtitle: Some(count_label),
-            width_dips: 360.0,
+            width_dips: 308.0,
             blocks,
         };
     }

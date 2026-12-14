@@ -2671,15 +2671,27 @@ impl WidgetRuntime {
                             telemetry::SocialError::status_key,
                         )
                     };
-                    make_spec(
-                        loc::t(status_key),
-                        loc::t("WidgetSocialYouTube"),
-                        vec![row(loc::t("WidgetDetailStatus"), loc::t(status_key), None)],
-                        vec![
-                            act("refresh", loc::t("AiUsageRefresh"), configured),
-                            act("settings", loc::t("Settings"), !configured),
-                        ],
-                    )
+                    let status = loc::t(status_key);
+                    let empty = (!configured
+                        || matches!(snap.error, Some(telemetry::SocialError::NotConfigured)))
+                    .then(|| crate::IslandEmptyState {
+                        glyph: "\u{E714}",
+                        message: status.clone(),
+                        caption: String::new(),
+                        meta: String::new(),
+                    });
+                    IslandDetailSpec {
+                        empty,
+                        ..make_spec(
+                            status.clone(),
+                            loc::t("WidgetSocialYouTube"),
+                            vec![row(loc::t("WidgetDetailStatus"), status, None)],
+                            vec![
+                                act("refresh", loc::t("AiUsageRefresh"), configured),
+                                act("settings", loc::t("Settings"), !configured),
+                            ],
+                        )
+                    }
                 }
             }
             "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
@@ -2750,19 +2762,36 @@ impl WidgetRuntime {
                             telemetry::SocialError::status_key,
                         )
                     };
-                    make_spec(
-                        loc::t(status_key),
-                        if handle.is_empty() {
-                            platform.platform_name().to_owned()
-                        } else {
-                            handle
-                        },
-                        vec![row(loc::t("WidgetDetailStatus"), loc::t(status_key), None)],
-                        vec![
-                            act("refresh", loc::t("AiUsageRefresh"), configured),
-                            act("settings", loc::t("Settings"), !configured),
-                        ],
-                    )
+                    let status = loc::t(status_key);
+                    let needs_setup = !configured
+                        || (matches!(
+                            platform,
+                            telemetry::SocialFollowerPlatform::Instagram
+                                | telemetry::SocialFollowerPlatform::X
+                        ) && !telemetry::social_is_configured(&canonical, raw_handle))
+                        || matches!(snap.error, Some(telemetry::SocialError::NotConfigured));
+                    let empty = needs_setup.then(|| crate::IslandEmptyState {
+                        glyph: "\u{E716}",
+                        message: status.clone(),
+                        caption: handle.clone(),
+                        meta: String::new(),
+                    });
+                    IslandDetailSpec {
+                        empty,
+                        ..make_spec(
+                            status.clone(),
+                            if handle.is_empty() {
+                                platform.platform_name().to_owned()
+                            } else {
+                                handle
+                            },
+                            vec![row(loc::t("WidgetDetailStatus"), status, None)],
+                            vec![
+                                act("refresh", loc::t("AiUsageRefresh"), configured),
+                                act("settings", loc::t("Settings"), !configured),
+                            ],
+                        )
+                    }
                 }
             }
             _ => make_spec(
