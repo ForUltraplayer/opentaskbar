@@ -175,7 +175,7 @@ pub fn pin_specs_match(a: &str, b: &str) -> bool {
     if a.trim().is_empty() || b.trim().is_empty() {
         return false;
     }
-    if a.eq_ignore_ascii_case(b) {
+    if pins::eq_ignore_unicode_case(a, b) {
         return true;
     }
     let pin_a = pins::pin_from_path(a);
@@ -234,7 +234,7 @@ pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
         items.sort_by_key(|p| {
             order
                 .iter()
-                .position(|saved| saved.eq_ignore_ascii_case(&p.launch_path))
+                .position(|saved| pins::eq_ignore_unicode_case(saved, &p.launch_path))
                 .unwrap_or(usize::MAX)
         });
     }
@@ -286,7 +286,12 @@ pub fn is_frame_host_exe(path: &str) -> bool {
 }
 
 pub fn normalized_exe_path(path: &str) -> String {
-    let path = path.trim().to_ascii_lowercase();
+    let trimmed = path.trim();
+    let path = if trimmed.is_ascii() {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_lowercase()
+    };
     let extended_unc = path
         .strip_prefix(r"\\?\unc\")
         .or_else(|| path.strip_prefix(r"\??\unc\"));
@@ -1339,7 +1344,6 @@ pub(super) fn build_slot_list(
         let Some(stem) = Path::new(pin.launch_path.trim())
             .file_stem()
             .and_then(|s| s.to_str())
-            .map(str::to_lowercase)
         else {
             continue;
         };
@@ -1353,7 +1357,7 @@ pub(super) fn build_slot_list(
                 && Path::new(path)
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(&stem)))
+                    .is_some_and(|s| pins::eq_ignore_unicode_case(s, stem)))
             .then_some(idx)
         });
         if let Some(idx) = matched_idx {
@@ -1362,8 +1366,9 @@ pub(super) fn build_slot_list(
         }
     }
 
+    let pin_keys: Vec<String> = pins.iter().map(|p| p.launch_path.to_lowercase()).collect();
     let mut next: Vec<DockSlot> = Vec::with_capacity(pins.len() + groups.len());
-    let mut emitted_keys: HashSet<String> = HashSet::new();
+    let mut emitted_keys: HashSet<&str> = HashSet::new();
     let now = Instant::now();
     let animate_new = previous.is_some()
         && effective_animations_enabled(settings.animations_enabled, settings.focus_mode);
@@ -1373,9 +1378,9 @@ pub(super) fn build_slot_list(
             if let Some((pin_idx, pin)) = pins
                 .iter()
                 .enumerate()
-                .find(|(_, p)| p.launch_path.eq_ignore_ascii_case(&old.key))
+                .find(|(idx, _)| pin_keys[*idx].eq_ignore_ascii_case(&old.key))
             {
-                let key = pin.launch_path.to_lowercase();
+                let key = &pin_keys[pin_idx];
                 let list = pin_matches[pin_idx].as_slice();
                 let (aumid, icon_source, icon_candidates, rep_hwnd) =
                     pinned_slot_identity(pin, list);
@@ -1401,10 +1406,10 @@ pub(super) fn build_slot_list(
                 } else {
                     merge_slot_badge(title_badge, alert_badge)
                 };
-                emitted_keys.insert(key.clone());
+                emitted_keys.insert(key.as_str());
                 let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
-                    key,
+                    key: key.clone(),
                     pinned: true,
                     label: pin.name.clone(),
                     launch_path: pin.launch_path.clone(),
@@ -1464,11 +1469,13 @@ pub(super) fn build_slot_list(
             let matched_group_idx = group_index
                 .get(&old.key)
                 .copied()
-                .filter(|&idx| !claimed_group[idx] && !emitted_keys.contains(&groups[idx].0))
+                .filter(|&idx| {
+                    !claimed_group[idx] && !emitted_keys.contains(groups[idx].0.as_str())
+                })
                 .or_else(|| {
                     groups.iter().enumerate().find_map(|(idx, (key, list))| {
                         (!claimed_group[idx]
-                            && !emitted_keys.contains(key)
+                            && !emitted_keys.contains(key.as_str())
                             && list
                                 .iter()
                                 .any(|w| old.windows.iter().any(|prev_w| prev_w.hwnd == w.hwnd)))
@@ -1477,7 +1484,7 @@ pub(super) fn build_slot_list(
                 });
             if let Some(group_idx) = matched_group_idx {
                 let (group_key, list) = &groups[group_idx];
-                emitted_keys.insert(group_key.clone());
+                emitted_keys.insert(group_key.as_str());
                 let (new_aumid, new_label, new_launch, new_icon_source, new_candidates, rep_hwnd) =
                     running_slot_identity(list);
                 let identity_upgraded = group_key != &old.key
@@ -1590,8 +1597,8 @@ pub(super) fn build_slot_list(
     }
 
     for (pin_idx, pin) in pins.iter().enumerate() {
-        let key = pin.launch_path.to_lowercase();
-        if emitted_keys.contains(&key) {
+        let key = &pin_keys[pin_idx];
+        if emitted_keys.contains(key.as_str()) {
             continue;
         }
         let list = pin_matches[pin_idx].as_slice();
@@ -1603,9 +1610,9 @@ pub(super) fn build_slot_list(
         } else {
             0
         };
-        emitted_keys.insert(key.clone());
+        emitted_keys.insert(key.as_str());
         next.push(DockSlot {
-            key,
+            key: key.clone(),
             pinned: true,
             label: pin.name.clone(),
             launch_path: pin.launch_path.clone(),
@@ -1652,10 +1659,10 @@ pub(super) fn build_slot_list(
     }
 
     for (idx, (key, list)) in groups.iter().enumerate() {
-        if claimed_group[idx] || emitted_keys.contains(key) {
+        if claimed_group[idx] || emitted_keys.contains(key.as_str()) {
             continue;
         }
-        emitted_keys.insert(key.clone());
+        emitted_keys.insert(key.as_str());
         let (aumid, label, launch_path, icon_source, icon_candidates, rep_hwnd) =
             running_slot_identity(list);
         let is_foreground = list.iter().any(|w| w.is_foreground);
@@ -1946,6 +1953,137 @@ pub fn tracked_window_is_visible(hwnd: usize) -> bool {
     unsafe { IsWindowVisible(hwnd as HWND) != 0 }
 }
 
+/// PID half of the liveness check: false once the HWND is destroyed or recycled.
+pub fn tracked_window_is_alive(hwnd: usize, pid: u32) -> bool {
+    let mut owner = 0;
+    // SAFETY: a stale handle only makes the query fail and leaves `owner` zero.
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &raw mut owner) };
+    owner == pid
+}
+
+/// Prune policy of a tracked window: destroyed or recycled handles leave at once,
+/// a hidden but living one only after it stayed hidden for the whole grace
+/// window, so visibility flicker cannot oscillate the dock.
+pub fn hidden_window_should_leave(
+    alive: bool,
+    visible: bool,
+    hidden_since: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !alive {
+        return true;
+    }
+    !visible
+        && hidden_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= WINDOW_HIDDEN_GRACE)
+}
+
+/// Applies [`hidden_window_should_leave`] to the tracked windows, keeping
+/// `hidden_since` current. Returns whether any window left.
+pub fn prune_hidden_windows(
+    windows: &mut Vec<RunningWindow>,
+    hidden_since: &mut HashMap<usize, Instant>,
+    now: Instant,
+    is_alive: impl Fn(&RunningWindow) -> bool,
+    is_visible: impl Fn(usize) -> bool,
+) -> bool {
+    let before = windows.len();
+    windows.retain(|window| {
+        let alive = is_alive(window);
+        let visible = is_visible(window.hwnd);
+        let leave = hidden_window_should_leave(
+            alive,
+            visible,
+            hidden_since.get(&window.hwnd).copied(),
+            now,
+        );
+        if alive && !visible && !leave {
+            hidden_since.entry(window.hwnd).or_insert(now);
+        } else {
+            hidden_since.remove(&window.hwnd);
+        }
+        !leave
+    });
+    windows.len() != before
+}
+
+/// Enumeration omits hidden windows, so a snapshot taken during a flicker must
+/// not drop one that is still inside its grace window.
+pub fn keep_graced_windows(
+    previous: &[RunningWindow],
+    mut stable: Vec<RunningWindow>,
+    hidden_since: &HashMap<usize, Instant>,
+    now: Instant,
+    is_alive: impl Fn(&RunningWindow) -> bool,
+    is_visible: impl Fn(usize) -> bool,
+) -> Vec<RunningWindow> {
+    for (index, old) in previous.iter().enumerate() {
+        if stable
+            .iter()
+            .any(|window| window.hwnd == old.hwnd && window.pid == old.pid)
+            || !is_alive(old)
+        {
+            continue;
+        }
+        let graced = match hidden_since.get(&old.hwnd) {
+            Some(since) => now.saturating_duration_since(*since) < WINDOW_HIDDEN_GRACE,
+            None => !is_visible(old.hwnd),
+        };
+        if graced {
+            stable.insert(index.min(stable.len()), old.clone());
+        }
+    }
+    stable
+}
+
+/// Remembers the group keys of windows that were pruned while still alive.
+pub fn record_recently_closed(
+    recent: &mut Vec<(String, Instant)>,
+    pruned_keys: impl IntoIterator<Item = String>,
+    now: Instant,
+) {
+    recent.retain(|(_, expires)| *expires > now);
+    for key in pruned_keys {
+        recent.retain(|(cached, _)| *cached != key);
+        recent.push((key, now + RECENTLY_CLOSED_TTL));
+    }
+    let excess = recent.len().saturating_sub(RECENTLY_CLOSED_CAPACITY);
+    recent.drain(..excess);
+}
+
+/// A window that returns shortly after its prune takes its place back instead of
+/// replaying the launch motion.
+pub fn restore_recently_closed(
+    previous: &[DockSlot],
+    next: &mut [DockSlot],
+    recent: &[(String, Instant)],
+    now: Instant,
+) {
+    for slot in next {
+        if slot.open_started.is_none()
+            || previous.iter().any(|old| old.key == slot.key)
+            || !recent
+                .iter()
+                .any(|(key, expires)| *key == slot.key && *expires > now)
+        {
+            continue;
+        }
+        slot.open_started = None;
+        slot.indicator_presence = 1.0;
+        slot.indicator_active = if slot.is_foreground { 1.0 } else { 0.0 };
+    }
+}
+
+/// Where an exiting slot goes: before the first slot that followed it and still
+/// exists, so it keeps the cell it occupied when the strip shrinks.
+pub fn exiting_insert_index(previous: &[DockSlot], next: &[DockSlot], old_index: usize) -> usize {
+    previous
+        .iter()
+        .skip(old_index + 1)
+        .find_map(|follower| next.iter().position(|slot| slot.key == follower.key))
+        .unwrap_or(next.len())
+}
+
 pub fn keep_closing_slots(
     previous: &[DockSlot],
     next: &mut Vec<DockSlot>,
@@ -1980,7 +2118,7 @@ pub fn keep_closing_slots(
             exiting.alert_badge = 0;
             exiting.badge = 0;
             exiting.close_started = Some(started);
-            next.insert(index.min(next.len()), exiting);
+            next.insert(exiting_insert_index(previous, next, index), exiting);
         }
     }
 }

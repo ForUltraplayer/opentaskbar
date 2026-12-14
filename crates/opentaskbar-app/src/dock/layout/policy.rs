@@ -98,7 +98,7 @@ fn order_aumid(token: &str) -> Option<&str> {
 pub(crate) fn content_token_matches(a: &str, b: &str) -> bool {
     let a = a.trim();
     let b = b.trim();
-    if a.eq_ignore_ascii_case(b) {
+    if opentaskbar_platform::pins::eq_ignore_unicode_case(a, b) {
         return true;
     }
     if let Some((a, b)) = token_payload(a, "widget:").zip(token_payload(b, "widget:")) {
@@ -109,9 +109,10 @@ pub(crate) fn content_token_matches(a: &str, b: &str) -> bool {
     }
     // Legacy saved executable paths and running-slot keys identify the same app.
     if let Some(path) = token_payload(a, "exe:") {
-        return path.eq_ignore_ascii_case(b);
+        return opentaskbar_platform::pins::eq_ignore_unicode_case(path, b);
     }
-    token_payload(b, "exe:").is_some_and(|path| path.eq_ignore_ascii_case(a))
+    token_payload(b, "exe:")
+        .is_some_and(|path| opentaskbar_platform::pins::eq_ignore_unicode_case(path, a))
 }
 
 /// Saved positions take precedence. Unlisted items join their natural neighbors

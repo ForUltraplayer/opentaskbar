@@ -158,6 +158,7 @@ mod stacks;
 mod state;
 mod sync;
 mod visual;
+mod worker_queue;
 
 pub use self::effects::*;
 pub use self::messages::*;
@@ -198,6 +199,13 @@ const WINDOW_CLOSE_FAST_MS: u32 = 50;
 const WINDOW_CLOSE_IDLE_MS: u32 = 250;
 /// Hold `TIMER_WINDOW_CLOSE` at `WINDOW_CLOSE_FAST_MS` briefly after a window transition settles.
 const WINDOW_CLOSE_FAST_HOLD: Duration = Duration::from_millis(600);
+/// How long a living but hidden window keeps its slot. Equal to
+/// `layout::WINDOW_SNAPSHOT_MIN_INTERVAL` so a flicker between two periodic
+/// snapshots never reaches the dock.
+const WINDOW_HIDDEN_GRACE: Duration = Duration::from_millis(750);
+/// How long a pruned group may return without replaying the launch motion.
+const RECENTLY_CLOSED_TTL: Duration = Duration::from_secs(2);
+const RECENTLY_CLOSED_CAPACITY: usize = 32;
 const TIMER_WIDGET_ANIM: usize = 7;
 const TIMER_REVEALED_GUARD: usize = 8;
 const TIMER_HOVER_INTENT: usize = 10;

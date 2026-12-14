@@ -414,3 +414,36 @@ fn snapshot_pass_reuse_honours_every_max_age_in_the_batch() {
         [periodic, None].into_iter()
     ));
 }
+
+#[test]
+fn aumid_memo_survives_a_transient_property_store_failure() {
+    let memo = Some((7, "App.Id"));
+    assert_eq!(
+        merge_aumid(Some("New.Id".to_owned()), memo, 7).as_deref(),
+        Some("New.Id")
+    );
+    assert_eq!(merge_aumid(None, memo, 7).as_deref(), Some("App.Id"));
+    assert_eq!(merge_aumid(None, memo, 8), None);
+    assert_eq!(merge_aumid(None, None, 7), None);
+
+    let mut cache = SnapshotCache::new();
+    let pass = |cache: &mut SnapshotCache, pid: u32, property: Option<&str>| {
+        cache.begin_pass();
+        let aumid =
+            cache.resolve_window_aumid(1, pid, property.map(str::to_owned), "process".to_owned());
+        cache.end_pass();
+        aumid
+    };
+    assert_eq!(pass(&mut cache, 7, Some("App.Id")), "App.Id");
+    assert_eq!(pass(&mut cache, 7, None), "App.Id");
+    assert_eq!(pass(&mut cache, 8, None), "process", "a recycled handle");
+
+    // A pass that no longer sees the window forgets it.
+    cache.begin_pass();
+    cache.end_pass();
+    assert_eq!(pass(&mut cache, 8, None), "process");
+    assert!(cache.window_ids.contains_key(&1));
+    cache.begin_pass();
+    cache.end_pass();
+    assert!(cache.window_ids.is_empty());
+}

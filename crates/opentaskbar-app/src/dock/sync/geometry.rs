@@ -40,11 +40,7 @@ pub(crate) fn stabilize_window_snapshot(
 }
 
 fn tracked_window_is_live(window: &RunningWindow) -> bool {
-    let mut pid = 0;
-    // SAFETY: the snapshot contains a HWND captured by EnumWindows; it may have
-    // been destroyed or recycled since then, so compare its current owner PID.
-    unsafe { GetWindowThreadProcessId(window.hwnd as HWND, &mut pid) };
-    pid == window.pid && tracked_window_is_visible(window.hwnd)
+    tracked_window_is_alive(window.hwnd, window.pid) && tracked_window_is_visible(window.hwnd)
 }
 
 /// Physical screen rect of a shell button from its resting DIP cell. An empty
@@ -195,17 +191,34 @@ impl DockState {
             return false;
         }
         let now = Instant::now();
+        let tracked = if animate_closes {
+            self.running_windows.clone()
+        } else {
+            Vec::new()
+        };
         // The UI thread never runs EnumWindows/OpenProcess. It only drains a
         // worker reply and starts one throttled request when none is in flight.
         if let Some(rx) = &self.window_snapshot_rx {
             match rx.try_recv() {
                 Ok(windows) => {
-                    self.running_windows = stabilize_window_snapshot(
+                    let stable = stabilize_window_snapshot(
                         &self.running_windows,
                         &self.window_snapshot_previous,
                         &windows,
                         tracked_window_is_live,
                     );
+                    self.running_windows = if animate_closes {
+                        keep_graced_windows(
+                            &self.running_windows,
+                            stable,
+                            &self.window_hidden_since,
+                            now,
+                            |window| tracked_window_is_alive(window.hwnd, window.pid),
+                            tracked_window_is_visible,
+                        )
+                    } else {
+                        stable
+                    };
                     self.window_snapshot_previous = windows;
                     self.last_window_snapshot = Some(now);
                     self.window_snapshot_in_flight = false;
@@ -219,10 +232,29 @@ impl DockState {
         }
         let mut pruned_closed = false;
         if animate_closes {
-            let before = self.running_windows.len();
-            self.running_windows
-                .retain(|window| tracked_window_is_visible(window.hwnd));
-            pruned_closed = self.running_windows.len() != before;
+            pruned_closed = prune_hidden_windows(
+                &mut self.running_windows,
+                &mut self.window_hidden_since,
+                now,
+                |window| tracked_window_is_alive(window.hwnd, window.pid),
+                tracked_window_is_visible,
+            );
+            let aggregate = layout::aggregate_by_executable_path(&self.settings);
+            let pruned_alive = tracked.iter().filter(|old| {
+                !self
+                    .running_windows
+                    .iter()
+                    .any(|window| window.hwnd == old.hwnd)
+                    && tracked_window_is_alive(old.hwnd, old.pid)
+            });
+            record_recently_closed(
+                &mut self.recently_closed_keys,
+                pruned_alive.map(|old| running_group_key(old, aggregate)),
+                now,
+            );
+        } else {
+            // A frozen reconcile neither prunes nor ages the grace windows.
+            self.window_hidden_since.clear();
         }
         let urgent_snapshot = self.window_snapshot_dirty || pruned_closed;
         if !self.window_snapshot_in_flight
@@ -246,6 +278,12 @@ impl DockState {
             self.running_windows
                 .retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
+        // Forget windows the filters above dropped for reasons other than closing.
+        self.window_hidden_since.retain(|hwnd, _| {
+            self.running_windows
+                .iter()
+                .any(|window| window.hwnd == *hwnd)
+        });
         // A worker snapshot may have been captured before the latest activation.
         // Read the live HWND on every reconciliation, even when reusing the cache.
         // SAFETY: GetForegroundWindow only reads the current foreground HWND.
@@ -257,6 +295,7 @@ impl DockState {
             &self.slots,
             &self.settings,
         );
+        restore_recently_closed(&self.slots, &mut next, &self.recently_closed_keys, now);
         // DComp close motion does not use the reference UI's client-area animation APIs, so the
         // OS `SPI_GETCLIENTAREAANIMATION` flag must not veto it (it is frequently
         // off in VMs / battery-saver even when the in-app toggle is on).
@@ -2272,6 +2311,21 @@ mod stabilization_tests {
             |_| false,
         );
         assert!(destroyed.is_empty());
+    }
+
+    #[test]
+    fn a_pruned_window_still_needs_two_sightings_to_return() {
+        let pruned = window(1, 10);
+        // Absent from `previous` after the prune and missed by the last pass.
+        let first = stabilize_window_snapshot(&[], &[], std::slice::from_ref(&pruned), |_| true);
+        assert!(first.is_empty());
+        let second = stabilize_window_snapshot(
+            &first,
+            std::slice::from_ref(&pruned),
+            std::slice::from_ref(&pruned),
+            |_| true,
+        );
+        assert_eq!(second.len(), 1);
     }
 
     #[test]

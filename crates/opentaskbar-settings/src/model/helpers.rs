@@ -70,6 +70,19 @@ pub fn parse_hex_color(value: &str) -> Option<u32> {
 /// closes. Keep the children so dock shutdown can close them too (`CloseForShutdown` parity).
 pub static SETTINGS_CHILDREN: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
 
+/// Keeps only children that are still running. A live handle pins its PID, so a
+/// reused PID can never receive our `WM_CLOSE`.
+pub(crate) fn retain_live_children(children: &mut Vec<std::process::Child>) {
+    children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+}
+
+/// Drops the handles of exited Settings children so an idle dock holds none.
+pub fn sweep_exited_settings_children() {
+    if let Ok(mut children) = SETTINGS_CHILDREN.lock() {
+        retain_live_children(&mut children);
+    }
+}
+
 pub fn spawn_settings_window() {
     spawn_settings_window_for_section(None);
 }
@@ -97,7 +110,7 @@ pub fn spawn_settings_window_for_section(
         Ok(child) => {
             if let Ok(mut children) = SETTINGS_CHILDREN.lock() {
                 // Drop exited children: a reused PID must never receive our WM_CLOSE.
-                children.retain_mut(|existing| matches!(existing.try_wait(), Ok(None)));
+                retain_live_children(&mut children);
                 children.push(child);
             }
         }
@@ -134,7 +147,7 @@ pub fn close_spawned_settings_windows() {
         return;
     };
     // Keep the Child handles alive through the enumeration: holding them prevents PID reuse.
-    children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    retain_live_children(&mut children);
     let pids: Vec<u32> = children.iter().map(|child| child.id()).collect();
     if pids.is_empty() {
         return;

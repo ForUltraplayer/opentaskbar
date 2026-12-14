@@ -676,6 +676,30 @@ fn settings_window_is_closed_when_the_dock_exits() {
 }
 
 #[test]
+fn sweep_drops_only_exited_children() {
+    use std::process::{Command, Stdio};
+    let spawn = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("system tool starts")
+    };
+    let mut exited = spawn("cmd", &["/c", "exit"]);
+    exited.wait().expect("short-lived child exits");
+    let live = spawn("ping", &["-n", "30", "127.0.0.1"]);
+    let live_pid = live.id();
+    let mut children = vec![exited, live];
+    crate::retain_live_children(&mut children);
+    let kept: Vec<u32> = children.iter().map(std::process::Child::id).collect();
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert_eq!(kept, vec![live_pid]);
+}
+
+#[test]
 fn color_field_maps_cells_to_saturation_and_value() {
     let top_left = field_cell_hsv(210.0, 0, 0, 20, 10);
     let bottom_right = field_cell_hsv(210.0, 19, 9, 20, 10);

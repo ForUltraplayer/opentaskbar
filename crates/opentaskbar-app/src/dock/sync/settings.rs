@@ -29,7 +29,7 @@ impl DockState {
     /// keeping stale readings, histories and caches alive. The box keeps its
     /// address; a fresh runtime starts polling again if widgets come back.
     fn release_widget_runtime_state(&mut self) {
-        *self.widget_runtime = WidgetRuntime::with_settings(&self.settings);
+        *self.widget_runtime = WidgetRuntime::with_shared_telemetry(&self.settings);
         self.widget_runtime.install_host_callbacks(
             std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
             std::sync::Arc::new(|target, action| {

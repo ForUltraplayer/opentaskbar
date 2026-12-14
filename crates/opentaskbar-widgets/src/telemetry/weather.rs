@@ -880,6 +880,15 @@ impl Drop for WeatherLoadingGuard {
     }
 }
 
+/// Age at which a weather reading is fetched again.
+const WEATHER_REFRESH_INTERVAL: Duration = Duration::from_mins(30);
+
+/// Whether a cached reading is due. Freshness lives in the cache, so whichever
+/// dock ticks first fetches and the others reuse the answer.
+fn cache_refresh_due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= interval)
+}
+
 pub(crate) fn refresh_weather_with_spawner<S>(
     cache: &Arc<Mutex<WeatherCache>>,
     city: &str,
@@ -901,7 +910,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     let request_key = weather_request_key(city, place);
     let should = if let Ok(mut g) = cache.lock() {
         let changed = set_requested_city(&mut g, &request_key);
-        let stale = g.last_fetch.is_none_or(|t| t.elapsed().as_secs() >= 1800);
+        let stale = cache_refresh_due(g.last_fetch, Instant::now(), WEATHER_REFRESH_INTERVAL);
         // A new location always fetches, even while an older request is in
         // flight: that reply no longer matches the key and is dropped.
         if changed || (!g.loading && (force || stale)) {
@@ -1183,5 +1192,36 @@ mod loading_guard_tests {
         let guard = WeatherLoadingGuard::new(Arc::clone(&cache), "Ankara".to_owned());
         drop(guard);
         assert!(cache.lock().unwrap().loading);
+    }
+}
+
+#[cfg(test)]
+mod shared_cache_tests {
+    use super::*;
+
+    #[test]
+    fn second_dock_tick_does_not_refetch_fresh_cache() {
+        let now = Instant::now();
+        let interval = WEATHER_REFRESH_INTERVAL;
+        assert!(cache_refresh_due(None, now, interval));
+        assert!(!cache_refresh_due(Some(now), now, interval));
+        assert!(cache_refresh_due(Some(now), now + interval, interval));
+
+        let cache = Arc::new(Mutex::new(WeatherCache::default()));
+        let fetches = std::cell::Cell::new(0);
+        let tick = || {
+            refresh_weather_with_spawner(&cache, "Ankara", None, false, |_, _| {
+                fetches.set(fetches.get() + 1);
+                Ok(())
+            });
+        };
+        tick();
+        {
+            let mut guard = cache.lock().expect("cache");
+            guard.loading = false;
+            guard.last_fetch = Some(Instant::now());
+        }
+        tick();
+        assert_eq!(fetches.get(), 1);
     }
 }

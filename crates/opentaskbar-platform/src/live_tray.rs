@@ -61,6 +61,11 @@ mod store_api {
     pub fn taskbar_generation() -> usize {
         0
     }
+
+    #[must_use]
+    pub fn is_running() -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "store")]

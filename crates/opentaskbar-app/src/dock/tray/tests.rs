@@ -125,13 +125,7 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
 
 #[test]
 fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
-    let worker = TraySnapshotWorker {
-        state: Mutex::new(TraySnapshotWorkerState {
-            running: false,
-            pending: None,
-        }),
-        ready: Condvar::new(),
-    };
+    let queue = crate::dock::worker_queue::IdleExitQueue::new();
     let request = |pin: &str| TraySnapshotRequest {
         pinned_paths: vec![pin.to_owned()],
         pins_in_flyout_only: false,
@@ -141,12 +135,12 @@ fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
 
     let first = request("first");
     let first_state = first.state.clone();
-    let (spawn, superseded) = worker.enqueue(first);
+    let (spawn, superseded) = queue.replace(first);
     assert!(spawn, "the first request must start the worker");
     assert!(superseded.is_none());
 
     let second = request("second");
-    let (spawn, superseded) = worker.enqueue(second);
+    let (spawn, superseded) = queue.replace(second);
     assert!(!spawn, "the running worker must not be spawned twice");
     assert_eq!(
         superseded
@@ -162,7 +156,7 @@ fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
     ));
 
     let third = request("third");
-    let (spawn, superseded) = worker.enqueue(third);
+    let (spawn, superseded) = queue.replace(third);
     assert!(!spawn);
     assert_eq!(
         superseded
@@ -171,20 +165,11 @@ fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
         ["second"]
     );
 
-    let state = worker
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pending_count = state.pending.iter().count();
-    let pending_pins = state
-        .pending
-        .as_ref()
-        .map(|request| request.pinned_paths.clone());
-    drop(state);
-    assert_eq!(pending_count, 1, "only one request may wait for the worker");
-    assert_eq!(
-        pending_pins.as_deref(),
-        Some(["third".to_owned()].as_slice())
+    let pending = queue.next_or_retire().expect("one request is pending");
+    assert_eq!(pending.pinned_paths, ["third"]);
+    assert!(
+        queue.next_or_retire().is_none(),
+        "only one request may wait for the worker"
     );
 }
 

@@ -1047,12 +1047,25 @@ pub fn pin_normalized_aumid(pin: &PinnedApp) -> Option<String> {
         .or_else(|| apps_folder_id(&pin.launch_path).map(str::to_ascii_lowercase))
 }
 
+/// Compares pin paths using the same Unicode lowercasing as stored dock keys.
+/// ASCII paths are compared without allocating.
+#[must_use]
+pub fn eq_ignore_unicode_case(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// True when two pins represent the same app by either normalized `launch_path`
 /// or normalized `aumid` (including `shell:AppsFolder\<aumid>`).
 pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
     let a_path = a.launch_path.trim();
     let b_path = b.launch_path.trim();
-    if !a_path.is_empty() && a_path.eq_ignore_ascii_case(b_path) {
+    if !a_path.is_empty() && eq_ignore_unicode_case(a_path, b_path) {
         return true;
     }
     if let (Some(a_id), Some(b_id)) = (pin_normalized_aumid(a), pin_normalized_aumid(b))
@@ -1068,7 +1081,7 @@ pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
         let a_exe = a_exe.trim();
         let b_exe = b_exe.trim();
         if !a_exe.is_empty()
-            && a_exe.eq_ignore_ascii_case(b_exe)
+            && eq_ignore_unicode_case(a_exe, b_exe)
             && !is_frame_host_spec(a_exe)
             && !is_chrome_launcher(a_exe)
         {
@@ -1085,7 +1098,7 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
     if spec.is_empty() {
         return false;
     }
-    if pin.launch_path.trim().eq_ignore_ascii_case(spec) {
+    if eq_ignore_unicode_case(pin.launch_path.trim(), spec) {
         return true;
     }
     let pin_aumid = pin_normalized_aumid(pin);
@@ -1109,7 +1122,7 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
     if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
         && !target_exe.is_empty()
         && !is_frame_host_spec(target_exe)
-        && target_exe.eq_ignore_ascii_case(spec)
+        && eq_ignore_unicode_case(target_exe, spec)
         && !(is_chrome_launcher(target_exe)
             && pin_aumid.as_deref().is_some_and(|aumid| aumid != "chrome"))
     {

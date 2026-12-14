@@ -263,9 +263,51 @@ struct SnapshotCache {
     pass: u64,
     tick: u64,
     entries: HashMap<u32, PidCacheEntry>,
+    /// Last resolved window AUMIDs, so a failed property read keeps identity.
+    window_ids: HashMap<usize, WindowIdEntry>,
+}
+
+struct WindowIdEntry {
+    pid: u32,
+    aumid: String,
+    pass: u64,
+}
+
+/// A fresh read wins; otherwise the remembered AUMID stands, as long as the
+/// window is still owned by the process it was read from.
+fn merge_aumid(fresh: Option<String>, memo: Option<(u32, &str)>, live_pid: u32) -> Option<String> {
+    fresh.or_else(|| {
+        memo.filter(|&(pid, _)| pid == live_pid)
+            .map(|(_, aumid)| aumid.to_owned())
+    })
 }
 
 impl SnapshotCache {
+    /// The AUMID of a window in this pass: its property store, else what an
+    /// earlier pass resolved, else the hosting process's AUMID.
+    fn resolve_window_aumid(
+        &mut self,
+        hwnd: usize,
+        pid: u32,
+        property: Option<String>,
+        process: String,
+    ) -> String {
+        let memo = self
+            .window_ids
+            .get(&hwnd)
+            .map(|entry| (entry.pid, entry.aumid.as_str()));
+        let aumid = merge_aumid(property, memo, pid).unwrap_or(process);
+        if !aumid.is_empty() {
+            let entry = WindowIdEntry {
+                pid,
+                aumid: aumid.clone(),
+                pass: self.pass,
+            };
+            self.window_ids.insert(hwnd, entry);
+        }
+        aumid
+    }
+
     fn new() -> Self {
         Self::with_capacity(PID_CACHE_CAPACITY)
     }
@@ -276,6 +318,7 @@ impl SnapshotCache {
             pass: 0,
             tick: 0,
             entries: HashMap::new(),
+            window_ids: HashMap::new(),
         }
     }
 
@@ -288,6 +331,7 @@ impl SnapshotCache {
     fn end_pass(&mut self) {
         let pass = self.pass;
         self.entries.retain(|_, entry| entry.last_pass == pass);
+        self.window_ids.retain(|_, entry| entry.pass == pass);
     }
 
     /// Cached facts for `pid`. `anchor_alive` must be `true` only when the
@@ -570,12 +614,15 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if is_shell_noise(&info.exe_path) {
             return 1;
         }
+        let aumid = ctx
+            .cache
+            .resolve_window_aumid(hwnd as usize, pid, property_id, info.aumid);
         ctx.out.push(RunningWindow {
             hwnd: hwnd as usize,
             pid,
             title,
             exe_path: info.exe_path,
-            aumid: property_id.unwrap_or(info.aumid),
+            aumid,
             is_foreground: hwnd == ctx.foreground,
         });
         1

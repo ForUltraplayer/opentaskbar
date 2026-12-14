@@ -1296,7 +1296,8 @@ unsafe extern "system" fn dock_wnd_proc(
             state.reconcile_pointer_after_interaction();
             let slots_changed = state.sync_slots(true);
             let tray_changed = state.sync_live_tray_icons();
-            state.request_tray_refresh();
+            state.request_tray_refresh_if_stale(Instant::now());
+            settings_ui::sweep_exited_settings_children();
             state.evaluate_auto_hide();
             if slots_changed || tray_changed {
                 state.update_visuals();
@@ -2754,7 +2755,7 @@ impl DockState {
             WM_TIMER if wparam == TIMER_POLL && !self.is_suspended() => {
                 let slots_changed = self.sync_slots(true);
                 let tray_changed = self.sync_live_tray_icons();
-                self.request_tray_refresh();
+                self.request_tray_refresh_if_stale(Instant::now());
                 if slots_changed || tray_changed {
                     self.update_visuals();
                 }

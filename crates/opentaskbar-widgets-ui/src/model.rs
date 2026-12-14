@@ -598,6 +598,117 @@ impl WidgetRuntime {
     }
 }
 
+/// Telemetry every dock renders from the same data: one instance per process, so
+/// a second monitor's dock finds the caches fresh instead of fetching again.
+/// Refresh coordination state (claims, generations, queues) travels with its cache.
+struct SharedTelemetry {
+    twitch: Arc<Mutex<telemetry::TwitchCache>>,
+    kick: Arc<Mutex<telemetry::KickCache>>,
+    kick_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
+    weather: Arc<Mutex<telemetry::WeatherCache>>,
+    weather_extra: Arc<Mutex<WeatherExtraCaches>>,
+    currency: Arc<Mutex<telemetry::CurrencyCache>>,
+    currency_pairs: Arc<Mutex<telemetry::CurrencyPairCaches>>,
+    crypto: Arc<Mutex<telemetry::CryptoCache>>,
+    stock_market: Arc<Mutex<telemetry::StockMarketCache>>,
+    stock_market_extra: Arc<Mutex<telemetry::StockMarketCaches>>,
+    git_status: Arc<Mutex<telemetry::GitStatusCache>>,
+    github_activity: Arc<Mutex<telemetry::GitHubActivityCache>>,
+    email_activity: Arc<Mutex<telemetry::EmailActivityCache>>,
+    bt_battery: Arc<Mutex<telemetry::BluetoothBatteryCache>>,
+    wb_generation: Arc<AtomicU64>,
+    wb_queue: Arc<Mutex<WirelessRefreshQueue>>,
+    ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
+    social: Arc<Mutex<telemetry::SocialCache>>,
+    ai_full: Arc<Mutex<HashMap<String, (Instant, telemetry::AiFullDetail)>>>,
+    ai_full_in_flight: Arc<Mutex<AiFullFlightState>>,
+    ai_full_retry_at: Arc<Mutex<HashMap<String, Instant>>>,
+    analytics: Arc<Mutex<telemetry::AnalyticsCache>>,
+    analytics_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
+}
+
+fn shared_telemetry() -> &'static SharedTelemetry {
+    static SHARED: std::sync::OnceLock<SharedTelemetry> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| SharedTelemetry {
+        twitch: Arc::default(),
+        kick: Arc::default(),
+        kick_live_update: Arc::default(),
+        weather: Arc::default(),
+        weather_extra: Arc::default(),
+        currency: Arc::default(),
+        currency_pairs: Arc::default(),
+        crypto: Arc::default(),
+        stock_market: Arc::default(),
+        stock_market_extra: Arc::default(),
+        git_status: Arc::default(),
+        github_activity: Arc::default(),
+        email_activity: Arc::default(),
+        bt_battery: Arc::default(),
+        wb_generation: Arc::default(),
+        wb_queue: Arc::default(),
+        ai_usage: Arc::default(),
+        social: Arc::default(),
+        ai_full: Arc::default(),
+        ai_full_in_flight: Arc::default(),
+        ai_full_retry_at: Arc::default(),
+        analytics: Arc::default(),
+        analytics_live_update: Arc::default(),
+    })
+}
+
+impl WidgetRuntime {
+    /// A dock's runtime: its own UI state over the process-wide telemetry caches.
+    /// [`Self::with_settings`] keeps private caches for previews and tests.
+    pub fn with_shared_telemetry(settings: &DockSettings) -> Self {
+        let shared = shared_telemetry();
+        let mut runtime = Self::with_settings(settings);
+        runtime.twitch = Arc::clone(&shared.twitch);
+        runtime.kick = Arc::clone(&shared.kick);
+        runtime.kick_live_update = Arc::clone(&shared.kick_live_update);
+        runtime.weather = Arc::clone(&shared.weather);
+        runtime.weather_extra = Arc::clone(&shared.weather_extra);
+        runtime.currency = Arc::clone(&shared.currency);
+        runtime.currency_pairs = Arc::clone(&shared.currency_pairs);
+        runtime.crypto = Arc::clone(&shared.crypto);
+        runtime.stock_market = Arc::clone(&shared.stock_market);
+        runtime.stock_market_extra = Arc::clone(&shared.stock_market_extra);
+        runtime.git_status = Arc::clone(&shared.git_status);
+        runtime.github_activity = Arc::clone(&shared.github_activity);
+        runtime.email_activity = Arc::clone(&shared.email_activity);
+        runtime.bt_battery = Arc::clone(&shared.bt_battery);
+        runtime.wb_generation = Arc::clone(&shared.wb_generation);
+        runtime.wb_queue = Arc::clone(&shared.wb_queue);
+        runtime.ai_usage = Arc::clone(&shared.ai_usage);
+        runtime.social = Arc::clone(&shared.social);
+        runtime.ai_full = Arc::clone(&shared.ai_full);
+        runtime.ai_full_in_flight = Arc::clone(&shared.ai_full_in_flight);
+        runtime.ai_full_retry_at = Arc::clone(&shared.ai_full_retry_at);
+        runtime.analytics = Arc::clone(&shared.analytics);
+        runtime.analytics_live_update = Arc::clone(&shared.analytics_live_update);
+        runtime
+    }
+}
+
+#[cfg(test)]
+mod shared_telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn shared_telemetry_caches_are_process_global() {
+        let settings = DockSettings::default();
+        let first = WidgetRuntime::with_shared_telemetry(&settings);
+        let second = WidgetRuntime::with_shared_telemetry(&settings);
+        assert!(Arc::ptr_eq(&first.weather, &second.weather));
+        assert!(Arc::ptr_eq(&first.crypto, &second.crypto));
+        assert!(Arc::ptr_eq(&first.wb_queue, &second.wb_queue));
+        assert!(Arc::ptr_eq(&first.ai_usage, &second.ai_usage));
+        // UI state and private runtimes stay independent.
+        assert!(!Arc::ptr_eq(&first.stats_top, &second.stats_top));
+        let private = WidgetRuntime::with_settings(&settings);
+        assert!(!Arc::ptr_eq(&first.weather, &private.weather));
+    }
+}
+
 impl Default for WidgetRuntime {
     fn default() -> Self {
         Self::with_settings(&DockSettings::default())

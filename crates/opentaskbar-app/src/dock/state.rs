@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::struct_excessive_bools)]
+use crate::dock::sync::TrayValidationState;
 use crate::dock::*;
 use opentaskbar_core::settings::{DockShellStyle, GlassRimStyle};
 use std::cell::RefCell;
@@ -985,6 +986,10 @@ pub struct DockState {
     pub(crate) active_tray_pins: Vec<String>,
     pub(crate) fallback_tray_pins: Vec<String>,
     pub(crate) tray_refresh_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    /// What the last tray validation saw; decides when the next one is due.
+    pub(crate) tray_validation: TrayValidationState,
+    /// A pinned tray icon on display lost its owner window.
+    pub(crate) tray_pin_owner_gone: bool,
     pub(crate) tray_live_labels: HashMap<String, String>,
     pub(crate) hovered_bin: bool,
     pub(crate) hovered_widget: Option<&'static str>,
@@ -1074,6 +1079,10 @@ pub struct DockState {
     pub(crate) window_close_timer_ms: Option<u32>,
     /// Deadline until which `TIMER_WINDOW_CLOSE` stays at `WINDOW_CLOSE_FAST_MS`.
     pub(crate) window_close_fast_until: Option<Instant>,
+    /// When each living tracked window was first seen hidden.
+    pub(crate) window_hidden_since: HashMap<usize, Instant>,
+    /// Group keys of recently pruned windows with their expiry.
+    pub(crate) recently_closed_keys: Vec<(String, Instant)>,
     /// Display power setting notification handle (`GUID_SESSION_DISPLAY_STATUS`).
     pub(crate) power_notify: HPOWERNOTIFY,
     /// True while the Windows session is locked (`WTS_SESSION_LOCK`).
@@ -1432,7 +1441,7 @@ impl DockState {
             .and_then(|raw| dcomp.create_app_icon_surface(&raw).ok());
 
         let corner_h = pill_h + settings.dock_bottom_gap_pixels.max(0) as f32;
-        let mut widget_runtime = Box::new(WidgetRuntime::with_settings(&settings));
+        let mut widget_runtime = Box::new(WidgetRuntime::with_shared_telemetry(&settings));
         widget_runtime.install_host_callbacks(
             std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
             std::sync::Arc::new(|target, action| {
@@ -1622,6 +1631,8 @@ impl DockState {
             active_tray_pins: Vec::new(),
             fallback_tray_pins: Vec::new(),
             tray_refresh_rx: None,
+            tray_validation: TrayValidationState::default(),
+            tray_pin_owner_gone: false,
             tray_live_labels: HashMap::new(),
             hovered_bin: false,
             hovered_widget: None,
@@ -1681,6 +1692,8 @@ impl DockState {
             last_scroll_clip_inset: (false, false),
             window_close_timer_ms: None,
             window_close_fast_until: None,
+            window_hidden_since: HashMap::new(),
+            recently_closed_keys: Vec::new(),
             power_notify: 0,
             volume_watcher: None,
             session_locked: false,

@@ -1,7 +1,97 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
+use crate::dock::worker_queue::IdleExitQueue;
 use crate::dock::*;
+
+/// Longest a dock goes without validating tray registrations when nothing asks for it.
+const TRAY_VALIDATION_BACKOFF: Duration = Duration::from_secs(30);
+
+/// What the last tray validation of a dock saw.
+#[derive(Default)]
+pub(crate) struct TrayValidationState {
+    last_run: Option<Instant>,
+    taskbar_generation: usize,
+    running_set: u64,
+    unobserved_pins: Vec<String>,
+}
+
+/// Facts about the present that can make a validation due.
+struct TrayValidationInputs<'a> {
+    observer_running: bool,
+    taskbar_generation: usize,
+    running_set: u64,
+    unobserved_pins: &'a [String],
+    pin_owner_gone: bool,
+}
+
+/// Tray changes arrive as events, so validation only has to cover what those
+/// events cannot report.
+fn tray_validation_due(
+    state: &TrayValidationState,
+    inputs: &TrayValidationInputs<'_>,
+    now: Instant,
+) -> bool {
+    !inputs.observer_running
+        || inputs.pin_owner_gone
+        || inputs.taskbar_generation != state.taskbar_generation
+        || inputs.unobserved_pins != state.unobserved_pins
+        // Only unobserved pins can change their answer when processes come and go.
+        || (!inputs.unobserved_pins.is_empty() && inputs.running_set != state.running_set)
+        || state
+            .last_run
+            .is_none_or(|last| now.saturating_duration_since(last) >= TRAY_VALIDATION_BACKOFF)
+}
+
+/// Order-independent fingerprint of the tracked windows.
+fn running_set_signature(windows: &[RunningWindow]) -> u64 {
+    windows.iter().fold(0, |signature: u64, window| {
+        signature.wrapping_add(
+            (window.hwnd as u64 ^ (u64::from(window.pid) << 32))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        )
+    })
+}
+
+struct TrayValidationRequest {
+    hwnd: usize,
+    pins: Vec<String>,
+    reply: mpsc::Sender<Vec<String>>,
+}
+
+static TRAY_VALIDATION_REQUESTS: IdleExitQueue<TrayValidationRequest> = IdleExitQueue::new();
+
+/// Serves every dock's pending validation, then exits.
+fn tray_validation_worker_main() {
+    while let Some(request) = TRAY_VALIDATION_REQUESTS.next_or_retire() {
+        // A panic drops the reply sender, which the dock reads as "try again".
+        let active = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = crate::platform::live_tray::snapshot();
+            tray::fallback_active_pins(&request.pins)
+        }));
+        if let Ok(active) = active
+            && request.reply.send(active).is_ok()
+        {
+            // SAFETY: posting a wake-up message to the dock window.
+            unsafe {
+                PostMessageW(request.hwnd as HWND, WM_APP_ICONS, 0, 0);
+            }
+        }
+    }
+}
+
+fn queue_tray_validation(request: TrayValidationRequest) -> bool {
+    if !TRAY_VALIDATION_REQUESTS.push(request) {
+        return true;
+    }
+    let started = std::thread::Builder::new()
+        .name("otb-tray-validate".into())
+        .spawn(tray_validation_worker_main);
+    if started.is_err() {
+        drop(TRAY_VALIDATION_REQUESTS.abort_start());
+    }
+    started.is_ok()
+}
 
 impl DockState {
     /// Binds a glyph surface and its optional silhouette halo onto the two
@@ -82,33 +172,56 @@ impl DockState {
 
     /// Validate registrations and resolve missing legacy registrations off the dock thread.
     pub(crate) fn request_tray_refresh(&mut self) {
+        if self.tray_refresh_rx.is_none() {
+            let pins = self.unobserved_tray_pins();
+            self.start_tray_validation(pins, Instant::now());
+        }
+    }
+
+    /// Periodic variant of [`Self::request_tray_refresh`]: validates only when
+    /// something the tray events cannot report may have changed.
+    pub(crate) fn request_tray_refresh_if_stale(&mut self, now: Instant) {
         if self.tray_refresh_rx.is_some() {
             return;
         }
-        let hwnd = self.hwnd;
-        let (tx, rx) = std::sync::mpsc::channel();
+        let pins = self.unobserved_tray_pins();
+        let inputs = TrayValidationInputs {
+            observer_running: crate::platform::live_tray::is_running(),
+            taskbar_generation: crate::platform::live_tray::taskbar_generation(),
+            running_set: running_set_signature(&self.running_windows),
+            unobserved_pins: &pins,
+            pin_owner_gone: self.tray_pin_owner_gone,
+        };
+        if tray_validation_due(&self.tray_validation, &inputs, now) {
+            self.start_tray_validation(pins, now);
+        }
+    }
+
+    fn unobserved_tray_pins(&self) -> Vec<String> {
         let observed = crate::platform::live_tray::observed_pin_keys();
-        let pins: Vec<String> = self
-            .settings
+        self.settings
             .user_pinned_background_apps
             .iter()
             .filter(|pin| !observed.contains(&tray_host::canonical_pin_key(pin)))
             .cloned()
-            .collect();
-        if std::thread::Builder::new()
-            .name("otb-tray-refresh".into())
-            .spawn(move || {
-                let _ = crate::platform::live_tray::snapshot();
-                let active = tray::fallback_active_pins(&pins);
-                if tx.send(active).is_ok() {
-                    // SAFETY: posting a wake-up message to the dock window.
-                    unsafe {
-                        PostMessageW(hwnd as HWND, WM_APP_ICONS, 0, 0);
-                    }
-                }
-            })
-            .is_ok()
-        {
+            .collect()
+    }
+
+    fn start_tray_validation(&mut self, pins: Vec<String>, now: Instant) {
+        let (reply, rx) = mpsc::channel();
+        let state = TrayValidationState {
+            last_run: Some(now),
+            taskbar_generation: crate::platform::live_tray::taskbar_generation(),
+            running_set: running_set_signature(&self.running_windows),
+            unobserved_pins: pins.clone(),
+        };
+        let request = TrayValidationRequest {
+            hwnd: self.hwnd,
+            pins,
+            reply,
+        };
+        if queue_tray_validation(request) {
+            self.tray_validation = state;
             self.tray_refresh_rx = Some(rx);
         }
     }
@@ -141,6 +254,14 @@ impl DockState {
             })
             .cloned()
             .collect();
+        // A process that died without deregistering leaves its icon behind until
+        // the next validation prunes it, so ask for one right away.
+        self.tray_pin_owner_gone = active.iter().any(|pin| {
+            tray::live_pin_icon(&icons, pin).is_some_and(|icon| {
+                // SAFETY: `IsWindow` only inspects the handle value.
+                unsafe { IsWindow(icon.hwnd as HWND) == 0 }
+            })
+        });
         let mut changed = self.active_tray_pins != active;
         if changed {
             self.active_tray_pins = active;
@@ -565,5 +686,76 @@ impl DockState {
             self.tooltip_cache = None;
             self.update_visuals();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_validation_runs_on_generation_change_or_backoff_but_not_steady_state() {
+        assert_eq!(TRAY_VALIDATION_BACKOFF, Duration::from_secs(30));
+        let start = Instant::now();
+        let pins = vec![r"path:c:\apps\tray.exe".to_owned()];
+        let state = TrayValidationState {
+            last_run: Some(start),
+            taskbar_generation: 3,
+            running_set: 7,
+            unobserved_pins: pins.clone(),
+        };
+        let steady = || TrayValidationInputs {
+            observer_running: true,
+            taskbar_generation: 3,
+            running_set: 7,
+            unobserved_pins: &pins,
+            pin_owner_gone: false,
+        };
+        for tick in 0..37 {
+            let now = start + Duration::from_millis(800) * tick;
+            assert!(!tray_validation_due(&state, &steady(), now), "tick {tick}");
+        }
+        let due = |inputs: TrayValidationInputs<'_>| tray_validation_due(&state, &inputs, start);
+        assert!(due(TrayValidationInputs {
+            observer_running: false,
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            taskbar_generation: 4,
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            running_set: 8,
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            unobserved_pins: &[],
+            ..steady()
+        }));
+        assert!(due(TrayValidationInputs {
+            pin_owner_gone: true,
+            ..steady()
+        }));
+        assert!(tray_validation_due(
+            &state,
+            &steady(),
+            start + TRAY_VALIDATION_BACKOFF
+        ));
+        assert!(tray_validation_due(
+            &TrayValidationState::default(),
+            &steady(),
+            start
+        ));
+
+        let observed = TrayValidationState {
+            unobserved_pins: Vec::new(),
+            ..state
+        };
+        let processes_changed = TrayValidationInputs {
+            running_set: 8,
+            unobserved_pins: &[],
+            ..steady()
+        };
+        assert!(!tray_validation_due(&observed, &processes_changed, start));
     }
 }

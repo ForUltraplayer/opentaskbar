@@ -11,11 +11,11 @@
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
@@ -40,6 +40,8 @@ use crate::platform::{icon_cache, pins};
 use crate::ui::flyout::FlyoutButton;
 use crate::ui::flyout::{self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec};
 use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
+
+use super::worker_queue::IdleExitQueue;
 
 /// First id reserved for background-app flyout rows (`ButtonBar` uses `1`/`2`).
 const APP_ROW_ID_BASE: u32 = 100;
@@ -302,42 +304,7 @@ struct TraySnapshotRequest {
     update: flyout::LiveUpdateHandle,
 }
 
-struct TraySnapshotWorkerState {
-    running: bool,
-    pending: Option<TraySnapshotRequest>,
-}
-
-struct TraySnapshotWorker {
-    state: Mutex<TraySnapshotWorkerState>,
-    ready: Condvar,
-}
-
-impl TraySnapshotWorker {
-    /// Stores `request` as the single pending item, replacing any request that
-    /// has not started yet. Returns whether this call is responsible for
-    /// spawning the worker and the request it superseded (if any).
-    fn enqueue(&self, request: TraySnapshotRequest) -> (bool, Option<TraySnapshotRequest>) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let spawn = !state.running;
-        state.running = true;
-        (spawn, state.pending.replace(request))
-    }
-}
-
-static TRAY_SNAPSHOT_WORKER: OnceLock<TraySnapshotWorker> = OnceLock::new();
-
-fn tray_snapshot_worker() -> &'static TraySnapshotWorker {
-    TRAY_SNAPSHOT_WORKER.get_or_init(|| TraySnapshotWorker {
-        state: Mutex::new(TraySnapshotWorkerState {
-            running: false,
-            pending: None,
-        }),
-        ready: Condvar::new(),
-    })
-}
+static TRAY_SNAPSHOT_REQUESTS: IdleExitQueue<TraySnapshotRequest> = IdleExitQueue::new();
 
 fn mark_tray_request_failed(request: TraySnapshotRequest) {
     *request
@@ -378,6 +345,7 @@ fn process_tray_snapshot_request(request: TraySnapshotRequest) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *state = if let Ok(snapshot) = snapshot {
+        prune_name_caches(&snapshot, &request.pinned_paths);
         *last_tray_snapshot_cell()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot.clone());
@@ -390,60 +358,33 @@ fn process_tray_snapshot_request(request: TraySnapshotRequest) {
     request.update.notify();
 }
 
-fn tray_snapshot_worker_main(worker: &'static TraySnapshotWorker) {
-    loop {
-        let request = {
-            let mut state = worker
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while state.pending.is_none() {
-                state = worker
-                    .ready
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            state.pending.take()
-        };
-        if let Some(request) = request {
-            process_tray_snapshot_request(request);
-        }
+/// Serves pending requests, then exits: the thread only lives while there is work.
+fn tray_snapshot_worker_main() {
+    while let Some(request) = TRAY_SNAPSHOT_REQUESTS.next_or_retire() {
+        process_tray_snapshot_request(request);
     }
 }
 
 fn request_tray_snapshot(request: TraySnapshotRequest) -> bool {
-    let worker = tray_snapshot_worker();
     let state = request.state.clone();
-    let (spawn, superseded) = worker.enqueue(request);
+    let (spawn, superseded) = TRAY_SNAPSHOT_REQUESTS.replace(request);
     if let Some(superseded) = superseded
         && !Arc::ptr_eq(&state, &superseded.state)
     {
         mark_tray_request_failed(superseded);
     }
     if !spawn {
-        worker.ready.notify_one();
         return true;
     }
 
     let started = std::thread::Builder::new()
         .name("opentaskbar-tray-snapshot".into())
-        .spawn(move || tray_snapshot_worker_main(worker));
+        .spawn(tray_snapshot_worker_main);
     match started {
-        Ok(_) => {
-            worker.ready.notify_one();
-            true
-        }
+        Ok(_) => true,
         Err(error) => {
-            let failed = {
-                let mut state = worker
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.running = false;
-                state.pending.take()
-            };
             opentaskbar_core::log::warn(format!("Tray discovery worker failed to start: {error}"));
-            if let Some(request) = failed {
+            for request in TRAY_SNAPSHOT_REQUESTS.abort_start() {
                 mark_tray_request_failed(request);
             }
             false
@@ -569,20 +510,106 @@ fn clean_tooltip_line(raw: Option<&str>) -> Option<String> {
     })
 }
 
-fn version_name_cached(exe_path: &str) -> Option<String> {
-    use std::sync::{Mutex, OnceLock, PoisonError};
-    static VERSION_NAMES: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-    let cache = VERSION_NAMES.get_or_init(Default::default);
-    let key = exe_path.to_lowercase();
-    if let Some(cached) = cache
+/// Upper bound of each executable name cache; far above the number of distinct
+/// background apps a session normally sees.
+const NAME_CACHE_CAPACITY: usize = 256;
+
+/// Least-recently-used map keyed by lowercase executable path.
+struct NameCache<V> {
+    map: HashMap<String, V>,
+    order: VecDeque<String>,
+    capacity: usize,
+}
+
+impl<V: Clone> NameCache<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<V> {
+        let value = self.map.get(key)?.clone();
+        if let Some(index) = self.order.iter().position(|cached| cached == key)
+            && let Some(touched) = self.order.remove(index)
+        {
+            self.order.push_back(touched);
+        }
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: V) {
+        if self.map.insert(key.clone(), value).is_some() {
+            return;
+        }
+        self.order.push_back(key);
+        if self.order.len() > self.capacity
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.map.remove(&oldest);
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.map.retain(|key, _| keep(key));
+        self.order.retain(|key| keep(key));
+    }
+}
+
+/// `None` is cached too: an executable without version strings is read once.
+static VERSION_NAMES: LazyLock<Mutex<NameCache<Option<String>>>> =
+    LazyLock::new(|| Mutex::new(NameCache::new(NAME_CACHE_CAPACITY)));
+static NAMES: LazyLock<Mutex<NameCache<String>>> =
+    LazyLock::new(|| Mutex::new(NameCache::new(NAME_CACHE_CAPACITY)));
+
+/// Lowercase executable paths a fresh snapshot still refers to, including path pins.
+fn active_name_keys<'a>(
+    exe_paths: impl IntoIterator<Item = &'a str>,
+    pins: &'a [String],
+) -> HashSet<String> {
+    exe_paths
+        .into_iter()
+        .chain(
+            pins.iter()
+                .map(|pin| pin.strip_prefix("path:").unwrap_or(pin)),
+        )
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn prune_name_caches(snapshot: &TrayFlyoutSnapshot, pins: &[String]) {
+    let active = active_name_keys(
+        snapshot
+            .apps
+            .iter()
+            .map(|app| app.exe_path.as_str())
+            .chain(snapshot.rows.iter().map(|row| row.path.as_str())),
+        pins,
+    );
+    VERSION_NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
-        return cached.clone();
+        .retain(|key| active.contains(key));
+    NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|key| active.contains(key));
+}
+
+fn version_name_cached(exe_path: &str) -> Option<String> {
+    let key = exe_path.to_lowercase();
+    // Bound first: the guard must not outlive the lookup.
+    let cached = VERSION_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key);
+    if let Some(cached) = cached {
+        return cached;
     }
     let resolved = version_name(exe_path);
-    cache
+    VERSION_NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key, resolved.clone());
@@ -593,19 +620,16 @@ fn version_name_cached(exe_path: &str) -> Option<String> {
 /// `FileDescription` / `ProductName`, cached per path, falling back to the
 /// capitalized file stem.
 pub(super) fn friendly_name(exe_path: &str) -> String {
-    use std::sync::{Mutex, OnceLock, PoisonError};
-    static NAMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    let names = NAMES.get_or_init(Default::default);
     let key = exe_path.to_lowercase();
-    if let Some(name) = names
+    let cached = NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .get(&key)
-    {
-        return name.clone();
+        .get(&key);
+    if let Some(name) = cached {
+        return name;
     }
     let name = version_name_cached(exe_path).unwrap_or_else(|| stem_name(exe_path));
-    names
+    NAMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key, name.clone());
@@ -3193,6 +3217,48 @@ pub(super) fn open_background_apps_flyout(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod name_cache_tests {
+    use super::{NAME_CACHE_CAPACITY, NameCache, active_name_keys};
+
+    #[test]
+    fn name_cache_evicts_at_capacity_and_touches_on_read() {
+        assert_eq!(NAME_CACHE_CAPACITY, 256);
+        let mut cache = NameCache::new(2);
+        cache.insert("a".to_owned(), 1);
+        cache.insert("b".to_owned(), 2);
+        assert_eq!(cache.get("a"), Some(1));
+        cache.insert("c".to_owned(), 3);
+        assert_eq!(cache.get("b"), None, "the least recently read key leaves");
+        assert_eq!(cache.get("a"), Some(1));
+        assert_eq!(cache.get("c"), Some(3));
+        cache.insert("c".to_owned(), 4);
+        assert_eq!(cache.map.len(), 2);
+        assert_eq!(cache.order.len(), 2);
+    }
+
+    #[test]
+    fn version_name_cache_keeps_negative_results() {
+        let mut cache: NameCache<Option<String>> = NameCache::new(4);
+        cache.insert("plain.exe".to_owned(), None);
+        assert_eq!(cache.get("plain.exe"), Some(None));
+    }
+
+    #[test]
+    fn tray_snapshot_refresh_prunes_stale_exe_names() {
+        let mut cache = NameCache::new(8);
+        for key in [r"c:\live.exe", r"c:\pinned.exe", r"c:\gone.exe"] {
+            cache.insert(key.to_owned(), 0);
+        }
+        let active = active_name_keys([r"C:\Live.exe"], &[r"path:c:\pinned.exe".to_owned()]);
+        cache.retain(|key| active.contains(key));
+        assert!(cache.get(r"c:\live.exe").is_some());
+        assert!(cache.get(r"c:\pinned.exe").is_some());
+        assert!(cache.get(r"c:\gone.exe").is_none());
+        assert_eq!(cache.order.len(), 2);
+    }
+}
 
 #[cfg(test)]
 mod tray_fix_tests {
