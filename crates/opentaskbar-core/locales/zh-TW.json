@@ -1834,6 +1834,8 @@
     "GitHubActivityOpenRepository": "開啟儲存庫",
     "GitHubActivityReviewAlert": "有 {0} 個拉取請求等待你評審。",
     "GitHubActivityRepositoryDuplicate": "此儲存庫已新增。",
-    "GitHubActivityRepositoryLimit": "最多可新增 20 個儲存庫。"
+    "GitHubActivityRepositoryLimit": "最多可新增 20 個儲存庫。",
+    "GitHubActivityColumnEmpty": "無",
+    "GitHubActivityOpenItemTooltip": "在 GitHub 上開啟"
   }
 }

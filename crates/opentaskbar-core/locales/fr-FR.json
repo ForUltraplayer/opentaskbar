@@ -1834,6 +1834,8 @@
     "GitHubActivityOpenRepository": "Ouvrir le dépôt",
     "GitHubActivityReviewAlert": "{0} demandes de fusion attendent votre revue.",
     "GitHubActivityRepositoryDuplicate": "Ce dépôt est déjà ajouté.",
-    "GitHubActivityRepositoryLimit": "Vous pouvez ajouter jusqu’à 20 dépôts."
+    "GitHubActivityRepositoryLimit": "Vous pouvez ajouter jusqu’à 20 dépôts.",
+    "GitHubActivityColumnEmpty": "Aucun",
+    "GitHubActivityOpenItemTooltip": "Ouvrir sur GitHub"
   }
 }

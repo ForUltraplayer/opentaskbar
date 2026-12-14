@@ -1834,6 +1834,8 @@
     "GitHubActivityOpenRepository": "Depoyu aç",
     "GitHubActivityReviewAlert": "{0} çekme isteği incelemenizi bekliyor.",
     "GitHubActivityRepositoryDuplicate": "Bu depo zaten eklenmiş.",
-    "GitHubActivityRepositoryLimit": "En fazla 20 depo ekleyebilirsin."
+    "GitHubActivityRepositoryLimit": "En fazla 20 depo ekleyebilirsin.",
+    "GitHubActivityColumnEmpty": "Yok",
+    "GitHubActivityOpenItemTooltip": "GitHub’da aç"
   }
 }

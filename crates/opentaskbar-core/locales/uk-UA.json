@@ -1834,6 +1834,8 @@
     "GitHubActivityOpenRepository": "Відкрити репозиторій",
     "GitHubActivityReviewAlert": "Очікують вашої перевірки: {0} запитів на злиття.",
     "GitHubActivityRepositoryDuplicate": "Цей репозиторій уже додано.",
-    "GitHubActivityRepositoryLimit": "Можна додати до 20 репозиторіїв."
+    "GitHubActivityRepositoryLimit": "Можна додати до 20 репозиторіїв.",
+    "GitHubActivityColumnEmpty": "Немає",
+    "GitHubActivityOpenItemTooltip": "Відкрити на GitHub"
   }
 }

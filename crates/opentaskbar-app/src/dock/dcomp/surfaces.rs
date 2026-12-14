@@ -4105,6 +4105,193 @@ impl DcompEngine {
                                 }
                             }
                     }
+                } else if let IslandDevBody::GitHubColumns { columns } = &dev.body {
+                    let hdr_l = 14.0_f32;
+                    let hdr_r = (panel_w - 14.0).max(hdr_l + 40.0);
+                    let hdr_t = 10.0_f32;
+                    let hdr_h = 20.0_f32;
+                    let hdr_cy = hdr_t + hdr_h * 0.5;
+                    let fmt_gh_title =
+                        self.cached_text_format(design::fonts::scaled_size(13.5), true, 1)?;
+                    let fmt_gh_col =
+                        self.cached_text_format(design::fonts::scaled_size(10.5), true, 1)?;
+                    let fmt_gh_count =
+                        self.cached_text_format(design::fonts::scaled_size(10.0), true, 0)?;
+                    let fmt_gh_row =
+                        self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
+
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        crate::dock::dcomp::island_dev_icon_path(dev.icon),
+                        D2D_RECT_F {
+                            left: hdr_l,
+                            top: hdr_cy - 8.0,
+                            right: hdr_l + 16.0,
+                            bottom: hdr_cy + 8.0,
+                        },
+                        pal.text_primary,
+                        0.96,
+                    );
+
+                    let badge_w = if dev.meta.is_empty() {
+                        0.0
+                    } else {
+                        (self.live_text_width(&dev.meta, &fmt_dev_badge, 128.0) + 16.0)
+                            .clamp(48.0, 140.0)
+                    };
+                    let title_r = if badge_w > 0.0 {
+                        (hdr_r - badge_w - 8.0).max(hdr_l + 60.0)
+                    } else {
+                        hdr_r
+                    };
+                    draw_text(
+                        &dev.title,
+                        &fmt_gh_title,
+                        D2D_RECT_F {
+                            left: hdr_l + 24.0,
+                            top: hdr_t,
+                            right: title_r,
+                            bottom: hdr_t + hdr_h,
+                        },
+                        &p_brush,
+                    );
+                    if !dev.meta.is_empty() {
+                        let badge_rc = D2D_RECT_F {
+                            left: (hdr_r - badge_w).max(hdr_l + 24.0),
+                            top: hdr_t + 1.0,
+                            right: hdr_r,
+                            bottom: hdr_t + hdr_h - 1.0,
+                        };
+                        let (bg_rgb, fg_rgb) = if dev.meta_positive {
+                            (pal.success, pal.success)
+                        } else if dev.meta == opentaskbar_core::i18n::t("GitHubActivityWorkflowFailed")
+                        {
+                            (pal.danger, pal.danger)
+                        } else if dev.meta
+                            == opentaskbar_core::i18n::t("GitHubActivityWorkflowRunning")
+                        {
+                            (pal.warning, pal.warning)
+                        } else {
+                            (ink, pal.text_secondary)
+                        };
+                        let bg_alpha = if r.is_dark { 0.18 } else { 0.14 };
+                        scratch.SetColor(&color_rgba(bg_rgb.0, bg_rgb.1, bg_rgb.2, bg_alpha));
+                        dc.FillRoundedRectangle(&rounded(badge_rc, 9.0), &scratch);
+                        let badge_fg = dc.CreateSolidColorBrush(
+                            &color_rgba(fg_rgb.0, fg_rgb.1, fg_rgb.2, 0.96),
+                            None,
+                        )?;
+                        draw_text(&dev.meta, &fmt_dev_badge, badge_rc, &badge_fg);
+                    }
+
+                    let footer_top = layout
+                        .buttons
+                        .first()
+                        .map_or(layout.panel.3 - 10.0, |btn| btn.1);
+                    let geo = crate::dock::dynamic_island::island_github_columns_geometry(
+                        layout.panel,
+                        footer_top,
+                        columns,
+                    );
+                    let box_fill = color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.is_dark { 0.055 } else { 0.04 },
+                    );
+                    let box_stroke = color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.is_dark { 0.11 } else { 0.09 },
+                    );
+                    let count_bg = color_rgba(
+                        ink.0,
+                        ink.1,
+                        ink.2,
+                        if r.is_dark { 0.11 } else { 0.08 },
+                    );
+                    let empty_label = opentaskbar_core::i18n::t("GitHubActivityColumnEmpty");
+
+                    let mut btn_idx = 1usize;
+                    for (col, col_geo) in columns.iter().zip(&geo.columns) {
+                        let box_rc = local(col_geo.box_rect);
+                        scratch.SetColor(&box_fill);
+                        dc.FillRoundedRectangle(&rounded(box_rc, 10.0), &scratch);
+                        scratch.SetColor(&box_stroke);
+                        dc.DrawRoundedRectangle(&rounded(box_rc, 10.0), &scratch, 1.0, None);
+
+                        let hdr_rc = local(col_geo.header_rect);
+                        let count_text = col.count.to_string();
+                        let count_w = (self.live_text_width(&count_text, &fmt_gh_count, 36.0)
+                            + 10.0)
+                            .clamp(20.0, 40.0);
+                        let count_rc = D2D_RECT_F {
+                            left: (hdr_rc.right - count_w).max(hdr_rc.left + 16.0),
+                            top: hdr_rc.top + 1.0,
+                            right: hdr_rc.right,
+                            bottom: hdr_rc.bottom - 1.0,
+                        };
+                        draw_text(
+                            &col.label,
+                            &fmt_gh_col,
+                            D2D_RECT_F {
+                                right: (count_rc.left - 4.0).max(hdr_rc.left),
+                                ..hdr_rc
+                            },
+                            &s_brush,
+                        );
+                        scratch.SetColor(&count_bg);
+                        dc.FillRoundedRectangle(&rounded(count_rc, 7.0), &scratch);
+                        draw_text(&count_text, &fmt_gh_count, count_rc, &p_brush);
+
+                        if col.items.is_empty() {
+                            draw_text(&empty_label, &fmt_gh_row, local(col_geo.empty_rect), &s_brush);
+                        } else {
+                            for (item, &item_rect) in col.items.iter().zip(&col_geo.item_rects) {
+                                let row_rc = local(item_rect);
+                                let hovered = r.hovered_button == Some(btn_idx);
+                                let pressed = r.pressed_button == Some(btn_idx);
+                                if hovered || pressed {
+                                    let alpha = match (r.is_dark, pressed) {
+                                        (true, true) => 0.16,
+                                        (true, false) => 0.10,
+                                        (false, true) => 0.12,
+                                        (false, false) => 0.07,
+                                    };
+                                    scratch.SetColor(&color_rgba(ink.0, ink.1, ink.2, alpha));
+                                    dc.FillRoundedRectangle(&rounded(row_rc, 6.0), &scratch);
+                                }
+                                let row_text = format!("#{} {}", item.number, item.title);
+                                draw_text(
+                                    &row_text,
+                                    &fmt_gh_row,
+                                    D2D_RECT_F {
+                                        left: row_rc.left + 4.0,
+                                        right: row_rc.right - 4.0,
+                                        ..row_rc
+                                    },
+                                    &p_brush,
+                                );
+                                btn_idx += 1;
+                            }
+                        }
+                    }
+
+                    if let Some(&refresh_rect) = layout.buttons.first() {
+                        let (label, primary) = r
+                            .spec
+                            .actions
+                            .first()
+                            .map_or((r.open_full_label, false), |a| (a.label.as_str(), a.primary));
+                        draw_action_button(0, local(refresh_rect), label, primary)?;
+                    }
+                    if let Some(&open_rect) = layout.buttons.get(btn_idx) {
+                        draw_action_button(btn_idx, local(open_rect), r.open_full_label, false)?;
+                    }
+                    dc.SetTransform(&prev);
+                    return Ok(());
                 } else {
                     // Standard 8/12/16px card header: 16px vector mark + 13pt title + right meta.
                         let hdr_h = 20.0_f32;
@@ -4565,7 +4752,8 @@ impl DcompEngine {
                                     }
                                 }
                             }
-                            IslandDevBody::StarsChart { .. } => {}
+                            IslandDevBody::StarsChart { .. }
+                            | IslandDevBody::GitHubColumns { .. } => {}
                         }
                 }
             } else {

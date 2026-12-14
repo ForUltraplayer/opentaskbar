@@ -5,6 +5,8 @@ fn review_request_increased(previous: Option<u32>, current: u32) -> bool {
     previous.is_some_and(|previous| current > previous)
 }
 
+pub const GITHUB_FLYOUT_ITEM_ID_BASE: u32 = 100;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitHubActivityDisplay {
     pub repository: Option<String>,
@@ -12,9 +14,37 @@ pub struct GitHubActivityDisplay {
     pub open_pull_requests: Option<u32>,
     pub open_issues: Option<u32>,
     pub reviews_requested: Option<u32>,
+    pub pull_requests: Vec<telemetry::GitHubItemSummary>,
+    pub issues: Vec<telemetry::GitHubItemSummary>,
+    pub reviews: Vec<telemetry::GitHubItemSummary>,
     pub latest_workflow: Option<telemetry::GitHubWorkflowSummary>,
     pub state_key: &'static str,
     pub stale: bool,
+}
+
+impl GitHubActivityDisplay {
+    /// Returns the validated GitHub HTML URL for `(column, index)` (`0 = PRs, 1 = Issues, 2 = Reviews`).
+    #[must_use]
+    pub fn item_url(&self, column: usize, index: usize) -> Option<&str> {
+        let list = match column {
+            0 => &self.pull_requests,
+            1 => &self.issues,
+            2 => &self.reviews,
+            _ => return None,
+        };
+        list.get(index)
+            .map(|item| item.html_url.as_str())
+            .filter(|url| telemetry::is_safe_github_html_url(url))
+    }
+
+    /// Resolves a clickable flyout item ID in `100..115` to its validated GitHub HTML URL.
+    #[must_use]
+    pub fn item_url_for_flyout_id(&self, id: u32) -> Option<&str> {
+        let offset = usize::try_from(id.checked_sub(GITHUB_FLYOUT_ITEM_ID_BASE)?).ok()?;
+        let col = offset / telemetry::GITHUB_MAX_ITEMS_PER_COLUMN;
+        let idx = offset % telemetry::GITHUB_MAX_ITEMS_PER_COLUMN;
+        self.item_url(col, idx)
+    }
 }
 
 pub fn github_activity_display_from_shared(
@@ -31,6 +61,15 @@ pub fn github_activity_display_from_shared(
         open_pull_requests: snapshot.map(|value| value.open_pull_requests),
         open_issues: snapshot.map(|value| value.open_issues),
         reviews_requested: snapshot.map(|value| value.reviews_requested),
+        pull_requests: snapshot
+            .map(|value| value.pull_requests.clone())
+            .unwrap_or_default(),
+        issues: snapshot
+            .map(|value| value.issues.clone())
+            .unwrap_or_default(),
+        reviews: snapshot
+            .map(|value| value.reviews.clone())
+            .unwrap_or_default(),
         latest_workflow: snapshot.and_then(|value| value.latest_workflow.clone()),
         state_key: github_activity_state_key(guard.state),
         stale: guard.state != telemetry::GitHubActivityState::Available && snapshot.is_some(),
@@ -250,6 +289,34 @@ impl WidgetRuntime {
                 (loc::t("GitHubActivityIssues"), issues.to_string()),
                 (loc::t("GitHubActivityReviews"), reviews.to_string()),
             ]));
+            let open_badge = loc::t("GitHubActivityOpenItemTooltip");
+            let sections: [(usize, &str, &[telemetry::GitHubItemSummary]); 3] = [
+                (0, "GitHubActivityPullRequests", &display.pull_requests),
+                (1, "GitHubActivityIssues", &display.issues),
+                (2, "GitHubActivityReviews", &display.reviews),
+            ];
+            for (col, title_key, items) in sections {
+                if items.is_empty() {
+                    continue;
+                }
+                blocks.push(FlyoutBlock::Note(loc::t(title_key)));
+                for (idx, item) in items
+                    .iter()
+                    .take(telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+                    .enumerate()
+                {
+                    let id = GITHUB_FLYOUT_ITEM_ID_BASE
+                        + (col * telemetry::GITHUB_MAX_ITEMS_PER_COLUMN + idx) as u32;
+                    blocks.push(FlyoutBlock::ActionRow {
+                        id,
+                        title: format!("#{} {}", item.number, item.title),
+                        subtitle: None,
+                        badge: Some(open_badge.clone()),
+                        icon: None,
+                        destructive: false,
+                    });
+                }
+            }
         }
         if let Some(workflow) = &display.latest_workflow {
             blocks.push(FlyoutBlock::StatRow {
@@ -297,5 +364,69 @@ mod tests {
         assert!(!review_request_increased(Some(2), 2));
         assert!(!review_request_increased(Some(3), 1));
         assert!(review_request_increased(Some(1), 2));
+    }
+
+    #[test]
+    fn github_display_maps_flyout_ids_and_validates_urls() {
+        let display = GitHubActivityDisplay {
+            repository: Some("alztrk/opentaskbar".to_owned()),
+            account_login: Some("alztrk".to_owned()),
+            open_pull_requests: Some(2),
+            open_issues: Some(1),
+            reviews_requested: Some(1),
+            pull_requests: vec![
+                telemetry::GitHubItemSummary {
+                    number: 412,
+                    title: "Add 3-column card".to_owned(),
+                    html_url: "https://github.com/alztrk/opentaskbar/pull/412".to_owned(),
+                },
+                telemetry::GitHubItemSummary {
+                    number: 413,
+                    title: "Spoofed URL".to_owned(),
+                    html_url: "https://evil.example/pull/413".to_owned(),
+                },
+            ],
+            issues: vec![telemetry::GitHubItemSummary {
+                number: 88,
+                title: "Fix blur".to_owned(),
+                html_url: "https://github.com/alztrk/opentaskbar/issues/88".to_owned(),
+            }],
+            reviews: vec![telemetry::GitHubItemSummary {
+                number: 401,
+                title: "Review me".to_owned(),
+                html_url: "https://github.com/alztrk/opentaskbar/pull/401".to_owned(),
+            }],
+            latest_workflow: None,
+            state_key: "GitHubActivityAvailable",
+            stale: false,
+        };
+        assert_eq!(
+            display.item_url_for_flyout_id(100),
+            Some("https://github.com/alztrk/opentaskbar/pull/412")
+        );
+        assert_eq!(display.item_url_for_flyout_id(101), None);
+        assert_eq!(
+            display.item_url_for_flyout_id(105),
+            Some("https://github.com/alztrk/opentaskbar/issues/88")
+        );
+        assert_eq!(
+            display.item_url_for_flyout_id(110),
+            Some("https://github.com/alztrk/opentaskbar/pull/401")
+        );
+        assert_eq!(display.item_url_for_flyout_id(99), None);
+        assert_eq!(display.item_url_for_flyout_id(115), None);
+
+        let runtime = WidgetRuntime::default();
+        let settings = DockSettings::default();
+        let spec = runtime.github_activity_spec(&display, &settings, true);
+        let row_ids: Vec<u32> = spec
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                FlyoutBlock::ActionRow { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(row_ids, vec![100, 101, 105, 110]);
     }
 }

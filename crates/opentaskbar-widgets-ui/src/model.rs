@@ -102,6 +102,13 @@ pub struct IslandDevStatCell {
     pub accent_positive: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandGitHubColumn {
+    pub label: String,
+    pub count: u32,
+    pub items: Vec<telemetry::GitHubItemSummary>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum IslandDevBody {
     /// GitHub PR & Issues list (`dev_github_notifications`).
@@ -109,6 +116,8 @@ pub enum IslandDevBody {
         items: Vec<IslandDevListItem>,
         empty_message: Option<String>,
     },
+    /// GitHub Activity 3-column interactive list card (`githubactivity`): PR | Issue | Review.
+    GitHubColumns { columns: Vec<IslandGitHubColumn> },
     /// GitHub Contributions heatmap (`dev_github_activity`): a full-width grid of 7 rows x N
     /// week columns with month labels.
     Heatmap {
