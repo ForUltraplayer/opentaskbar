@@ -253,7 +253,6 @@ pub fn scroll_offset_for_visible_rect(
 pub const SLOT_EXPANSION_FACTOR: f32 = 0.95;
 pub const MAX_LIFT_DIPS: f32 = 4.0;
 pub const MIN_NO_OVERLAP_GAP_DIPS: f32 = 4.0;
-pub const SPRING_STIFFNESS: f32 = 280.0;
 /// Crisp tracking spring while the pointer is over the apps strip.
 pub const HOVER_SPRING_STIFFNESS: f32 = 500.0;
 /// Sum of the raised-cosine weights across a full magnification arch.
