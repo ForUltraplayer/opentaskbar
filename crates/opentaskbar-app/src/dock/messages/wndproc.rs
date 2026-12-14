@@ -457,7 +457,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if layout::mouse_move_coalesce(&mut state.last_mouse_move, mx, my) {
                 // The glass hover light aims at most once per coalesced move;
                 // its follow spring glides on the frame tick (1 commit/frame).
-                state.aim_glass_light(mx_px as f32, my_px as f32);
+                state.aim_glass_light(mx_px, my_px);
                 // Ambient mode: pointer activity over the dock restores it immediately.
                 if state.ambient_opacity < 1.0 {
                     state.set_ambient_dim(false);

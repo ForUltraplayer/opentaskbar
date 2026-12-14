@@ -628,12 +628,13 @@ impl DockState {
                 .spatial_glass
                 .as_ref()
                 .is_none_or(|glass| !glass.is_enabled());
+        let animate = self.animations_effective();
         let plan = plan_hide_slide(
             &mut self.hide_motion,
             self.target_hidden,
             native_available,
             now,
-            self.animations_effective(),
+            animate,
         );
         match plan {
             HideSlidePlan::Stepped | HideSlidePlan::Snap(_) => {
@@ -687,7 +688,7 @@ impl DockState {
         let ms = deadline
             .saturating_duration_since(now)
             .as_millis()
-            .min(u32::MAX as u128) as u32;
+            .min(u128::from(u32::MAX)) as u32;
         // SAFETY: `self.hwnd` is this dock's live HWND on the owning UI thread.
         unsafe {
             SetTimer(
@@ -2904,7 +2905,7 @@ mod tests {
 
         // Native flight: the compositor plays it, so the producer stays parked
         // for the whole flight and the settle timer is the only wake-up.
-        let mut native = MotionChannel::new(0.0, SPRING_HIDE_REVEAL);
+        let mut native = MotionChannel::new(1.0, SPRING_HIDE_REVEAL);
         let HideSlidePlan::Native { deadline, .. } =
             plan_hide_slide(&mut native, false, true, Instant::now(), true)
         else {
