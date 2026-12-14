@@ -440,6 +440,15 @@ impl Session {
     }
 
     fn hover(&mut self, x: f32, y: f32) -> Result<()> {
+        // Only stationary layouts support hover-to-select. In sliding 3D carousels
+        // (CoverFlow / ReflectiveDeck), moving cards under the pointer creates a
+        // left/right oscillation feedback loop (click and wheel still work).
+        if matches!(
+            self.style,
+            AltTabStyle::CoverFlow | AltTabStyle::ReflectiveDeck
+        ) {
+            return Ok(());
+        }
         // Ignore the initial stationary cursor position when the overlay opens.
         if let Some((lx, ly)) = self.last_cursor {
             if (x - lx).abs() + (y - ly).abs() < 4.0 {
