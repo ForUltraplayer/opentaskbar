@@ -1131,13 +1131,26 @@ impl CardMotionState {
                 self.plate_alpha
                     .start(alpha, 0.0, PLATE_OUT_MS, Ease::OutCubic, now);
             }
-            self.set_press(false, now);
+            self.set_plate_press(false, now);
         }
         if !self.enabled {
             for spring in &mut self.plate {
                 spring.snap();
             }
             self.plate_alpha.snap();
+        }
+    }
+
+    /// Press-plate opacity only, for hosts that do not bind the press scale spring.
+    pub(crate) fn set_plate_press(&mut self, down: bool, now: Instant) {
+        let from = self.press_alpha.value(now);
+        let to = if down { 1.0 } else { 0.0 };
+        if (self.press_alpha.to - to).abs() > f32::EPSILON {
+            self.press_alpha
+                .start(from, to, PRESS_ALPHA_MS, Ease::OutCubic, now);
+        }
+        if !self.enabled {
+            self.press_alpha.snap();
         }
     }
 
@@ -1150,15 +1163,7 @@ impl CardMotionState {
         };
         self.press
             .set_target(if down { PRESS_SCALE } else { 1.0 }, now, self.enabled);
-        let from = self.press_alpha.value(now);
-        let to = if down { 1.0 } else { 0.0 };
-        if (self.press_alpha.to - to).abs() > f32::EPSILON {
-            self.press_alpha
-                .start(from, to, PRESS_ALPHA_MS, Ease::OutCubic, now);
-        }
-        if !self.enabled {
-            self.press_alpha.snap();
-        }
+        self.set_plate_press(down, now);
     }
 
     /// Eases fill `idx` to `ratio` (a value channel: no spring, no overshoot).

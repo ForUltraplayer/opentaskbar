@@ -166,9 +166,13 @@ impl DcompEngine {
             if !shaped || self.root.SetClip(&clip).is_err() {
                 return false;
             }
+            if self.root.SetOffsetY(&offset).is_err() {
+                let _ = self.root.SetClip(None);
+                return false;
+            }
             self.root_y.set(None);
             self.dirty.set(true);
-            self.root.SetOffsetY(&offset).is_ok()
+            true
         }
     }
 

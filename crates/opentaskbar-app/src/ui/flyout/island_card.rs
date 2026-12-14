@@ -1470,7 +1470,7 @@ impl IslandCardState<'_> {
         let plate = rect.map(|r| (r.0, r.1, r.2 - r.0, r.3 - r.1));
         self.card_motion.set_plate(plate, now);
         if plate.is_some() {
-            self.card_motion.set_press(press, now);
+            self.card_motion.set_plate_press(press, now);
         }
         let curves = self.card_motion.plate_curves(now);
         let native = self.native_motion()
