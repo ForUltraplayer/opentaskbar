@@ -1962,7 +1962,7 @@ pub(crate) unsafe fn draw_stopwatch_motif(
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
-            Ok(path)
+            Ok(path.into())
         };
         let round: ID2D1StrokeStyle = factory
             .CreateStrokeStyle(
