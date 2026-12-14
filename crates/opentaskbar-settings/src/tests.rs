@@ -2115,3 +2115,142 @@ fn chip_preview_renderer_is_dropped_before_d2d_and_spatial_glass_teardown() {
         "run_settings_window must arm SettingsTeardownGuard"
     );
 }
+
+#[test]
+fn floating_save_bar_pill_occludes_only_when_visible() {
+    let src = include_str!("render.rs");
+    let pill_start = src
+        .find("let pill = div()")
+        .expect("floating save bar `pill` must exist in render.rs");
+    let after_pill = &src[pill_start..];
+    let wrapper_rel = after_pill
+        .find("let wrapper = div()")
+        .expect("floating save bar `wrapper` must follow `pill`");
+    let pill_block = &after_pill[..wrapper_rel];
+    assert!(
+        pill_block.contains("btn-settings-save") && pill_block.contains("btn-settings-cancel"),
+        "expected `pill` block to host Save and Cancel buttons"
+    );
+    assert!(
+        pill_block.contains(".when(want_bar, |bar| bar.occlude())"),
+        "floating save bar `pill` must gate `.occlude()` on `want_bar` so underlying `inert()` rows do not swallow Save/Cancel clicks while visible"
+    );
+
+    let after_wrapper = &after_pill[wrapper_rel..];
+    let floating_rel = after_wrapper
+        .find("let floating =")
+        .expect("floating save bar `floating` must follow `wrapper`");
+    let wrapper_block = &after_wrapper[..floating_rel];
+    assert!(
+        !wrapper_block.contains(".occlude()"),
+        "full-width save bar `wrapper` must not occlude underlying controls outside the pill"
+    );
+}
+
+#[gpui::test]
+fn floating_save_bar_occlude_blocks_inert_capture_only_when_visible(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, Window, div, point};
+
+    struct SaveBarOverlayHarness {
+        want_bar: bool,
+        inert_background: bool,
+        save_clicks: usize,
+        underneath_clicks: usize,
+    }
+
+    impl gpui::Render for SaveBarOverlayHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let want_bar = self.want_bar;
+            let background = if self.inert_background {
+                div()
+                    .size_full()
+                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("underneath-control")
+                    .size_full()
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.underneath_clicks += 1;
+                    }))
+                    .into_any_element()
+            };
+
+            let pill = div()
+                .w(px(200.0))
+                .h(px(48.0))
+                .when(want_bar, gpui::InteractiveElement::occlude)
+                .child(
+                    div()
+                        .id("btn-settings-save")
+                        .size_full()
+                        .when(want_bar, |btn| {
+                            btn.on_click(cx.listener(|this, _, _, _| {
+                                this.save_clicks += 1;
+                            }))
+                        }),
+                );
+
+            div()
+                .relative()
+                .w(px(300.0))
+                .h(px(120.0))
+                .child(background)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(16.0))
+                        .flex()
+                        .justify_center()
+                        .child(pill),
+                )
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, _| SaveBarOverlayHarness {
+        want_bar: true,
+        inert_background: true,
+        save_clicks: 0,
+        underneath_clicks: 0,
+    });
+    cx.run_until_parked();
+
+    // Center of the pill (x=150, y=120 - 16 - 24 = 80).
+    let pill_center = point(px(150.0), px(80.0));
+
+    // When visible over an `inert()` row, `.occlude()` prevents the underlying
+    // capture_any_mouse_down/up listeners from swallowing the Save click.
+    cx.simulate_click(pill_center, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).save_clicks),
+        1,
+        "visible save bar pill must receive Save click even over an inert() background"
+    );
+
+    // When hidden (`want_bar == false`), the unoccluded pill must not block
+    // clicks to interactive controls underneath.
+    harness.update(cx, |this, cx| {
+        this.want_bar = false;
+        this.inert_background = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    cx.simulate_click(pill_center, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).save_clicks),
+        1,
+        "hidden save bar pill must not trigger Save"
+    );
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).underneath_clicks),
+        1,
+        "hidden save bar pill must not occlude underlying controls"
+    );
+}
