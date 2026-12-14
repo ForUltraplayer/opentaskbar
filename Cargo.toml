@@ -98,12 +98,11 @@ unused_self = "allow"
 used_underscore_binding = "allow"
 no_effect_underscore_binding = "allow"
 
-# Local dev/test builds keep line tables (file:line in panic backtraces) for
-# workspace crates and no debug info for dependencies. `profile.test` inherits
-# these settings. Use `cargo build --profile debugging` for a full debugger
-# session. See https://doc.rust-lang.org/cargo/guide/build-performance.html
+# Local dev/test builds omit debug info (`debug = 0`) so MSVC does not emit
+# ~140 MB PDBs per binary/test unit; `profile.test` inherits this setting.
+# Use `cargo build --profile debugging` for a full debugger session.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 
 [profile.dev.package."*"]
 debug = false
