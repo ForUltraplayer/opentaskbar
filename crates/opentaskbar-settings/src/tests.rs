@@ -1525,8 +1525,8 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
 
     // (2) Non-blocking native window signal coalesces independent changes and exits on close.
     use crate::window_chrome::{
-        WindowChanges, clear_window_change_subscriber, next_window_change, notify_window_change,
-        reset_window_change_signal,
+        DeepLink, WindowChanges, clear_window_change_subscriber, next_window_change,
+        notify_window_change, reset_window_change_signal,
     };
     reset_window_change_signal();
     let waker = Waker::noop();
@@ -1536,10 +1536,12 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     let display = WindowChanges {
         display: true,
         theme: false,
+        deep_link: None,
     };
     let theme = WindowChanges {
         display: false,
         theme: true,
+        deep_link: None,
     };
     notify_window_change(display);
     notify_window_change(display);
@@ -1549,6 +1551,7 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
         Poll::Ready(Some(WindowChanges {
             display: true,
             theme: true,
+            deep_link: None,
         }))
     );
     let mut theme_future = std::pin::pin!(next_window_change());
@@ -1557,6 +1560,29 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     assert_eq!(
         theme_future.as_mut().poll(&mut cx),
         Poll::Ready(Some(theme))
+    );
+    let mut deep_link_future = std::pin::pin!(next_window_change());
+    assert_eq!(deep_link_future.as_mut().poll(&mut cx), Poll::Pending);
+    let first_link = DeepLink::for_widget("clock").expect("clock widget must exist in catalog");
+    let second_link = DeepLink::for_widget("crypto").expect("crypto widget must exist in catalog");
+    notify_window_change(WindowChanges {
+        display: false,
+        theme: false,
+        deep_link: Some(first_link),
+    });
+    notify_window_change(WindowChanges {
+        display: true,
+        theme: false,
+        deep_link: Some(second_link),
+    });
+    notify_window_change(theme);
+    assert_eq!(
+        deep_link_future.as_mut().poll(&mut cx),
+        Poll::Ready(Some(WindowChanges {
+            display: true,
+            theme: true,
+            deep_link: Some(second_link),
+        }))
     );
     let mut fut2 = std::pin::pin!(next_window_change());
     assert_eq!(fut2.as_mut().poll(&mut cx), Poll::Pending);
@@ -2019,4 +2045,112 @@ fn catalog_matches_rendered_rows() {
         .collect();
     assert_eq!(fps.len(), 1, "exactly one FPS catalog entry may exist");
     assert!(matches!(fps[0].page, SettingsPage::Themes));
+}
+
+#[test]
+fn deep_link_payload_round_trip_and_validation() {
+    use crate::window_chrome::{
+        DeepLink, MAX_DEEP_LINK_UTF16_UNITS, encode_deep_link_payload, parse_deep_link_bytes,
+        parse_deep_link_payload,
+    };
+    use opentaskbar_core::external_command::SettingsSection;
+
+    let to_utf16 = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+    let to_le_bytes = |units: &[u16]| -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(units.len() * 2);
+        for &u in units {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        bytes
+    };
+
+    // Empty link encodes to empty buffer and rejects empty inputs.
+    assert_eq!(
+        encode_deep_link_payload(&DeepLink::default()),
+        Vec::<u16>::new()
+    );
+    assert_eq!(parse_deep_link_payload(&[]), None);
+    assert_eq!(parse_deep_link_bytes(&[]), None);
+
+    // Oversized (> 512 UTF-16 code units / > 1024 bytes) rejected.
+    let oversized_str = format!(
+        "v1\nwidget=clock\npad={}",
+        "a".repeat(MAX_DEEP_LINK_UTF16_UNITS)
+    );
+    let oversized_units = to_utf16(&oversized_str);
+    assert!(oversized_units.len() > MAX_DEEP_LINK_UTF16_UNITS);
+    assert_eq!(parse_deep_link_payload(&oversized_units), None);
+    assert_eq!(parse_deep_link_bytes(&to_le_bytes(&oversized_units)), None);
+
+    // Odd byte length rejected.
+    let widget_only = DeepLink::for_widget("crypto").expect("crypto widget must exist");
+    let valid_units = encode_deep_link_payload(&widget_only);
+    let mut odd_bytes = to_le_bytes(&valid_units);
+    odd_bytes.push(0x00);
+    assert_eq!(parse_deep_link_bytes(&odd_bytes), None);
+
+    // Embedded NUL and wrong version header rejected.
+    let mut with_nul = valid_units.clone();
+    with_nul.push(0);
+    assert_eq!(parse_deep_link_payload(&with_nul), None);
+    assert_eq!(parse_deep_link_payload(&to_utf16("v2\nwidget=clock")), None);
+
+    // Unknown keys and unknown widget IDs safely ignored -> None when nothing valid remains.
+    assert_eq!(parse_deep_link_payload(&to_utf16("v1\nfoo=bar")), None);
+    assert_eq!(
+        parse_deep_link_payload(&to_utf16("v1\nwidget=does_not_exist")),
+        None
+    );
+    assert_eq!(
+        parse_deep_link_payload(&to_utf16("v1\nsection=not_a_section")),
+        None
+    );
+
+    // Unknown keys alongside a valid widget are ignored without dropping the valid target.
+    assert_eq!(
+        parse_deep_link_payload(&to_utf16("v1\nextra=ignored\nwidget=Weather\nfoo=bar")),
+        Some(DeepLink {
+            widget: Some("weather"),
+            section: None,
+        })
+    );
+
+    // Widget-only round-trip.
+    assert_eq!(parse_deep_link_payload(&valid_units), Some(widget_only));
+    assert_eq!(
+        parse_deep_link_bytes(&to_le_bytes(&valid_units)),
+        Some(widget_only)
+    );
+
+    // Section-only round-trip.
+    let section_only = DeepLink::for_section(SettingsSection::Animations);
+    let section_units = encode_deep_link_payload(&section_only);
+    assert_eq!(parse_deep_link_payload(&section_units), Some(section_only));
+    assert_eq!(
+        parse_deep_link_bytes(&to_le_bytes(&section_units)),
+        Some(section_only)
+    );
+
+    // Both widget and section together round-trip.
+    let both = DeepLink {
+        widget: Some("crypto"),
+        section: Some(SettingsSection::Widgets),
+    };
+    let both_units = encode_deep_link_payload(&both);
+    assert_eq!(parse_deep_link_payload(&both_units), Some(both));
+    assert_eq!(parse_deep_link_bytes(&to_le_bytes(&both_units)), Some(both));
+
+    // CLI parser handles both `--settings-widget` and `--settings-section`.
+    assert_eq!(
+        DeepLink::from_cli_args(["--settings", "--settings-widget", "Crypto"]),
+        widget_only
+    );
+    assert_eq!(
+        DeepLink::from_cli_args([
+            "--settings",
+            "--settings-widget=crypto",
+            "--settings-section=widgets",
+        ]),
+        both
+    );
 }

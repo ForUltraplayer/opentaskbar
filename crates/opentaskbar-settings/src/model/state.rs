@@ -507,12 +507,12 @@ impl SettingsView {
         // A dock context menu can switch profiles while this separate process is inactive.
         cx.observe_window_activation(window, Self::reload_on_activation)
             .detach();
-        // Handle native display and theme broadcasts outside the window procedure.
+        // Handle native display, theme, and forwarded deep-link messages outside the WndProc.
         window_chrome::reset_window_change_signal();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(changes) = window_chrome::next_window_change().await {
                 if this
-                    .update(cx, |view, cx| {
+                    .update_in(cx, |view, window, cx| {
                         if changes.display {
                             view.refresh_display_monitors(cx);
                         }
@@ -528,6 +528,9 @@ impl SettingsView {
                                 cx.notify();
                             }
                         }
+                        if let Some(link) = changes.deep_link {
+                            view.navigate_deep_link(link, window, cx);
+                        }
                     })
                     .is_err()
                 {
@@ -537,6 +540,79 @@ impl SettingsView {
         })
         .detach();
         view
+    }
+
+    /// Applies a validated deep link forwarded to the live Settings window (switching to the
+    /// target page, opening the requested widget editor if present, scrolling the card into
+    /// view, and bringing the window to the foreground).
+    pub(crate) fn navigate_deep_link(
+        &mut self,
+        link: window_chrome::DeepLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hwnd = Self::window_hwnd(window);
+        if link.is_empty() {
+            window_chrome::focus_settings_hwnd(hwnd as HWND);
+            return;
+        }
+        self.cancel_hotkey_recording(hwnd as isize, cx);
+        self.clear_search();
+        self.open_dropdown = None;
+        self.finish_stepper_edit(cx);
+        self.brush_picker_open = false;
+        self.theme_studio_open = false;
+
+        if let Some(widget_id) = link.widget {
+            self.page = SettingsPage::Widgets;
+            self.widget_category = "All";
+            self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+            self.open_widget_editor(WidgetEditor::Widget(widget_id), cx);
+
+            let target = format!("widget-{widget_id}");
+            self.highlight_row = Some(target.clone());
+            self.scroll_anchor = Some(ScrollAnchor::for_handle(self.scroll_handle.clone()));
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let _ = cx.update(gpui::App::refresh_windows);
+                cx.background_executor()
+                    .timer(Duration::from_millis(1800))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.highlight_row.as_deref() == Some(target.as_str()) {
+                        view.highlight_row = None;
+                        view.scroll_anchor = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else if let Some(section) = link.section {
+            self.widget_panel = None;
+            let target_page = settings_page_for_section(section);
+            self.page = target_page;
+            if target_page == SettingsPage::Displays {
+                self.refresh_display_monitors(cx);
+            }
+            if target_page == SettingsPage::Themes {
+                self.theme_nav_filter = if matches!(
+                    section,
+                    opentaskbar_core::external_command::SettingsSection::Animations
+                ) {
+                    ThemeNavFilter::Animations
+                } else {
+                    ThemeNavFilter::All
+                };
+            }
+            self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+            self.highlight_row = None;
+            self.scroll_anchor = None;
+        }
+
+        window_chrome::focus_settings_hwnd(hwnd as HWND);
+        cx.notify();
     }
 
     pub(crate) fn refresh_display_monitors(&mut self, cx: &mut Context<Self>) -> bool {
