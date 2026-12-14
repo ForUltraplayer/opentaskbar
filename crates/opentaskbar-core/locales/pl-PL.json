@@ -829,6 +829,7 @@
     "DeveloperRateLimited": "Osiągnięto limit żądań. Ponowna próba później",
     "DeveloperCached": "Dane z pamięci podręcznej",
     "DeveloperHealthy": "Działa prawidłowo",
+    "DeveloperCurrentStreak": "{0} dni",
     "DeveloperDays": "{0} dni",
     "DeveloperSentWeek": "Wysłane w ciągu 7 dni",
     "DeveloperDelivered": "Dostarczone",

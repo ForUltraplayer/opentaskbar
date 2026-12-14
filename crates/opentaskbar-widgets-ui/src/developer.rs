@@ -1483,10 +1483,13 @@ pub fn island_dev_detail_from_data(
                 .map(|item| item.repo.clone())
                 .filter(|r| !r.is_empty())
                 .unwrap_or_else(|| format!("@{login}"));
+            let repo_url = opentaskbar_core::settings::normalized_github_repository(&title)
+                .map(|repo| format!("https://github.com/{repo}"));
             let mut items = Vec::with_capacity(4);
             let pr_take = if issues.is_empty() { 4 } else { 2 };
             for item in prs.iter().take(pr_take) {
                 items.push(IslandDevListItem {
+                    url: telemetry::is_safe_github_html_url(&item.url).then(|| item.url.clone()),
                     is_pr: true,
                     title: item.title.clone(),
                     number: format!("#{}", item.number),
@@ -1497,6 +1500,7 @@ pub fn island_dev_detail_from_data(
             let remaining = 4usize.saturating_sub(items.len());
             for item in issues.iter().take(remaining) {
                 items.push(IslandDevListItem {
+                    url: telemetry::is_safe_github_html_url(&item.url).then(|| item.url.clone()),
                     is_pr: false,
                     title: item.title.clone(),
                     number: format!("#{}", item.number),
@@ -1515,6 +1519,7 @@ pub fn island_dev_detail_from_data(
                 ),
                 meta_positive: false,
                 body: IslandDevBody::GitHubList {
+                    repo_url,
                     items,
                     empty_message,
                 },
@@ -1532,7 +1537,7 @@ pub fn island_dev_detail_from_data(
             meta: format!(
                 "{} · {}",
                 format::compact_count(*year),
-                loc::t_fmt("DeveloperDays", &[&streak.to_string()])
+                loc::t_fmt("DeveloperCurrentStreak", &[&streak.to_string()])
             ),
             meta_positive: false,
             body: IslandDevBody::Heatmap {
@@ -2238,11 +2243,33 @@ mod tests {
         ));
         let pr_detail =
             island_dev_detail_from_data(Widget::GitHubNotifications, Some(&gh_pr), None);
+        assert_eq!(
+            pr_detail.body.github_links().collect::<Vec<_>>(),
+            vec![
+                (0, "https://github.com/opentaskbar/opentaskbar"),
+                (1, "https://github.com/opentaskbar/opentaskbar/pull/453"),
+                (2, "https://github.com/opentaskbar/opentaskbar/issues/447"),
+            ]
+        );
         assert_eq!(pr_detail.icon, IslandDevIcon::GitHub);
         assert!(matches!(
             pr_detail.body,
             IslandDevBody::GitHubList { ref items, .. } if items.len() == 2 && items[0].number == "#453" && items[1].number == "#447"
         ));
+
+        let mut invalid = gh_pr;
+        if let Data::GitHubNotifications { prs, .. } = &mut invalid {
+            prs[0].url = "https://example.org/pull/453".to_owned();
+        }
+        let filtered =
+            island_dev_detail_from_data(Widget::GitHubNotifications, Some(&invalid), None);
+        assert_eq!(
+            filtered.body.github_links().collect::<Vec<_>>(),
+            vec![
+                (0, "https://github.com/opentaskbar/opentaskbar"),
+                (2, "https://github.com/opentaskbar/opentaskbar/issues/447"),
+            ]
+        );
 
         // GitHub Contributions (heatmap strip + expanded heatmap with legend)
         let gh_act = activity(4);
@@ -2254,6 +2281,10 @@ mod tests {
             } if strip.len() == HEATMAP_DOCK_DAYS && strip[0] == 1
         ));
         let act_detail = island_dev_detail_from_data(Widget::GitHubActivity, Some(&gh_act), None);
+        assert_eq!(
+            act_detail.meta,
+            format!("912 · {}", loc::t_fmt("DeveloperCurrentStreak", &["14"]))
+        );
         assert!(matches!(
             act_detail.body,
             IslandDevBody::Heatmap { ref cells, ref summary, ref less_label, ref more_label, .. }

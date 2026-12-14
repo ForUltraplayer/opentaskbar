@@ -3688,9 +3688,17 @@ impl DcompEngine {
                 let inner_r = (panel_w - 16.0).max(inner_l + 40.0);
                 let inner_w = inner_r - inner_l;
                 let inner_t = 12.0_f32;
+                let link_count = dev.body.github_links().count();
+                for (idx, &rect) in layout.buttons.iter().take(link_count).enumerate() {
+                    let pressed = r.pressed_button == Some(idx);
+                    if pressed || r.hovered_button == Some(idx) {
+                        scratch.SetColor(&color_rgba(ink.0, ink.1, ink.2, if pressed { 0.16 } else { 0.09 }));
+                        dc.FillRoundedRectangle(&rounded(local(rect), 6.0), &scratch);
+                    }
+                }
                 let content_b = layout
                     .buttons
-                    .first()
+                    .get(link_count)
                     .map_or((panel_h - 12.0).max(inner_t + 32.0), |btn| {
                         (btn.1 - pt - 12.0).max(inner_t + 32.0)
                     });
@@ -4071,12 +4079,53 @@ impl DcompEngine {
                             } else {
                                 (&fmt_dev_meta, &s_brush)
                             };
-                            draw_text(
-                                &dev.meta,
-                                m_fmt,
-                                opentaskbar_design::d2d::d2d_rect((inner_r - 160.0).max(inner_l + 24.0), inner_t + 2.0, inner_r, inner_t + hdr_h),
-                                m_brush,
-                            );
+                            let meta_top = inner_t + 2.0;
+                            let meta_bottom = inner_t + hdr_h;
+                            let meta_r = inner_r;
+                            let meta_l = (meta_r - 160.0).max(inner_l + 24.0);
+                            let streak_meta = matches!(dev.body, IslandDevBody::Heatmap { .. })
+                                .then(|| dev.meta.split_once(" · "))
+                                .flatten();
+                            if let Some((total, days)) = streak_meta {
+                                let days_w = self.live_text_width(days, m_fmt, 72.0);
+                                let total_w = self.live_text_width(&format!("{total} ·"), m_fmt, 72.0);
+                                let glyph_w = 13.0_f32;
+                                let gap = 3.0_f32;
+                                let days_l = (meta_r - days_w).max(meta_l);
+                                let glyph_r = (days_l - gap).max(meta_l);
+                                let glyph_l = (glyph_r - glyph_w).max(meta_l);
+                                let total_r = (glyph_l - gap).max(meta_l);
+                                let total_l = (total_r - total_w).max(meta_l);
+                                draw_text(
+                                    &format!("{total} ·"),
+                                    m_fmt,
+                                    opentaskbar_design::d2d::d2d_rect(total_l, meta_top, total_r, meta_bottom),
+                                    m_brush,
+                                );
+                                // Same streak mark as the contributions flyout tile.
+                                let _ = draw_fluent_str_d2d(
+                                    self,
+                                    dc,
+                                    "\u{E945}",
+                                    opentaskbar_design::d2d::d2d_rect(glyph_l, meta_top, glyph_r, meta_bottom),
+                                    12.0,
+                                    pal.text_secondary,
+                                    0.92,
+                                );
+                                draw_text(
+                                    days,
+                                    m_fmt,
+                                    opentaskbar_design::d2d::d2d_rect(days_l, meta_top, meta_r, meta_bottom),
+                                    m_brush,
+                                );
+                            } else {
+                                draw_text(
+                                    &dev.meta,
+                                    m_fmt,
+                                    opentaskbar_design::d2d::d2d_rect(meta_l, meta_top, meta_r, meta_bottom),
+                                    m_brush,
+                                );
+                            }
                         }
                         let body_t = inner_t + hdr_h + 12.0;
                         let body_h = (content_b - body_t).max(20.0);
@@ -4085,6 +4134,7 @@ impl DcompEngine {
                             IslandDevBody::GitHubList {
                                 items,
                                 empty_message,
+                                ..
                             } => {
                                 if items.is_empty() {
                                     if let Some(msg) = empty_message {
@@ -4096,8 +4146,6 @@ impl DcompEngine {
                                         );
                                     }
                                 } else {
-                                    let count = items.len().min(4);
-                                    let row_h = (body_h / count as f32).clamp(22.0, 30.0);
                                     let badge_bg = dc.CreateSolidColorBrush(
                                         &color_rgba(
                                             ink.0,
@@ -4107,9 +4155,9 @@ impl DcompEngine {
                                         ),
                                         None,
                                     )?;
-                                    for (i, item) in items.iter().take(count).enumerate() {
-                                        let rt = body_t + i as f32 * row_h;
-                                        let rb = (rt + row_h).min(content_b);
+                                    for (i, (item, &rect)) in items.iter().zip(&layout.rows).enumerate() {
+                                        let row = local(rect);
+                                        let (rt, rb) = (row.top, row.bottom);
                                         let rcy = (rt + rb) * 0.5;
                                         if i > 0 {
                                             dc.DrawLine(
@@ -4477,8 +4525,9 @@ impl DcompEngine {
                     }
                 }
             }
-            for (idx, rect) in layout.buttons.iter().enumerate() {
-                let (label, primary) = match r.spec.actions.get(idx) {
+            let links = r.spec.dev.as_ref().map_or(0, |dev| dev.body.github_links().count());
+            for (idx, rect) in layout.buttons.iter().enumerate().skip(links) {
+                let (label, primary) = match r.spec.actions.get(idx - links) {
                     Some(action) => (action.label.as_str(), action.primary),
                     None => (r.open_full_label, false),
                 };

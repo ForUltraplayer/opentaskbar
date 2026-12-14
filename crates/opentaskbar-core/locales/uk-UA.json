@@ -829,6 +829,7 @@
     "DeveloperRateLimited": "Досягнуто ліміту запитів. Повторна спроба пізніше",
     "DeveloperCached": "Кешовані дані",
     "DeveloperHealthy": "Працює",
+    "DeveloperCurrentStreak": "{0} дн.",
     "DeveloperDays": "{0} дн.",
     "DeveloperSentWeek": "Надіслано за 7 днів",
     "DeveloperDelivered": "Доставлено",

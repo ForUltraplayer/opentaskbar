@@ -829,6 +829,7 @@
     "DeveloperRateLimited": "リクエスト上限に達したため後で再試行します",
     "DeveloperCached": "キャッシュ済みデータ",
     "DeveloperHealthy": "正常",
+    "DeveloperCurrentStreak": "{0}日",
     "DeveloperDays": "{0}日",
     "DeveloperSentWeek": "過去7日間の送信数",
     "DeveloperDelivered": "配信済み",

@@ -829,6 +829,7 @@
     "DeveloperRateLimited": "Rate limited. Retrying later",
     "DeveloperCached": "Cached data",
     "DeveloperHealthy": "Healthy",
+    "DeveloperCurrentStreak": "{0}d",
     "DeveloperDays": "{0}d",
     "DeveloperSentWeek": "Sent in 7 days",
     "DeveloperDelivered": "Delivered",

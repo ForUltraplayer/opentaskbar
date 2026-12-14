@@ -829,6 +829,7 @@
     "DeveloperRateLimited": "Aanvraaglimiet bereikt. Nieuwe poging volgt",
     "DeveloperCached": "Gegevens uit cache",
     "DeveloperHealthy": "Operationeel",
+    "DeveloperCurrentStreak": "{0} d",
     "DeveloperDays": "{0} d",
     "DeveloperSentWeek": "Verzonden in 7 dagen",
     "DeveloperDelivered": "Afgeleverd",

@@ -829,6 +829,7 @@
     "DeveloperRateLimited": "請求頻率受限，稍後重試",
     "DeveloperCached": "快取資料",
     "DeveloperHealthy": "正常",
+    "DeveloperCurrentStreak": "{0} 天",
     "DeveloperDays": "{0} 天",
     "DeveloperSentWeek": "近 7 天傳送數",
     "DeveloperDelivered": "已送達",
