@@ -2,7 +2,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones)]
 use crate::components::{FocusPolicy, apply_focus_ring};
-use crate::components::{hold_stepper, ios_switch, live_slider};
+use crate::components::{hold_stepper, live_slider};
 use crate::*;
 use opentaskbar_ui::text_input::{TextInput, blinking_caret};
 
@@ -180,63 +180,90 @@ impl SettingsView {
 
     /// The one toggle-switch entry point for Settings pages; the backing store and
     /// save path are named by the [`BoolSwitchBinding`] instead of by which wrapper
-    /// function happens to be called. Pages never call `ios_switch` directly.
+    /// function happens to be called. Pages never build a switch directly.
+    ///
+    /// The theme argument is kept for call-site stability: switch colours come from
+    /// the global PlainUI theme, which is synced from the same [`UiTheme`].
     pub(crate) fn bool_switch(
         &self,
         id: impl Into<gpui::ElementId>,
-        t: &UiTheme,
+        _t: &UiTheme,
         binding: BoolSwitchBinding,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let id = id.into();
         match binding {
-            BoolSwitchBinding::Field { checked, field } => ios_switch(
-                id,
-                t,
-                checked,
-                cx.listener(move |this, _, _, cx| {
-                    let slot = field(&mut this.settings);
-                    *slot = !*slot;
-                    this.auto_save(cx);
-                }),
-            )
-            .into_any_element(),
+            BoolSwitchBinding::Field { checked, field } => {
+                let entity = cx.entity().downgrade();
+                self.build_switch(id, checked, cx, move |next, _win, app| {
+                    let _ = entity.update(app, |this, cx| {
+                        *field(&mut this.settings) = next;
+                        this.auto_save(cx);
+                    });
+                })
+            }
             BoolSwitchBinding::Extra { key, default } => {
                 let checked = widgets::setting_bool(&self.settings, &key, default);
-                self.extra_switch(id, t, key, checked, cx)
+                self.extra_switch(id, key, checked, cx)
             }
             BoolSwitchBinding::ExtraChecked { key, checked } => {
-                self.extra_switch(id, t, key, checked, cx)
+                self.extra_switch(id, key, checked, cx)
             }
-            BoolSwitchBinding::Custom { checked, on_toggle } => ios_switch(
-                id,
-                t,
-                checked,
-                cx.listener(move |this, _, window, cx| on_toggle(this, window, cx)),
-            )
-            .into_any_element(),
+            BoolSwitchBinding::Custom { checked, on_toggle } => {
+                let entity = cx.entity().downgrade();
+                self.build_switch(id, checked, cx, move |_next, win, app| {
+                    let _ = entity.update(app, |this, cx| on_toggle(this, win, cx));
+                })
+            }
         }
     }
 
     /// [`BoolSwitchBinding::Extra`] / [`BoolSwitchBinding::ExtraChecked`] write path:
-    /// flip the `extra` key to `!checked` and save.
+    /// store the toggled value (`!checked`) in the `extra` key and save.
     fn extra_switch(
         &self,
-        id: impl Into<gpui::ElementId>,
-        t: &UiTheme,
+        id: gpui::ElementId,
         key: String,
         checked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        ios_switch(
-            id,
-            t,
-            checked,
-            cx.listener(move |this, _, _, cx| {
-                widgets::set_setting(&mut this.settings, &key, serde_json::Value::Bool(!checked));
+        let entity = cx.entity().downgrade();
+        self.build_switch(id, checked, cx, move |next, _win, app| {
+            let _ = entity.update(app, |this, cx| {
+                widgets::set_setting(&mut this.settings, &key, serde_json::Value::Bool(next));
                 this.auto_save(cx);
-            }),
-        )
-        .into_any_element()
+            });
+        })
+    }
+
+    /// Shared PlainUI switch builder. The cached per-id focus handle makes every
+    /// switch a stable Tab stop; GPUI turns Space/Enter on the focused switch into
+    /// the same click that toggles it with the pointer.
+    fn build_switch(
+        &self,
+        id: gpui::ElementId,
+        checked: bool,
+        cx: &mut Context<Self>,
+        on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let focus = self.switch_focus_handle(&id, cx);
+        plainui::components::Switch::new(id, checked)
+            .focus_handle(focus)
+            .on_change(on_change)
+            .into_any_element()
+    }
+
+    /// Returns the focus handle cached for the switch `id`, creating it on first use.
+    pub(crate) fn switch_focus_handle(
+        &self,
+        id: &gpui::ElementId,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        self.switch_focus
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
     }
 
     /// Continuous-value control (ratios, percentages, fine-grained sizes): pages
@@ -852,5 +879,113 @@ impl SettingsView {
                 active: read_active,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod switch_keyboard_tests {
+    use super::*;
+    use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+
+    const SWITCH_ID: &str = "test-sw-previews";
+
+    /// Renders one `SettingsView::bool_switch` and forwards `TabNext` to
+    /// `focus_next`, as the Settings root does when no overlay is open.
+    struct SwitchHost {
+        view: Entity<SettingsView>,
+        focus: FocusHandle,
+    }
+
+    impl Render for SwitchHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let switch = self.view.update(cx, |view, cx| {
+                let t = UiTheme::for_settings_background(
+                    false,
+                    view.settings.settings_background,
+                    view.settings.settings_opacity,
+                );
+                let checked = view.settings.previews_enabled;
+                view.bool_switch(
+                    SWITCH_ID,
+                    &t,
+                    BoolSwitchBinding::Field {
+                        checked,
+                        field: |s| &mut s.previews_enabled,
+                    },
+                    cx,
+                )
+            });
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_action(|_: &TabNext, window, cx| window.focus_next(cx))
+                .child(switch)
+        }
+    }
+
+    fn press(cx: &mut VisualTestContext, key: &'static str) {
+        let keystroke = Keystroke {
+            key: key.into(),
+            ..Default::default()
+        };
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    fn previews_enabled(cx: &mut VisualTestContext, view: &Entity<SettingsView>) -> bool {
+        cx.update(|_, app| view.read(app).settings.previews_enabled)
+    }
+
+    fn cached_focus(cx: &mut VisualTestContext, view: &Entity<SettingsView>) -> FocusHandle {
+        cx.update(|_, app| {
+            let view = view.read(app);
+            assert_eq!(view.switch_focus.borrow().len(), 1);
+            view.switch_focus.borrow()[&gpui::ElementId::from(SWITCH_ID)].clone()
+        })
+    }
+
+    #[gpui::test]
+    fn bool_switch_is_a_stable_tab_stop_toggled_by_space_and_enter(cx: &mut TestAppContext) {
+        cx.update(|app| app.bind_keys([KeyBinding::new("tab", TabNext, None)]));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                SettingsView::new_with_recovery(
+                    DockSettings::default(),
+                    None,
+                    gpui::size(px(960.0), px(720.0)),
+                    window,
+                    cx,
+                )
+            });
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            SwitchHost { view, focus }
+        });
+        cx.run_until_parked();
+        let view = cx.update(|_, app| host.read(app).view.clone());
+
+        let switch_focus = cached_focus(cx, &view);
+        assert!(!cx.update(|window, _| switch_focus.is_focused(window)));
+
+        cx.simulate_keystrokes("tab");
+        assert!(
+            cx.update(|window, _| switch_focus.is_focused(window)),
+            "Tab must land on the switch"
+        );
+
+        let initial = previews_enabled(cx, &view);
+        press(cx, "space");
+        assert_eq!(previews_enabled(cx, &view), !initial, "Space toggles");
+        press(cx, "enter");
+        assert_eq!(previews_enabled(cx, &view), initial, "Enter toggles back");
+
+        // Re-renders reuse the cached handle, so focus stays on the switch.
+        assert_eq!(cached_focus(cx, &view), switch_focus);
+        assert!(cx.update(|window, _| switch_focus.is_focused(window)));
     }
 }

@@ -1,5 +1,8 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+use plainui::components::{Button, ButtonSize, ButtonVariant as PlainButtonVariant};
+
+use crate::components::setting_section;
 use crate::*;
 use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
 use opentaskbar_ui::layout;
@@ -518,6 +521,7 @@ impl SettingsView {
                 SettingRowLayout::Inline,
             ),
         ]);
+        let reset_width_entity = cx.entity().downgrade();
         size_rows.extend([self
             .setting_row(
                 None,
@@ -525,26 +529,25 @@ impl SettingsView {
                 Some("\u{E72C}"),
                 width_label,
                 Some(loc::t("SettingDescResetDockWidth").into()),
-                button(
-                    "btn-reset-width",
-                    t,
-                    loc::t("Reset"),
-                    ButtonVariant::Secondary,
-                    cx.listener(|this, _, _, cx| {
-                        this.settings.dock_custom_width_dips = None;
-                        this.auto_save(cx);
+                Button::with_id("btn-reset-width", loc::t("Reset"))
+                    .variant(PlainButtonVariant::Secondary)
+                    .size(ButtonSize::Md)
+                    .style_override(crate::plainui_theme::secondary_button_override(t))
+                    .on_click(move |_, _, app| {
+                        let _ = reset_width_entity.update(app, |this, cx| {
+                            this.settings.dock_custom_width_dips = None;
+                            this.auto_save(cx);
+                        });
                     }),
-                ),
                 SettingRowLayout::Inline,
             )
             .into_any_element()]);
 
         vec![
-            section_card(t, loc::t("SectionDockPosition"), position_rows).into_any_element(),
-            section_card(t, loc::t("SectionDockSizeScale"), size_rows).into_any_element(),
-            section_card(t, loc::t("SectionDockSpacing"), spacing_rows).into_any_element(),
-            section_card(
-                t,
+            setting_section(loc::t("SectionDockPosition"), position_rows),
+            setting_section(loc::t("SectionDockSizeScale"), size_rows),
+            setting_section(loc::t("SectionDockSpacing"), spacing_rows),
+            setting_section(
                 loc::t("SectionBehavior"),
                 vec![
                     self.setting_row(
@@ -608,9 +611,8 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     ),
                 ],
-            )
-            .into_any_element(),
-            section_card(t, loc::t("SectionInteractions"), {
+            ),
+            setting_section(loc::t("SectionInteractions"), {
                 let mut interactions_rows: Vec<AnyElement> = vec![
                     self.setting_row(
                         Some("ShowStartButton"),
@@ -794,8 +796,7 @@ impl SettingsView {
                     );
                 }
                 interactions_rows
-            })
-            .into_any_element(),
+            }),
         ]
     }
 }

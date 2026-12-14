@@ -1,6 +1,17 @@
 use crate::components::*;
 use gpui::{Context, Render, Window};
 
+pub(crate) fn setting_section(title: impl Into<SharedString>, rows: Vec<AnyElement>) -> AnyElement {
+    use plainui::components::{SectionCard, SettingGroup};
+    SettingGroup::new()
+        .title(title.into())
+        .section(
+            rows.into_iter()
+                .fold(SectionCard::new().dividers(true), SectionCard::child),
+        )
+        .into_any_element()
+}
+
 /// iOS grouped inset section header + rounded container card with hairline dividers.
 pub fn section_card(theme: &UiTheme, title: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
     let mut card = div()
@@ -402,37 +413,61 @@ impl Render for DisabledHintTooltip {
     }
 }
 
-/// Compact badge pill.
-pub fn badge(theme: &UiTheme, text: impl Into<SharedString>, accent: bool) -> Div {
-    let (bg, fg) = if accent {
-        (theme.accent_soft, theme.accent)
+/// Compact badge pill. Accent badges keep the theme's `accent_soft` fill (not the
+/// component's fixed soft alpha); neutral badges keep `surface_muted` /
+/// `text_secondary`.
+pub fn badge(theme: &UiTheme, text: impl Into<SharedString>, accent: bool) -> AnyElement {
+    let (variant, bg, fg) = if accent {
+        (
+            plainui::components::BadgeVariant::Soft,
+            theme.accent_soft,
+            theme.accent,
+        )
     } else {
-        (theme.surface_muted, theme.text_secondary)
+        (
+            plainui::components::BadgeVariant::Secondary,
+            theme.surface_muted,
+            theme.text_secondary,
+        )
     };
-    badge_pill(bg, fg, text)
+    plain_badge(
+        text,
+        variant,
+        bg,
+        plainui::style::StyleColor::Custom(crate::plainui_theme::rgba_u32_to_hsla(fg)),
+    )
 }
 
 /// Accent-tinted badge whose text uses the primary foreground instead of the
 /// accent colour itself. For text that must stay readable in every theme:
 /// the accent can be a pale/grey Windows accent, which made the About
 /// version badge render grey-on-grey (issue #416).
-pub fn badge_primary(theme: &UiTheme, text: impl Into<SharedString>) -> Div {
-    badge_pill(theme.accent_soft, theme.text_primary, text)
+pub fn badge_primary(theme: &UiTheme, text: impl Into<SharedString>) -> AnyElement {
+    plain_badge(
+        text,
+        plainui::components::BadgeVariant::Soft,
+        theme.accent_soft,
+        plainui::style::StyleColor::Semantic(plainui::semantic::SemanticColor::Foreground),
+    )
 }
 
-fn badge_pill(bg: u32, fg: u32, text: impl Into<SharedString>) -> Div {
-    div()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(999.0))
-        .bg(rgba(bg))
-        .text_size(px(fonts::scaled_role_size(
-            opentaskbar_design::tokens::TypeRole::Metadata,
-        )))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgba(fg))
-        .flex_shrink_0()
-        .child(text.into())
+fn plain_badge(
+    text: impl Into<SharedString>,
+    variant: plainui::components::BadgeVariant,
+    bg: u32,
+    fg: plainui::style::StyleColor,
+) -> AnyElement {
+    plainui::components::Badge::new(text)
+        .variant(variant)
+        .size(plainui::components::BadgeSize::Sm)
+        .style(
+            plainui::style::Style::new()
+                .bg(plainui::style::StyleColor::Custom(
+                    crate::plainui_theme::rgba_u32_to_hsla(bg),
+                ))
+                .text_color(fg),
+        )
+        .into_any_element()
 }
 
 /// Semantic kind of a [`status_banner`]; the colours come from the theme tokens,

@@ -1,5 +1,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
+
+use crate::components::setting_section;
 use crate::*;
 
 impl SettingsView {
@@ -169,8 +171,8 @@ impl SettingsView {
         } else {
             self.render_ai_provider_account_rows(selected.1, t, window, cx)
         };
-        let content = section_card(t, selected.2.clone(), rows);
+        let content = setting_section(selected.2.clone(), rows);
 
-        (choices.into_any_element(), vec![content.into_any_element()])
+        (choices.into_any_element(), vec![content])
     }
 }
