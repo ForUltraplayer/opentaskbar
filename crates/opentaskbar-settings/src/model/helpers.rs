@@ -844,6 +844,10 @@ pub struct SettingsView {
     pub(crate) theme_studio_focus: FocusHandle,
     pub(crate) theme_studio_scroll: ScrollHandle,
     pub(crate) theme_prev_snapshot: Option<DockSettings>,
+    /// Tracks floating Save/Cancel pill visibility transitions for enter/exit animation.
+    pub(crate) save_bar_visible: bool,
+    pub(crate) save_bar_ever_shown: bool,
+    pub(crate) save_bar_anim_gen: u64,
     pub focus: FocusHandle,
     #[allow(dead_code)] // retained for the test fixture surface
     pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,

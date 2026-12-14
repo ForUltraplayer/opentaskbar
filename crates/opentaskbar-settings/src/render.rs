@@ -1309,94 +1309,145 @@ impl Render for SettingsView {
                 )))
             })
             .child(scroll_wrap)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .px(inset)
-                    .py(px(12.0))
-                    .border_t_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .when(theme_gallery && self.theme_prev_snapshot.is_some(), |bar| {
-                        bar.child(button(
-                            "btn-theme-undo",
-                            &t,
-                            loc::t("Restore"),
-                            ButtonVariant::Secondary,
-                            cx.listener(|this, _, win, cx| {
-                                if let Some(prev) = this.theme_prev_snapshot.take() {
-                                    this.settings = prev;
-                                    this.apply_theme_change(Some(win), cx);
-                                }
-                            }),
-                        ))
-                    })
-                    .child(div().flex_1())
-                    .when(settings_dirty, |bar| {
-                        bar.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .size(px(7.0))
-                                        .rounded(px(999.0))
-                                        .bg(rgba(t.warning))
-                                        .flex_shrink_0(),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
-                                        .text_color(rgba(t.text_secondary))
-                                        .child(loc::t("SettingsUnsavedChanges")),
-                                ),
-                        )
-                    })
-                    .when(!settings_dirty && self.saved_confirmation, |bar| {
-                        bar.child(
-                            div()
-                                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
-                                .text_color(rgba(t.text_secondary))
-                                .child(loc::t("SettingsSaved")),
-                        )
-                    })
-                    // Cancel reverts to the last saved baseline and stays in
-                    // the window; it is disabled while there is nothing to
-                    // revert. This in-window revert needs no confirmation;
-                    // closing (X / Alt+F4) asks before discarding instead.
-                    .child(button_with_state(
-                        "btn-settings-cancel",
-                        &t,
-                        loc::t("Cancel"),
-                        ButtonVariant::Secondary,
-                        settings_dirty,
-                        cx.listener(|this, _, window, cx| {
-                            this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
-                            this.discard_pending_changes(cx);
-                            cx.notify();
-                        }),
+            .relative()
+            .when_some(
+                {
+                    let has_theme_undo = theme_gallery && self.theme_prev_snapshot.is_some();
+                    let want_bar = settings_dirty || self.saved_confirmation || has_theme_undo;
+                    if want_bar != self.save_bar_visible {
+                        self.save_bar_visible = want_bar;
+                        self.save_bar_anim_gen = self.save_bar_anim_gen.wrapping_add(1);
+                        if want_bar {
+                            self.save_bar_ever_shown = true;
+                        }
+                    }
+                    let reduced = self.settings_motion_reduced();
+                    let render_bar = if reduced {
+                        want_bar
+                    } else {
+                        want_bar || self.save_bar_ever_shown
+                    };
+                    render_bar.then_some((
+                        want_bar,
+                        has_theme_undo,
+                        reduced,
+                        self.save_bar_anim_gen,
                     ))
-                    .child(button_with_state(
-                        "btn-settings-save",
-                        &t,
-                        loc::t("Save"),
-                        ButtonVariant::Primary,
-                        settings_dirty,
-                        cx.listener(|this, _, _window, cx| {
-                            // Save writes to disk and stays open so more edits
-                            // can follow; the baseline update disables both
-                            // buttons until the next change. A failed write
-                            // (including the unreadable-file guard) surfaces
-                            // via the error banner.
-                            this.save_immediately(cx);
-                            cx.notify();
-                        }),
-                    )),
+                },
+                |panel, (want_bar, has_theme_undo, reduced, anim_gen)| {
+                    let pill = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(14.0))
+                        .bg(rgba(t.surface))
+                        .border_1()
+                        .border_color(rgba(t.border))
+                        .shadow_lg()
+                        .when(has_theme_undo, |bar| {
+                            bar.child(button(
+                                "btn-theme-undo",
+                                &t,
+                                loc::t("Restore"),
+                                ButtonVariant::Secondary,
+                                cx.listener(|this, _, win, cx| {
+                                    if let Some(prev) = this.theme_prev_snapshot.take() {
+                                        this.settings = prev;
+                                        this.apply_theme_change(Some(win), cx);
+                                    }
+                                }),
+                            ))
+                        })
+                        .when(settings_dirty, |bar| {
+                            bar.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .size(px(7.0))
+                                            .rounded(px(999.0))
+                                            .bg(rgba(t.warning))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(fonts::scaled_role_size(
+                                                TypeRole::Caption,
+                                            )))
+                                            .text_color(rgba(t.text_secondary))
+                                            .child(loc::t("SettingsUnsavedChanges")),
+                                    ),
+                            )
+                        })
+                        .when(!settings_dirty && self.saved_confirmation, |bar| {
+                            bar.child(
+                                div()
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
+                                    .text_color(rgba(t.text_secondary))
+                                    .child(loc::t("SettingsSaved")),
+                            )
+                        })
+                        .when(settings_dirty || !want_bar, |bar| {
+                            bar.child(button_with_state(
+                                "btn-settings-cancel",
+                                &t,
+                                loc::t("Cancel"),
+                                ButtonVariant::Secondary,
+                                settings_dirty && want_bar,
+                                cx.listener(|this, _, window, cx| {
+                                    this.cancel_hotkey_recording(
+                                        Self::window_hwnd(window) as isize,
+                                        cx,
+                                    );
+                                    this.discard_pending_changes(cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button_with_state(
+                                "btn-settings-save",
+                                &t,
+                                loc::t("Save"),
+                                ButtonVariant::Primary,
+                                settings_dirty && want_bar,
+                                cx.listener(|this, _, _window, cx| {
+                                    this.save_immediately(cx);
+                                    cx.notify();
+                                }),
+                            ))
+                        });
+
+                    let wrapper = div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(16.0))
+                        .flex()
+                        .justify_center()
+                        .child(pill);
+
+                    let floating = if reduced {
+                        wrapper.into_any_element()
+                    } else {
+                        let duration = if want_bar { 220 } else { 180 };
+                        wrapper
+                            .with_animation(
+                                SharedString::from(format!("settings-save-bar-{anim_gen}")),
+                                Animation::new(Duration::from_millis(duration))
+                                    .with_easing(gpui::ease_in_out),
+                                move |el, delta| {
+                                    let progress = if want_bar { delta } else { 1.0 - delta };
+                                    el.opacity(progress)
+                                        .bottom(px(16.0 - (1.0 - progress) * 20.0))
+                                },
+                            )
+                            .into_any_element()
+                    };
+                    panel.child(floating)
+                },
             );
 
         let hover_cap = t.surface_hover;
