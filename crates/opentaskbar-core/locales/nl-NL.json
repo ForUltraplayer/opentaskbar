@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Vastgezet symbool op de Markten-chip. Middelklik om door alle vijf symbolen te bladeren.",
     "SettingDescKickChannels": "Door komma's gescheiden Kick-kanaalnamen om livestreams en volgers te volgen. Geen account of login nodig.",
     "SettingDescTwitchChannels": "Door komma's gescheiden Twitch-kanaalnamen om op livestreams te letten. Geen account of login nodig.",
-    "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad."
+    "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad.",
+    "ClockCalendarMeetingsSection": "Vergaderingen (.ics)",
+    "ClockCalendarAllDay": "Hele dag",
+    "ClockCalendarJoinMeeting": "Deelnemen"
   },
   "other": {
     "AccountAnalytics": "Analyse",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Vergaderingen (.ics)",
-    "ClockCalendarAllDay": "Hele dag",
-    "ClockCalendarJoinMeeting": "Deelnemen",
     "CalendarDayNote": "Dagnotitie",
     "CalendarNotePlaceholder": "Schrijf een notitie voor deze dag...",
     "WidgetDeviceHeadset": "Koptelefoon",

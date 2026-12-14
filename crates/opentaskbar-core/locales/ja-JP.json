@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "マーケットチップに固定する銘柄。中クリックで5銘柄を順番に切り替えられます。",
     "SettingDescKickChannels": "ライブ配信とフォロワー数を監視するKickチャンネル名をカンマ区切りで入力します。アカウントやログインは不要です。",
     "SettingDescTwitchChannels": "ライブ配信を監視するTwitchチャンネル名をカンマ区切りで入力します。アカウントやログインは不要です。",
-    "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。"
+    "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。",
+    "ClockCalendarMeetingsSection": "会議 (.ics)",
+    "ClockCalendarAllDay": "終日",
+    "ClockCalendarJoinMeeting": "参加"
   },
   "other": {
     "AccountAnalytics": "アクセス解析",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "会議 (.ics)",
-    "ClockCalendarAllDay": "終日",
-    "ClockCalendarJoinMeeting": "参加",
     "CalendarDayNote": "この日のメモ",
     "CalendarNotePlaceholder": "この日のメモを入力...",
     "WidgetDeviceHeadset": "ヘッドセット",

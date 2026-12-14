@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Закреплённый тикер на чипе «Рынки». Нажмите средней кнопкой мыши, чтобы переключить все пять тикеров.",
     "SettingDescKickChannels": "Имена каналов Kick через запятую для отслеживания прямых трансляций и подписчиков. Аккаунт или вход не требуются.",
     "SettingDescTwitchChannels": "Имена каналов Twitch через запятую для отслеживания прямых трансляций. Аккаунт или вход не требуются.",
-    "SettingDescWeatherPlace": "Введите район или квартал, чтобы получить более точный прогноз в большом городе."
+    "SettingDescWeatherPlace": "Введите район или квартал, чтобы получить более точный прогноз в большом городе.",
+    "ClockCalendarMeetingsSection": "Встречи (.ics)",
+    "ClockCalendarAllDay": "Весь день",
+    "ClockCalendarJoinMeeting": "Войти"
   },
   "other": {
     "AccountAnalytics": "Аналитика",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Встречи (.ics)",
-    "ClockCalendarAllDay": "Весь день",
-    "ClockCalendarJoinMeeting": "Войти",
     "CalendarDayNote": "Заметка дня",
     "CalendarNotePlaceholder": "Напишите заметку на этот день...",
     "WidgetDeviceHeadset": "Гарнитура",

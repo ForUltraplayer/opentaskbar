@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "固定顯示在行情小工具上的標的。按一下滑鼠中鍵可在全部五個標的間切換。",
     "SettingDescKickChannels": "用逗號分隔的 Kick 頻道名稱，用於關注直播和追隨者數。無需帳號或登入。",
     "SettingDescTwitchChannels": "用逗號分隔的 Twitch 頻道名稱，用於關注直播。無需帳號或登入。",
-    "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。"
+    "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。",
+    "ClockCalendarMeetingsSection": "會議 (.ics)",
+    "ClockCalendarAllDay": "全天",
+    "ClockCalendarJoinMeeting": "加入"
   },
   "other": {
     "AccountAnalytics": "數據分析",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{1}年{0}",
     "CalendarLongDateFormat": "{2}年{1}{0}日",
     "CalendarFullDateFormat": "{1} {0}",
-    "ClockCalendarMeetingsSection": "會議 (.ics)",
-    "ClockCalendarAllDay": "全天",
-    "ClockCalendarJoinMeeting": "加入",
     "CalendarDayNote": "每日備註",
     "CalendarNotePlaceholder": "輸入這一天的備註...",
     "WidgetDeviceHeadset": "耳機",

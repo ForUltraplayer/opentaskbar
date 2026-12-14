@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Закріплений тикер на чипі «Ринки». Натисніть середньою кнопкою миші, щоб перемикати всі п’ять тикерів.",
     "SettingDescKickChannels": "Назви каналів Kick через кому для відстеження прямих трансляцій та підписників. Обліковий запис чи вхід не потрібні.",
     "SettingDescTwitchChannels": "Назви каналів Twitch через кому для відстеження прямих трансляцій. Обліковий запис чи вхід не потрібні.",
-    "SettingDescWeatherPlace": "Введіть район або квартал, щоб отримати точніший прогноз у великому місті."
+    "SettingDescWeatherPlace": "Введіть район або квартал, щоб отримати точніший прогноз у великому місті.",
+    "ClockCalendarMeetingsSection": "Зустрічі (.ics)",
+    "ClockCalendarAllDay": "Увесь день",
+    "ClockCalendarJoinMeeting": "Увійти"
   },
   "other": {
     "AccountAnalytics": "Аналітика",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Зустрічі (.ics)",
-    "ClockCalendarAllDay": "Увесь день",
-    "ClockCalendarJoinMeeting": "Увійти",
     "CalendarDayNote": "Нотатка дня",
     "CalendarNotePlaceholder": "Напишіть нотатку на цей день...",
     "WidgetDeviceHeadset": "Гарнітура",

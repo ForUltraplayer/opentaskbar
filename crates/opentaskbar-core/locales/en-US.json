@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Pinned ticker shown on the Markets dock chip. Middle-click the chip to cycle through all five symbols.",
     "SettingDescKickChannels": "Comma-separated Kick channel names to watch for live streams and followers. No account or login required.",
     "SettingDescTwitchChannels": "Comma-separated Twitch channel names to watch for live streams. No account or login required.",
-    "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city."
+    "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city.",
+    "ClockCalendarMeetingsSection": "Meetings (.ics)",
+    "ClockCalendarAllDay": "All day",
+    "ClockCalendarJoinMeeting": "Join"
   },
   "other": {
     "AccountAnalytics": "Analytics",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Meetings (.ics)",
-    "ClockCalendarAllDay": "All day",
-    "ClockCalendarJoinMeeting": "Join",
     "CalendarDayNote": "Day note",
     "CalendarNotePlaceholder": "Write a note for this day...",
     "WidgetDeviceHeadset": "Headset",

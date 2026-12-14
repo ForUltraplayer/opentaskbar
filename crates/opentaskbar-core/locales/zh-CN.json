@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "固定显示在行情组件上的标的。中键点击组件可在全部五个标的间切换。",
     "SettingDescKickChannels": "用逗号分隔的 Kick 频道名称，用于关注直播和关注者数。无需账号或登录。",
     "SettingDescTwitchChannels": "用逗号分隔的 Twitch 频道名称，用于关注直播。无需账号或登录。",
-    "SettingDescWeatherPlace": "输入区或街区名称，以获得大城市中更精确的天气预报。"
+    "SettingDescWeatherPlace": "输入区或街区名称，以获得大城市中更精确的天气预报。",
+    "ClockCalendarMeetingsSection": "会议 (.ics)",
+    "ClockCalendarAllDay": "全天",
+    "ClockCalendarJoinMeeting": "加入"
   },
   "other": {
     "AccountAnalytics": "数据分析",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{1}年{0}",
     "CalendarLongDateFormat": "{2}年{1}{0}日",
     "CalendarFullDateFormat": "{1} {0}",
-    "ClockCalendarMeetingsSection": "会议 (.ics)",
-    "ClockCalendarAllDay": "全天",
-    "ClockCalendarJoinMeeting": "加入",
     "CalendarDayNote": "每日备注",
     "CalendarNotePlaceholder": "输入这一天的备注...",
     "WidgetDeviceHeadset": "耳机",

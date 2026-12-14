@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Símbolo fixado no chip de Mercados. Clique com o botão do meio para alternar entre os cinco símbolos.",
     "SettingDescKickChannels": "Nomes de canais da Kick separados por vírgula para acompanhar transmissões ao vivo e seguidores. Não é necessária conta nem login.",
     "SettingDescTwitchChannels": "Nomes de canais da Twitch separados por vírgula para acompanhar transmissões ao vivo. Não é necessária conta nem login.",
-    "SettingDescWeatherPlace": "Digite um distrito ou bairro para uma previsão mais precisa em uma cidade grande."
+    "SettingDescWeatherPlace": "Digite um distrito ou bairro para uma previsão mais precisa em uma cidade grande.",
+    "ClockCalendarMeetingsSection": "Reuniões (.ics)",
+    "ClockCalendarAllDay": "Dia inteiro",
+    "ClockCalendarJoinMeeting": "Entrar"
   },
   "other": {
     "AccountAnalytics": "Análises",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Reuniões (.ics)",
-    "ClockCalendarAllDay": "Dia inteiro",
-    "ClockCalendarJoinMeeting": "Entrar",
     "CalendarDayNote": "Nota do dia",
     "CalendarNotePlaceholder": "Escreva uma nota para este dia...",
     "WidgetDeviceHeadset": "Fone de ouvido",

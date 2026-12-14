@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Angeheftetes Symbol auf dem Märkte-Chip. Mit Mittelklick durch alle fünf Symbole wechseln.",
     "SettingDescKickChannels": "Kommagetrennte Kick-Kanalnamen für Live-Streams und Follower. Kein Konto oder Login erforderlich.",
     "SettingDescTwitchChannels": "Kommagetrennte Twitch-Kanalnamen für Live-Streams. Kein Konto oder Login erforderlich.",
-    "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten."
+    "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten.",
+    "ClockCalendarMeetingsSection": "Besprechungen (.ics)",
+    "ClockCalendarAllDay": "Ganztägig",
+    "ClockCalendarJoinMeeting": "Beitreten"
   },
   "other": {
     "AccountAnalytics": "Webanalyse",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Besprechungen (.ics)",
-    "ClockCalendarAllDay": "Ganztägig",
-    "ClockCalendarJoinMeeting": "Beitreten",
     "CalendarDayNote": "Tagesnotiz",
     "CalendarNotePlaceholder": "Notiz für diesen Tag schreiben...",
     "WidgetDeviceHeadset": "Kopfhörer",

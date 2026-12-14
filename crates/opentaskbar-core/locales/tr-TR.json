@@ -200,7 +200,10 @@
     "SettingDescMarketsPrimarySymbol": "Piyasalar araç çubuğunda sabitlenen sembol. Tüm beş sembol arasında geçmek için orta tıklayın.",
     "SettingDescKickChannels": "Canlı yayınları ve takipçileri izlemek için virgülle ayrılmış Kick kanal adları. Hesap veya giriş gerekmez.",
     "SettingDescTwitchChannels": "Canlı yayınları izlemek için virgülle ayrılmış Twitch kanal adları. Hesap veya giriş gerekmez.",
-    "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın."
+    "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın.",
+    "ClockCalendarMeetingsSection": "Toplantılar (.ics)",
+    "ClockCalendarAllDay": "Tüm gün",
+    "ClockCalendarJoinMeeting": "Katıl"
   },
   "other": {
     "AccountAnalytics": "Analiz",
@@ -696,9 +699,6 @@
     "CalendarMonthYearFormat": "{0} {1}",
     "CalendarLongDateFormat": "{0} {1} {2}",
     "CalendarFullDateFormat": "{0}, {1}",
-    "ClockCalendarMeetingsSection": "Toplantılar (.ics)",
-    "ClockCalendarAllDay": "Tüm gün",
-    "ClockCalendarJoinMeeting": "Katıl",
     "CalendarDayNote": "Günlük not",
     "CalendarNotePlaceholder": "Bu gün için not yazın...",
     "WidgetDeviceHeadset": "Kulaklık",
