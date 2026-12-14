@@ -2154,3 +2154,34 @@ fn deep_link_payload_round_trip_and_validation() {
         both
     );
 }
+
+#[test]
+fn floating_save_bar_pill_occludes_only_when_visible() {
+    let src = include_str!("render.rs");
+    let pill_start = src
+        .find("let pill = div()")
+        .expect("floating save bar `pill` must exist in render.rs");
+    let after_pill = &src[pill_start..];
+    let wrapper_rel = after_pill
+        .find("let wrapper = div()")
+        .expect("floating save bar `wrapper` must follow `pill`");
+    let pill_block = &after_pill[..wrapper_rel];
+    assert!(
+        pill_block.contains("btn-settings-save") && pill_block.contains("btn-settings-cancel"),
+        "expected `pill` block to host Save and Cancel buttons"
+    );
+    assert!(
+        pill_block.contains(".when(want_bar, |bar| bar.occlude())"),
+        "floating save bar `pill` must gate `.occlude()` on `want_bar` so underlying `inert()` rows do not swallow Save/Cancel clicks while visible"
+    );
+
+    let after_wrapper = &after_pill[wrapper_rel..];
+    let floating_rel = after_wrapper
+        .find("let floating =")
+        .expect("floating save bar `floating` must follow `wrapper`");
+    let wrapper_block = &after_wrapper[..floating_rel];
+    assert!(
+        !wrapper_block.contains(".occlude()"),
+        "full-width save bar `wrapper` must not occlude underlying controls outside the pill"
+    );
+}

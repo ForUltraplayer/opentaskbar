@@ -1472,6 +1472,11 @@ impl Render for SettingsView {
                         .border_1()
                         .border_color(rgba(t.border))
                         .shadow_lg()
+                        // Block hit-testing to underlying `inert()` disabled rows (whose
+                        // capture_any_mouse_down/up listeners otherwise swallow Save/Cancel
+                        // clicks), but only while visible so the faded-out pill never blocks
+                        // controls underneath.
+                        .when(want_bar, |bar| bar.occlude())
                         .when(has_theme_undo, |bar| {
                             bar.child(button(
                                 "btn-theme-undo",
