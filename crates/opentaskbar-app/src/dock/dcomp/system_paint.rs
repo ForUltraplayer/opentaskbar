@@ -541,8 +541,8 @@ impl DcompEngine {
     ) -> Result<()> {
         use opentaskbar_core::settings::PeriodProgressChipMode;
         let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
-        let fg = ink.fg();
-        let accent = ink.accent();
+        let fg = ink.pal.text_primary;
+        let accent = ink.pal.widget_accent;
         let compact = height_dips <= 42.0;
         let pad = if compact { 9.0 } else { 10.0 };
         let cy = height_dips * 0.5;

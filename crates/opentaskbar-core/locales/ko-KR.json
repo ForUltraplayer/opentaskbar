@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "반사 데크",
     "AltTabStyleOverviewGrid": "전체 보기 격자",
     "AltTabStyleIconStrip": "아이콘 띠",
-    "AltTabStyleRadialWheel": "원형 휠"
+    "AltTabStyleRadialWheel": "원형 휠",
+    "PeriodProgressChipMode": "독 표시",
+    "PeriodProgressChipModeBoth": "막대와 백분율",
+    "PeriodProgressChipModeBar": "막대만",
+    "PeriodProgressChipModePercent": "백분율만"
   },
   "widgets": {
     "IslandDoNotDisturb": "ë°©í´ ê¸ì§",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "새 테마로 저장",
     "ThemeUpdateCustom": "사용자 지정 테마 업데이트",
     "ThemeAdvancedTokens": "고급 토큰 검사기",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "독 표시",
-    "PeriodProgressChipModeBoth": "막대와 백분율",
-    "PeriodProgressChipModeBar": "막대만",
-    "PeriodProgressChipModePercent": "백분율만"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "버전",

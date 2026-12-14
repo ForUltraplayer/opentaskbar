@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Yansımalı deste",
     "AltTabStyleOverviewGrid": "Genel bakış ızgarası",
     "AltTabStyleIconStrip": "Simge şeridi",
-    "AltTabStyleRadialWheel": "Dairesel çark"
+    "AltTabStyleRadialWheel": "Dairesel çark",
+    "PeriodProgressChipMode": "Dock görünümü",
+    "PeriodProgressChipModeBoth": "Çubuk ve yüzde",
+    "PeriodProgressChipModeBar": "Yalnızca çubuk",
+    "PeriodProgressChipModePercent": "Yalnızca yüzde"
   },
   "widgets": {
     "IslandDoNotDisturb": "Rahatsız etme",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "Yeni tema olarak kaydet",
     "ThemeUpdateCustom": "Özel temayı güncelle",
     "ThemeAdvancedTokens": "Gelişmiş belirteç düzenleyici",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "Dock görünümü",
-    "PeriodProgressChipModeBoth": "Çubuk ve yüzde",
-    "PeriodProgressChipModeBar": "Yalnızca çubuk",
-    "PeriodProgressChipModePercent": "Yalnızca yüzde"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "Sürüm",

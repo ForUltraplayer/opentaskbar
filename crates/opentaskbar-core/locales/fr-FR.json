@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Jeu réfléchissant",
     "AltTabStyleOverviewGrid": "Grille d'aperçu",
     "AltTabStyleIconStrip": "Bande d'icônes",
-    "AltTabStyleRadialWheel": "Roue radiale"
+    "AltTabStyleRadialWheel": "Roue radiale",
+    "PeriodProgressChipMode": "Affichage dans le dock",
+    "PeriodProgressChipModeBoth": "Barre et pourcentage",
+    "PeriodProgressChipModeBar": "Barre uniquement",
+    "PeriodProgressChipModePercent": "Pourcentage uniquement"
   },
   "widgets": {
     "IslandDoNotDisturb": "Ne pas déranger",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "Enregistrer comme nouveau thème",
     "ThemeUpdateCustom": "Mettre à jour le thème personnalisé",
     "ThemeAdvancedTokens": "Inspecteur avancé de jetons",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "Affichage dans le dock",
-    "PeriodProgressChipModeBoth": "Barre et pourcentage",
-    "PeriodProgressChipModeBar": "Barre uniquement",
-    "PeriodProgressChipModePercent": "Pourcentage uniquement"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "Version",

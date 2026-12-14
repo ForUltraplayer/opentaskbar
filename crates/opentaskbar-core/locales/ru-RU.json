@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Зеркальная колода",
     "AltTabStyleOverviewGrid": "Обзорная сетка",
     "AltTabStyleIconStrip": "Лента значков",
-    "AltTabStyleRadialWheel": "Радиальное колесо"
+    "AltTabStyleRadialWheel": "Радиальное колесо",
+    "PeriodProgressChipMode": "Отображение в доке",
+    "PeriodProgressChipModeBoth": "Шкала и процент",
+    "PeriodProgressChipModeBar": "Только шкала",
+    "PeriodProgressChipModePercent": "Только процент"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ Ð±ÐµÑÐ¿Ð¾ÐºÐ¾Ð¸ÑÑ",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "Сохранить как новую тему",
     "ThemeUpdateCustom": "Обновить пользовательскую тему",
     "ThemeAdvancedTokens": "Расширенный инспектор токенов",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "Отображение в доке",
-    "PeriodProgressChipModeBoth": "Шкала и процент",
-    "PeriodProgressChipModeBar": "Только шкала",
-    "PeriodProgressChipModePercent": "Только процент"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "Версия",

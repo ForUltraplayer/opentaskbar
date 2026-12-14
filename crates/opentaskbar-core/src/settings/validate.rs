@@ -279,22 +279,16 @@ impl DockSettings {
 
     /// Sanitizes all four period-progress chip mode strings to `"both" | "bar" | "percent"`.
     pub fn normalize_period_progress_fields(&mut self) {
-        self.day_progress_chip_mode =
-            PeriodProgressChipMode::from_str_sanitized(&self.day_progress_chip_mode)
+        for field in [
+            &mut self.day_progress_chip_mode,
+            &mut self.week_progress_chip_mode,
+            &mut self.month_progress_chip_mode,
+            &mut self.year_progress_chip_mode,
+        ] {
+            PeriodProgressChipMode::from_str_sanitized(field)
                 .as_str()
-                .to_owned();
-        self.week_progress_chip_mode =
-            PeriodProgressChipMode::from_str_sanitized(&self.week_progress_chip_mode)
-                .as_str()
-                .to_owned();
-        self.month_progress_chip_mode =
-            PeriodProgressChipMode::from_str_sanitized(&self.month_progress_chip_mode)
-                .as_str()
-                .to_owned();
-        self.year_progress_chip_mode =
-            PeriodProgressChipMode::from_str_sanitized(&self.year_progress_chip_mode)
-                .as_str()
-                .to_owned();
+                .clone_into(field);
+        }
     }
 
     /// The validated Aladhan calculation method, or `None` while auto is selected.

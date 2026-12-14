@@ -4343,6 +4343,8 @@ fn period_progress_chip_modes_widths_and_tooltip_units() {
 
 #[test]
 fn period_progress_flyout_uses_compact_sky_layout() {
+    use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
+
     for id in [
         "dayprogress",
         "weekprogress",

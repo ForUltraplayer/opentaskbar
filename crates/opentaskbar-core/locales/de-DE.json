@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Spiegeldeck",
     "AltTabStyleOverviewGrid": "Übersichtsraster",
     "AltTabStyleIconStrip": "Symbolleiste",
-    "AltTabStyleRadialWheel": "Radialrad"
+    "AltTabStyleRadialWheel": "Radialrad",
+    "PeriodProgressChipMode": "Dock-Ansicht",
+    "PeriodProgressChipModeBoth": "Balken und Prozent",
+    "PeriodProgressChipModeBar": "Nur Balken",
+    "PeriodProgressChipModePercent": "Nur Prozent"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nicht stören",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "Als neues Theme speichern",
     "ThemeUpdateCustom": "Benutzerdefiniertes Theme aktualisieren",
     "ThemeAdvancedTokens": "Erweiterter Token-Inspektor",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "Dock-Ansicht",
-    "PeriodProgressChipModeBoth": "Balken und Prozent",
-    "PeriodProgressChipModeBar": "Nur Balken",
-    "PeriodProgressChipModePercent": "Nur Prozent"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "Version",

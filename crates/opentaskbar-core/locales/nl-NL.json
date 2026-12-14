@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Spiegelend deck",
     "AltTabStyleOverviewGrid": "Overzichtsraster",
     "AltTabStyleIconStrip": "Pictogramstrook",
-    "AltTabStyleRadialWheel": "Radiaal wiel"
+    "AltTabStyleRadialWheel": "Radiaal wiel",
+    "PeriodProgressChipMode": "Dock-weergave",
+    "PeriodProgressChipModeBoth": "Balk en percentage",
+    "PeriodProgressChipModeBar": "Alleen balk",
+    "PeriodProgressChipModePercent": "Alleen percentage"
   },
   "widgets": {
     "IslandDoNotDisturb": "Niet storen",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "Opslaan als nieuw thema",
     "ThemeUpdateCustom": "Aangepast thema bijwerken",
     "ThemeAdvancedTokens": "Geavanceerde token-inspecteur",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "Dock-weergave",
-    "PeriodProgressChipModeBoth": "Balk en percentage",
-    "PeriodProgressChipModeBar": "Alleen balk",
-    "PeriodProgressChipModePercent": "Alleen percentage"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "Versie",

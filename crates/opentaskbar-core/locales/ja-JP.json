@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "リフレクティブデッキ",
     "AltTabStyleOverviewGrid": "オーバービューグリッド",
     "AltTabStyleIconStrip": "アイコンストリップ",
-    "AltTabStyleRadialWheel": "ラジアルホイール"
+    "AltTabStyleRadialWheel": "ラジアルホイール",
+    "PeriodProgressChipMode": "ドック表示",
+    "PeriodProgressChipModeBoth": "バーとパーセント",
+    "PeriodProgressChipModeBar": "バーのみ",
+    "PeriodProgressChipModePercent": "パーセントのみ"
   },
   "widgets": {
     "IslandDoNotDisturb": "å¿ç­ä¸å¯",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "新しいテーマとして保存",
     "ThemeUpdateCustom": "カスタムテーマを更新",
     "ThemeAdvancedTokens": "高度なトークンインスペクター",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "ドック表示",
-    "PeriodProgressChipModeBoth": "バーとパーセント",
-    "PeriodProgressChipModeBar": "バーのみ",
-    "PeriodProgressChipModePercent": "パーセントのみ"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "バージョン",

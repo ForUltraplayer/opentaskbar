@@ -690,7 +690,11 @@
     "AltTabStyleReflectiveDeck": "Reflective deck",
     "AltTabStyleOverviewGrid": "Overview grid",
     "AltTabStyleIconStrip": "Icon strip",
-    "AltTabStyleRadialWheel": "Radial wheel"
+    "AltTabStyleRadialWheel": "Radial wheel",
+    "PeriodProgressChipMode": "Dock display",
+    "PeriodProgressChipModeBoth": "Bar and percentage",
+    "PeriodProgressChipModeBar": "Segmented bar only",
+    "PeriodProgressChipModePercent": "Percentage only"
   },
   "widgets": {
     "IslandDoNotDisturb": "Do not disturb",
@@ -1801,11 +1805,7 @@
     "ThemeSaveAsNew": "Save as new theme",
     "ThemeUpdateCustom": "Update custom theme",
     "ThemeAdvancedTokens": "Advanced token inspector",
-    "BorderStyleRowLabel": "{0} · {1}",
-    "PeriodProgressChipMode": "Dock display",
-    "PeriodProgressChipModeBoth": "Bar and percentage",
-    "PeriodProgressChipModeBar": "Segmented bar only",
-    "PeriodProgressChipModePercent": "Percentage only"
+    "BorderStyleRowLabel": "{0} · {1}"
   },
   "shell": {
     "Version": "Version",
