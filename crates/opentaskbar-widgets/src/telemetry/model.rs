@@ -55,6 +55,58 @@ pub fn unix_now_secs_i64() -> i64 {
         })
 }
 
+/// Loads a JSON cache file bounded by `max_bytes` (metadata pre-check plus
+/// content check) and parses it with the caller's parser/validator.
+pub(crate) fn load_json_cache<T>(
+    path: &std::path::Path,
+    max_bytes: usize,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    if raw.len() > max_bytes {
+        return None;
+    }
+    parse(&raw)
+}
+
+/// Serializes `value` and writes it atomically (see [`atomic_write_file`]).
+pub(crate) fn store_json_cache<T: serde::Serialize>(path: &std::path::Path, value: &T) -> bool {
+    let Ok(raw) = serde_json::to_string(value) else {
+        return false;
+    };
+    atomic_write_file(path, raw.as_bytes())
+}
+
+/// Writes atomically: temp sibling, flush + sync, close, replace; the temp
+/// sibling is removed after a failed replace.
+pub(crate) fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let _ = std::fs::remove_file(&tmp);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        opentaskbar_core::settings::replace_file_with_retry(&tmp, path)
+    };
+    if write().is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    false
+}
+
 /// Catalog caches whose load state lockstep with [`SymbolCatalogStatus`].
 pub(crate) trait CatalogStatusState {
     fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus;

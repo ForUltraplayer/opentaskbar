@@ -319,11 +319,18 @@ fn locales_from_source(root: &Path, errors: &mut Vec<String>) -> Vec<String> {
         errors.push("Cannot read i18n.rs for the language list".to_owned());
         return Vec::new();
     };
-    let Some(list) = source.split("pub const LANGUAGES").nth(1) else {
+    // The list lives in the `languages!` macro invocation (which generates
+    // both `LANGUAGES` and `CATALOG_SOURCES`); fall back to a literal
+    // `pub const LANGUAGES` array if one is ever restored.
+    let Some(list) = source
+        .split("languages! {")
+        .nth(1)
+        .or_else(|| source.split("pub const LANGUAGES").nth(1))
+    else {
         errors.push("LANGUAGES not found in i18n.rs".to_owned());
         return Vec::new();
     };
-    let Some(block) = list.split("];").next() else {
+    let Some(block) = list.split("\n}").next().or_else(|| list.split("];").next()) else {
         return Vec::new();
     };
     block

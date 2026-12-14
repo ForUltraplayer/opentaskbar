@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::core::Result;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use opentaskbar_design::Rgb;
 use opentaskbar_widgets::media_ambient::AmbientPalette;
@@ -88,6 +88,121 @@ pub unsafe fn draw_chip_crescent(
     }
 }
 
+/// Fills an ellipse with an existing radial brush (shared by the legacy
+/// gamma-2.2 glows below and the dock's sRGB island skies).
+///
+/// # Safety
+/// `dc` must be live and between `BeginDraw` and `EndDraw`, and `brush` must
+/// have been created from it for use on the calling thread.
+pub unsafe fn fill_radial_glow(
+    dc: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    brush: &ID2D1Brush,
+) {
+    // SAFETY: forwards the caller's live target and brush to FillEllipse.
+    unsafe {
+        dc.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: Vector2 { X: cx, Y: cy },
+                radiusX: rx,
+                radiusY: ry,
+            },
+            brush,
+        );
+    }
+}
+
+/// Radial gradient glow (legacy gamma-2.2 stop collection) filling an ellipse.
+///
+/// # Safety
+/// `dc` must be live and between `BeginDraw` and `EndDraw`.
+pub unsafe fn draw_radial_glow(
+    dc: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    stops: &[D2D1_GRADIENT_STOP],
+) -> Result<()> {
+    // SAFETY: brushes are created from and used on the caller's live target.
+    unsafe {
+        let collection = dc.CreateGradientStopCollection(
+            stops,
+            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        let brush = dc.CreateRadialGradientBrush(
+            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 { X: cx, Y: cy },
+                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                radiusX: rx,
+                radiusY: ry,
+            },
+            None,
+            &collection,
+        )?;
+        fill_radial_glow(dc, cx, cy, rx, ry, &brush);
+        Ok(())
+    }
+}
+
+/// Draws the motif at (0, 0) under a scale transform about (`cx`, `cy`), then
+/// restores the previous transform (also on failure). With `relative`, the
+/// scale/offset compose with the previous transform (the island's DPI +
+/// atlas-offset transform); without it, the transform is absolute (the flyout
+/// header's physical-pixel space).
+///
+/// # Safety
+/// `factory` and `dc` must be live and usable from the calling thread, and
+/// `dc` must be between `BeginDraw` and `EndDraw`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_atmosphere_motif_scaled(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    relative: bool,
+    scene: SurfaceAtmosphere,
+    pal: AmbientPalette,
+    is_dark: bool,
+    halo_alpha: f32,
+    progress: f32,
+) -> Result<()> {
+    // SAFETY: forwards to draw_atmosphere_motif_with_progress on the caller's target.
+    unsafe {
+        let mut previous = Matrix3x2::default();
+        dc.GetTransform(&raw mut previous);
+        let transform = if relative {
+            Matrix3x2 {
+                M11: previous.M11 * scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: previous.M22 * scale,
+                M31: previous.M31 + cx * previous.M11,
+                M32: previous.M32 + cy * previous.M22,
+            }
+        } else {
+            Matrix3x2 {
+                M11: scale,
+                M22: scale,
+                M31: cx,
+                M32: cy,
+                ..Default::default()
+            }
+        };
+        dc.SetTransform(&transform);
+        let motif = draw_atmosphere_motif_with_progress(
+            factory, dc, 0.0, 0.0, scene, pal, is_dark, halo_alpha, progress,
+        );
+        dc.SetTransform(&raw const previous);
+        motif
+    }
+}
+
 /// A static 22 DIP halo and weather, celestial, or reactive built-in silhouette,
 /// shared by chips and flyout heroes.
 ///
@@ -137,7 +252,12 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
     unsafe {
         let body_a = if is_dark { 0.55 } else { 0.45 };
         // Soft accent halo (22 DIP wide on chip / 44 DIP on flyout when scaled 2x).
-        let halo = dc.CreateGradientStopCollection(
+        draw_radial_glow(
+            dc,
+            cx,
+            cy,
+            11.0,
+            11.0,
             &[
                 D2D1_GRADIENT_STOP {
                     position: 0.0,
@@ -148,27 +268,7 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                     color: color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.0),
                 },
             ],
-            windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-            D2D1_EXTEND_MODE_CLAMP,
         )?;
-        let halo_brush = dc.CreateRadialGradientBrush(
-            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: Vector2 { X: cx, Y: cy },
-                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                radiusX: 11.0,
-                radiusY: 11.0,
-            },
-            None,
-            &halo,
-        )?;
-        dc.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: Vector2 { X: cx, Y: cy },
-                radiusX: 11.0,
-                radiusY: 11.0,
-            },
-            &halo_brush,
-        );
         // Use a crisp solar disc inside the soft halo, even at chip size.
         let draw_mini_sun = |cx: f32, cy: f32, r: f32, brush: &ID2D1SolidColorBrush| {
             dc.FillEllipse(
@@ -209,7 +309,12 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
         };
         // Flat miniature glow behind the market equilibrium line.
         let draw_mini_band = |cx: f32, cy: f32, rx: f32, ry: f32| -> Result<()> {
-            let col = dc.CreateGradientStopCollection(
+            draw_radial_glow(
+                dc,
+                cx,
+                cy,
+                rx,
+                ry,
                 &[
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
@@ -220,34 +325,18 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                         color: color_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.0),
                     },
                 ],
-                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = dc.CreateRadialGradientBrush(
-                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: Vector2 { X: cx, Y: cy },
-                    gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                    radiusX: rx,
-                    radiusY: ry,
-                },
-                None,
-                &col,
-            )?;
-            dc.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: Vector2 { X: cx, Y: cy },
-                    radiusX: rx,
-                    radiusY: ry,
-                },
-                &brush,
-            );
-            Ok(())
+            )
         };
         // Twitch broadcast-reactive motif: an on-air dot with radiating signal-wave
         // arcs while live, or a dim standby antenna dot while every channel is offline.
         if let SurfaceAtmosphere::LiveStream { live_count } = scene {
             if live_count > 0 {
-                let glow = dc.CreateGradientStopCollection(
+                draw_radial_glow(
+                    dc,
+                    cx - 2.0,
+                    cy,
+                    6.5,
+                    6.5,
                     &[
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
@@ -258,27 +347,7 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                             color: color_rgba(0xf4, 0x3f, 0x5e, 0.0),
                         },
                     ],
-                    windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
                 )?;
-                let glow_brush = dc.CreateRadialGradientBrush(
-                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: Vector2 { X: cx - 2.0, Y: cy },
-                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                        radiusX: 6.5,
-                        radiusY: 6.5,
-                    },
-                    None,
-                    &glow,
-                )?;
-                dc.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 { X: cx - 2.0, Y: cy },
-                        radiusX: 6.5,
-                        radiusY: 6.5,
-                    },
-                    &glow_brush,
-                );
                 let dot =
                     dc.CreateSolidColorBrush(&color_rgba(0xf4, 0x3f, 0x5e, body_a.max(0.9)), None)?;
                 dc.FillEllipse(
@@ -359,7 +428,12 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                 } else {
                     pal.accent
                 };
-                let glow = dc.CreateGradientStopCollection(
+                draw_radial_glow(
+                    dc,
+                    cx - 2.0,
+                    cy,
+                    6.5,
+                    6.5,
                     &[
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
@@ -370,27 +444,7 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                             color: color_rgba(beacon.0, beacon.1, beacon.2, 0.0),
                         },
                     ],
-                    windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
                 )?;
-                let glow_brush = dc.CreateRadialGradientBrush(
-                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: Vector2 { X: cx - 2.0, Y: cy },
-                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                        radiusX: 6.5,
-                        radiusY: 6.5,
-                    },
-                    None,
-                    &glow,
-                )?;
-                dc.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 { X: cx - 2.0, Y: cy },
-                        radiusX: 6.5,
-                        radiusY: 6.5,
-                    },
-                    &glow_brush,
-                );
                 let dot = dc.CreateSolidColorBrush(
                     &color_rgba(beacon.0, beacon.1, beacon.2, body_a.max(0.92)),
                     None,
@@ -770,7 +824,12 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                 } else {
                     ((0xfb, 0xbf, 0x24), (0xff, 0xf7, 0xd6))
                 };
-                let pin_stops = dc.CreateGradientStopCollection(
+                draw_radial_glow(
+                    dc,
+                    pin_x,
+                    pin_y,
+                    3.4,
+                    3.4,
                     &[
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
@@ -781,27 +840,7 @@ pub unsafe fn draw_atmosphere_motif_with_progress(
                             color: color_rgba(glow_rgb.0, glow_rgb.1, glow_rgb.2, 0.0),
                         },
                     ],
-                    windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
                 )?;
-                let pin_glow = dc.CreateRadialGradientBrush(
-                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: Vector2 { X: pin_x, Y: pin_y },
-                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                        radiusX: 3.4,
-                        radiusY: 3.4,
-                    },
-                    None,
-                    &pin_stops,
-                )?;
-                dc.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 { X: pin_x, Y: pin_y },
-                        radiusX: 3.4,
-                        radiusY: 3.4,
-                    },
-                    &pin_glow,
-                );
                 let pin_core = dc.CreateSolidColorBrush(
                     &color_rgba(
                         core_rgb.0,

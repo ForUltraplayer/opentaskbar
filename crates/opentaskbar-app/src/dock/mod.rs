@@ -98,7 +98,6 @@ pub mod layout;
 pub mod preview;
 pub mod show_desktop;
 pub mod tray;
-pub mod window_picker;
 
 use self::dcomp::{DcompEngine, PillNodes, ShellGlyph, VisualNode, WidgetInteraction};
 use self::dynamic_island::{InputDisposition, IslandInput, IslandState};

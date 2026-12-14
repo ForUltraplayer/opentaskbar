@@ -208,87 +208,27 @@ impl SettingsView {
                 .analytics_secret_buffers
                 .get(wid)
                 .map_or("", String::as_str);
-            let is_focused = focus_handle.is_focused(window);
             let has_input = !raw_buf.trim().is_empty();
 
-            let input_display = if !raw_buf.is_empty() {
-                let masked = "•".repeat(raw_buf.chars().count());
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(masked),
-                    )
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("analytics-secret-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
+            let placeholder = if has_dpapi {
+                loc::t("AnalyticsApiKeySaved")
             } else {
-                let placeholder = if has_dpapi {
-                    loc::t("AnalyticsApiKeySaved")
-                } else {
-                    loc::t("AnalyticsApiKeyLabel")
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_size(px(fonts::scaled_size(11.5)))
-                    .text_color(rgba(t.text_secondary))
-                    .child(placeholder)
+                loc::t("AnalyticsApiKeyLabel")
             };
-
-            let focus_for_click = focus_handle.clone();
-            let focus_for_keys = focus_handle.clone();
-            let secret_inner = apply_focus_ring(
-                div()
-                    .id(SharedString::from(format!("analytics-secret-input-{wid}")))
-                    .track_focus(&focus_handle)
-                    .tab_index(0)
-                    .w(px(190.0))
-                    .min_w(px(140.0))
-                    .max_w(px(220.0))
-                    .h(px(28.0))
-                    .px(px(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.0))
-                    .bg(rgba(t.surface))
-                    .border_1()
-                    .border_color(rgba(if is_focused {
-                        t.focus_indicator
-                    } else {
-                        t.border
-                    }))
-                    .cursor_text(),
+            let secret_input = self.render_secret_input(
+                SharedString::from(format!("analytics-secret-input-{wid}")),
+                190.0,
+                140.0,
+                220.0,
+                focus_handle,
+                ActiveTextField::AnalyticsSecret(wid),
+                raw_buf,
+                placeholder,
+                Some(SharedString::from(format!("analytics-secret-caret-{wid}"))),
                 t,
-                FocusPolicy::Always,
-            )
-            .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if !focus_for_keys.is_focused(window) {
-                    return;
-                }
-                if this.handle_text_field_key_down(ActiveTextField::AnalyticsSecret(wid), event, cx)
-                {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(input_display);
-
-            let secret_input = TextInput::new(secret_inner, focus_handle, cx.entity());
+                window,
+                cx,
+            );
             let secret_key = meta.secret_key;
             let key_controls = div()
                 .flex()

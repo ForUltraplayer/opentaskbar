@@ -61,8 +61,6 @@ mod ui;
 mod uninstall_cleanup;
 #[cfg(windows)]
 use opentaskbar_widgets_ui as widgets;
-#[cfg(windows)]
-mod window_picker;
 
 /// Narrow integration-test surface used by `crates/opentaskbar-app/tests/`.
 ///

@@ -469,14 +469,9 @@ impl DockState {
 
     fn apply_fullscreen_scan(&mut self, now: Instant, force_rescan: bool) {
         self.last_fullscreen_scan = Some(now);
-        let was_hidden = self.fullscreen_on_own_monitor;
         self.fullscreen_on_own_monitor =
             win32::is_any_fullscreen_on_monitor_cached(&self.monitor, force_rescan);
         self.sync_fullscreen_watch();
-        if self.fullscreen_on_own_monitor && !was_hidden {
-            // A modal picker covers the game while its window is alive.
-            window_picker::request_close_all();
-        }
         self.refresh_fullscreen_any_monitor();
     }
 

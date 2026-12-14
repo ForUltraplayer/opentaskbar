@@ -202,7 +202,6 @@ impl DockState {
                     self.hide_preview_now();
                     self.disarm_hover_intent();
                     self.hover_flyout_pending = None;
-                    window_picker::request_close_all();
                 } else if should_reassert_dock_topmost(
                     launcher_active,
                     restore_topmost,

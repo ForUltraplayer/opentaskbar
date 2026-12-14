@@ -39,30 +39,77 @@ impl SettingsPage {
     ];
     pub const BOTTOM: [Self; 3] = [Self::AiAccounts, Self::Preferences, Self::About];
 
+    /// (page, title key, icon, description key) in declaration order; the
+    /// single listing behind `title`/`icon`/`description`.
+    const TABLE: &[(Self, &str, opentaskbar_design::icons::AppIcon, &str)] = &[
+        (
+            Self::Dock,
+            "Dock",
+            opentaskbar_design::icons::AppIcon::NavDock,
+            "SettingsPageDockDescription",
+        ),
+        (
+            Self::Widgets,
+            "Widgets",
+            opentaskbar_design::icons::AppIcon::NavWidgets,
+            "SettingsPageWidgetsDescription",
+        ),
+        (
+            Self::DynamicIsland,
+            "DynamicIslandTitle",
+            opentaskbar_design::icons::AppIcon::NavDynamicIsland,
+            "DynamicIslandEnableDescription",
+        ),
+        (
+            Self::Displays,
+            "SectionDisplays",
+            opentaskbar_design::icons::AppIcon::Monitor,
+            "SettingsPageDisplaysDescription",
+        ),
+        (
+            Self::Themes,
+            "SettingsPageCustomizationTitle",
+            opentaskbar_design::icons::AppIcon::NavThemes,
+            "SettingsPageThemesDescription",
+        ),
+        (
+            Self::AiAccounts,
+            "AiAccountsHeading",
+            opentaskbar_design::icons::AppIcon::Shield,
+            "SettingDescAiUsageAccount",
+        ),
+        (
+            Self::Preferences,
+            "Preferences",
+            opentaskbar_design::icons::AppIcon::Settings,
+            "SettingsPagePreferencesDescription",
+        ),
+        (
+            Self::About,
+            "About",
+            opentaskbar_design::icons::AppIcon::NavAbout,
+            "SettingsPageAboutDescription",
+        ),
+    ];
+
+    fn entry(
+        self,
+    ) -> &'static (
+        Self,
+        &'static str,
+        opentaskbar_design::icons::AppIcon,
+        &'static str,
+    ) {
+        // Index by declaration order; TABLE must stay in the same order.
+        &Self::TABLE[self as usize]
+    }
+
     pub fn title(self) -> String {
-        match self {
-            Self::Dock => loc::t("Dock"),
-            Self::Widgets => loc::t("Widgets"),
-            Self::DynamicIsland => loc::t("DynamicIslandTitle"),
-            Self::Displays => loc::t("SectionDisplays"),
-            Self::Themes => loc::t("SettingsPageCustomizationTitle"),
-            Self::AiAccounts => loc::t("AiAccountsHeading"),
-            Self::Preferences => loc::t("Preferences"),
-            Self::About => loc::t("About"),
-        }
+        loc::t(self.entry().1)
     }
 
     pub fn icon(self) -> opentaskbar_design::icons::AppIcon {
-        match self {
-            Self::Dock => opentaskbar_design::icons::AppIcon::NavDock,
-            Self::Widgets => opentaskbar_design::icons::AppIcon::NavWidgets,
-            Self::DynamicIsland => opentaskbar_design::icons::AppIcon::NavDynamicIsland,
-            Self::Displays => opentaskbar_design::icons::AppIcon::Monitor,
-            Self::Themes => opentaskbar_design::icons::AppIcon::NavThemes,
-            Self::AiAccounts => opentaskbar_design::icons::AppIcon::Shield,
-            Self::Preferences => opentaskbar_design::icons::AppIcon::Settings,
-            Self::About => opentaskbar_design::icons::AppIcon::NavAbout,
-        }
+        self.entry().2
     }
 
     pub fn glyph(self) -> &'static str {
@@ -70,16 +117,7 @@ impl SettingsPage {
     }
 
     pub fn description(self) -> String {
-        match self {
-            Self::Dock => loc::t("SettingsPageDockDescription"),
-            Self::Widgets => loc::t("SettingsPageWidgetsDescription"),
-            Self::DynamicIsland => loc::t("DynamicIslandEnableDescription"),
-            Self::Displays => loc::t("SettingsPageDisplaysDescription"),
-            Self::Themes => loc::t("SettingsPageThemesDescription"),
-            Self::AiAccounts => loc::t("SettingDescAiUsageAccount"),
-            Self::Preferences => loc::t("SettingsPagePreferencesDescription"),
-            Self::About => loc::t("SettingsPageAboutDescription"),
-        }
+        loc::t(self.entry().3)
     }
 }
 

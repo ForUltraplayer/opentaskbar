@@ -45,21 +45,40 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
+    /// (section, canonical slug, accepted aliases) in navigation order; the
+    /// single listing behind `slug`, `parse`, and `ALL`.
+    const TABLE: &[(Self, &str, &[&str])] = &[
+        (Self::Dock, "dock", &[]),
+        (Self::Animations, "animations", &["animation"]),
+        (Self::Widgets, "widgets", &["widget"]),
+        (
+            Self::DynamicIsland,
+            "island",
+            &["dynamic-island", "dynamicisland"],
+        ),
+        (Self::Displays, "displays", &["display", "monitors"]),
+        (Self::Themes, "themes", &["theme", "appearance"]),
+        (Self::AiAccounts, "ai-accounts", &["aiaccounts", "ai"]),
+        (Self::Shortcuts, "shortcuts", &["hotkeys", "keys"]),
+        (
+            Self::Preferences,
+            "preferences",
+            &["general", "system", "advanced"],
+        ),
+        (Self::About, "about", &[]),
+    ];
+
     /// Canonical lowercase slug used in URIs, CLI arguments, and `--settings-section`.
     #[must_use]
     pub const fn slug(self) -> &'static str {
-        match self {
-            Self::Dock => "dock",
-            Self::Animations => "animations",
-            Self::Widgets => "widgets",
-            Self::DynamicIsland => "island",
-            Self::Displays => "displays",
-            Self::Themes => "themes",
-            Self::AiAccounts => "ai-accounts",
-            Self::Shortcuts => "shortcuts",
-            Self::Preferences => "preferences",
-            Self::About => "about",
+        let mut index = 0;
+        while index < Self::TABLE.len() {
+            if Self::TABLE[index].0 as u8 == self as u8 {
+                return Self::TABLE[index].1;
+            }
+            index += 1;
         }
+        ""
     }
 
     /// All supported canonical section slugs in navigation order.
@@ -79,19 +98,11 @@ impl SettingsSection {
     /// Parses a section slug (case-insensitive, accepting friendly aliases).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "dock" => Some(Self::Dock),
-            "animations" | "animation" => Some(Self::Animations),
-            "widgets" | "widget" => Some(Self::Widgets),
-            "island" | "dynamic-island" | "dynamicisland" => Some(Self::DynamicIsland),
-            "displays" | "display" | "monitors" => Some(Self::Displays),
-            "themes" | "theme" | "appearance" => Some(Self::Themes),
-            "ai-accounts" | "aiaccounts" | "ai" => Some(Self::AiAccounts),
-            "shortcuts" | "hotkeys" | "keys" => Some(Self::Shortcuts),
-            "preferences" | "general" | "system" | "advanced" => Some(Self::Preferences),
-            "about" => Some(Self::About),
-            _ => None,
-        }
+        let needle = raw.trim().to_ascii_lowercase();
+        Self::TABLE
+            .iter()
+            .find(|(_, slug, aliases)| needle == *slug || aliases.contains(&needle.as_str()))
+            .map(|(section, _, _)| *section)
     }
 }
 
@@ -178,6 +189,18 @@ impl fmt::Display for ExternalCommandError {
 
 impl std::error::Error for ExternalCommandError {}
 
+/// No-argument commands reject any `/argument` suffix.
+fn no_arg(
+    arg: Option<&str>,
+    command: ExternalCommand,
+) -> Result<ExternalCommand, ExternalCommandError> {
+    if arg.is_some() {
+        Err(ExternalCommandError::InvalidArgument)
+    } else {
+        Ok(command)
+    }
+}
+
 /// Validates and parses either an `opentaskbar://...` URI or a plain CLI command string.
 pub fn parse_external_command(raw: &str) -> Result<ExternalCommand, ExternalCommandError> {
     if raw.len() > MAX_COMMAND_BYTES {
@@ -254,48 +277,13 @@ pub fn parse_external_command(raw: &str) -> Result<ExternalCommand, ExternalComm
                 widget_id: canonical,
             })
         }
-        "toggle-dock" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::ToggleDock)
-        }
-        "show-dock" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::ShowDock)
-        }
-        "hide-dock" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::HideDock)
-        }
-        "toggle-focus" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::ToggleFocus)
-        }
-        "reload-settings" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::ReloadSettings)
-        }
-        "toggle-island" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::ToggleIsland)
-        }
-        "quit" => {
-            if arg.is_some() {
-                return Err(ExternalCommandError::InvalidArgument);
-            }
-            Ok(ExternalCommand::Quit)
-        }
+        "toggle-dock" => no_arg(arg, ExternalCommand::ToggleDock),
+        "show-dock" => no_arg(arg, ExternalCommand::ShowDock),
+        "hide-dock" => no_arg(arg, ExternalCommand::HideDock),
+        "toggle-focus" => no_arg(arg, ExternalCommand::ToggleFocus),
+        "reload-settings" => no_arg(arg, ExternalCommand::ReloadSettings),
+        "toggle-island" => no_arg(arg, ExternalCommand::ToggleIsland),
+        "quit" => no_arg(arg, ExternalCommand::Quit),
         _ => Err(ExternalCommandError::UnknownCommand),
     }
 }
@@ -398,11 +386,26 @@ struct CommandCatalog<'a> {
 #[derive(Serialize)]
 struct CommandCatalogEntry<'a> {
     id: &'a str,
-    uri: &'a str,
-    cli: &'a str,
+    uri: String,
+    cli: String,
     description: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     examples: Vec<&'a str>,
+}
+
+/// Catalog entry for a no-argument command: uri/cli derive from the id.
+fn simple_catalog_entry<'a>(
+    id: &'a str,
+    description: &'a str,
+    examples: Vec<&'a str>,
+) -> CommandCatalogEntry<'a> {
+    CommandCatalogEntry {
+        id,
+        uri: format!("{URI_PREFIX}{id}"),
+        cli: format!("OpenTaskBar.exe --command {id}"),
+        description,
+        examples,
+    }
 }
 
 /// Builds the machine-readable JSON catalog printed by `--list-commands` and `--export-commands`.
@@ -415,8 +418,8 @@ pub fn commands_catalog_json() -> String {
         commands: vec![
             CommandCatalogEntry {
                 id: "open-settings",
-                uri: "opentaskbar://open-settings[/<section>]",
-                cli: "OpenTaskBar.exe --command open-settings[/<section>]",
+                uri: "opentaskbar://open-settings[/<section>]".to_owned(),
+                cli: "OpenTaskBar.exe --command open-settings[/<section>]".to_owned(),
                 description: "Open OpenTaskBar Settings, optionally jumping directly to a section.",
                 examples: vec![
                     "opentaskbar://open-settings",
@@ -427,8 +430,8 @@ pub fn commands_catalog_json() -> String {
             },
             CommandCatalogEntry {
                 id: "toggle-flyout",
-                uri: "opentaskbar://toggle-flyout/<widget_id>",
-                cli: "OpenTaskBar.exe --command toggle-flyout/<widget_id>",
+                uri: "opentaskbar://toggle-flyout/<widget_id>".to_owned(),
+                cli: "OpenTaskBar.exe --command toggle-flyout/<widget_id>".to_owned(),
                 description: "Toggle a widget flyout open or closed.",
                 examples: vec![
                     "opentaskbar://toggle-flyout/weather",
@@ -440,55 +443,29 @@ pub fn commands_catalog_json() -> String {
                     "opentaskbar://toggle-flyout/stats",
                 ],
             },
-            CommandCatalogEntry {
-                id: "toggle-dock",
-                uri: "opentaskbar://toggle-dock",
-                cli: "OpenTaskBar.exe --command toggle-dock",
-                description: "Toggle dock visibility between shown and hidden.",
-                examples: vec![],
-            },
-            CommandCatalogEntry {
-                id: "show-dock",
-                uri: "opentaskbar://show-dock",
-                cli: "OpenTaskBar.exe --command show-dock",
-                description: "Reveal the dock.",
-                examples: vec![],
-            },
-            CommandCatalogEntry {
-                id: "hide-dock",
-                uri: "opentaskbar://hide-dock",
-                cli: "OpenTaskBar.exe --command hide-dock",
-                description: "Hide the dock until shown again.",
-                examples: vec![],
-            },
-            CommandCatalogEntry {
-                id: "toggle-focus",
-                uri: "opentaskbar://toggle-focus",
-                cli: "OpenTaskBar.exe --command toggle-focus",
-                description: "Start or pause the Focus timer.",
-                examples: vec![],
-            },
-            CommandCatalogEntry {
-                id: "reload-settings",
-                uri: "opentaskbar://reload-settings",
-                cli: "OpenTaskBar.exe --command reload-settings",
-                description: "Reload settings from disk without restarting the dock.",
-                examples: vec![],
-            },
-            CommandCatalogEntry {
-                id: "toggle-island",
-                uri: "opentaskbar://toggle-island",
-                cli: "OpenTaskBar.exe --command toggle-island",
-                description: "Expand or collapse the Dynamic Island when enabled.",
-                examples: vec![],
-            },
-            CommandCatalogEntry {
-                id: "quit",
-                uri: "opentaskbar://quit",
-                cli: "OpenTaskBar.exe --command quit",
-                description: "Exit OpenTaskBar cleanly and restore the Windows taskbar.",
-                examples: vec![],
-            },
+            simple_catalog_entry(
+                "toggle-dock",
+                "Toggle dock visibility between shown and hidden.",
+                vec![],
+            ),
+            simple_catalog_entry("show-dock", "Reveal the dock.", vec![]),
+            simple_catalog_entry("hide-dock", "Hide the dock until shown again.", vec![]),
+            simple_catalog_entry("toggle-focus", "Start or pause the Focus timer.", vec![]),
+            simple_catalog_entry(
+                "reload-settings",
+                "Reload settings from disk without restarting the dock.",
+                vec![],
+            ),
+            simple_catalog_entry(
+                "toggle-island",
+                "Expand or collapse the Dynamic Island when enabled.",
+                vec![],
+            ),
+            simple_catalog_entry(
+                "quit",
+                "Exit OpenTaskBar cleanly and restore the Windows taskbar.",
+                vec![],
+            ),
         ],
         settings_sections: SettingsSection::ALL.iter().map(|s| s.slug()).collect(),
         widget_ids: &settings::SUPPORTED_WIDGET_IDS,

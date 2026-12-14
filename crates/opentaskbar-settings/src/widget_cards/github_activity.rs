@@ -115,85 +115,24 @@ impl SettingsView {
         let has_input = !raw_buf.trim().is_empty();
         let settings_writable = self.settings_unreadable.is_none();
         let focus_handle = self.github_activity_secret_focus.clone();
-        let is_focused = focus_handle.is_focused(window);
-        let input_display = if raw_buf.is_empty() {
-            let placeholder = if is_saved {
-                loc::t("GitHubActivityTokenStored")
-            } else {
-                loc::t("GitHubActivityTokenPlaceholder")
-            };
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .text_color(rgba(t.text_secondary))
-                .child(placeholder)
+        let placeholder = if is_saved {
+            loc::t("GitHubActivityTokenStored")
         } else {
-            let masked = "•".repeat(raw_buf.chars().count());
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .text_color(rgba(t.text_primary))
-                        .child(masked),
-                )
-                .when(is_focused, |line| {
-                    line.child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(1.0))
-                            .h(px(13.0))
-                            .bg(rgba(t.text_primary)),
-                    )
-                })
+            loc::t("GitHubActivityTokenPlaceholder")
         };
-        let focus_for_click = focus_handle.clone();
-        let focus_for_keys = focus_handle.clone();
-        let secret_input = TextInput::new(
-            div()
-                .id("github-activity-token-input")
-                .track_focus(&focus_handle)
-                .tab_index(0)
-                .w(px(212.0))
-                .min_w(px(140.0))
-                .max_w(px(260.0))
-                .h(px(28.0))
-                .px(px(9.0))
-                .flex()
-                .items_center()
-                .rounded(px(7.0))
-                .bg(rgba(t.surface))
-                .border_1()
-                .border_color(rgba(if is_focused {
-                    t.focus_indicator
-                } else {
-                    t.border
-                }))
-                .cursor_text()
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    focus_for_click.focus(window);
-                    cx.notify();
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    if focus_for_keys.is_focused(window)
-                        && this.handle_text_field_key_down(
-                            ActiveTextField::GitHubActivitySecret,
-                            event,
-                            cx,
-                        )
-                    {
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(input_display),
+        let secret_input = self.render_secret_input(
+            SharedString::from("github-activity-token-input"),
+            212.0,
+            140.0,
+            260.0,
             focus_handle,
-            cx.entity(),
+            ActiveTextField::GitHubActivitySecret,
+            raw_buf,
+            placeholder,
+            None,
+            t,
+            window,
+            cx,
         );
         let key_controls = div()
             .flex()

@@ -4525,32 +4525,21 @@ fn draw_header_motif_with_progress(
     dark: bool,
     progress: f32,
 ) -> windows::core::Result<()> {
-    use windows_numerics::Matrix3x2;
     let target = d2d.target();
     // SAFETY: the bound render target outlives its temporary transform, restored even on failure.
     unsafe {
-        let mut previous = Matrix3x2::default();
-        target.GetTransform(&mut previous);
-
-        target.SetTransform(&Matrix3x2 {
-            M11: scale,
-            M22: scale,
-            M31: x,
-            M32: y,
-            ..Default::default()
-        });
-        let motif = crate::atmosphere_motif::draw_atmosphere_motif_with_progress(
+        crate::atmosphere_motif::draw_atmosphere_motif_scaled(
             d2d.factory(),
             target,
-            0.0,
-            0.0,
+            x,
+            y,
+            scale,
+            false,
             scene,
             sky,
             dark,
             0.26,
             progress,
-        );
-        target.SetTransform(&previous);
-        motif
+        )
     }
 }

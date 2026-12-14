@@ -26,7 +26,6 @@ impl DockState {
 
     /// Session switch / lock resets all transient UI (`App.xaml.cs` SessionSwitch).
     pub(crate) fn reset_transient_ui(&mut self) {
-        window_picker::request_close_all();
         self.island.reset_transient();
         self.cancel_edit_press();
         self.keyboard_focus = None;

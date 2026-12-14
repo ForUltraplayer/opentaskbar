@@ -721,29 +721,19 @@ unsafe fn draw_caffeine_sky(
                 },
             ],
         )?;
-        let mut previous = Matrix3x2::default();
-        dc.GetTransform(&raw mut previous);
-        // The island transform is a pure scale + translation (DPI and atlas offset).
-        dc.SetTransform(&Matrix3x2 {
-            M11: previous.M11 * scale,
-            M12: 0.0,
-            M21: 0.0,
-            M22: previous.M22 * scale,
-            M31: previous.M31 + cx * previous.M11,
-            M32: previous.M32 + cy * previous.M22,
-        });
-        let motif = crate::dock::dcomp::draw_atmosphere_motif(
+        crate::dock::dcomp::draw_atmosphere_motif_scaled(
             &dcomp.d2d_factory,
             dc,
-            0.0,
-            0.0,
+            cx,
+            cy,
+            scale,
+            true,
             SurfaceAtmosphere::Caffeine(mood),
             pal,
             is_dark,
             0.26,
-        );
-        dc.SetTransform(&raw const previous);
-        motif
+            0.0,
+        )
     }
 }
 
@@ -766,14 +756,7 @@ unsafe fn draw_radial_glow(
             None,
             &col,
         )?;
-        dc.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: Vector2 { X: cx, Y: cy },
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &brush,
-        );
+        crate::dock::dcomp::fill_radial_glow(dc, cx, cy, radius, radius, &brush);
         Ok(())
     }
 }
@@ -962,45 +945,6 @@ unsafe fn draw_snow(
     }
 }
 
-unsafe fn draw_crescent_moon(
-    dcomp: &DcompEngine,
-    dc: &ID2D1DeviceContext,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    alpha: f32,
-) -> Result<()> {
-    unsafe {
-        // Outer luminous circle clipped by an offset circle using D2D CombineWithGeometry(EXCLUDE).
-        let outer = dcomp.d2d_factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
-            point: Vector2 { X: cx, Y: cy },
-            radiusX: radius,
-            radiusY: radius,
-        })?;
-        let cutout = dcomp.d2d_factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
-            point: Vector2 {
-                X: cx + radius * 0.44,
-                Y: cy - radius * 0.24,
-            },
-            radiusX: radius * 0.86,
-            radiusY: radius * 0.86,
-        })?;
-        let crescent: ID2D1PathGeometry = dcomp.d2d_factory.CreatePathGeometry()?.into();
-        let sink = crescent.Open()?;
-        outer.CombineWithGeometry(
-            &cutout,
-            windows::Win32::Graphics::Direct2D::D2D1_COMBINE_MODE_EXCLUDE,
-            None,
-            0.25,
-            &sink,
-        )?;
-        sink.Close()?;
-        let brush = dc.CreateSolidColorBrush(&rgba(0xe8, 0xf0, 0xff, alpha), None)?;
-        dc.FillGeometry(&crescent, &brush, None);
-        Ok(())
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_clear_weather(
     dcomp: &DcompEngine,
@@ -1049,7 +993,15 @@ unsafe fn draw_clear_weather(
                     },
                 ],
             )?;
-            draw_crescent_moon(dcomp, dc, mx, my, if h < 80.0 { 6.5 } else { 11.0 }, 0.74)?;
+            crate::dock::dcomp::draw_chip_crescent(
+                &dcomp.d2d_factory,
+                dc,
+                mx,
+                my,
+                if h < 80.0 { 6.5 } else { 11.0 },
+                (0xe8, 0xf0, 0xff),
+                0.74,
+            )?;
             let count = if h < 80.0 { 14 } else { 28 };
             for p in particles.iter().take(count) {
                 let a = 0.12 + 0.32 * (0.5 + 0.5 * p.phase.sin());
@@ -1421,12 +1373,13 @@ unsafe fn draw_clock_sky(
                 },
             ],
         )?;
-        draw_crescent_moon(
-            dcomp,
+        crate::dock::dcomp::draw_chip_crescent(
+            &dcomp.d2d_factory,
             dc,
             mx,
             my,
             if h < 80.0 { 6.5 } else { 11.5 },
+            (0xe8, 0xf0, 0xff),
             (if is_dark { 0.76 } else { 0.52 }) * star_strength,
         )?;
         let count = if h < 80.0 { 16 } else { 32 };
@@ -1851,7 +1804,15 @@ unsafe fn draw_prayer_sky(
                         },
                     ],
                 )?;
-                draw_crescent_moon(dcomp, dc, cx, cy, r, if is_dark { 0.84 } else { 0.68 })?;
+                crate::dock::dcomp::draw_chip_crescent(
+                    &dcomp.d2d_factory,
+                    dc,
+                    cx,
+                    cy,
+                    r,
+                    (0xe8, 0xf0, 0xff),
+                    if is_dark { 0.84 } else { 0.68 },
+                )?;
                 let horizon = cy + r * 1.7;
                 draw_haze_band(
                     dc,
@@ -1973,7 +1934,15 @@ unsafe fn draw_prayer_sky(
                         },
                     ],
                 )?;
-                draw_crescent_moon(dcomp, dc, cx, cy, r, if is_dark { 0.84 } else { 0.68 })?;
+                crate::dock::dcomp::draw_chip_crescent(
+                    &dcomp.d2d_factory,
+                    dc,
+                    cx,
+                    cy,
+                    r,
+                    (0xe8, 0xf0, 0xff),
+                    if is_dark { 0.84 } else { 0.68 },
+                )?;
                 draw_star(dc, cx - 16.0 * scale, cy - 4.0 * scale, 1.0, is_dark)?;
                 if !compact {
                     draw_star(dc, cx + 13.0 * scale, cy + 6.0 * scale, 1.0, is_dark)?;

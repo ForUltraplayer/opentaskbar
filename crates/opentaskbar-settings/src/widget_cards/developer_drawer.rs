@@ -123,6 +123,110 @@ impl SettingsView {
 
         TextInput::new(secret_inner, focus_handle, cx.entity()).into_any_element()
     }
+
+    /// Masked secret input shared by the DPAPI key rows (GitHub token, stock
+    /// market key, analytics and social secrets): bullet-masked display or
+    /// placeholder, bordered focusable box, click-to-focus and key handling
+    /// for the caller's `ActiveTextField`. `caret_id` selects the blinking
+    /// caret (and focus ring) used by the analytics/social rows; `None`
+    /// keeps the static caret of the GitHub/stock rows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_secret_input(
+        &self,
+        id: SharedString,
+        width: f32,
+        min_width: f32,
+        max_width: f32,
+        focus_handle: FocusHandle,
+        field: ActiveTextField,
+        raw_buf: &str,
+        placeholder: String,
+        caret_id: Option<SharedString>,
+        t: &UiTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_focused = focus_handle.is_focused(window);
+        let input_display = if raw_buf.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_size(px(fonts::scaled_size(11.5)))
+                .text_color(rgba(t.text_secondary))
+                .child(placeholder)
+        } else {
+            let masked = "\u{2022}".repeat(raw_buf.chars().count());
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_color(rgba(t.text_primary))
+                        .child(masked),
+                )
+                .when(is_focused, |line| {
+                    line.child(match &caret_id {
+                        Some(caret_id) => opentaskbar_ui::text_input::blinking_caret(
+                            caret_id.clone(),
+                            t.text_primary,
+                            is_focused,
+                        ),
+                        None => div()
+                            .flex_shrink_0()
+                            .w(px(1.0))
+                            .h(px(13.0))
+                            .bg(rgba(t.text_primary))
+                            .into_any_element(),
+                    })
+                })
+        };
+        let focus_for_click = focus_handle.clone();
+        let focus_for_keys = focus_handle.clone();
+        let inner = div()
+            .id(id)
+            .track_focus(&focus_handle)
+            .tab_index(0)
+            .w(px(width))
+            .min_w(px(min_width))
+            .max_w(px(max_width))
+            .h(px(28.0))
+            .px(px(9.0))
+            .flex()
+            .items_center()
+            .rounded(px(7.0))
+            .bg(rgba(t.surface))
+            .border_1()
+            .border_color(rgba(if is_focused {
+                t.focus_indicator
+            } else {
+                t.border
+            }))
+            .cursor_text();
+        let inner = if caret_id.is_some() {
+            apply_focus_ring(inner, t, FocusPolicy::Always)
+        } else {
+            inner
+        };
+        let inner = inner
+            .on_click(cx.listener(move |_, _, window, cx| {
+                focus_for_click.focus(window);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if focus_for_keys.is_focused(window)
+                    && this.handle_text_field_key_down(field, event, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(input_display);
+        TextInput::new(inner, focus_handle, cx.entity()).into_any_element()
+    }
 }
 
 #[derive(Clone, Copy)]

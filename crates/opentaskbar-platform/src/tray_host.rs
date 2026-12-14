@@ -15,9 +15,6 @@
 //! bu biçimlerin hepsini kabul eder; yeni pinler de host başlangıcında registry
 //! anlık görüntüsü üzerinden çözümlenir.
 //!
-//! `start_host()` Explorer'ın `Shell_TrayWnd` penceresine dokunmaz; yalnızca
-//! dock'a sabitlenmiş uygulamalar için ikinci bir `Shell_NotifyIcon` ikonu
-//! açan `tray_icon_host` üzerinden gerçek host'u yönetir.
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
@@ -783,11 +780,6 @@ fn merge_registry_icon(
             icons.push(icon);
         }
     }
-}
-
-/// Removes all hosted icons and stops the host thread.
-pub fn stop_host() {
-    super::tray_icon_host::stop();
 }
 
 #[cfg(test)]

@@ -628,7 +628,7 @@ fn interrupted_atomic_replace_never_leaves_a_partial_schedule() {
         std::process::id()
     ));
     std::fs::write(&path, truncated).unwrap();
-    assert!(atomic_prayer_write(&path, raw.as_bytes()));
+    assert!(atomic_write_file(&path, raw.as_bytes()));
     let loaded = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     assert!(loaded.len() < 500);

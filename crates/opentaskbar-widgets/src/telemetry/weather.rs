@@ -766,38 +766,29 @@ fn load_districts_cache() -> std::collections::HashMap<String, Vec<PlaceSuggesti
     let Some(path) = districts_cache_path() else {
         return std::collections::HashMap::new();
     };
-    let Some(raw) = std::fs::read_to_string(path).ok() else {
-        return std::collections::HashMap::new();
-    };
-    let mut cache: std::collections::HashMap<String, Vec<PlaceSuggestion>> =
-        serde_json::from_str(&raw).unwrap_or_default();
-    for places in cache.values_mut() {
-        places.retain(|place| {
-            !place.name.trim().is_empty()
-                && place.latitude.is_finite()
-                && place.longitude.is_finite()
-                && (-90.0..=90.0).contains(&place.latitude)
-                && (-180.0..=180.0).contains(&place.longitude)
-        });
-    }
-    cache.retain(|_, places| !places.is_empty());
-    cache
+    load_json_cache(&path, usize::MAX, |raw| {
+        let mut cache: std::collections::HashMap<String, Vec<PlaceSuggestion>> =
+            serde_json::from_str(raw).ok()?;
+        for places in cache.values_mut() {
+            places.retain(|place| {
+                !place.name.trim().is_empty()
+                    && place.latitude.is_finite()
+                    && place.longitude.is_finite()
+                    && (-90.0..=90.0).contains(&place.latitude)
+                    && (-180.0..=180.0).contains(&place.longitude)
+            });
+        }
+        cache.retain(|_, places| !places.is_empty());
+        Some(cache)
+    })
+    .unwrap_or_default()
 }
 
 fn store_districts_cache(cache: &std::collections::HashMap<String, Vec<PlaceSuggestion>>) {
     let Some(path) = districts_cache_path() else {
         return;
     };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let Ok(raw) = serde_json::to_string(cache) else {
-        return;
-    };
-    let _ = std::fs::write(path, raw);
+    let _ = store_json_cache(&path, cache);
 }
 
 /// [`fetch_city_districts`] with an on-disk cache: the first visit to a city

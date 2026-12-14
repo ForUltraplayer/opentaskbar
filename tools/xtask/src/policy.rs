@@ -446,7 +446,6 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-platform/src/monitors.rs",
     "crates/opentaskbar-platform/src/taskbar_overlay.rs",
     "crates/opentaskbar-platform/src/tray_host.rs",
-    "crates/opentaskbar-platform/src/tray_icon_host.rs",
     "crates/opentaskbar-platform/src/win32_ex.rs",
     "crates/opentaskbar-platform/src/win32_helpers.rs",
     "crates/opentaskbar-shell/src/appbar.rs",

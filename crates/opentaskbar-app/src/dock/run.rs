@@ -748,10 +748,6 @@ pub unsafe extern "system" fn escape_cancel_hook(
             pid,
             std::process::id(),
         );
-    if own_window && window_picker::any_active() {
-        // The focused window picker is outside the dock's `WM_KEYDOWN` path.
-        window_picker::request_close_all();
-    }
     if !own_window {
         DOCK_HWNDS.with(|list| {
             for hwnd in list.borrow().iter() {
@@ -1602,7 +1598,6 @@ pub fn run(mut settings: DockSettings) {
     loop {
         let startup_t0 = Instant::now();
         super::autohide::reset_hidden_dock_count();
-        window_picker::set_picker_enabled(settings.previews_enabled);
         crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&settings);
         sync_replace_volume_osd(&settings);
@@ -2051,7 +2046,6 @@ pub fn run(mut settings: DockSettings) {
         if !rebuilding {
             #[cfg(not(feature = "store"))]
             crate::platform::live_tray::stop();
-            tray_host::stop_host();
             crate::platform::radio::stop_state_monitor();
         }
         DOCK_HWNDS.with(|list| list.borrow_mut().clear());

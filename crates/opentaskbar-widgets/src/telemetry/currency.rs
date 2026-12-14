@@ -713,27 +713,16 @@ pub(super) fn build_open_er_snapshot(
 }
 
 fn load_disk_open_er() -> Option<OpenErSnapshot> {
-    let path = open_er_disk_cache_path();
-    let meta = std::fs::metadata(&path).ok()?;
-    if meta.len() > MAX_FX_OPEN_BYTES as u64 {
-        return None;
-    }
-    let body = std::fs::read_to_string(&path).ok()?;
-    parse_open_er_json(&body).ok()
+    load_json_cache(&open_er_disk_cache_path(), MAX_FX_OPEN_BYTES, |body| {
+        parse_open_er_json(body).ok()
+    })
 }
 
 fn save_disk_open_er(body: &str) {
     if body.len() > MAX_FX_OPEN_BYTES {
         return;
     }
-    let path = open_er_disk_cache_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = atomic_write_file(&open_er_disk_cache_path(), body.as_bytes());
 }
 
 fn fetch_open_er_snapshot() -> Result<OpenErSnapshot, String> {

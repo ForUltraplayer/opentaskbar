@@ -381,8 +381,11 @@ pub fn parse_prayer_cache(raw: &str) -> Option<PrayerCache> {
 
 /// Reads the two-day cache for the given selection fingerprint from disk.
 pub fn load_prayer_cache(cc: &str, city: &str, method: u8) -> Option<PrayerCache> {
-    let raw = std::fs::read_to_string(prayer_cache_path()).ok()?;
-    let cache = parse_prayer_cache(&raw)?;
+    let cache = load_json_cache(
+        &prayer_cache_path(),
+        PRAYER_CACHE_MAX_BYTES,
+        parse_prayer_cache,
+    )?;
     (cache.own_fingerprint() == PrayerCache::fingerprint(cc, city, method)).then_some(cache)
 }
 
@@ -407,8 +410,7 @@ pub fn prayer_cache_path_for_fingerprint(fingerprint: &str) -> PathBuf {
 pub fn load_prayer_cache_for(cc: &str, city: &str, method: u8) -> Option<PrayerCache> {
     let fingerprint = PrayerCache::fingerprint(cc, city, method);
     let path = prayer_cache_path_for_fingerprint(&fingerprint);
-    if let Ok(raw) = std::fs::read_to_string(&path)
-        && let Some(cache) = parse_prayer_cache(&raw)
+    if let Some(cache) = load_json_cache(&path, PRAYER_CACHE_MAX_BYTES, parse_prayer_cache)
         && cache.own_fingerprint() == fingerprint
     {
         return Some(cache);
@@ -421,7 +423,7 @@ pub fn store_prayer_cache_for(cache: &PrayerCache) -> bool {
     let Some(json) = cache.minified() else {
         return false;
     };
-    atomic_prayer_write(
+    atomic_write_file(
         &prayer_cache_path_for_fingerprint(&cache.own_fingerprint()),
         json.as_bytes(),
     )
@@ -433,31 +435,7 @@ pub fn store_prayer_cache(cache: &PrayerCache) -> bool {
     let Some(json) = cache.minified() else {
         return false;
     };
-    atomic_prayer_write(&prayer_cache_path(), json.as_bytes())
-}
-
-fn atomic_prayer_write(path: &Path, bytes: &[u8]) -> bool {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let write = || -> std::io::Result<()> {
-        use std::io::Write;
-        let _ = std::fs::remove_file(&tmp);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        opentaskbar_core::settings::replace_file_with_retry(&tmp, path)
-    };
-    if write().is_ok() {
-        return true;
-    }
-    let _ = std::fs::remove_file(&tmp);
-    false
+    atomic_write_file(&prayer_cache_path(), json.as_bytes())
 }
 
 // ---- Aladhan response parsing ----
@@ -940,7 +918,7 @@ pub fn store_prayer_meta(meta: &PrayerMeta) -> bool {
     let Ok(json) = serde_json::to_string(meta) else {
         return false;
     };
-    atomic_prayer_write(&prayer_meta_path(), json.as_bytes())
+    atomic_write_file(&prayer_meta_path(), json.as_bytes())
 }
 
 /// One retrieval request: normalized selection plus the resolved method.

@@ -90,9 +90,6 @@ impl DockState {
     }
 
     pub(crate) fn reload_settings_live(&mut self) {
-        // A settings change may disable previews or reorder the dock: close any
-        // modal picker instead of leaving a stale snapshot on screen.
-        window_picker::request_close_all();
         // Display/DPI changes rebuild the docks with a fresh monitor snapshot.
         // Ordinary live edits can arrive every 33 ms; reuse that snapshot here.
         let path = settings::settings_path();
@@ -158,7 +155,6 @@ impl DockState {
         self.invalidate_native_visibility();
         self.manual_hidden_override = None;
         self.widget_runtime.sync_countdown_default(&self.settings);
-        window_picker::set_picker_enabled(self.settings.previews_enabled);
         crate::platform::launcher_compat::set_enabled(self.settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&self.settings);
         sync_replace_volume_osd(&self.settings);
