@@ -308,7 +308,6 @@ struct Session {
     next_capture: Instant,
     shown_at: Option<Instant>,
     fade_done: bool,
-    last_cursor: Option<(f32, f32)>,
     wheel: HHOOK,
 }
 
@@ -354,7 +353,6 @@ impl Session {
             next_capture: now,
             shown_at: None,
             fade_done: false,
-            last_cursor: None,
             wheel: null_mut(),
         };
         // A fast tap can commit straight from the snapshot, before allocating surfaces.
@@ -451,58 +449,6 @@ impl Session {
             self.timer(FRAME_MS)?;
         }
         Ok(())
-    }
-
-    fn hover(&mut self, x: f32, y: f32) -> Result<()> {
-        // Only stationary layouts support hover-to-select. In sliding 3D carousels
-        // (CoverFlow / ReflectiveDeck), moving cards under the pointer creates a
-        // left/right oscillation feedback loop (click and wheel still work).
-        if matches!(
-            self.style,
-            AltTabStyle::CoverFlow | AltTabStyle::ReflectiveDeck
-        ) {
-            return Ok(());
-        }
-        // Ignore the initial stationary cursor position when the overlay opens.
-        if let Some((lx, ly)) = self.last_cursor {
-            if (x - lx).abs() + (y - ly).abs() < 4.0 {
-                return Ok(());
-            }
-        } else {
-            self.last_cursor = Some((x, y));
-            return Ok(());
-        }
-        self.last_cursor = Some((x, y));
-
-        let Some(scene) = &mut self.scene else {
-            return Ok(());
-        };
-        let Some(next) = scene.hit(self.windows.len(), self.selected, x, y) else {
-            return Ok(());
-        };
-        if next == self.selected {
-            return Ok(());
-        }
-        let prev = self.selected;
-        self.selected = next;
-        if MOTION.get() {
-            if self.style == AltTabStyle::RadialWheel {
-                let (_, slices) = scene.layout.radial_window(self.windows.len(), next);
-                if slices > 1 {
-                    let n = slices as isize;
-                    let raw = (next as isize - prev as isize).rem_euclid(n);
-                    let delta = if raw > n / 2 { raw - n } else { raw };
-                    self.spring.shift_by(delta as f32);
-                }
-            } else if self.style != AltTabStyle::OverviewGrid {
-                let delta = (next as isize - prev as isize) as f32;
-                self.spring.shift_by(delta);
-            }
-        }
-        self.last = Instant::now();
-        scene.focus(next, &self.windows[next])?;
-        scene.arrange(next, self.spring.offset)?;
-        self.timer(FRAME_MS)
     }
 
     /// Sends `WM_CLOSE` to the window at `index` and rebuilds the scene without
@@ -637,10 +583,6 @@ fn handle(
         return Ok(None);
     }
     let Some(session) = slot else { return Ok(None) };
-    if msg == WM_MOUSEMOVE {
-        session.hover(f32::from(l as i16), f32::from((l >> 16) as i16))?;
-        return Ok(None);
-    }
     if msg == CLOSE_SELECTED {
         if session.close_window(session.selected)? {
             ACTIVE.store(false, Ordering::Release);
@@ -716,13 +658,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 | WM_DISPLAYCHANGE
                 | WM_LBUTTONUP
                 | WM_MBUTTONUP
-                | WM_MOUSEMOVE
         )
     {
         let result = SESSION.with(|state| {
             // COM calls may pump messages. Never borrow or destroy a scene reentrantly.
             let Ok(mut slot) = state.try_borrow_mut() else {
-                if msg != WM_TIMER && msg != WM_MOUSEMOVE {
+                if msg != WM_TIMER {
                     // SAFETY: these private commands contain only scalar values.
                     unsafe {
                         PostMessageW(hwnd, msg, w, l);
