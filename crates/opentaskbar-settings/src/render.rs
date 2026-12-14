@@ -43,6 +43,130 @@ pub(crate) fn caption_close_icon(color: u32) -> impl IntoElement {
     .h(px(9.0))
 }
 
+/// Hit target of one caption button. Minimize and close share it.
+const TITLEBAR_CAPTION_BUTTON_WIDTH: f32 = 46.0;
+const TITLEBAR_CAPTION_CLUSTER_WIDTH: f32 = TITLEBAR_CAPTION_BUTTON_WIDTH * 2.0;
+/// Left inset of the title, matching the left drag region's padding.
+const TITLEBAR_TITLE_PAD: f32 = 14.0;
+/// Clearance kept between the search field and the title or the caption cluster.
+const TITLEBAR_SEARCH_GAP: f32 = 12.0;
+/// Run reserved for the longest `SettingsTitle` at [`TypeRole::Compact`] semibold
+/// (31 glyphs at 12 DIP).
+const TITLEBAR_TITLE_TEXT_RESERVE: f32 = 212.0;
+const TITLEBAR_TITLE_RESERVE: f32 =
+    TITLEBAR_TITLE_PAD + TITLEBAR_TITLE_TEXT_RESERVE + TITLEBAR_SEARCH_GAP;
+const TITLEBAR_SEARCH_RATIO: f32 = 0.38;
+const TITLEBAR_SEARCH_CAP: f32 = 560.0;
+/// At and above this bar width the title reserve stays intact.
+const TITLEBAR_TITLE_CLEARANCE_MIN_WIDTH: f32 = 800.0;
+
+/// Horizontal bands of the settings titlebar search: equal side gutters around a
+/// centered field. The right gutter holds the caption cluster plus a drag remainder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TitlebarSearchLayout {
+    search_width: f32,
+    side_width: f32,
+}
+
+impl TitlebarSearchLayout {
+    fn side_floor() -> f32 {
+        TITLEBAR_TITLE_RESERVE.max(TITLEBAR_CAPTION_CLUSTER_WIDTH + TITLEBAR_SEARCH_GAP)
+    }
+
+    /// Empty drag width between the field and the caption buttons.
+    fn right_drag_width(self) -> f32 {
+        (self.side_width - TITLEBAR_CAPTION_CLUSTER_WIDTH).max(0.0)
+    }
+}
+
+/// Centers the search on the full titlebar. From 800 DIP up the field is 38% of the
+/// bar, capped at 560, and both gutters stay wide enough for the title and the
+/// caption buttons. Narrower bars keep the buttons clear and let the title ellipsize.
+fn settings_titlebar_search_layout(titlebar_width: f32) -> TitlebarSearchLayout {
+    if !titlebar_width.is_finite() || titlebar_width <= 0.0 {
+        return TitlebarSearchLayout {
+            search_width: 0.0,
+            side_width: 0.0,
+        };
+    }
+    let preferred = (titlebar_width * TITLEBAR_SEARCH_RATIO).min(TITLEBAR_SEARCH_CAP);
+    let title_clear = (titlebar_width - TitlebarSearchLayout::side_floor() * 2.0).max(0.0);
+    let caption_clear = (titlebar_width - TITLEBAR_CAPTION_CLUSTER_WIDTH * 2.0).max(0.0);
+    let search_width = if titlebar_width >= TITLEBAR_TITLE_CLEARANCE_MIN_WIDTH {
+        preferred.min(title_clear)
+    } else {
+        preferred.min(caption_clear)
+    };
+    TitlebarSearchLayout {
+        search_width,
+        side_width: (titlebar_width - search_width) * 0.5,
+    }
+}
+
+fn settings_title_label(color: u32) -> impl IntoElement {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgba(color))
+        .child(loc::t("SettingsTitle"))
+}
+
+fn settings_caption_buttons(
+    t: &UiTheme,
+    maximized: bool,
+    corner_radius: f32,
+    cx: &mut Context<SettingsView>,
+) -> gpui::AnyElement {
+    let hover_cap = t.surface_hover;
+    let close_hover = t.destructive;
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .h_full()
+        .child(
+            div()
+                .id("cap-min")
+                .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgba(hover_cap)))
+                .on_click(|_, window, _| window.minimize_window())
+                .child(caption_minimize_icon(t.text_primary)),
+        )
+        .child(
+            div()
+                .id("cap-close")
+                .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
+                .h_full()
+                .when(!maximized, |button| button.rounded_tr(px(corner_radius)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgba(close_hover)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    // Same guarded close as Alt+F4: unsaved edits
+                    // are confirmed before being discarded; a
+                    // clean window closes without prompting.
+                    let handle = gpui::Window::window_handle(window);
+                    let hwnd = SettingsView::window_hwnd(window) as isize;
+                    if this.request_window_close(handle, hwnd, cx) {
+                        window.remove_window();
+                    }
+                }))
+                .child(caption_close_icon(t.text_primary)),
+        )
+        .into_any_element()
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct ScrollbarGeometry {
     track_h: f32,
@@ -719,6 +843,9 @@ impl Render for SettingsView {
         let mut account_choices = None;
         let effective_content_width =
             (f32::from(content_width) - root_border_width.unwrap_or(0.0) * 2.0).max(0.0);
+        let titlebar_inner_width =
+            (f32::from(width) - root_border_width.unwrap_or(0.0) * 2.0).max(0.0);
+        let titlebar_search = settings_titlebar_search_layout(titlebar_inner_width);
         let content_blocks = if !dedicated_gallery && !search_query.is_empty() {
             self.render_search_results(&search_query, &t, cx)
         } else {
@@ -734,9 +861,7 @@ impl Render for SettingsView {
                     self.render_widgets(&t, effective_content_width, cx)
                 }
                 SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
-                SettingsPage::Displays => {
-                    self.render_displays(&t, f32::from(content_width).max(320.0), cx)
-                }
+                SettingsPage::Displays => self.render_displays(&t, effective_content_width, cx),
                 SettingsPage::Themes => {
                     self.render_themes(&t, is_dark, effective_content_width, window, cx)
                 }
@@ -911,8 +1036,9 @@ impl Render for SettingsView {
                 .child(scroll_wrap);
         }
 
-        // Header search: icon on the left, a native text input in the middle and a clear
-        // button on the right. The input is outside the draggable titlebar region.
+        // Header search: icon, native text input, clear button. On the settings titlebar
+        // the field is centered on the full bar and stays outside both drag regions so
+        // focus and IME are unchanged. Gallery headers keep their own placement.
         let search_focused = self.search_focus.is_focused(window);
         let caret_byte = Self::byte_index_for_utf16(&self.search_text, self.search_selection.start);
         let (text_before, text_after) = self.search_text.split_at(caret_byte);
@@ -964,7 +1090,7 @@ impl Render for SettingsView {
                 .w(px(if dedicated_gallery {
                     (f32::from(width) * 0.21).clamp(180.0, 264.0)
                 } else {
-                    230.0
+                    titlebar_search.search_width
                 }))
                 .h(px(if dedicated_gallery { 36.0 } else { 26.0 }))
                 .flex()
@@ -1450,86 +1576,103 @@ impl Render for SettingsView {
                 },
             );
 
-        let hover_cap = t.surface_hover;
-        let close_hover = t.destructive;
-        let titlebar = div()
-            .w_full()
-            .h(px(36.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            // GPUI content masks are rectangular: round the corner-touching fills themselves.
-            .rounded_t(px(corner_radius))
-            .bg(rgba(t.sidebar_bg))
-            .border_b_1()
-            .border_color(rgba(t.border))
-            .child(
-                div()
-                    .id("settings-titlebar-drag")
-                    .flex_1()
-                    .h_full()
-                    .px(px(14.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        opentaskbar_ui::drag::start_native_window_drag(window);
-                    })
-                    .child(
+        // GPUI content masks are rectangular: round the corner-touching fills themselves.
+        let mut caption_buttons = Some(settings_caption_buttons(&t, maximized, corner_radius, cx));
+        let title_color = t.text_primary;
+        let titlebar = if let Some(field) = search_field {
+            let side = titlebar_search.side_width;
+            let search_w = titlebar_search.search_width;
+            let right_drag = titlebar_search.right_drag_width();
+            div()
+                .w_full()
+                .h(px(36.0))
+                .flex_shrink_0()
+                .relative()
+                .rounded_t(px(corner_radius))
+                .bg(rgba(t.sidebar_bg))
+                .border_b_1()
+                .border_color(rgba(t.border))
+                .child(
+                    div()
+                        .id("settings-titlebar-drag")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .w(px(side))
+                        .px(px(TITLEBAR_TITLE_PAD))
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            opentaskbar_ui::drag::start_native_window_drag(window);
+                        })
+                        .child(settings_title_label(title_color)),
+                )
+                .when(right_drag > 0.0, |bar| {
+                    bar.child(
                         div()
-                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgba(t.text_primary))
-                            .child(loc::t("SettingsTitle")),
-                    ),
-            )
-            .when_some(search_field, |bar, field| {
-                bar.child(div().flex_shrink_0().mx(px(12.0)).child(field))
-            })
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .child(
-                        div()
-                            .id("cap-min")
-                            .w(px(46.0))
+                            .id("settings-titlebar-drag-right")
+                            .absolute()
+                            .top_0()
                             .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgba(hover_cap)))
-                            .on_click(|_, window, _| window.minimize_window())
-                            .child(caption_minimize_icon(t.text_primary)),
+                            .left(px(side + search_w))
+                            .w(px(right_drag))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                opentaskbar_ui::drag::start_native_window_drag(window);
+                            }),
                     )
-                    .child(
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .left(px(side))
+                        .w(px(search_w))
+                        .flex()
+                        .items_center()
+                        .child(field),
+                )
+                .when_some(caption_buttons.take(), |bar, buttons| {
+                    bar.child(
                         div()
-                            .id("cap-close")
-                            .w(px(46.0))
+                            .absolute()
+                            .top_0()
+                            .right_0()
                             .h_full()
-                            .when(!maximized, |button| button.rounded_tr(px(corner_radius)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgba(close_hover)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                // Same guarded close as Alt+F4: unsaved edits
-                                // are confirmed before being discarded; a
-                                // clean window closes without prompting.
-                                let handle = gpui::Window::window_handle(window);
-                                let hwnd = Self::window_hwnd(window) as isize;
-                                if this.request_window_close(handle, hwnd, cx) {
-                                    window.remove_window();
-                                }
-                            }))
-                            .child(caption_close_icon(t.text_primary)),
-                    ),
-            );
+                            .w(px(TITLEBAR_CAPTION_CLUSTER_WIDTH))
+                            .child(buttons),
+                    )
+                })
+        } else {
+            div()
+                .w_full()
+                .h(px(36.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .rounded_t(px(corner_radius))
+                .bg(rgba(t.sidebar_bg))
+                .border_b_1()
+                .border_color(rgba(t.border))
+                .child(
+                    div()
+                        .id("settings-titlebar-drag")
+                        .flex_1()
+                        .h_full()
+                        .px(px(TITLEBAR_TITLE_PAD))
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            opentaskbar_ui::drag::start_native_window_drag(window);
+                        })
+                        .child(settings_title_label(title_color)),
+                )
+                .when_some(caption_buttons.take(), |bar, buttons| bar.child(buttons))
+        };
 
         let theme_studio_overlay = self.render_theme_studio_overlay(&t, is_dark, window, cx);
         let brush_overlay = self.render_brush_picker_overlay(&t, cx);
@@ -1862,6 +2005,99 @@ impl SettingsView {
         self.end_stepper_repeat(cx);
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod titlebar_search_layout_tests {
+    use super::{
+        TITLEBAR_CAPTION_CLUSTER_WIDTH, TITLEBAR_SEARCH_CAP, TITLEBAR_SEARCH_RATIO,
+        TITLEBAR_TITLE_CLEARANCE_MIN_WIDTH, TITLEBAR_TITLE_PAD, TITLEBAR_TITLE_TEXT_RESERVE,
+        TitlebarSearchLayout, settings_titlebar_search_layout,
+    };
+
+    fn assert_bands_cover_bar(width: f32, layout: TitlebarSearchLayout) {
+        let sum = layout.side_width * 2.0 + layout.search_width;
+        assert!((sum - width).abs() < 0.05, "{width}: bands {sum} != bar");
+        let search_end = layout.side_width + layout.search_width;
+        let captions = width - TITLEBAR_CAPTION_CLUSTER_WIDTH;
+        assert!(
+            search_end <= captions + 0.05,
+            "{width}: field ends at {search_end}, captions start at {captions}"
+        );
+        assert!(
+            (layout.right_drag_width() - (captions - search_end)).abs() < 0.05,
+            "{width}: right drag does not fill the gap before the captions"
+        );
+    }
+
+    #[test]
+    fn centered_clearance_from_narrow_through_ultrawide() {
+        let widths = [
+            800.0, 900.0, 1040.0, 1280.0, 1366.0, 1600.0, 1920.0, 2560.0, 3440.0, 5120.0,
+        ];
+        for width in widths {
+            let layout = settings_titlebar_search_layout(width);
+            let expected = (width * TITLEBAR_SEARCH_RATIO).min(TITLEBAR_SEARCH_CAP);
+            assert!(
+                (layout.search_width - expected).abs() < 0.05,
+                "{width}: search {} != {expected}",
+                layout.search_width
+            );
+            assert!(layout.search_width > 230.0, "{width}: field did not widen");
+            assert!(
+                layout.side_width + 0.05 >= TitlebarSearchLayout::side_floor(),
+                "{width}: side {} under title reserve",
+                layout.side_width
+            );
+            let title_end = TITLEBAR_TITLE_PAD + TITLEBAR_TITLE_TEXT_RESERVE;
+            assert!(
+                title_end <= layout.side_width + 0.05,
+                "{width}: title runs into the field"
+            );
+            assert!(layout.right_drag_width() > 0.0, "{width}: no right drag");
+            assert_bands_cover_bar(width, layout);
+        }
+    }
+
+    #[test]
+    fn cap_holds_once_the_ratio_would_pass_it() {
+        let layout = settings_titlebar_search_layout(1920.0);
+        assert!((layout.search_width - TITLEBAR_SEARCH_CAP).abs() < 0.01);
+        let wider = settings_titlebar_search_layout(5120.0);
+        assert!((wider.search_width - TITLEBAR_SEARCH_CAP).abs() < 0.01);
+        assert!(wider.side_width > layout.side_width);
+    }
+
+    #[test]
+    fn below_design_range_stays_centered_and_clears_captions() {
+        for width in [200.0, 400.0, 640.0, 720.0, 799.0] {
+            assert!(width < TITLEBAR_TITLE_CLEARANCE_MIN_WIDTH);
+            let layout = settings_titlebar_search_layout(width);
+            assert!(
+                layout.side_width + 0.05 >= TITLEBAR_CAPTION_CLUSTER_WIDTH,
+                "{width}: captions leave their gutter"
+            );
+            assert_bands_cover_bar(width, layout);
+        }
+    }
+
+    #[test]
+    fn field_drops_out_before_it_covers_caption_buttons() {
+        let width = 160.0;
+        let layout = settings_titlebar_search_layout(width);
+        assert_eq!(layout.search_width, 0.0);
+        let sum = layout.side_width * 2.0 + layout.search_width;
+        assert!((sum - width).abs() < 0.05);
+    }
+
+    #[test]
+    fn non_finite_and_empty_widths_are_zero() {
+        for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -20.0] {
+            let layout = settings_titlebar_search_layout(width);
+            assert_eq!(layout.search_width, 0.0);
+            assert_eq!(layout.side_width, 0.0);
         }
     }
 }

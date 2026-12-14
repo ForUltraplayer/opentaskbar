@@ -20,6 +20,20 @@ const PREVIEW_MIN_CANVAS_H: f32 = 156.0;
 const PREVIEW_MAX_CANVAS_H: f32 = 280.0;
 const PREVIEW_PADDING: f32 = 16.0;
 const ISLAND_TRACK_INSET: f32 = 6.0;
+/// Corner radius of the preview chassis (the stage box hosting the monitor tiles).
+const PREVIEW_CHASSIS_RADIUS: f32 = 12.0;
+/// Corner radius of the crisp hairline bezel ring drawn inside the chassis.
+const PREVIEW_CHASSIS_RING_RADIUS: f32 = 10.0;
+const PREVIEW_STAGE_MAX_W: f32 = 760.0;
+
+// The page has already deducted the sidebar, page insets and window border.
+// Keep the stage and its layout on the same width even when the row is wider.
+fn preview_stage_width(content_width: f32, card_border: f32) -> f32 {
+    if !content_width.is_finite() {
+        return 0.0;
+    }
+    (content_width - 2.0 * (ROW_INSET + card_border)).clamp(0.0, PREVIEW_STAGE_MAX_W)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MonitorDockRole {
@@ -354,18 +368,18 @@ impl SettingsView {
             DisplaysSnapshot::build(monitors, &self.settings, self.selected_display.as_deref());
         let selected_idx = snapshot.selected_idx;
 
-        let canvas_w = (content_width - ROW_INSET * 2.0).clamp(280.0, 760.0);
+        let canvas_w = preview_stage_width(content_width, t.border_width);
         let layout = compute_monitor_layout(monitors, canvas_w, PREVIEW_MAX_CANVAS_H);
         let dock_edge = effective_edge(&self.settings);
 
         let mut canvas = div()
             .relative()
-            .w_full()
+            .w(px(canvas_w))
             .h(px(layout.canvas_height))
-            .rounded(px(10.0))
+            .rounded(px(PREVIEW_CHASSIS_RADIUS))
             .border_1()
             .border_color(rgba(t.border))
-            .bg(rgba(t.surface_muted))
+            .bg(rgba(t.canvas_bg))
             .overflow_hidden();
 
         let monitor_devices: Vec<String> = monitors
@@ -500,22 +514,38 @@ impl SettingsView {
                             .h(px(13.0))
                             .bg(rgba(t.separator)),
                     )
+                    // Full-width hairline under the capsule keeps the drag range
+                    // readable on every theme, including High Contrast.
                     .child(
                         div()
                             .absolute()
-                            .top(px(5.0))
+                            .top(px(8.5))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .h(px(1.0))
+                            .bg(rgba(t.separator)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(4.0))
                             .left(px(capsule_left))
                             .w(px(capsule_w))
-                            .h(px(8.0))
-                            .rounded(px(4.0))
+                            .h(px(10.0))
+                            .rounded(px(5.0))
                             .bg(rgba(if show_follow_marker {
                                 t.line_strong
                             } else {
                                 t.accent
                             }))
-                            .when(show_follow_marker, |el| {
-                                el.border_1().border_color(rgba(t.accent))
-                            }),
+                            // Contrast ring keeps the pill readable over both
+                            // plain and selected tiles in every theme.
+                            .border_1()
+                            .border_color(rgba(if show_follow_marker {
+                                t.accent
+                            } else {
+                                t.accent_fg
+                            })),
                     );
 
                 if show_per_monitor_island {
@@ -703,7 +733,9 @@ impl SettingsView {
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::RowTitle,
+                        )))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgba(t.text_primary))
                         .truncate()
@@ -713,7 +745,9 @@ impl SettingsView {
             if rect.height >= 64.0 && rect.width >= 88.0 {
                 center = center.child(
                     div()
-                        .text_size(px(fonts::scaled_size(10.5)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Metadata,
+                        )))
                         .text_color(rgba(t.text_secondary))
                         .truncate()
                         .child(meta_line),
@@ -739,7 +773,9 @@ impl SettingsView {
                             .bg(rgba(t.surface_muted))
                             .border_1()
                             .border_color(rgba(t.border))
-                            .text_size(px(fonts::scaled_size(9.5)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::ChipSecondary,
+                            )))
                             .text_color(rgba(t.text_secondary))
                             .child(loc::t("TargetDisplayPrimary")),
                     );
@@ -752,7 +788,9 @@ impl SettingsView {
                             .py(px(1.0))
                             .rounded(px(4.0))
                             .bg(rgba(t.accent))
-                            .text_size(px(fonts::scaled_size(9.5)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::ChipSecondary,
+                            )))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.accent_fg))
                             .child(loc::t("DisplayMainDockBadge")),
@@ -766,6 +804,20 @@ impl SettingsView {
             tile = tile.child(center);
             canvas = canvas.child(tile);
         }
+
+        // Crisp theme-token bezel ring inset inside the chassis. The overlay
+        // carries no handlers, so tile hover/click/drag hit-testing is untouched.
+        canvas = canvas.child(
+            div()
+                .absolute()
+                .top(px(2.0))
+                .left(px(2.0))
+                .right(px(2.0))
+                .bottom(px(2.0))
+                .rounded(px(PREVIEW_CHASSIS_RING_RADIUS))
+                .border_1()
+                .border_color(rgba(t.separator)),
+        );
 
         let layout_row = div()
             .w_full()
@@ -801,7 +853,11 @@ impl SettingsView {
                         }),
                     )),
             )
-            .child(canvas)
+            .child(
+                // Matching centered inner box: the stage renders at exactly the
+                // width its rect layout was computed for, centered in the row.
+                div().w_full().flex().justify_center().child(canvas),
+            )
             .into_any_element();
 
         let mut cards = vec![
@@ -1473,5 +1529,127 @@ impl SettingsView {
         );
 
         cards
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preview_monitor(
+        handle: usize,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        primary: bool,
+    ) -> MonitorInfo {
+        MonitorInfo {
+            handle,
+            device_name: format!(r"\\.\DISPLAY{handle}"),
+            stable_id: None,
+            left,
+            top,
+            right,
+            bottom,
+            dpi_scale: 1.0,
+            is_primary: primary,
+        }
+    }
+
+    /// The stage element must render at exactly the width its rect layout is
+    /// computed for. The original bug stretched the canvas to the full row
+    /// width (`w_full`) while `compute_monitor_layout` centered rects inside
+    /// the capped stage width, leaving wide-window previews off-center.
+    #[test]
+    fn stage_width_tracks_content_then_caps_for_centering() {
+        assert_eq!(preview_stage_width(f32::NAN, 1.0), 0.0);
+        assert_eq!(preview_stage_width(0.0, 1.0), 0.0);
+        assert_eq!(preview_stage_width(732.0, 1.0), 698.0);
+        assert_eq!(preview_stage_width(732.0, 2.0), 696.0);
+        for content_width in [
+            160.0, 280.0, 320.0, 520.0, 732.0, 800.0, 1366.0, 1920.0, 4096.0,
+        ] {
+            let row = content_width - ROW_INSET * 2.0 - 2.0;
+            let stage = preview_stage_width(content_width, 1.0);
+            assert_eq!(stage, row.min(PREVIEW_STAGE_MAX_W));
+        }
+    }
+
+    #[test]
+    fn single_monitor_preview_centers_narrow_and_wide() {
+        for content_width in [640.0, 732.0, 800.0, 1366.0, 1920.0] {
+            let stage_w = preview_stage_width(content_width, 1.0);
+            let monitors = vec![preview_monitor(1, 0, 0, 2560, 1440, true)];
+            let layout = compute_monitor_layout(&monitors, stage_w, PREVIEW_MAX_CANVAS_H);
+            assert_eq!(layout.rects.len(), 1);
+            let rect = layout.rects[0];
+            // Existing single-monitor readability cap (pinned in tests.rs).
+            assert!(
+                rect.width <= 320.5,
+                "single-monitor cap regressed at content width {content_width}"
+            );
+            let mid = rect.x + rect.width * 0.5;
+            assert!(
+                (mid - stage_w * 0.5).abs() <= 0.5,
+                "single monitor drifted {} px off-center at content width {content_width}",
+                (mid - stage_w * 0.5).abs()
+            );
+        }
+    }
+
+    #[test]
+    fn multi_monitor_preview_centers_narrow_and_wide() {
+        for content_width in [560.0, 640.0, 800.0, 1366.0, 1920.0] {
+            let stage_w = preview_stage_width(content_width, 1.0);
+            let monitors = vec![
+                preview_monitor(1, 0, 0, 1920, 1080, true),
+                preview_monitor(2, 1920, 0, 3840, 1080, false),
+            ];
+            let layout = compute_monitor_layout(&monitors, stage_w, PREVIEW_MAX_CANVAS_H);
+            assert_eq!(layout.rects.len(), 2);
+            // Horizontal: the scaled desktop bounding box is centered in the stage.
+            let left = layout.rects[0].x;
+            let last = layout.rects[1];
+            let right = stage_w - (last.x + last.width);
+            assert!(
+                (left - right).abs() <= 0.5,
+                "horizontal centering drifted {left} vs {right} at content width {content_width}"
+            );
+            // Vertical: equal gaps above and below the bounding box.
+            let top = layout.rects[0].y;
+            let bottom = layout.canvas_height - (layout.rects[0].y + layout.rects[0].height);
+            assert!(
+                (top - bottom).abs() <= 0.5,
+                "vertical centering drifted {top} vs {bottom} at content width {content_width}"
+            );
+            // Responsive stage height stays inside the authored band.
+            assert!(layout.canvas_height >= PREVIEW_MIN_CANVAS_H);
+            assert!(layout.canvas_height <= PREVIEW_MAX_CANVAS_H);
+        }
+    }
+
+    /// Portrait + landscape mixes clamp the stage height; horizontal centering
+    /// must survive that clamp instead of hugging the left edge.
+    #[test]
+    fn mixed_orientation_multi_monitor_preview_stays_centered() {
+        for content_width in [560.0, 800.0, 1920.0] {
+            let stage_w = preview_stage_width(content_width, 1.0);
+            let monitors = vec![
+                preview_monitor(1, 0, 0, 1080, 1920, true),
+                preview_monitor(2, -1920, 0, 0, 1080, false),
+            ];
+            let layout = compute_monitor_layout(&monitors, stage_w, PREVIEW_MAX_CANVAS_H);
+            assert_eq!(layout.rects.len(), 2);
+            let first = layout.rects[0];
+            let last = layout.rects[1];
+            let left = first.x.min(last.x);
+            let right = stage_w - (first.x + first.width).max(last.x + last.width);
+            assert!(
+                (left - right).abs() <= 0.5,
+                "clamped-height centering drifted {left} vs {right} at content width {content_width}"
+            );
+            assert!(layout.canvas_height <= PREVIEW_MAX_CANVAS_H);
+        }
     }
 }
