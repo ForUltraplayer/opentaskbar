@@ -2946,3 +2946,18 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
         Some(false)
     );
 }
+
+#[test]
+fn detail_layout_uses_30_dip_action_buttons_capped_at_168_dips() {
+    let layout = island_detail_layout(
+        FIXED_WIDTH_DIPS,
+        COMPACT_HEIGHT_DIPS,
+        EXPANDED_HEIGHT_DIPS,
+        2,
+        1,
+    );
+    assert_eq!(layout.buttons.len(), 1);
+    let btn = layout.buttons[0];
+    assert!((btn.3 - btn.1 - 30.0).abs() < 0.01, "btn={btn:?}");
+    assert!((btn.2 - btn.0 - 168.0).abs() < 0.01, "btn={btn:?}");
+}

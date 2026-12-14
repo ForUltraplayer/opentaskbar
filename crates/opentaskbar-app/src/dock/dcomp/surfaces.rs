@@ -1343,7 +1343,7 @@ impl DcompEngine {
         let fmt_sub = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_label = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
-        let fmt_button = self.cached_text_format(design::fonts::scaled_size(11.0), true, 0)?;
+        let fmt_button = self.cached_text_format(design::fonts::scaled_size(12.0), true, 0)?;
         let accent = pal.widget_accent;
 
         self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
@@ -1436,6 +1436,19 @@ impl DcompEngine {
                     };
                     scratch.SetColor(&fill);
                     dc.FillRoundedRectangle(&rounded(rc, 8.0), &scratch);
+                    let border = if primary {
+                        color_rgba(0xff, 0xff, 0xff, if hovered { 0.24 } else { 0.14 })
+                    } else {
+                        color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.12 })
+                    };
+                    let stroke_rc = D2D_RECT_F {
+                        left: rc.left + 0.5,
+                        top: rc.top + 0.5,
+                        right: rc.right - 0.5,
+                        bottom: rc.bottom - 0.5,
+                    };
+                    scratch.SetColor(&border);
+                    dc.DrawRoundedRectangle(&rounded(stroke_rc, 7.5), &scratch, 1.0, None);
                     let text_brush = match text_color {
                         Some(color) => {
                             scratch.SetColor(&color);
@@ -1443,12 +1456,13 @@ impl DcompEngine {
                         }
                         None => &p_brush,
                     };
+                    let pad_x = 12.0_f32.min((rc.right - rc.left - 8.0).max(0.0) * 0.5);
                     draw_text(
                         label,
                         &fmt_button,
                         D2D_RECT_F {
-                            left: rc.left + 6.0,
-                            right: rc.right - 6.0,
+                            left: rc.left + pad_x,
+                            right: rc.right - pad_x,
                             ..rc
                         },
                         text_brush,

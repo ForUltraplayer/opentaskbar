@@ -4101,3 +4101,13 @@ fn clock_detail_has_no_empty_state() {
     let spec = runtime.island_detail_spec("clock", &DockSettings::default());
     assert!(spec.empty.is_none());
 }
+
+#[test]
+fn unconfigured_social_widgets_use_compact_empty_state() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    for id in ["social_x", "social_instagram", "social_youtube"] {
+        let spec = runtime.island_detail_spec(id, &settings);
+        assert!(spec.empty.is_some(), "{id} should use IslandEmptyState");
+    }
+}

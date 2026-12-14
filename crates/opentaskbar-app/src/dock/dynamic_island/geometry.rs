@@ -6,7 +6,9 @@
     clippy::duration_suboptimal_units,
     clippy::fn_params_excessive_bools
 )]
-use crate::dock::dynamic_island::card_kit::{CHIP_H, CardStack, chip_bar, metric_row};
+use crate::dock::dynamic_island::card_kit::{
+    ACTION_H, ACTION_MAX_SINGLE_W, CHIP_H, CardStack, chip_bar, metric_row,
+};
 use crate::dock::dynamic_island::*;
 use crate::widgets::island_productivity::{ProductivityChip, ProductivityDetail};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -884,7 +886,7 @@ pub fn island_detail_layout_with_bottom_inset(
 
     let rows = rows.min(4);
     let buttons = buttons.min(4);
-    let btn_h = 28.0;
+    let btn_h = ACTION_H;
     let gap = 8.0;
     let mut button_rects = Vec::with_capacity(buttons);
     let content_b = if buttons > 0 {
@@ -907,7 +909,7 @@ pub fn island_detail_layout_with_bottom_inset(
         } else {
             let btn_top = (inner_b - btn_h).max(inner_t + 10.0);
             let bw = ((inner_w - gap * buttons.saturating_sub(1) as f32) / buttons as f32)
-                .clamp(1.0, 150.0);
+                .clamp(1.0, ACTION_MAX_SINGLE_W);
             let mut x = inner_l;
             for _ in 0..buttons {
                 button_rects.push((

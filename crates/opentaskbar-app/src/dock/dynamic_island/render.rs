@@ -764,9 +764,38 @@ impl DynamicIslandWindow {
         )
     }
 
+    fn expanded_empty_card_width(&self) -> Option<f32> {
+        let id = self.current_widget_id()?;
+        if !card_kit::may_be_measured(id) {
+            return None;
+        }
+        let mut runtime = self.runtime;
+        let rt = runtime.get();
+        rt.ensure_local_store_for(registry::canonical_widget_id(id));
+        let spec = rt.island_detail_spec(id, &self.settings);
+        let empty = spec.empty.as_ref()?;
+        let open_full = spec.has_full_flyout
+            && has_real_widget_flyout(id)
+            && !spec.actions.iter().any(|a| a.id == "open_flyout");
+        let open_full_label = open_full.then(|| opentaskbar_core::i18n::t("WidgetOpenDetails"));
+        let labels: Vec<&str> = spec
+            .actions
+            .iter()
+            .map(|a| a.label.as_str())
+            .chain(open_full_label.as_deref())
+            .collect();
+        Some(card_kit::empty_card_width(&spec.title, empty, &labels))
+    }
+
     pub(crate) fn width_for_current_page(&self, widths: &[f32]) -> f32 {
         let limit = self.fixed_width_dips();
-        if self.island.expanded || !self.compact_layout() {
+        if self.island.expanded {
+            if let Some(width) = self.expanded_empty_card_width() {
+                return width.min(limit);
+            }
+            return limit;
+        }
+        if !self.compact_layout() {
             return limit;
         }
         compact_capsule_width(widths, &self.groups, self.strip_gap_dips(), limit)

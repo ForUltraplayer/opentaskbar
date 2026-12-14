@@ -249,6 +249,7 @@ fn clipboard_history_requires_consent_and_filters_saved_entries() {
     store.ensure_loaded();
 
     let paused = clipboard_history_spec(&store, &ClipboardHistoryView::default(), false, true);
+    assert!((paused.width_dips - 308.0).abs() < 0.01);
     assert!(paused.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Paragraph(text)

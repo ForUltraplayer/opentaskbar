@@ -1297,3 +1297,54 @@ fn a_long_check_row_grows_so_its_whole_text_shows() {
     assert_eq!(short, 38);
     assert!(long > short);
 }
+
+#[test]
+fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
+    use super::layout::{BUTTON_BAR_HEIGHT_DIPS, button_bar_button_width};
+    use super::{FLYOUT_PAD_DIPS, FlyoutButton};
+    assert!((BUTTON_BAR_HEIGHT_DIPS - 31.0).abs() < 0.01);
+
+    let single_spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 440.0,
+        blocks: vec![FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
+            1,
+            "Refresh".to_owned(),
+            true,
+        )])],
+    };
+    let (_, _, single_targets) = layout_flyout(&single_spec, 440, 1.0);
+    assert_eq!(single_targets.len(), 1);
+    let r = single_targets[0].rect;
+    let content_w = 440 - 2 * FLYOUT_PAD_DIPS as i32;
+    assert_eq!(r.bottom - r.top, 31);
+    assert_eq!(r.right - r.left, 124);
+    assert!(r.right - r.left < content_w);
+
+    let long_btn = vec![FlyoutButton::new(
+        2,
+        "Open repository settings".to_owned(),
+        true,
+    )];
+    let long_w = button_bar_button_width(&long_btn, content_w, 6, 1.0);
+    assert!(long_w > 124 && long_w < content_w, "long_w={long_w}");
+
+    let pair_spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 440.0,
+        blocks: vec![FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(10, "Open".to_owned(), false),
+            FlyoutButton::new(11, "Refresh".to_owned(), true),
+        ])],
+    };
+    let (_, _, pair_targets) = layout_flyout(&pair_spec, 440, 1.0);
+    assert_eq!(pair_targets.len(), 2);
+    assert_eq!(pair_targets[0].rect.bottom - pair_targets[0].rect.top, 31);
+    assert_eq!(pair_targets[1].rect.bottom - pair_targets[1].rect.top, 31);
+    assert_eq!(pair_targets[0].rect.right + 6, pair_targets[1].rect.left);
+    assert!(pair_targets[1].rect.right <= FLYOUT_PAD_DIPS as i32 + content_w);
+}
