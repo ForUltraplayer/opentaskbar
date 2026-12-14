@@ -668,9 +668,48 @@ fn hold_stepper_button(
     .child(label)
 }
 
+// GPUI sends hover-style changes to the view that painted the hitbox.
+// Keep the entity stable across parent renders so keyboard focus survives.
+#[derive(gpui::IntoElement)]
+pub(crate) struct SidebarItem {
+    id: gpui::ElementId,
+    build: Box<dyn Fn() -> AnyElement>,
+}
+
+impl SidebarItem {
+    pub(crate) fn new(id: gpui::ElementId, build: impl Fn() -> AnyElement + 'static) -> Self {
+        Self {
+            id,
+            build: Box::new(build),
+        }
+    }
+}
+
+impl gpui::RenderOnce for SidebarItem {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        window.with_global_id(self.id.clone(), |id, window| {
+            window.with_element_state(id, |view: Option<gpui::Entity<Self>>, _| {
+                let view = if let Some(view) = view {
+                    view.update(cx, |item, _| *item = self);
+                    view
+                } else {
+                    cx.new(|_| self)
+                };
+                (view.clone(), view)
+            })
+        })
+    }
+}
+
+impl gpui::Render for SidebarItem {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        (self.build)()
+    }
+}
+
 // NavigationMenuItem has a fixed text slot and menu-level arrow handling.
 // A Button keeps each glyph, ellipsized label and badge on its own tab stop.
-pub fn sidebar_nav_item(
+pub(crate) fn sidebar_nav_item(
     id: impl Into<gpui::ElementId>,
     theme: &UiTheme,
     glyph: &'static str,
@@ -678,94 +717,105 @@ pub fn sidebar_nav_item(
     state: SidebarNavState,
     min_height: f32,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> Tooltip {
-    let label = label.into();
-    let SidebarNavState {
-        count_badge,
-        active,
-        icon_only,
-    } = state;
-    let bg = if active {
-        theme.surface_muted
-    } else {
-        0x00000000
-    };
-    let fg = if active {
-        theme.text_primary
-    } else {
-        theme.text_secondary
-    };
-    let hover = if active {
-        theme.surface_muted
-    } else {
-        theme.surface_hover
-    };
-
+) -> SidebarItem {
     let id = id.into();
-    let mut content = div()
-        .flex()
-        .flex_1()
-        .items_center()
-        .min_w_0()
-        .w_full()
-        .when(icon_only, gpui::Styled::justify_center)
-        .when(!icon_only, gpui::Styled::justify_between)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(if icon_only { 0.0 } else { 9.0 }))
-                .when(!icon_only, gpui::Styled::flex_1)
-                .min_w_0()
-                .overflow_hidden()
-                .child(icon_glyph(glyph, 16.0, fg))
-                .when(!icon_only, |item| {
-                    item.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(fonts::scaled_size(13.0)))
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::MEDIUM
-                            })
-                            .text_color(rgba(fg))
-                            .child(label.clone()),
-                    )
-                }),
-        );
+    let label = label.into();
+    let theme = *theme;
+    let on_click = std::rc::Rc::new(on_click);
+    SidebarItem::new(id.clone(), move || {
+        let theme = &theme;
+        let label = label.clone();
+        let on_click = on_click.clone();
+        let SidebarNavState {
+            count_badge,
+            active,
+            icon_only,
+        } = state.clone();
+        let bg = if active {
+            theme.surface_muted
+        } else {
+            0x00000000
+        };
+        let fg = if active {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        };
+        let hover = if active {
+            theme.surface_muted
+        } else {
+            theme.surface_hover
+        };
 
-    if let Some(cnt) = count_badge.filter(|_| !icon_only) {
-        content = content.child(badge(theme, cnt, active));
-    }
-    let row = action_button(id.clone(), label.clone(), theme, bg, hover, fg, 0)
-        .style(
-            Style::new()
-                .h_auto()
-                .min_h(if icon_only {
-                    min_height.max(40.0)
+        let mut content = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .min_w_0()
+            .w_full()
+            .when(icon_only, gpui::Styled::justify_center)
+            .when(!icon_only, gpui::Styled::justify_between)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(if icon_only { 0.0 } else { 9.0 }))
+                    .when(!icon_only, gpui::Styled::flex_1)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(icon_glyph(glyph, 16.0, fg))
+                    .when(!icon_only, |item| {
+                        item.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(fonts::scaled_size(13.0)))
+                                .font_weight(if active {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::MEDIUM
+                                })
+                                .text_color(rgba(fg))
+                                .child(label.clone()),
+                        )
+                    }),
+            );
+
+        if let Some(cnt) = count_badge.filter(|_| !icon_only) {
+            content = content.child(badge(theme, cnt, active));
+        }
+        let row = action_button(id.clone(), label.clone(), theme, bg, hover, fg, 0)
+            .style(
+                Style::new()
+                    .h_auto()
+                    .min_h(if icon_only {
+                        min_height.max(40.0)
+                    } else {
+                        min_height
+                    })
+                    .rounded(6.0)
+                    .px(if icon_only { 0.0 } else { 10.0 }),
+            )
+            .customize(move |row| {
+                let row = row.flex_col().items_stretch().min_w_0().flex_shrink_0();
+                if icon_only {
+                    row.w(px(40.0))
                 } else {
-                    min_height
-                })
-                .rounded(6.0)
-                .px(if icon_only { 0.0 } else { 10.0 }),
-        )
-        .customize(move |row| {
-            let row = row.flex_col().items_stretch().min_w_0().flex_shrink_0();
-            if icon_only {
-                row.w(px(40.0))
-            } else {
-                row.w_full()
-            }
-        })
-        .active_style(Style::new().opacity(0.86))
-        .content(content)
-        .on_click(on_click);
-    Tooltip::new((id, "tooltip"), label)
-        .hover_delay(std::time::Duration::from_millis(500))
-        .child(row)
+                    row.w_full()
+                }
+            })
+            .active_style(Style::new().opacity(0.86))
+            .content(content)
+            .on_click(move |event, window, cx| on_click(event, window, cx));
+        if !icon_only {
+            return row.into_any_element();
+        }
+        Tooltip::new((id.clone(), "tooltip"), label)
+            .hover_delay(std::time::Duration::from_millis(500))
+            .child(row)
+            .into_any_element()
+    })
 }

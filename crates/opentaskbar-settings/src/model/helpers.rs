@@ -970,10 +970,10 @@ pub struct SettingsView {
     /// Localized error message from the last failed custom-widget management action (open/edit/remove),
     /// paired with the widget's manifest hash so stale errors are pruned on external removal/recreation.
     pub custom_widget_errors: HashMap<&'static str, (Option<String>, String)>,
-    /// Page that produced the current animation generation, plus the generation itself.
+    /// Last rendered page and start time of its in-progress transition.
     /// Any navigation path (sidebar, search, deep link) is detected during render.
     pub(crate) last_rendered_page: SettingsPage,
-    pub(crate) page_transition_generation: u64,
+    pub(crate) page_transition_started: Option<std::time::Instant>,
     pub(crate) page_slide_direction: f32,
     pub open_dropdown: Option<String>,
     pub startup_enabled: bool,

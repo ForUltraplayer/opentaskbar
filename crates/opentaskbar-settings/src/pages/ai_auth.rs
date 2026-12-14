@@ -33,6 +33,7 @@ pub(crate) fn provider_button(
         name.clone(),
     )
     .full_width(true)
+    .content_alignment(plainui::components::ContentAlignment::Start)
     .accessibility(plainui::accessibility::AccessibilityConfig::new().selected(Some(active)))
     .style_override(ButtonStyleOverride {
         background: Some(paint(if active { t.accent_soft } else { 0 })),
@@ -55,7 +56,10 @@ pub(crate) fn provider_button(
             .border_color(paint(ring).into()),
     )
     .customize(move |row| {
-        row.flex_shrink_0()
+        row.flex_col()
+            .items_stretch()
+            .min_w_0()
+            .flex_shrink_0()
             .min_h(px(42.0))
             .anchor_scroll(anchor.clone())
     })
@@ -65,7 +69,7 @@ pub(crate) fn provider_button(
             .flex()
             .items_center()
             .gap(px(9.0))
-            .child(icon)
+            .child(div().flex_shrink_0().child(icon))
             .child(
                 div()
                     .flex_1()
