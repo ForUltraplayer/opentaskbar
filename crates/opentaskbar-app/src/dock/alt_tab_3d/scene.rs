@@ -1463,9 +1463,19 @@ impl Scene {
         };
         let window = &windows[selected];
         if window.hwnd == 0 {
-            self.stream = None;
-            if !card.sampled {
-                card.paint_desktop(&self.engine, self.layout)?;
+            if let Some(stream) = &mut self.stream {
+                if card.preview(&self.engine, stream, self.layout).is_err() {
+                    self.stream = None;
+                    let _ = card.paint_desktop(&self.engine, self.layout);
+                }
+            } else if !animating {
+                if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
+                    && let Ok(stream) = Capture::start_hwnd(wp_hwnd)
+                {
+                    self.stream = Some(stream);
+                } else if !card.sampled {
+                    card.paint_desktop(&self.engine, self.layout)?;
+                }
             }
         } else if !capture::available(window) {
             self.stream = None;
@@ -1488,13 +1498,26 @@ impl Scene {
             let Some(card) = self.cards.get_mut(&i) else {
                 continue;
             };
-            if !capture::available(&windows[i]) || started.elapsed() > SNAPSHOT_TIMEOUT {
-                card.fallback()?;
+            let is_desktop = windows[i].hwnd == 0;
+            if (!is_desktop && !capture::available(&windows[i]))
+                || started.elapsed() > SNAPSHOT_TIMEOUT
+            {
+                if is_desktop {
+                    let _ = card.paint_desktop(&self.engine, self.layout);
+                } else {
+                    card.fallback()?;
+                }
             } else {
                 match card.preview(&self.engine, &mut stream, self.layout) {
                     Ok(false) => remaining.push((i, stream, started)),
                     Ok(true) => {}
-                    Err(_) => card.fallback()?,
+                    Err(_) => {
+                        if is_desktop {
+                            let _ = card.paint_desktop(&self.engine, self.layout);
+                        } else {
+                            card.fallback()?;
+                        }
+                    }
                 }
             }
         }
@@ -1512,7 +1535,11 @@ impl Scene {
                 });
                 let Some(i) = next else { break };
                 if windows[i].hwnd == 0 {
-                    if let Some(card) = self.cards.get_mut(&i) {
+                    if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
+                        && let Ok(stream) = Capture::start_hwnd(wp_hwnd)
+                    {
+                        self.snapshots.push((i, stream, Instant::now()));
+                    } else if let Some(card) = self.cards.get_mut(&i) {
                         let _ = card.paint_desktop(&self.engine, self.layout);
                     }
                 } else if capture::available(&windows[i])

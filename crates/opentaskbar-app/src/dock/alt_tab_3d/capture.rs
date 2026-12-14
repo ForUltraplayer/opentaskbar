@@ -29,10 +29,11 @@ use windows_sys::Win32::{
     },
     Graphics::Gdi::{COLOR_DESKTOP, GetSysColor},
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetSystemMetrics, GetWindowDisplayAffinity,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SPI_GETDESKWALLPAPER, SW_SHOWNOACTIVATE, ShowWindow, SystemParametersInfoW,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetClassNameW,
+        GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETDESKWALLPAPER,
+        SW_SHOWNOACTIVATE, ShowWindow, SystemParametersInfoW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 
@@ -265,18 +266,20 @@ impl Drop for Capture {
 
 impl Capture {
     pub fn start(window: &RunningWindow) -> Result<Self> {
+        Self::start_hwnd(window.hwnd as RawHwnd)
+    }
+
+    pub fn start_hwnd(raw_hwnd: RawHwnd) -> Result<Self> {
         let dxgi: IDXGIDevice = spatial_glass::shared_d3d11_device()?.cast()?;
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         // SAFETY: read-only Win32 query on a live window handle.
-        let is_iconic = unsafe { IsIconic(window.hwnd as _) != 0 };
+        let is_iconic = unsafe { IsIconic(raw_hwnd) != 0 };
         let host = if is_iconic {
-            Some(ThumbnailHost::new(window.hwnd as _)?)
+            Some(ThumbnailHost::new(raw_hwnd)?)
         } else {
             None
         };
-        let capture_hwnd = host
-            .as_ref()
-            .map_or(HWND(window.hwnd as _), |h| HWND(h.hwnd));
+        let capture_hwnd = host.as_ref().map_or(HWND(raw_hwnd), |h| HWND(h.hwnd));
         // SAFETY: the caller checks window identity and capture eligibility,
         // and the DXGI device is held until WinRT acquires its own reference.
         let (item, device) = unsafe {
@@ -440,6 +443,86 @@ fn paint(
         }
     }
     Ok(true)
+}
+
+fn window_class_name(hwnd: RawHwnd) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: read-only class name query into caller-owned buffer.
+    let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+fn find_live_wallpaper_child(parent: RawHwnd, depth: u8) -> Option<RawHwnd> {
+    if parent.is_null() || depth > 2 {
+        return None;
+    }
+    let mut child = std::ptr::null_mut();
+    loop {
+        // SAFETY: read-only child enumeration on a live Win32 window.
+        child = unsafe { FindWindowExW(parent, child, std::ptr::null(), std::ptr::null()) };
+        if child.is_null() {
+            return None;
+        }
+        // SAFETY: read-only visibility and rect queries.
+        if unsafe { IsWindowVisible(child) } == 0 {
+            continue;
+        }
+        let class = window_class_name(child);
+        if class == "SHELLDLL_DefView" {
+            continue;
+        }
+        if class == "WorkerW" {
+            if let Some(found) = find_live_wallpaper_child(child, depth + 1) {
+                return Some(found);
+            }
+            continue;
+        }
+        let mut r = RawRect::default();
+        // SAFETY: initialized output RECT for read-only bounds query.
+        if unsafe { GetWindowRect(child, &raw mut r) } != 0
+            && (r.right - r.left) > 64
+            && (r.bottom - r.top) > 64
+        {
+            return Some(child);
+        }
+    }
+}
+
+/// Locates a live wallpaper renderer window (e.g. Wallpaper Engine, Lively)
+/// hosted under `Progman` (Win11 24H2+) or a sibling `WorkerW` (Win10/11).
+pub(super) fn find_live_wallpaper_hwnd() -> Option<RawHwnd> {
+    // SAFETY: read-only Win32 window hierarchy queries.
+    unsafe {
+        let progman = FindWindowW(windows::core::w!("Progman").as_ptr(), std::ptr::null());
+        if let Some(found) = find_live_wallpaper_child(progman, 0) {
+            return Some(found);
+        }
+        let mut workerw = std::ptr::null_mut();
+        loop {
+            workerw = FindWindowExW(
+                std::ptr::null_mut(),
+                workerw,
+                windows::core::w!("WorkerW").as_ptr(),
+                std::ptr::null(),
+            );
+            if workerw.is_null() {
+                return None;
+            }
+            let has_defview = !FindWindowExW(
+                workerw,
+                std::ptr::null_mut(),
+                windows::core::w!("SHELLDLL_DefView").as_ptr(),
+                std::ptr::null(),
+            )
+            .is_null();
+            if !has_defview && let Some(found) = find_live_wallpaper_child(workerw, 0) {
+                return Some(found);
+            }
+        }
+    }
 }
 
 struct CachedWallpaper {
