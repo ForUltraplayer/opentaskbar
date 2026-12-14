@@ -520,7 +520,7 @@ impl DynamicIslandWindow {
                     let in_x = pt.x >= rect.left - pad_x && pt.x <= rect.right + pad_x;
                     let top_trigger = rect.top + (6.0 * dpi).round().max(4.0) as i32;
                     let keep_bottom = rect.bottom + (8.0 * dpi).round() as i32;
-                    in_x && pt.y >= rect.top
+                    in_x && pt.y >= self.monitor.top
                         && if self.is_visible {
                             pt.y <= keep_bottom
                         } else {

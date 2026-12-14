@@ -485,6 +485,20 @@ pub fn try_get_foreground_application_window() -> ForegroundProbe {
         }
         let root = GetAncestor(fg, GA_ROOTOWNER);
         let resolved = if !root.is_null() { root } else { fg };
+        if IsWindowVisible(resolved) == 0 || IsIconic(resolved) != 0 {
+            return ForegroundProbe::DesktopOrEmpty;
+        }
+        let mut cloaked_val: u32 = 0;
+        let cloaked = DwmGetWindowAttribute(
+            resolved,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked_val as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        ) == 0
+            && cloaked_val != 0;
+        if cloaked {
+            return ForegroundProbe::DesktopOrEmpty;
+        }
         let fg_class = read_window_class_name(fg);
         if fg_class
             .as_deref()
