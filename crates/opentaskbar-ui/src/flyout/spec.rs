@@ -102,12 +102,6 @@ pub fn calendar_weekday_order(first_day_of_week: u32) -> [u32; 7] {
     std::array::from_fn(|i| (first + i as u32) % 7)
 }
 
-/// Leading blank cells before day 1 for the culture's first day of week.
-#[must_use]
-pub fn calendar_leading_blanks(first_day_of_week: u32, weekday_of_first: u32) -> i32 {
-    ((weekday_of_first + 7 - first_day_of_week % 7) % 7) as i32
-}
-
 /// A tick rebuilds a calendar flyout from "now"; keep the month/year/selection
 /// the user navigated to (only click-driven updates may change them).
 pub fn preserve_calendar_navigation(current: &FlyoutSpec, next: &mut FlyoutSpec) {

@@ -694,28 +694,16 @@ impl FlyoutState<'_> {
                                 }
                                 y += s(20.0);
 
-                                let first_wd = telemetry::weekday_of(*year, *month, 1);
-                                let mon_offset = calendar_leading_blanks(first_day, first_wd);
-                                let prev_m = if *month == 1 { 12 } else { *month - 1 };
-                                let prev_y = if *month == 1 { *year - 1 } else { *year };
-                                let prev_days = telemetry::days_in_month(prev_y, prev_m) as i32;
-                                let cur_days = telemetry::days_in_month(*year, *month) as i32;
-                                let next_m = if *month == 12 { 1 } else { *month + 1 };
-                                let next_y = if *month == 12 { *year + 1 } else { *year };
+                                let grid =
+                                    telemetry::CalendarGridInfo::new(*year, *month, first_day);
                                 let cell_h = s(32.0);
                                 let cell_r = sf(8.0);
 
                                 for cell in 0..42i32 {
                                     let row = cell / 7;
                                     let col = cell % 7;
-                                    let d_idx = cell - mon_offset + 1;
-                                    let (cy, cm, cd, in_month) = if d_idx < 1 {
-                                        (prev_y, prev_m, (prev_days + d_idx) as u32, false)
-                                    } else if d_idx > cur_days {
-                                        (next_y, next_m, (d_idx - cur_days) as u32, false)
-                                    } else {
-                                        (*year, *month, d_idx as u32, true)
-                                    };
+                                    let ((cy, cm, cd), in_month) =
+                                        grid.cell_date(*year, *month, cell);
                                     let is_today = (cy, cm, cd) == *today;
                                     let is_sel = selected.is_some_and(|sel| sel == (cy, cm, cd))
                                         && !is_today;

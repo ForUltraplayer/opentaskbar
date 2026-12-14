@@ -2333,11 +2333,6 @@ pub fn island_clock_detail_layout_with_notes(
     }
 }
 
-#[must_use]
-pub(crate) fn point_in_rect(mx: f32, my: f32, r: DipRect) -> bool {
-    mx >= r.0 && mx <= r.2 && my >= r.1 && my <= r.3
-}
-
 /// Maps a DIP point inside `cal_grid` to the in-month day (`1..=days_in_month`),
 /// or `None` when the pointer is outside the grid or over an adjacent-month cell.
 #[must_use]
@@ -2349,14 +2344,11 @@ pub fn hit_clock_calendar_day(
     mx: f32,
     my: f32,
 ) -> Option<u32> {
-    if !point_in_rect(mx, my, cal_grid) {
+    if !rect_contains(cal_grid, mx, my) {
         return None;
     }
-    let first_wd = crate::widgets::telemetry::weekday_of(year, month, 1);
-    let leading =
-        crate::widgets::telemetry::calendar_leading_blanks(first_day_of_week, first_wd) as i32;
-    let cur_days = crate::widgets::telemetry::days_in_month(year, month) as i32;
-    let week_rows = ((leading + cur_days + 6) / 7).clamp(5, 6);
+    let grid = crate::widgets::telemetry::CalendarGridInfo::new(year, month, first_day_of_week);
+    let week_rows = grid.week_rows as i32;
     let grid_w = (cal_grid.2 - cal_grid.0).max(1.0);
     let grid_h = (cal_grid.3 - cal_grid.1).max(1.0);
     let col = (((mx - cal_grid.0) / grid_w) * 7.0).floor() as i32;
@@ -2364,12 +2356,7 @@ pub fn hit_clock_calendar_day(
     if !(0..7).contains(&col) || !(0..week_rows).contains(&row) {
         return None;
     }
-    let d_idx = row * 7 + col - leading + 1;
-    if (1..=cur_days).contains(&d_idx) {
-        Some(d_idx as u32)
-    } else {
-        None
-    }
+    grid.day_at(row, col)
 }
 
 /// Dedicated expanded layout for the Dynamic Island Weather card:
@@ -2705,7 +2692,9 @@ pub(crate) struct IslandSystemLayout {
     pub(crate) timeline_labels: Option<DipRect>,
 }
 
-/// Position of `x` along a slider track as `0..=1`.
+/// Position of `x` along a slider track as `0..=1`, with no thumb inset:
+/// system sliders fill edge-to-edge, unlike the media seek bar whose thumb
+/// travels inset by its radius (see `media_ext::island_slider_ratio_at`).
 pub(crate) fn island_slider_ratio(track: DipRect, x: f32) -> f32 {
     let width = track.2 - track.0;
     if !x.is_finite() || width <= 0.0 {

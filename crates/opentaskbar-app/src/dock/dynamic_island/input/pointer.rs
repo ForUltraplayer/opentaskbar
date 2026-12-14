@@ -1313,17 +1313,17 @@ impl DynamicIslandWindow {
             .as_ref()?
             .notes_drawer
             .as_ref()?;
-        if point_in_rect(mx, my, drawer.close_btn) {
+        if rect_contains(drawer.close_btn, mx, my) {
             return Some(ClockDrawerTarget::Close);
         }
-        if point_in_rect(mx, my, drawer.add_btn) {
+        if rect_contains(drawer.add_btn, mx, my) {
             return Some(ClockDrawerTarget::Add);
         }
-        if point_in_rect(mx, my, drawer.input_rect) {
+        if rect_contains(drawer.input_rect, mx, my) {
             return Some(ClockDrawerTarget::Input);
         }
         for (idx, &(_, del_rect)) in drawer.note_chips.iter().enumerate() {
-            if point_in_rect(mx, my, del_rect) {
+            if rect_contains(del_rect, mx, my) {
                 return Some(ClockDrawerTarget::DeleteNote(idx));
             }
         }

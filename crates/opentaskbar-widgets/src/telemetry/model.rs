@@ -570,6 +570,66 @@ pub fn calendar_leading_blanks(first_day_of_week: u32, weekday_of_first: u32) ->
     (weekday_of_first + 7 - first_day_of_week % 7) % 7
 }
 
+/// Shared calendar month geometry: leading blanks, month length, and painted
+/// week rows (5 or 6) for a month laid out from the culture's first weekday.
+/// Painters enumerate cells through [`CalendarGridInfo::cell_date`] and hit
+/// tests invert through [`CalendarGridInfo::day_at`], so both stay aligned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarGridInfo {
+    pub leading_blanks: u32,
+    pub days_in_month: u32,
+    pub week_rows: u32,
+}
+
+impl CalendarGridInfo {
+    #[must_use]
+    pub fn new(year: i32, month: u32, first_day_of_week: u32) -> Self {
+        let leading_blanks = calendar_leading_blanks(first_day_of_week, weekday_of(year, month, 1));
+        let days_in_month = days_in_month(year, month);
+        let week_rows = (leading_blanks + days_in_month).div_ceil(7).clamp(5, 6);
+        Self {
+            leading_blanks,
+            days_in_month,
+            week_rows,
+        }
+    }
+
+    /// Date painted in `cell` (`0..42`, row-major): adjacent-month days wrap
+    /// into the previous/next month. The flag marks in-month cells.
+    #[must_use]
+    pub fn cell_date(&self, year: i32, month: u32, cell: i32) -> ((i32, u32, u32), bool) {
+        let d_idx = cell - self.leading_blanks as i32 + 1;
+        if d_idx < 1 {
+            let (prev_y, prev_m) = if month == 1 {
+                (year - 1, 12)
+            } else {
+                (year, month - 1)
+            };
+            let prev_days = days_in_month(prev_y, prev_m) as i32;
+            ((prev_y, prev_m, (prev_days + d_idx) as u32), false)
+        } else if d_idx > self.days_in_month as i32 {
+            let (next_y, next_m) = if month == 12 {
+                (year + 1, 1)
+            } else {
+                (year, month + 1)
+            };
+            (
+                (next_y, next_m, (d_idx - self.days_in_month as i32) as u32),
+                false,
+            )
+        } else {
+            ((year, month, d_idx as u32), true)
+        }
+    }
+
+    /// In-month day at (`row`, `col`), or `None` for blank/out-of-month cells.
+    #[must_use]
+    pub fn day_at(&self, row: i32, col: i32) -> Option<u32> {
+        let d_idx = row * 7 + col - self.leading_blanks as i32 + 1;
+        (d_idx >= 1 && d_idx <= self.days_in_month as i32).then_some(d_idx as u32)
+    }
+}
+
 pub fn local_minutes_of_day() -> u32 {
     local_seconds_of_day() / 60
 }

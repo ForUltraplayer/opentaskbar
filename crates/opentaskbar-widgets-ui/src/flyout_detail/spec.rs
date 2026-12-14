@@ -7,6 +7,170 @@ use opentaskbar_ui::atmosphere::{
 use opentaskbar_ui::flyout::FlyoutButton;
 use opentaskbar_widgets::telemetry::TrafficWindow;
 
+/// Shared refresh button for flyout detail specs (row id 1).
+fn refresh_button() -> FlyoutButton {
+    FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C)
+}
+
+/// Shared tail of the finance flyouts: hero, caller-supplied middle blocks
+/// (period bar / chart), optional metric tiles, then the refresh button bar.
+fn finance_flyout(
+    hero: FlyoutBlock,
+    middle: Vec<FlyoutBlock>,
+    tiles: Vec<(String, String)>,
+    width_dips: f32,
+) -> FlyoutSpec {
+    let mut blocks = vec![hero];
+    blocks.extend(middle);
+    if !tiles.is_empty() {
+        blocks.push(FlyoutBlock::MetricTiles(tiles));
+    }
+    blocks.push(FlyoutBlock::ButtonBar(vec![refresh_button()]));
+    FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips,
+        blocks,
+    }
+}
+
+/// One normalized live/offline channel row for the streaming flyouts.
+struct StreamFlyoutChannel {
+    login: String,
+    display_name: String,
+    category: String,
+    is_live: bool,
+    followers: Option<u64>,
+    title: String,
+    viewers: u64,
+}
+
+/// Shared Twitch/Kick flyout builder. Live rows are followed by offline rows,
+/// mapped to unified action row IDs `100..` alongside the exact login snapshot,
+/// avoiding TOCTOU mismatches if a poll completes while the flyout is open.
+#[allow(clippy::too_many_arguments)]
+fn stream_flyout_with_logins<FC, FL>(
+    configured: bool,
+    cache_empty: bool,
+    cache_error: bool,
+    live: Vec<StreamFlyoutChannel>,
+    offline: Vec<StreamFlyoutChannel>,
+    primary: Option<StreamFlyoutChannel>,
+    live_count: u16,
+    title_key: &str,
+    unconfigured_key: &str,
+    live_now_key: &str,
+    all_offline_key: &str,
+    offline_section_key: &str,
+    hero_color: (u8, u8, u8),
+    live_color: (u8, u8, u8),
+    offline_color: (u8, u8, u8),
+    format_count: FC,
+    followers_label: FL,
+    atmosphere: SurfaceAtmosphere,
+) -> (FlyoutSpec, Vec<String>)
+where
+    FC: Fn(u64) -> String,
+    FL: Fn(u64) -> String,
+{
+    let status = if !configured {
+        loc::t(unconfigured_key)
+    } else if live_count > 0 {
+        loc::t_fmt(live_now_key, &[&live_count.to_string()])
+    } else {
+        loc::t(all_offline_key)
+    };
+    let hero_right_value = if !configured {
+        "?".to_owned()
+    } else if let Some(primary) = &primary {
+        if primary.is_live {
+            format_count(primary.viewers)
+        } else if let Some(followers) = primary.followers {
+            format_count(followers)
+        } else {
+            "0".to_owned()
+        }
+    } else {
+        live_count.to_string()
+    };
+    let mut row_logins: Vec<String> = Vec::new();
+    let mut blocks = vec![FlyoutBlock::HeroHeader {
+        glyph: 0xE93E,
+        glyph_color: hero_color,
+        title: loc::t(title_key),
+        subtitle: Some(status),
+        right_value: Some(hero_right_value),
+    }];
+    if !configured {
+        blocks.push(FlyoutBlock::Note(loc::t(unconfigured_key)));
+    } else if cache_empty {
+        blocks.push(FlyoutBlock::Note(if cache_error {
+            loc::t("SystemDataUnavailable")
+        } else {
+            loc::t("AiUsageStatusLoading")
+        }));
+    } else {
+        for channel in &live {
+            let id = 100 + row_logins.len() as u32;
+            row_logins.push(channel.login.clone());
+            let mut parts: Vec<String> = Vec::with_capacity(3);
+            if !channel.category.is_empty() {
+                parts.push(channel.category.clone());
+            }
+            if let Some(followers) = channel.followers {
+                parts.push(followers_label(followers));
+            }
+            if !channel.title.is_empty() {
+                parts.push(channel.title.clone());
+            }
+            let subtitle = parts.join(" · ");
+            blocks.push(FlyoutBlock::GlyphActionRow {
+                id,
+                glyph: 0xEA3A,
+                glyph_color: live_color,
+                title: channel.display_name.clone(),
+                subtitle: (!subtitle.is_empty()).then_some(subtitle),
+                badge: Some(format_count(channel.viewers)),
+            });
+        }
+        if !offline.is_empty() {
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t(offline_section_key),
+                value: offline.len().to_string(),
+            });
+            for channel in &offline {
+                let id = 100 + row_logins.len() as u32;
+                row_logins.push(channel.login.clone());
+                blocks.push(FlyoutBlock::GlyphActionRow {
+                    id,
+                    glyph: 0xE7C8,
+                    glyph_color: offline_color,
+                    title: channel.display_name.clone(),
+                    subtitle: None,
+                    badge: channel.followers.map(&format_count),
+                });
+            }
+        }
+    }
+    blocks.push(FlyoutBlock::Separator);
+    blocks.push(FlyoutBlock::ButtonBar(vec![
+        refresh_button(),
+        FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
+    ]));
+    (
+        FlyoutSpec {
+            atmosphere: Some(atmosphere),
+            title: loc::t(title_key),
+            subtitle: None,
+            width_dips: 320.0,
+            blocks,
+        },
+        row_logins,
+    )
+}
+
 impl WidgetRuntime {
     pub fn stock_market_spec(display: &StockMarketDisplay, is_dark: bool) -> FlyoutSpec {
         let pal = opentaskbar_design::palette(is_dark);
@@ -16,45 +180,40 @@ impl WidgetRuntime {
             (None, Some(fresh)) => format!("{} · {fresh}", display.exchange),
             (None, None) => loc::t(display.status_key),
         };
-        let mut blocks = vec![
-            FlyoutBlock::HeroHeader {
-                glyph: 0xe9d9,
-                glyph_color: if display.change.is_some() {
-                    if display.change_positive {
-                        pal.success
-                    } else {
-                        pal.danger
-                    }
+        let hero = FlyoutBlock::HeroHeader {
+            glyph: 0xe9d9,
+            glyph_color: if display.change.is_some() {
+                if display.change_positive {
+                    pal.success
                 } else {
-                    pal.widget_accent
-                },
-                title: display.symbol.clone(),
-                subtitle: Some(subtitle),
-                right_value: display.price.clone(),
+                    pal.danger
+                }
+            } else {
+                pal.widget_accent
             },
-            FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(
-                    10,
-                    "1D".to_owned(),
-                    display.period == opentaskbar_core::settings::StockMarketPeriod::Day,
-                ),
-                FlyoutButton::new(
-                    11,
-                    "7D".to_owned(),
-                    display.period == opentaskbar_core::settings::StockMarketPeriod::Week,
-                ),
-                FlyoutButton::new(
-                    12,
-                    "1M".to_owned(),
-                    display.period == opentaskbar_core::settings::StockMarketPeriod::Month,
-                ),
-                FlyoutButton::new(
-                    13,
-                    "1Y".to_owned(),
-                    display.period == opentaskbar_core::settings::StockMarketPeriod::Year,
-                ),
-            ]),
+            title: display.symbol.clone(),
+            subtitle: Some(subtitle),
+            right_value: display.price.clone(),
+        };
+        let periods = [
+            ("1D", opentaskbar_core::settings::StockMarketPeriod::Day),
+            ("7D", opentaskbar_core::settings::StockMarketPeriod::Week),
+            ("1M", opentaskbar_core::settings::StockMarketPeriod::Month),
+            ("1Y", opentaskbar_core::settings::StockMarketPeriod::Year),
         ];
+        let mut middle = vec![FlyoutBlock::ButtonBar(
+            periods
+                .iter()
+                .enumerate()
+                .map(|(index, (label, period))| {
+                    FlyoutButton::new(
+                        10 + index as u32,
+                        (*label).to_owned(),
+                        display.period == *period,
+                    )
+                })
+                .collect(),
+        )];
         let candles = display
             .candles
             .iter()
@@ -72,7 +231,7 @@ impl WidgetRuntime {
             })
             .collect::<Vec<_>>();
         if !candles.is_empty() {
-            blocks.push(FlyoutBlock::CandlestickChart {
+            middle.push(FlyoutBlock::CandlestickChart {
                 label: display.symbol.clone(),
                 candles,
             });
@@ -90,19 +249,7 @@ impl WidgetRuntime {
         if let Some(change) = &display.change {
             tiles.push((loc::t("CurrencyChange"), change.clone()));
         }
-        if !tiles.is_empty() {
-            blocks.push(FlyoutBlock::MetricTiles(tiles));
-        }
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-        ]));
-        FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 380.0,
-            blocks,
-        }
+        finance_flyout(hero, middle, tiles, 380.0)
     }
 
     pub fn crypto_spec(display: &CryptoDisplay, is_dark: bool) -> FlyoutSpec {
@@ -116,7 +263,7 @@ impl WidgetRuntime {
             Some(change) => format!("{change} · {}", display.period_label),
             None => loc::t(display.status_key),
         };
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
+        let hero = FlyoutBlock::HeroHeader {
             glyph: 0xe945,
             glyph_color: if display.price.is_some() {
                 trend_color
@@ -126,9 +273,10 @@ impl WidgetRuntime {
             title: display.pair.clone(),
             subtitle: Some(subtitle),
             right_value: display.price.clone(),
-        }];
+        };
+        let mut middle = Vec::new();
         if display.history.iter().any(Option::is_some) {
-            blocks.push(FlyoutBlock::HistoryChart {
+            middle.push(FlyoutBlock::HistoryChart {
                 label: display.period_label.clone(),
                 points: display.history.clone(),
                 accent: trend_color,
@@ -147,19 +295,7 @@ impl WidgetRuntime {
         if let Some(as_of) = &display.as_of {
             tiles.push((loc::t("CryptoAsOf"), as_of.clone()));
         }
-        if !tiles.is_empty() {
-            blocks.push(FlyoutBlock::MetricTiles(tiles));
-        }
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-        ]));
-        FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 360.0,
-            blocks,
-        }
+        finance_flyout(hero, middle, tiles, 360.0)
     }
 
     pub fn currency_spec(display: &CurrencyDisplay, is_dark: bool) -> FlyoutSpec {
@@ -179,15 +315,16 @@ impl WidgetRuntime {
             (None, Some(date)) => date.clone(),
             (None, None) => loc::t(display.status_key),
         };
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
+        let hero = FlyoutBlock::HeroHeader {
             glyph: 0xe8c7,
             glyph_color: trend_color,
             title: display.pair.clone(),
             subtitle: Some(subtitle),
             right_value: display.rate.clone(),
-        }];
+        };
+        let mut middle = Vec::new();
         if display.history.iter().any(Option::is_some) {
-            blocks.push(FlyoutBlock::HistoryChart {
+            middle.push(FlyoutBlock::HistoryChart {
                 label: display.pair.clone(),
                 points: display.history.clone(),
                 accent: trend_color,
@@ -206,19 +343,7 @@ impl WidgetRuntime {
         if let Some(date) = &display.published_on {
             tiles.push((loc::t("CryptoAsOf"), date.clone()));
         }
-        if !tiles.is_empty() {
-            blocks.push(FlyoutBlock::MetricTiles(tiles));
-        }
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-        ]));
-        FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 360.0,
-            blocks,
-        }
+        finance_flyout(hero, middle, tiles, 360.0)
     }
 
     pub fn weather_spec(
@@ -327,9 +452,7 @@ impl WidgetRuntime {
             }
         }
         blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-        ]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![refresh_button()]));
         FlyoutSpec {
             atmosphere,
             title: String::new(),
@@ -624,101 +747,35 @@ impl WidgetRuntime {
             .unwrap_or_default();
         let live_count = cache.live_count();
         let live_color = (0xf4u8, 0x3f, 0x5e);
-        let status = if !configured {
-            loc::t("TwitchUnconfigured")
-        } else if live_count > 0 {
-            loc::t_fmt("TwitchLiveNow", &[&live_count.to_string()])
-        } else {
-            loc::t("TwitchAllOffline")
+        let to_row = |channel: &telemetry::TwitchChannelStatus| StreamFlyoutChannel {
+            login: channel.login.clone(),
+            display_name: channel.display_name.clone(),
+            category: channel.game_name.clone(),
+            followers: channel.followers,
+            title: channel.title.clone(),
+            viewers: channel.viewers,
+            is_live: channel.is_live,
         };
-        let hero_right_value = if !configured {
-            "—".to_owned()
-        } else if let Some(channel) = twitch_single_channel(&channels, &cache) {
-            if channel.is_live {
-                telemetry::format_twitch_count(channel.viewers)
-            } else if let Some(followers) = channel.followers {
-                telemetry::format_twitch_count(followers)
-            } else {
-                "0".to_owned()
-            }
-        } else {
-            live_count.to_string()
-        };
-        let mut row_logins: Vec<String> = Vec::new();
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
-            glyph: 0xE93E,
-            glyph_color: live_color,
-            title: loc::t("WidgetTwitch"),
-            subtitle: Some(status),
-            right_value: Some(hero_right_value),
-        }];
-        if !configured {
-            blocks.push(FlyoutBlock::Note(loc::t("TwitchUnconfigured")));
-        } else if cache.channels.is_empty() {
-            blocks.push(FlyoutBlock::Note(if cache.error {
-                loc::t("SystemDataUnavailable")
-            } else {
-                loc::t("AiUsageStatusLoading")
-            }));
-        } else {
-            for channel in cache.live_channels() {
-                let id = 100 + row_logins.len() as u32;
-                row_logins.push(channel.login.clone());
-                let mut parts: Vec<String> = Vec::with_capacity(3);
-                if !channel.game_name.is_empty() {
-                    parts.push(channel.game_name.clone());
-                }
-                if let Some(followers) = channel.followers {
-                    parts.push(format_twitch_followers(followers));
-                }
-                if !channel.title.is_empty() {
-                    parts.push(channel.title.clone());
-                }
-                let subtitle = parts.join(" · ");
-                blocks.push(FlyoutBlock::GlyphActionRow {
-                    id,
-                    glyph: 0xEA3A,
-                    glyph_color: live_color,
-                    title: channel.display_name.clone(),
-                    subtitle: (!subtitle.is_empty()).then_some(subtitle),
-                    badge: Some(telemetry::format_twitch_count(channel.viewers)),
-                });
-            }
-            let offline: Vec<&telemetry::TwitchChannelStatus> = cache.offline_channels().collect();
-            if !offline.is_empty() {
-                blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::StatRow {
-                    label: loc::t("TwitchOfflineSection"),
-                    value: offline.len().to_string(),
-                });
-                for channel in offline {
-                    let id = 100 + row_logins.len() as u32;
-                    row_logins.push(channel.login.clone());
-                    blocks.push(FlyoutBlock::GlyphActionRow {
-                        id,
-                        glyph: 0xE7C8,
-                        glyph_color: (0x8b, 0x8b, 0x93),
-                        title: channel.display_name.clone(),
-                        subtitle: None,
-                        badge: channel.followers.map(telemetry::format_twitch_count),
-                    });
-                }
-            }
-        }
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-            FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
-        ]));
-        (
-            FlyoutSpec {
-                atmosphere: Some(SurfaceAtmosphere::LiveStream { live_count }),
-                title: loc::t("WidgetTwitch"),
-                subtitle: None,
-                width_dips: 320.0,
-                blocks,
-            },
-            row_logins,
+        let primary = twitch_single_channel(&channels, &cache).map(&to_row);
+        stream_flyout_with_logins(
+            configured,
+            cache.channels.is_empty(),
+            cache.error,
+            cache.live_channels().map(&to_row).collect(),
+            cache.offline_channels().map(to_row).collect(),
+            primary,
+            live_count,
+            "WidgetTwitch",
+            "TwitchUnconfigured",
+            "TwitchLiveNow",
+            "TwitchAllOffline",
+            "TwitchOfflineSection",
+            live_color,
+            live_color,
+            (0x8b, 0x8b, 0x93),
+            telemetry::format_twitch_count,
+            format_twitch_followers,
+            SurfaceAtmosphere::LiveStream { live_count },
         )
     }
 
@@ -744,116 +801,43 @@ impl WidgetRuntime {
             (0x15u8, 0x80, 0x3d)
         };
         let offline_color = (0x8bu8, 0x8b, 0x93);
-        let status = if !configured {
-            loc::t("KickUnconfigured")
-        } else if live_count > 0 {
-            loc::t_fmt("KickLiveNow", &[&live_count.to_string()])
-        } else {
-            loc::t("KickAllOffline")
+        let to_row = |channel: &telemetry::KickChannelStatus| StreamFlyoutChannel {
+            login: channel.slug.clone(),
+            display_name: channel.display_name.clone(),
+            category: channel.category_name.clone(),
+            followers: channel.followers,
+            title: channel.title.clone(),
+            viewers: channel.viewers,
+            is_live: channel.is_live,
         };
-        let hero_right = if !configured {
-            "—".to_owned()
-        } else if channels.len() == 1 {
-            if let Some(primary) = cache.primary_channel() {
-                if primary.is_live {
-                    telemetry::format_kick_count(primary.viewers)
-                } else if let Some(followers) = primary.followers {
-                    telemetry::format_kick_count(followers)
-                } else {
-                    "0".to_owned()
-                }
-            } else {
-                live_count.to_string()
-            }
+        let primary = if channels.len() == 1 {
+            cache.primary_channel().map(&to_row)
         } else {
-            live_count.to_string()
+            None
         };
-
-        let mut row_slugs: Vec<String> = Vec::new();
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
-            glyph: 0xE93E,
-            glyph_color: if live_count > 0 {
+        stream_flyout_with_logins(
+            configured,
+            cache.channels.is_empty(),
+            cache.error,
+            cache.live_channels().map(&to_row).collect(),
+            cache.offline_channels().map(to_row).collect(),
+            primary,
+            live_count,
+            "WidgetKick",
+            "KickUnconfigured",
+            "KickLiveNow",
+            "KickAllOffline",
+            "KickOfflineSection",
+            if live_count > 0 {
                 live_color
             } else {
                 offline_color
             },
-            title: loc::t("WidgetKick"),
-            subtitle: Some(status),
-            right_value: Some(hero_right),
-        }];
-
-        if !configured {
-            blocks.push(FlyoutBlock::Note(loc::t("KickUnconfigured")));
-        } else if cache.channels.is_empty() {
-            blocks.push(FlyoutBlock::Note(if cache.error {
-                loc::t("SystemDataUnavailable")
-            } else {
-                loc::t("AiUsageStatusLoading")
-            }));
-        } else {
-            for channel in cache.live_channels() {
-                let row_id = 100 + row_slugs.len() as u32;
-                row_slugs.push(channel.slug.clone());
-                let mut parts: Vec<String> = Vec::with_capacity(3);
-                if !channel.category_name.is_empty() {
-                    parts.push(channel.category_name.clone());
-                }
-                if let Some(followers) = channel.followers {
-                    parts.push(loc::t_fmt(
-                        "KickFollowers",
-                        &[&telemetry::format_kick_count(followers)],
-                    ));
-                }
-                if !channel.title.is_empty() {
-                    parts.push(channel.title.clone());
-                }
-                let subtitle = parts.join(" · ");
-                blocks.push(FlyoutBlock::GlyphActionRow {
-                    id: row_id,
-                    glyph: 0xEA3A,
-                    glyph_color: live_color,
-                    title: channel.display_name.clone(),
-                    subtitle: (!subtitle.is_empty()).then_some(subtitle),
-                    badge: Some(telemetry::format_kick_count(channel.viewers)),
-                });
-            }
-
-            let offline: Vec<&telemetry::KickChannelStatus> = cache.offline_channels().collect();
-            if !offline.is_empty() {
-                blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::StatRow {
-                    label: loc::t("KickOfflineSection"),
-                    value: offline.len().to_string(),
-                });
-                for channel in offline {
-                    let row_id = 100 + row_slugs.len() as u32;
-                    row_slugs.push(channel.slug.clone());
-                    blocks.push(FlyoutBlock::GlyphActionRow {
-                        id: row_id,
-                        glyph: 0xE7C8,
-                        glyph_color: offline_color,
-                        title: channel.display_name.clone(),
-                        subtitle: None,
-                        badge: channel.followers.map(telemetry::format_kick_count),
-                    });
-                }
-            }
-        }
-
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-            FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
-        ]));
-        (
-            FlyoutSpec {
-                atmosphere: Some(SurfaceAtmosphere::KickLive { live_count }),
-                title: loc::t("WidgetKick"),
-                subtitle: None,
-                width_dips: 320.0,
-                blocks,
-            },
-            row_slugs,
+            live_color,
+            offline_color,
+            telemetry::format_kick_count,
+            |followers| loc::t_fmt("KickFollowers", &[&telemetry::format_kick_count(followers)]),
+            SurfaceAtmosphere::KickLive { live_count },
         )
     }
 
@@ -867,22 +851,9 @@ impl WidgetRuntime {
         cell: i32,
         first_day_of_week: u32,
     ) -> (i32, u32, u32) {
-        let first_wd = telemetry::weekday_of(year, month, 1);
-        let leading = telemetry::calendar_leading_blanks(first_day_of_week, first_wd) as i32;
-        let prev_m = if month == 1 { 12 } else { month - 1 };
-        let prev_y = if month == 1 { year - 1 } else { year };
-        let prev_days = telemetry::days_in_month(prev_y, prev_m) as i32;
-        let cur_days = telemetry::days_in_month(year, month) as i32;
-        let next_m = if month == 12 { 1 } else { month + 1 };
-        let next_y = if month == 12 { year + 1 } else { year };
-        let d_idx = cell - leading + 1;
-        if d_idx < 1 {
-            (prev_y, prev_m, (prev_days + d_idx) as u32)
-        } else if d_idx > cur_days {
-            (next_y, next_m, (d_idx - cur_days) as u32)
-        } else {
-            (year, month, d_idx as u32)
-        }
+        telemetry::CalendarGridInfo::new(year, month, first_day_of_week)
+            .cell_date(year, month, cell)
+            .0
     }
 
     pub fn compact_tz_badge(tz_name: &str, tz_label: &str) -> String {

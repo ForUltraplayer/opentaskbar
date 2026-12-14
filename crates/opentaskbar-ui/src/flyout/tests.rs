@@ -1,17 +1,17 @@
 #![allow(clippy::unchecked_time_subtraction, clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::unreadable_literal)]
+use super::telemetry::calendar_leading_blanks;
 use super::{
     DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, Duration, FLYOUT_CLASS_NAME,
     FLYOUT_CLASS_STYLE, FlyoutBlock, FlyoutEdge, FlyoutOptions, FlyoutSpec, Instant, LiveEvent,
     LiveOutcome, MENU_CLASS_CACHE_TTL, MENU_CLASS_PROBE, MenuClassProbe, POINT, RECT,
     REOPEN_SUPPRESSION_WINDOW, WM_APP_MENU_CANDIDATE, WmCloseAction, anim_interval_for_fps,
-    app_row_targets, blend_rgb, block_height_px_for_width, calendar_leading_blanks,
-    calendar_weekday_order, draw_gdi_text, flyout_available_height, flyout_origin, format_clock,
-    is_native_menu_class, layout_flyout, live_tick_allowed, live_tick_tag, pack_point,
-    post_menu_candidate, preserve_calendar_navigation, pt_in_rect, record_closed,
-    resolve_live_outcome, should_suppress_reopen, stays_open_for_external_menu,
-    suppression_window_hit, text_area_height_px, unpack_point, weekday_short_label,
-    wm_close_action,
+    app_row_targets, blend_rgb, block_height_px_for_width, calendar_weekday_order, draw_gdi_text,
+    flyout_available_height, flyout_origin, format_clock, is_native_menu_class, layout_flyout,
+    live_tick_allowed, live_tick_tag, pack_point, post_menu_candidate,
+    preserve_calendar_navigation, pt_in_rect, record_closed, resolve_live_outcome,
+    should_suppress_reopen, stays_open_for_external_menu, suppression_window_hit,
+    text_area_height_px, unpack_point, weekday_short_label, wm_close_action,
 };
 use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_KEYDOWN, WM_PAINT};

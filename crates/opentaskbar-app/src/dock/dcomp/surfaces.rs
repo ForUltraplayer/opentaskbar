@@ -2900,20 +2900,12 @@ impl DcompEngine {
                 }
 
                 let grid_rc = local(clock_layout.cal_grid);
-                let first_wd = crate::widgets::telemetry::weekday_of(clock.year, clock.month, 1);
-                let leading = crate::widgets::telemetry::calendar_leading_blanks(
+                let grid = crate::widgets::telemetry::CalendarGridInfo::new(
+                    clock.year,
+                    clock.month,
                     clock.first_day_of_week,
-                    first_wd,
-                ) as i32;
-                let cur_days =
-                    crate::widgets::telemetry::days_in_month(clock.year, clock.month) as i32;
-                let (prev_y, prev_m) = if clock.month == 1 {
-                    (clock.year - 1, 12)
-                } else {
-                    (clock.year, clock.month - 1)
-                };
-                let prev_days = crate::widgets::telemetry::days_in_month(prev_y, prev_m) as i32;
-                let week_rows = ((leading + cur_days + 6) / 7).clamp(5, 6);
+                );
+                let week_rows = grid.week_rows as i32;
                 let cell_h = ((grid_rc.bottom - grid_rc.top) / week_rows as f32).max(1.0);
 
                 let in_month_brush = dc.CreateSolidColorBrush(
@@ -2986,18 +2978,12 @@ impl DcompEngine {
                 for cell in 0..(week_rows * 7) {
                     let row = cell / 7;
                     let col = cell % 7;
-                    let d_idx = cell - leading + 1;
-                    let (day_num, in_month) = if d_idx < 1 {
-                        (prev_days + d_idx, false)
-                    } else if d_idx > cur_days {
-                        (d_idx - cur_days, false)
-                    } else {
-                        (d_idx, true)
-                    };
+                    let ((_, _, day_u32), in_month) =
+                        grid.cell_date(clock.year, clock.month, cell);
+                    let day_num = day_u32 as i32;
                     let cl = grid_rc.left + col as f32 * cell_w;
                     let ct = grid_rc.top + row as f32 * cell_h;
                     let cell_rect = opentaskbar_design::d2d::d2d_rect(cl, ct, cl + cell_w, ct + cell_h);
-                    let day_u32 = day_num.max(0) as u32;
                     let is_today = in_month && day_u32 == clock.today_day;
                     let is_selected = in_month
                         && clock.selected_day == Some((clock.year, clock.month, day_u32));

@@ -2321,9 +2321,30 @@ impl DockState {
         self.open_dock_widget_flyout_at(id, rc)
     }
 
-    /// Shows the 1:1 maximized island card of `id` above its dock chip. A card
-    /// control that asks for the full flyout opens it once the card closed.
-    pub(crate) fn open_island_card_at(&mut self, id: &str, rc: DipRect) -> bool {
+    /// Shared setup + modal pump for dock-anchored popups (the island card and
+    /// the dock's own widget flyout): tooltip/foreground/keyboard-target
+    /// propagation, anchor/edge, the single-chip and all-chips repainters, the
+    /// background clock tick, and the modal guard. The dock's handlers wait
+    /// while the popup runs, so value changes repaint through the given
+    /// closures; `body` receives them (as the dyn signatures the popup APIs
+    /// take) plus the runtime/settings split borrows.
+    #[allow(clippy::too_many_arguments)]
+    fn with_dock_popup_session<R>(
+        &mut self,
+        id: &str,
+        rc: DipRect,
+        body: impl FnOnce(
+            &mut dyn FnMut(&dcomp::WidgetChipSpec),
+            &mut dyn FnMut(&crate::widgets::ChipSpecSource<'_>),
+            i32,
+            i32,
+            crate::ui::flyout::FlyoutEdge,
+            &mut crate::widgets::WidgetRuntime,
+            &mut DockSettings,
+            usize,
+            bool,
+        ) -> R,
+    ) -> R {
         self.hide_tooltip_for_flyout();
         self.note_external_foreground();
         if self.keyboard_target_hwnd != 0 {
@@ -2333,90 +2354,6 @@ impl DockState {
         let (ax, ay) = self.flyout_anchor_px(rc);
         let edge = self.dock_flyout_edge();
         self.hover_flyout_open = true;
-        let clock_settings = self.settings.clone();
-        let paint = self.chip_paint(&clock_settings);
-        let engine = &self.dcomp;
-        let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
-        let keys = std::cell::RefCell::new(HashMap::<&'static str, String>::new());
-        let repaint = |chip_id: &'static str, spec: &dcomp::WidgetChipSpec| -> bool {
-            let mut visuals = visuals.borrow_mut();
-            let mut keys = keys.borrow_mut();
-            visuals
-                .iter_mut()
-                .find(|wv| wv.id == chip_id)
-                .is_some_and(|wv| {
-                    paint.repaint(
-                        engine,
-                        wv,
-                        spec,
-                        WidgetInteraction::Idle,
-                        keys.entry(chip_id).or_default(),
-                    )
-                })
-        };
-        let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
-            let ids: Vec<&'static str> = visuals.borrow().iter().map(|wv| wv.id).collect();
-            let mut changed = false;
-            for chip_id in ids {
-                changed |= repaint(chip_id, &spec_for(chip_id));
-            }
-            if changed {
-                engine.commit();
-            }
-        };
-        let mut background_tick = || {
-            if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
-                engine.commit();
-            }
-        };
-        let result = {
-            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            let runtime = &mut self.widget_runtime;
-            let settings = &mut self.settings;
-            let (hwnd, is_dark) = (self.hwnd, self.is_dark);
-            crate::ui::flyout::with_background_tick(&mut background_tick, || {
-                crate::ui::flyout::show_island_card_popup(crate::ui::flyout::IslandCardRequest {
-                    widget_id: id,
-                    owner_hwnd: hwnd,
-                    is_dark,
-                    anchor_x_px: ax,
-                    anchor_y_px: ay,
-                    edge,
-                    runtime,
-                    settings,
-                    refresh_chips: &mut refresh_all,
-                })
-            })
-        };
-        self.hover_flyout_open = false;
-        let mut changed = result.settings_changed;
-        if let crate::ui::flyout::IslandCardExit::OpenFlyout(target) = result.exit {
-            crate::ui::flyout::set_next_hover_anchor(None);
-            changed |= self.open_dock_widget_flyout_at(&target, rc);
-        }
-        changed
-    }
-
-    /// Opens the dock's own widget flyout anchored on the dock item `rc`, opening
-    /// away from the dock edge. The Keyboard flyout targets the last external
-    /// foreground window, never the dock or one of our popups.
-    pub(crate) fn open_dock_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
-        if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
-            return false;
-        }
-        self.hide_tooltip_for_flyout();
-        self.note_external_foreground();
-        if self.keyboard_target_hwnd != 0 {
-            self.widget_runtime
-                .set_keyboard_target_hwnd(self.keyboard_target_hwnd);
-        }
-        let (ax, ay) = self.flyout_anchor_px(rc);
-        let edge = self.dock_flyout_edge();
-        self.hover_flyout_open = true;
-        // The dock's own handlers wait while the flyout runs, so a flyout whose
-        // values change repaints its chip through `refresh_chip`, and the
-        // runtime's once-a-second background poll repaints every chip through
-        // `refresh_all`.
         let open_id: Option<&'static str> = self
             .widget_visuals
             .iter()
@@ -2460,19 +2397,73 @@ impl DockState {
                 engine.commit();
             }
         };
-        // Fallback for a flyout that cannot reach the runtime: the dock clock
-        // needs nothing but the settings and the local time.
         let mut background_tick = || {
             if repaint("clock", &crate::widgets::clock_chip_spec(&clock_settings)) {
                 engine.commit();
             }
         };
-        let changed = {
+        let result = {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
             let runtime = &mut self.widget_runtime;
             let settings = &mut self.settings;
             let (hwnd, is_dark) = (self.hwnd, self.is_dark);
             crate::ui::flyout::with_background_tick(&mut background_tick, || {
+                body(
+                    &mut refresh_chip,
+                    &mut refresh_all,
+                    ax,
+                    ay,
+                    edge,
+                    runtime,
+                    settings,
+                    hwnd,
+                    is_dark,
+                )
+            })
+        };
+        self.hover_flyout_open = false;
+        result
+    }
+
+    /// Shows the 1:1 maximized island card of `id` above its dock chip. A card
+    /// control that asks for the full flyout opens it once the card closed.
+    pub(crate) fn open_island_card_at(&mut self, id: &str, rc: DipRect) -> bool {
+        let result = self.with_dock_popup_session(
+            id,
+            rc,
+            |_refresh_chip, refresh_all, ax, ay, edge, runtime, settings, hwnd, is_dark| {
+                crate::ui::flyout::show_island_card_popup(crate::ui::flyout::IslandCardRequest {
+                    widget_id: id,
+                    owner_hwnd: hwnd,
+                    is_dark,
+                    anchor_x_px: ax,
+                    anchor_y_px: ay,
+                    edge,
+                    runtime,
+                    settings,
+                    refresh_chips: refresh_all,
+                })
+            },
+        );
+        let mut changed = result.settings_changed;
+        if let crate::ui::flyout::IslandCardExit::OpenFlyout(target) = result.exit {
+            crate::ui::flyout::set_next_hover_anchor(None);
+            changed |= self.open_dock_widget_flyout_at(&target, rc);
+        }
+        changed
+    }
+
+    /// Opens the dock's own widget flyout anchored on the dock item `rc`, opening
+    /// away from the dock edge. The Keyboard flyout targets the last external
+    /// foreground window, never the dock or one of our popups.
+    pub(crate) fn open_dock_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
+        if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
+            return false;
+        }
+        self.with_dock_popup_session(
+            id,
+            rc,
+            |refresh_chip, refresh_all, ax, ay, edge, runtime, settings, hwnd, is_dark| {
                 runtime.open_widget_flyout_with_chip_refresh(
                     id,
                     hwnd,
@@ -2481,13 +2472,11 @@ impl DockState {
                     ay,
                     edge,
                     settings,
-                    &mut refresh_chip,
-                    &mut refresh_all,
+                    refresh_chip,
+                    refresh_all,
                 )
-            })
-        };
-        self.hover_flyout_open = false;
-        changed
+            },
+        )
     }
 
     /// Remembers the last foreground window that is not OpenTaskbar's own dock,

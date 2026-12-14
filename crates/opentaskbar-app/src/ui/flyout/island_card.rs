@@ -57,8 +57,7 @@ use crate::dock::dynamic_island::{
     build_dock_detail_model, card_backdrop, detail_draws_own_header, expanded_detail_height,
     hit_clock_calendar_day, is_dev_analytics_widget, is_pack7_widget, island_detail_scroll_offset,
     island_fill_rgb, island_header_layout_for_height, island_key_cycle_index, island_slider_ratio,
-    island_system_detail_layout, island_theme_tint, point_in_rect, rect_contains, sanitize_width,
-    slider_percent,
+    island_system_detail_layout, island_theme_tint, rect_contains, sanitize_width, slider_percent,
 };
 use crate::dock::layout::effective_animations_enabled;
 use crate::platform::win32;
@@ -1670,19 +1669,19 @@ impl IslandCardState<'_> {
             .as_ref()?
             .notes_drawer
             .as_ref()?;
-        if point_in_rect(mx, my, drawer.close_btn) {
+        if rect_contains(drawer.close_btn, mx, my) {
             return Some(ClockDrawerTarget::Close);
         }
-        if point_in_rect(mx, my, drawer.add_btn) {
+        if rect_contains(drawer.add_btn, mx, my) {
             return Some(ClockDrawerTarget::Add);
         }
-        if point_in_rect(mx, my, drawer.input_rect) {
+        if rect_contains(drawer.input_rect, mx, my) {
             return Some(ClockDrawerTarget::Input);
         }
         drawer
             .note_chips
             .iter()
-            .position(|&(_, del_rect)| point_in_rect(mx, my, del_rect))
+            .position(|&(_, del_rect)| rect_contains(del_rect, mx, my))
             .map(ClockDrawerTarget::DeleteNote)
     }
 

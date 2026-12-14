@@ -396,13 +396,10 @@ pub fn draw_slider_track(
 }
 
 /// Resting thumb radius (5.5 DIP) and hot thumb radius (6.5 DIP) blended by `hot_t`.
+/// The DIP blend is shared with the island timeline bar so hover growth matches
+/// across surfaces; this wrapper only scales it to physical pixels.
 pub fn thumb_radius_px(hot_t: f32, dpi: f32) -> f32 {
-    let hot_t = if hot_t.is_finite() {
-        hot_t.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (5.5 + (6.5 - 5.5) * hot_t) * dpi
+    opentaskbar_widgets::media_ext::island_slider_thumb_radius(hot_t) * dpi
 }
 
 /// Thumb centre and radius for a track of `width` physical pixels. The centre follows the
@@ -445,17 +442,10 @@ pub fn thumb_geometry(ratio: f32, width: f32, radius: f32) -> ThumbGeometry {
 }
 
 /// Pointer x (physical pixels, relative to the track) → ratio in `0.0..=1.0`, derived from the
-/// same thumb inset the painter uses.
+/// same thumb inset the painter uses. Shared with the island timeline bar,
+/// whose DIP-space twin is the identical formula.
 pub fn slider_ratio_at(x: f32, width: f32, radius: f32) -> f32 {
-    let width = if width.is_finite() {
-        width.max(0.0)
-    } else {
-        0.0
-    };
-    if width <= radius * 2.0 || !x.is_finite() {
-        return 0.0;
-    }
-    ((x - radius) / (width - radius * 2.0)).clamp(0.0, 1.0)
+    opentaskbar_widgets::media_ext::island_slider_ratio_at(x, width, radius)
 }
 
 /// Physical resting thumb radius used for slider hit-testing (see [`thumb_geometry`]).
