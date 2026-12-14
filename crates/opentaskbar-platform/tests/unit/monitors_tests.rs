@@ -314,3 +314,40 @@ fn desktop_and_shell_classes_classify_as_desktop_or_empty() {
         ForegroundProbe::Window(0x1234)
     );
 }
+
+#[test]
+fn click_through_transparent_overlays_do_not_trigger_capture_passthrough() {
+    let mon = MonitorInfo {
+        handle: 1,
+        device_name: "DISPLAY1".into(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 3840,
+        bottom: 2160,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let full = (0, 0, 3840, 2160);
+    assert!(is_topmost_fullscreen_overlay(
+        0,
+        WS_EX_TOPMOST,
+        false,
+        full,
+        &mon
+    ));
+    assert!(!is_topmost_fullscreen_overlay(
+        0,
+        WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+        false,
+        full,
+        &mon
+    ));
+    assert!(!is_capture_app_overlay(
+        r"C:\Windows\System32\SnippingTool.exe",
+        WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+        false,
+        full,
+        &mon
+    ));
+}

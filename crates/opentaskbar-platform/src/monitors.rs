@@ -38,7 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CMONITORS, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
 
@@ -860,7 +861,11 @@ pub fn is_topmost_fullscreen_overlay(
     rect: (i32, i32, i32, i32),
     monitor: &MonitorInfo,
 ) -> bool {
-    if cloaked || (ex_style & WS_EX_TOPMOST) == 0 || (style & WS_CAPTION) != 0 {
+    if cloaked
+        || (ex_style & WS_EX_TOPMOST) == 0
+        || (ex_style & WS_EX_TRANSPARENT) != 0
+        || (style & WS_CAPTION) != 0
+    {
         return false;
     }
     rect_covers_monitor(rect, monitor)
@@ -891,6 +896,7 @@ pub fn is_capture_app_overlay(
     (file.eq_ignore_ascii_case("SnippingTool.exe") || file.eq_ignore_ascii_case("ScreenSketch.exe"))
         && !cloaked
         && (ex_style & WS_EX_TOPMOST) != 0
+        && (ex_style & WS_EX_TRANSPARENT) == 0
         && rect_covers_monitor(rect, monitor)
 }
 
@@ -1096,7 +1102,7 @@ pub fn capture_overlay_present(monitor: &MonitorInfo) -> bool {
                 return 1;
             }
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if (ex_style & WS_EX_TOPMOST) == 0 {
+            if (ex_style & WS_EX_TOPMOST) == 0 || (ex_style & WS_EX_TRANSPARENT) != 0 {
                 return 1;
             }
             let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
