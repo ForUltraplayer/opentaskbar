@@ -1,6 +1,19 @@
 use crate::*;
 
 impl SettingsView {
+    fn render_stock_market_public_mode_row(&self, t: &UiTheme) -> AnyElement {
+        self.setting_row(
+            None,
+            t,
+            Some("\u{E774}"),
+            loc::t("StockMarketPublicModeBadge"),
+            Some(loc::t("StockMarketPublicModeDescription").into()),
+            crate::components::badge_primary(t, loc::t("StockMarketPublicModeBadge")),
+            SettingRowLayout::Inline,
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_stock_market_account_rows(
         &self,
         t: &UiTheme,
@@ -8,6 +21,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         vec![
+            self.render_stock_market_public_mode_row(t),
             self.render_stock_market_key_row(t, window, cx),
             self.setting_row(
                 None,
@@ -200,12 +214,12 @@ impl SettingsView {
         let description = self
             .stock_market_key_status
             .clone()
-            .unwrap_or_else(|| loc::t("StockMarketApiKeyDescription"));
+            .unwrap_or_else(|| loc::t("StockMarketOptionalKeyDescription"));
         self.setting_row(
             None,
             t,
             Some("\u{E8D7}"),
-            loc::t("AiUsageApiKeyLabel"),
+            loc::t("StockMarketOptionalKeyTitle"),
             Some(description.into()),
             key_controls,
             SettingRowLayout::Inline,
@@ -219,8 +233,12 @@ impl SettingsView {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        widgets::telemetry::ensure_stock_symbol_catalog_loaded();
-        let (catalog_status, mut catalog) = widgets::telemetry::stock_symbol_catalog_snapshot();
+        let current_exchange = self.settings.stock_market_exchange();
+        if opentaskbar_core::settings::is_us_stock_exchange(&current_exchange) {
+            widgets::telemetry::ensure_stock_symbol_catalog_loaded();
+        }
+        let (catalog_status, mut catalog) =
+            widgets::telemetry::stock_symbol_catalog_for_exchange(&current_exchange);
         let symbol = self.settings.stock_market_symbol();
         let extra_symbols = self.settings.stock_market_extra_symbols();
         for configured in std::iter::once(&symbol).chain(extra_symbols.iter()) {
@@ -331,7 +349,6 @@ impl SettingsView {
             .iter()
             .map(|(code, _)| *code)
             .collect();
-        let current_exchange = self.settings.stock_market_exchange();
         let exchange_index = exchanges
             .iter()
             .position(|exchange| *exchange == current_exchange)
@@ -348,6 +365,49 @@ impl SettingsView {
             .collect();
 
         let mut rows = vec![
+            self.render_stock_market_public_mode_row(t),
+            self.setting_row(
+                None,
+                t,
+                Some("\u{E8C7}"),
+                loc::t("StockMarketExchange"),
+                None,
+                self.enum_dropdown(
+                    "stockmarket-exchange",
+                    t,
+                    exchange_options,
+                    exchange_index,
+                    move |this, index, cx| {
+                        if let Some(exchange) = exchanges.get(index) {
+                            let current_symbol = this.settings.stock_market_symbol();
+                            this.settings
+                                .set_stock_market_exchange((*exchange).to_owned());
+                            if let Some(default_symbol) =
+                                widgets::telemetry::default_symbol_for_exchange_switch(
+                                    &current_symbol,
+                                    exchange,
+                                )
+                            {
+                                this.settings
+                                    .set_stock_market_symbol(default_symbol.to_owned());
+                            } else if let Some(normalized) =
+                                widgets::telemetry::normalize_stock_symbol_for_exchange(
+                                    &current_symbol,
+                                    exchange,
+                                )
+                                && normalized != current_symbol
+                            {
+                                this.settings.set_stock_market_symbol(normalized);
+                            }
+                            this.stock_market_symbol_status = None;
+                            this.auto_save(cx);
+                        }
+                    },
+                    cx,
+                ),
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
             self.setting_row(
                 None,
                 t,
@@ -424,29 +484,6 @@ impl SettingsView {
             self.setting_row(
                 None,
                 t,
-                Some("\u{E8C7}"),
-                loc::t("StockMarketExchange"),
-                None,
-                self.enum_dropdown(
-                    "stockmarket-exchange",
-                    t,
-                    exchange_options,
-                    exchange_index,
-                    move |this, index, cx| {
-                        if let Some(exchange) = exchanges.get(index) {
-                            this.settings
-                                .set_stock_market_exchange((*exchange).to_owned());
-                            this.auto_save(cx);
-                        }
-                    },
-                    cx,
-                ),
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-            self.setting_row(
-                None,
-                t,
                 Some("\u{E895}"),
                 loc::t("CurrencyRefresh"),
                 None,
@@ -487,7 +524,10 @@ impl SettingsView {
                 let Some(symbol) = entered else {
                     return;
                 };
-                let Some(symbol) = settings::normalized_stock_symbol(&symbol) else {
+                let exchange = this.settings.stock_market_exchange();
+                let Some(symbol) =
+                    widgets::telemetry::normalize_stock_symbol_for_exchange(&symbol, &exchange)
+                else {
                     this.stock_market_symbol_status = Some(loc::t("StockMarketInvalidSymbol"));
                     cx.notify();
                     return;

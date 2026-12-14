@@ -78,6 +78,7 @@ impl StockMarketCaches {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockMarketSnapshot {
     pub symbol: String,
+    pub currency: Option<String>,
     pub smart_mid: f64,
     pub list: Vec<StockListQuote>,
     pub smart_mid_change_percent: Option<f64>,
@@ -429,6 +430,12 @@ fn parse_yahoo_stock_chart_json(
         .and_then(|arr| arr.first())
         .ok_or(StockMarketFetchError::NoData)?;
     let meta = result.get("meta").ok_or(StockMarketFetchError::NoData)?;
+    let currency = meta
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(str::to_ascii_uppercase);
     let price = meta
         .get("regularMarketPrice")
         .and_then(Value::as_f64)
@@ -488,6 +495,7 @@ fn parse_yahoo_stock_chart_json(
 
     Ok(StockMarketSnapshot {
         symbol: symbol.to_owned(),
+        currency,
         list: Vec::new(),
         smart_mid: price,
         smart_mid_change_percent: change_percent,
@@ -527,6 +535,7 @@ fn fetch_stock_market_snapshot(
         .filter(|close| close.is_finite() && *close > 0.0);
     Ok(StockMarketSnapshot {
         symbol,
+        currency: Some("USD".to_owned()),
         list,
         smart_mid: smart_mid.mid,
         smart_mid_change_percent: smart_mid.change_percent,
@@ -760,10 +769,110 @@ fn current_unix_seconds() -> u64 {
         .as_secs()
 }
 
+/// Curated zero-network BIST (Borsa Istanbul) ticker catalog.
+pub const BIST_CURATED_CATALOG: &[(&str, &str)] = &[
+    ("XU100", "BIST 100 Endeksi"),
+    ("THYAO", "Türk Hava Yolları"),
+    ("ASELS", "Aselsan"),
+    ("GARAN", "Garanti BBVA"),
+    ("AKBNK", "Akbank"),
+    ("YKBNK", "Yapı Kredi"),
+    ("ISCTR", "İş Bankası C"),
+    ("KCHOL", "Koç Holding"),
+    ("SAHOL", "Sabancı Holding"),
+    ("TUPRS", "Tüpraş"),
+    ("BIMAS", "BİM"),
+    ("SISE", "Şişecam"),
+    ("EREGL", "Ereğli Demir Çelik"),
+    ("FROTO", "Ford Otosan"),
+    ("TCELL", "Turkcell"),
+    ("TTKOM", "Türk Telekom"),
+    ("PETKM", "Petkim"),
+    ("PGSUS", "Pegasus"),
+    ("MGROS", "Migros"),
+    ("ENKAI", "Enka İnşaat"),
+    ("TOASO", "Tofaş"),
+    ("ARCLK", "Arçelik"),
+    ("SASA", "SASA Polyester"),
+    ("KOZAL", "Koza Altın"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StockSymbolEntry {
     pub symbol: String,
     pub name: String,
+}
+
+fn bist_catalog_entries() -> Vec<StockSymbolEntry> {
+    BIST_CURATED_CATALOG
+        .iter()
+        .map(|(symbol, name)| StockSymbolEntry {
+            symbol: (*symbol).to_owned(),
+            name: (*name).to_owned(),
+        })
+        .collect()
+}
+
+/// Returns whether `symbol` is in the curated BIST catalog.
+#[must_use]
+pub fn is_bist_curated_symbol(symbol: &str) -> bool {
+    let trimmed = symbol.trim();
+    BIST_CURATED_CATALOG
+        .iter()
+        .any(|(code, _)| code.eq_ignore_ascii_case(trimmed))
+}
+
+/// Normalizes a user-entered ticker for `exchange`.
+/// When `BIST` is selected, a trailing `.IS` suffix is stripped so canonical
+/// symbols like `THYAO` are stored while Yahoo requests append `.IS`.
+#[must_use]
+pub fn normalize_stock_symbol_for_exchange(value: &str, exchange: &str) -> Option<String> {
+    let symbol = opentaskbar_core::settings::normalized_stock_symbol(value)?;
+    if exchange.trim().eq_ignore_ascii_case("BIST")
+        && let Some(stripped) = symbol.strip_suffix(".IS")
+    {
+        return (!stripped.is_empty()).then(|| stripped.to_owned());
+    }
+    Some(symbol)
+}
+
+/// Returns a replacement default ticker when switching to `new_exchange` and
+/// `current_symbol` does not belong to that exchange (`NASDAQ -> BIST` picks
+/// `THYAO`, `BIST -> NASDAQ` picks `AAPL`).
+#[must_use]
+pub fn default_symbol_for_exchange_switch(
+    current_symbol: &str,
+    new_exchange: &str,
+) -> Option<&'static str> {
+    let exchange = new_exchange.trim().to_ascii_uppercase();
+    let symbol = current_symbol.trim().to_ascii_uppercase();
+    if exchange == "BIST" {
+        let canonical = symbol.strip_suffix(".IS").unwrap_or(&symbol);
+        return (!is_bist_curated_symbol(canonical)).then_some("THYAO");
+    }
+    if is_us_stock_exchange(&exchange) {
+        let is_bist = symbol.strip_suffix(".IS").is_some() || is_bist_curated_symbol(&symbol);
+        return is_bist.then_some("AAPL");
+    }
+    None
+}
+
+/// Returns the symbol catalog for `exchange`:
+/// - `BIST`: instant zero-network 24-ticker curated catalog.
+/// - U.S. exchanges: live SEC EDGAR catalog snapshot.
+/// - Other exchanges: empty ready list (configured and custom tickers stay available).
+#[must_use]
+pub fn stock_symbol_catalog_for_exchange(
+    exchange: &str,
+) -> (SymbolCatalogStatus, Vec<StockSymbolEntry>) {
+    let normalized = exchange.trim().to_ascii_uppercase();
+    if normalized == "BIST" {
+        return (SymbolCatalogStatus::Ready, bist_catalog_entries());
+    }
+    if is_us_stock_exchange(&normalized) {
+        return stock_symbol_catalog_snapshot();
+    }
+    (SymbolCatalogStatus::Ready, Vec::new())
 }
 
 #[derive(Default)]
@@ -891,6 +1000,7 @@ mod tests {
         StockMarketSnapshot {
             list: Vec::new(),
             symbol: "MSFT".to_owned(),
+            currency: Some("USD".to_owned()),
             smart_mid: 425.18,
             smart_mid_change_percent: Some(0.84),
             previous_close: Some(421.64),
@@ -1156,5 +1266,94 @@ mod tests {
         assert!((snap.smart_mid_change_percent.unwrap() - 3.333_333_3).abs() < 0.01);
         assert_eq!(snap.candles.len(), 2);
         assert_eq!(snap.candles[1].close, 310.0);
+        assert_eq!(snap.currency, None);
+    }
+
+    #[test]
+    fn parse_yahoo_stock_chart_extracts_uppercased_currency() {
+        let make_chart = |currency: &str| {
+            serde_json::json!({
+                "chart": {
+                    "result": [{
+                        "meta": {
+                            "currency": currency,
+                            "regularMarketPrice": 310.5,
+                            "chartPreviousClose": 300.0,
+                            "regularMarketTime": 1_700_000_100_u64
+                        }
+                    }]
+                }
+            })
+        };
+        let try_snap =
+            parse_yahoo_stock_chart_json(&make_chart("try"), "THYAO").expect("valid TRY chart");
+        assert_eq!(try_snap.currency.as_deref(), Some("TRY"));
+        let eur_snap =
+            parse_yahoo_stock_chart_json(&make_chart(" eur "), "SAP").expect("valid EUR chart");
+        assert_eq!(eur_snap.currency.as_deref(), Some("EUR"));
+        let usd_snap =
+            parse_yahoo_stock_chart_json(&make_chart("USD"), "AAPL").expect("valid USD chart");
+        assert_eq!(usd_snap.currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn bist_catalog_is_ready_without_network_and_contains_24_curated_tickers() {
+        let (status, entries) = stock_symbol_catalog_for_exchange("BIST");
+        assert_eq!(status, SymbolCatalogStatus::Ready);
+        assert_eq!(entries.len(), 24);
+        assert_eq!(entries[0].symbol, "XU100");
+        assert_eq!(entries[1].symbol, "THYAO");
+        assert!(entries.iter().any(|entry| entry.symbol == "ASELS"));
+        assert!(entries.iter().any(|entry| entry.symbol == "KOZAL"));
+        let (lower_status, lower_entries) = stock_symbol_catalog_for_exchange(" bist ");
+        assert_eq!(lower_status, SymbolCatalogStatus::Ready);
+        assert_eq!(lower_entries.len(), 24);
+    }
+
+    #[test]
+    fn bist_symbol_normalization_strips_is_suffix() {
+        assert_eq!(
+            normalize_stock_symbol_for_exchange("thyao.is", "BIST").as_deref(),
+            Some("THYAO")
+        );
+        assert_eq!(
+            normalize_stock_symbol_for_exchange(" THYAO.IS ", "bist").as_deref(),
+            Some("THYAO")
+        );
+        assert_eq!(
+            normalize_stock_symbol_for_exchange("xu100", "BIST").as_deref(),
+            Some("XU100")
+        );
+        assert_eq!(normalize_stock_symbol_for_exchange(".IS", "BIST"), None);
+        assert_eq!(
+            normalize_stock_symbol_for_exchange("brk.b", "NYSE").as_deref(),
+            Some("BRK.B")
+        );
+        assert_eq!(yahoo_symbol_for_exchange("XU100", "BIST"), "XU100.IS");
+    }
+
+    #[test]
+    fn exchange_switch_picks_default_ticker_when_current_does_not_match() {
+        assert_eq!(
+            default_symbol_for_exchange_switch("AAPL", "BIST"),
+            Some("THYAO")
+        );
+        assert_eq!(
+            default_symbol_for_exchange_switch("MSFT", "BIST"),
+            Some("THYAO")
+        );
+        assert_eq!(default_symbol_for_exchange_switch("THYAO", "BIST"), None);
+        assert_eq!(default_symbol_for_exchange_switch("XU100", "BIST"), None);
+        assert_eq!(default_symbol_for_exchange_switch("THYAO.IS", "BIST"), None);
+        assert_eq!(
+            default_symbol_for_exchange_switch("THYAO", "NASDAQ"),
+            Some("AAPL")
+        );
+        assert_eq!(
+            default_symbol_for_exchange_switch("XU100", "NYSE"),
+            Some("AAPL")
+        );
+        assert_eq!(default_symbol_for_exchange_switch("AAPL", "NYSE"), None);
+        assert_eq!(default_symbol_for_exchange_switch("NVDA", "NASDAQ"), None);
     }
 }

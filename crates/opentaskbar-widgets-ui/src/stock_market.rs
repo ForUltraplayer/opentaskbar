@@ -11,6 +11,7 @@ use super::telemetry::{StockCandle, StockMarketCache, StockMarketSnapshot, Stock
 pub struct StockMarketDisplay {
     pub symbol: String,
     pub exchange: String,
+    pub currency: Option<String>,
     pub price: Option<String>,
     pub last_trade: Option<String>,
     pub previous_close: Option<String>,
@@ -168,10 +169,16 @@ fn apply_snapshot(
     snapshot: &StockMarketSnapshot,
     include_candles: bool,
 ) {
+    let currency = snapshot.currency.as_deref();
     display.symbol.clone_from(&snapshot.symbol);
-    display.price = Some(format_price(snapshot.smart_mid));
-    display.last_trade = snapshot.last_trade.map(format_price);
-    display.previous_close = snapshot.previous_close.map(format_price);
+    display.currency.clone_from(&snapshot.currency);
+    display.price = Some(format_price_with_currency(snapshot.smart_mid, currency));
+    display.last_trade = snapshot
+        .last_trade
+        .map(|value| format_price_with_currency(value, currency));
+    display.previous_close = snapshot
+        .previous_close
+        .map(|value| format_price_with_currency(value, currency));
     display.change = snapshot.smart_mid_change_percent.map(format_stock_percent);
     display.change_positive = snapshot
         .smart_mid_change_percent
@@ -204,10 +211,26 @@ pub fn island_stock_list_enabled(settings: &DockSettings) -> bool {
 }
 
 pub fn format_price(value: f64) -> String {
+    format_price_with_currency(value, None)
+}
+
+pub fn format_price_with_currency(value: f64, currency: Option<&str>) -> String {
     if !value.is_finite() || value <= 0.0 {
         return "—".to_owned();
     }
-    format!("${}", format_number(value, 2, true))
+    let formatted = format_number(value, 2, true);
+    let normalized = currency
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(str::to_ascii_uppercase);
+    match normalized.as_deref() {
+        None | Some("USD") => format!("${formatted}"),
+        Some("TRY") => format!("₺{formatted}"),
+        Some("EUR") => format!("€{formatted}"),
+        Some("GBP") => format!("£{formatted}"),
+        Some("JPY" | "CNY") => format!("¥{formatted}"),
+        Some(code) => format!("{code} {formatted}"),
+    }
 }
 
 pub fn format_stock_percent(value: f64) -> String {
@@ -293,5 +316,77 @@ mod tests {
     fn price_format_rejects_non_positive_values() {
         assert_eq!(format_price(0.0), "—");
         assert_eq!(format_price(f64::NAN), "—");
+        assert_eq!(format_price_with_currency(-5.0, Some("TRY")), "—");
+    }
+
+    #[test]
+    fn price_format_uses_currency_symbol_or_code() {
+        let num = format_number(310.5, 2, true);
+        assert_eq!(
+            format_price_with_currency(310.5, Some("TRY")),
+            format!("₺{num}")
+        );
+        assert_eq!(
+            format_price_with_currency(310.5, Some("try")),
+            format!("₺{num}")
+        );
+        assert_eq!(
+            format_price_with_currency(310.5, Some("EUR")),
+            format!("€{num}")
+        );
+        assert_eq!(
+            format_price_with_currency(310.5, Some("USD")),
+            format!("${num}")
+        );
+        assert_eq!(format_price_with_currency(310.5, None), format!("${num}"));
+        assert_eq!(
+            format_price_with_currency(310.5, Some("GBP")),
+            format!("£{num}")
+        );
+        assert_eq!(
+            format_price_with_currency(310.5, Some("JPY")),
+            format!("¥{num}")
+        );
+        assert_eq!(
+            format_price_with_currency(310.5, Some("CNY")),
+            format!("¥{num}")
+        );
+        assert_eq!(
+            format_price_with_currency(310.5, Some("CHF")),
+            format!("CHF {num}")
+        );
+    }
+
+    #[test]
+    fn apply_snapshot_propagates_currency_to_all_price_fields() {
+        let snapshot = StockMarketSnapshot {
+            symbol: "THYAO".to_owned(),
+            currency: Some("TRY".to_owned()),
+            smart_mid: 310.5,
+            list: Vec::new(),
+            smart_mid_change_percent: Some(2.5),
+            previous_close: Some(302.9),
+            smart_mid_updated_unix: 1_700_000_100,
+            last_trade: Some(310.75),
+            last_trade_updated_unix: Some(1_700_000_100),
+            candles: Vec::new(),
+            retrieved_at_unix: 1_700_000_101,
+        };
+        let mut display = StockMarketDisplay::default();
+        apply_snapshot(&mut display, &snapshot, false);
+        assert_eq!(display.currency.as_deref(), Some("TRY"));
+        assert!(display.price.as_deref().is_some_and(|p| p.starts_with('₺')));
+        assert!(
+            display
+                .last_trade
+                .as_deref()
+                .is_some_and(|p| p.starts_with('₺'))
+        );
+        assert!(
+            display
+                .previous_close
+                .as_deref()
+                .is_some_and(|p| p.starts_with('₺'))
+        );
     }
 }
