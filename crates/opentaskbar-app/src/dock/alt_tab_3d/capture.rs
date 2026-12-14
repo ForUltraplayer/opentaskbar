@@ -571,11 +571,11 @@ fn load_wallpaper_bgra(path: &str) -> Option<(u32, u32, Vec<u8>)> {
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();
     let mut bgra = Vec::with_capacity((width * height * 4) as usize);
-    for px in rgba.chunks_exact(4) {
-        let a = px[3] as u16;
-        let r = ((px[0] as u16 * a) / 255) as u8;
-        let g = ((px[1] as u16 * a) / 255) as u8;
-        let b = ((px[2] as u16 * a) / 255) as u8;
+    for px in rgba.as_chunks::<4>().0 {
+        let a = u16::from(px[3]);
+        let r = ((u16::from(px[0]) * a) / 255) as u8;
+        let g = ((u16::from(px[1]) * a) / 255) as u8;
+        let b = ((u16::from(px[2]) * a) / 255) as u8;
         bgra.extend_from_slice(&[b, g, r, px[3]]);
     }
     if let Ok(mut guard) = WALLPAPER_CACHE.lock() {
@@ -628,7 +628,7 @@ pub(super) fn paint_desktop(
                     },
                     Some(bgra.as_ptr().cast()),
                     iw * 4,
-                    &props,
+                    &raw const props,
                 )?;
                 dc.DrawBitmap(
                     &bmp,
