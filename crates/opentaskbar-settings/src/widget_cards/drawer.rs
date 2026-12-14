@@ -2240,7 +2240,7 @@ impl SettingsView {
                 FocusPolicy::Always,
             )
             .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
+                focus_for_click.focus(window, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -2491,7 +2491,7 @@ impl SettingsView {
                 FocusPolicy::Always,
             )
             .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
+                focus_for_click.focus(window, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -2616,7 +2616,7 @@ impl SettingsView {
                 FocusPolicy::Always,
             )
             .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
+                focus_for_click.focus(window, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {

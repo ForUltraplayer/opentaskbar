@@ -310,7 +310,7 @@ pub fn disabled_hint(
                 cx.listener(move |this, _, window, cx| {
                     if this.active_disabled_hint.as_deref() == Some(toggle_id.as_ref()) {
                         this.active_disabled_hint = None;
-                        this.focus.focus(window);
+                        this.focus.focus(window, cx);
                     } else {
                         this.active_disabled_hint = Some(toggle_id.to_string());
                     }
@@ -331,7 +331,7 @@ pub fn disabled_hint(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key.eq_ignore_ascii_case("escape") {
                         this.active_disabled_hint = None;
-                        this.focus.focus(window);
+                        this.focus.focus(window, cx);
                         cx.notify();
                         cx.stop_propagation();
                     }

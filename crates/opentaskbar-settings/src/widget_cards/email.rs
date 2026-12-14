@@ -121,7 +121,7 @@ impl SettingsView {
             self.edit_google_email_client_id(window, cx);
             return;
         };
-        self.email_connect_focus.focus(window);
+        self.email_connect_focus.focus(window, cx);
         self.email_connecting = true;
         self.email_status = Some(loc::t("EmailConnecting"));
         cx.notify();
@@ -168,7 +168,7 @@ impl SettingsView {
             return;
         }
         self.email_consent_open = true;
-        self.email_consent_cancel_focus.focus(window);
+        self.email_consent_cancel_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -185,7 +185,7 @@ impl SettingsView {
         };
 
         self.email_consent_open = false;
-        self.email_connect_focus.focus(window);
+        self.email_connect_focus.focus(window, cx);
         self.email_connecting = true;
         self.email_status = Some(loc::t("EmailConnecting"));
         cx.notify();
@@ -499,7 +499,7 @@ impl SettingsView {
                 .track_scroll(&self.email_consent_body_scroll)
                 .track_focus(&self.email_consent_body_focus)
                 .tab_index(0)
-                .on_scroll_wheel(|_, _, cx| cx.refresh_windows())
+                .on_scroll(|_, _, cx| cx.refresh_windows())
                 .mt(px(5.0))
                 .flex()
                 .flex_col()
@@ -533,7 +533,7 @@ impl SettingsView {
                 cancel_focused,
                 cx.listener(|this, _, window, cx| {
                     this.email_consent_open = false;
-                    this.email_connect_focus.focus(window);
+                    this.email_connect_focus.focus(window, cx);
                     cx.notify();
                 }),
             ))

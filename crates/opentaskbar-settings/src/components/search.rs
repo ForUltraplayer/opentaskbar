@@ -392,7 +392,7 @@ pub fn searchable_dropdown(
             // listener lives on the same element as the stable `id()` so GPUI can
             // dispatch wheel events to the popover even though its body is drawn
             // deferred with a prepaint-only offset.
-            .on_scroll_wheel(move |event, _window, cx| {
+            .on_scroll(move |event, _window, cx| {
                 let delta_px: f32 = event.delta.pixel_delta(px(SEARCH_ROW_H_PX)).y.into();
                 if delta_px == 0.0 {
                     return;

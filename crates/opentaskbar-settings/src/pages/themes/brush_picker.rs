@@ -505,7 +505,7 @@ impl SettingsView {
                     )
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        hex_focus.focus(window);
+                        hex_focus.focus(window, cx);
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         let mut buffer = this.brush_hex.clone();

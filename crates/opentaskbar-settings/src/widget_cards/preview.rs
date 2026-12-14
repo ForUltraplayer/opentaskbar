@@ -300,9 +300,14 @@ impl SettingsView {
                     let scale = (f32::from(bounds.size.width) / chip.width).min(fit);
                     let size = gpui::size(px(chip.width * scale), px(chip.height * scale));
                     let rect = gpui::Bounds::centered_at(bounds.center(), size);
-                    if let Err(error) =
-                        window.paint_image(rect, gpui::Corners::default(), image.clone(), 0, false)
-                    {
+                    if let Err(error) = window.paint_image(
+                        rect,
+                        rect,
+                        gpui::Corners::default(),
+                        image.clone(),
+                        0,
+                        false,
+                    ) {
                         opentaskbar_core::log::error(format!(
                             "Widget preview paint failed: {error}"
                         ));

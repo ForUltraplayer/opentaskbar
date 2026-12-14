@@ -267,15 +267,15 @@ jobs:
 
       - name: Toolchains (declared MSRV)
         run: |
-          rustup toolchain install 1.95 --profile minimal
-          rustup default 1.95
+          rustup toolchain install 1.100 --profile minimal
+          rustup default 1.100
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
           workspaces: . -> artifacts/cargo
-          key: msrv-1.95
+          key: msrv-1.100
           cache-bin: true
           # Save only from master (like the x64 jobs): PR runs still restore
           # the master entry, but no longer mint a pull-scoped copy of every
@@ -283,7 +283,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build with the declared MSRV
-        run: cargo +1.95 check --workspace --all-targets
+        run: cargo +1.100 check --workspace --all-targets
 
   # cargo-deny only reads Cargo.lock/package metadata and fetches the
   # advisory database; it compiles nothing, so the cheaper/faster Linux

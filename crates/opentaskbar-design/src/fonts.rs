@@ -801,7 +801,8 @@ pub fn embedded_asset_paths(prefix: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Embedded asset source. Pass to `gpui::Application::with_assets(EmbeddedAssets)`.
+/// Embedded asset source. Pass to
+/// `gpui::Application::with_platform(...).with_assets(EmbeddedAssets)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmbeddedAssets;
 

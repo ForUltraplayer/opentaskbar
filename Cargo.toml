@@ -19,7 +19,7 @@ members = [
 # Bump the numeric base here and in packaging/msix/AppxManifest.Rust.xml together.
 version = "0.3.5-stable"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/alztrk/opentaskbar"
 
@@ -27,7 +27,10 @@ repository = "https://github.com/alztrk/opentaskbar"
 base64 = "0.23"
 cc = "1.11"
 # Windows application manifest is embedded via crates/opentaskbar-app/resources/opentaskbar.rc.
-gpui = { version = "0.2.2", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = [
+  "d3d11",
+] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -45,6 +48,11 @@ windows-core = "0.62"
 windows-numerics = "0.3"
 windows-sys = "0.61"
 unicode-normalization = "0.1.25"
+
+[patch.crates-io]
+gpui = { git = "https://github.com/alztrk/plainui", rev = "33bd15b8220af98486a7833a1954678a04270a44" }
+gpui_renderer_d3d11 = { git = "https://github.com/alztrk/plainui", rev = "33bd15b8220af98486a7833a1954678a04270a44" }
+gpui_platform_windows = { git = "https://github.com/alztrk/plainui", rev = "33bd15b8220af98486a7833a1954678a04270a44" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -94,6 +102,8 @@ needless_pass_by_value = "allow"
 trivially_copy_pass_by_ref = "allow"
 manual_let_else = "allow"
 option_if_let_else = "allow"
+# Keep existing map(...).unwrap_or_default() chains valid under the new MSRV.
+map_unwrap_or = "allow"
 unused_self = "allow"
 used_underscore_binding = "allow"
 no_effect_underscore_binding = "allow"

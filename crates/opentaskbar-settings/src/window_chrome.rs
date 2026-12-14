@@ -38,6 +38,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use opentaskbar_platform::win32_helpers::{set_window_long_ptr, wide};
 
+pub(crate) fn is_remote_session() -> bool {
+    // SAFETY: SM_REMOTESESSION is a read-only system metric with no pointer arguments.
+    unsafe { GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_REMOTESESSION) != 0 }
+}
+
 /// Window property that marks the live Settings HWND (cross-process, via a global atom).
 pub const SETTINGS_WINDOW_PROP: &str = "OpenTaskbarSettingsWindow";
 /// Per-session named mutex owned by the running `--settings` process.

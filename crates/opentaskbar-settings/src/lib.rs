@@ -21,11 +21,10 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Application, Bounds, Context, EntityInputHandler,
-    FocusHandle, InteractiveElement, KeyBinding, KeyDownEvent, MouseButton, ScrollAnchor,
-    ScrollHandle, SharedString, TitlebarOptions, UTF16Selection, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, img, prelude::*,
-    pulsating_between, px, rgba, size,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, EntityInputHandler, FocusHandle,
+    InteractiveElement, KeyBinding, KeyDownEvent, MouseButton, ScrollAnchor, ScrollHandle,
+    SharedString, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, actions, div, img, prelude::*, pulsating_between, px, rgba, size,
 };
 use opentaskbar_core::dynamic_island;
 use opentaskbar_core::hotkey;
@@ -145,6 +144,25 @@ pub(crate) fn chip_preview_renderer() -> Option<std::sync::Arc<dyn ChipPreviewRe
     CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow().clone())
 }
 
+/// Drops the thread-local chip preview renderer so its `DockChipPreviewRenderer`
+/// and `DcompEngine` are released before D2D/spatial glass teardown and never
+/// survive until process TLS teardown (`LdrShutdownProcess`).
+pub(crate) fn release_chip_preview_renderer() {
+    let renderer = CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow_mut().take());
+    drop(renderer);
+}
+
+struct SettingsTeardownGuard;
+
+impl Drop for SettingsTeardownGuard {
+    fn drop(&mut self) {
+        release_chip_preview_renderer();
+        opentaskbar_design::d2d::release_thread_resources();
+        opentaskbar_design::spatial_glass::release_thread_resources();
+        opentaskbar_design::spatial_glass::release_shared_resources();
+    }
+}
+
 /// Widget rows for the search catalog, built from the widget registry.
 pub(crate) fn search_widget_refs() -> Vec<opentaskbar_ui::settings_search::SearchWidgetRef> {
     opentaskbar_widgets_ui::catalog_widgets()
@@ -190,6 +208,7 @@ mod backup;
 pub mod components;
 mod model;
 mod pages;
+mod plainui_theme;
 mod render;
 mod theme_editor;
 mod widget_cards;
@@ -202,18 +221,45 @@ pub use self::widget_cards::*;
 
 /// Window options for the Settings dialog, kept as a function so the fixed-size/resize contract
 /// can be tested directly instead of by scanning this file's source text.
-fn settings_window_options(window_bounds: Option<WindowBounds>) -> WindowOptions {
+fn settings_window_options(
+    window_bounds: Option<WindowBounds>,
+    transparent: bool,
+) -> WindowOptions {
     settings_window_options_for(
         window_bounds,
         size(px(WIN_W), px(WIN_H)),
         loc::t("SettingsTitle"),
+        transparent,
     )
+}
+
+/// GPUI clears opaque swapchains to white, which shows through translucent canvases.
+fn needs_transparent_surface(
+    glass_enabled: bool,
+    background: SurfaceBackground,
+    opacity: f64,
+) -> bool {
+    let effective_bg = opentaskbar_design::theme::background_for_opacity(background, opacity);
+    glass_enabled
+        || (matches!(
+            effective_bg,
+            SurfaceBackground::Solid | SurfaceBackground::TrueBlack
+        ) && opentaskbar_design::theme::clamp_opacity(opacity) < 1.0)
+}
+
+pub(crate) fn settings_window_background(transparent: bool) -> WindowBackgroundAppearance {
+    if transparent {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
 }
 
 fn settings_window_options_for(
     window_bounds: Option<WindowBounds>,
     design_size: gpui::Size<gpui::Pixels>,
     title: String,
+    transparent: bool,
 ) -> WindowOptions {
     // Fixed dialog: min == initial size. The initial size may have been clamped below
     // the design size to fit a small work area, so the minimum never exceeds it.
@@ -227,10 +273,7 @@ fn settings_window_options_for(
     WindowOptions {
         window_bounds,
         window_min_size: Some(min_size),
-        // Opaque makes GPUI pass ACCENT_DISABLED directly instead of
-        // ACCENT_ENABLE_TRANSPARENTGRADIENT (0x00000000), while keeping GPUI's
-        // DXGI_ALPHA_MODE_PREMULTIPLIED swapchain so rounded corners never turn black.
-        window_background: WindowBackgroundAppearance::Opaque,
+        window_background: settings_window_background(transparent),
         // Resizing (edge/corner handle) stays off.
         is_resizable: false,
         titlebar: Some(TitlebarOptions {
@@ -243,6 +286,7 @@ fn settings_window_options_for(
 }
 
 pub fn run_settings_window() {
+    let _teardown_guard = SettingsTeardownGuard;
     // Single-instance Settings even for external launches: a second `--settings` process
     // focuses the existing window and exits. The lock lives until this function returns.
     opentaskbar_core::log::info("Settings: startup requested");
@@ -257,8 +301,37 @@ pub fn run_settings_window() {
     let startup = settings::load_with_recovery(&settings::settings_path());
     let loaded = startup.settings;
     let settings_unreadable = startup.unreadable;
+    let initial_is_dark = match loaded.theme {
+        AppTheme::Dark => true,
+        AppTheme::Light => false,
+        AppTheme::System | AppTheme::Unknown => {
+            opentaskbar_design::windows_palette::system_is_dark()
+        }
+    };
+    let initial_glass = SpatialGlassConfig::from_settings(
+        &loaded,
+        loaded.settings_background,
+        loaded.settings_opacity,
+        initial_is_dark,
+        false,
+    )
+    .enabled;
+    let initial_transparent = needs_transparent_surface(
+        initial_glass,
+        loaded.settings_background,
+        loaded.settings_opacity,
+    );
     opentaskbar_core::log::info("Settings: configuration loaded");
-    Application::new()
+    let platform = match gpui_platform_windows::WindowsPlatform::new(false) {
+        Ok(platform) => platform,
+        Err(error) => {
+            opentaskbar_core::log::error(format!(
+                "Settings: failed to initialize Windows platform: {error:#}"
+            ));
+            return;
+        }
+    };
+    gpui::Application::with_platform(std::rc::Rc::new(platform))
         .with_assets(fonts::EmbeddedAssets)
         .run(move |cx: &mut App| {
             opentaskbar_core::log::info("Settings: GPUI initialized");
@@ -280,8 +353,9 @@ pub fn run_settings_window() {
                 Some(work) => Bounds::centered_at(work.center(), win_size),
                 None => Bounds::centered(None, win_size, cx),
             };
-            let window_options = settings_window_options(Some(WindowBounds::Windowed(bounds)));
-            let opened = cx.open_window(window_options, |window, cx| {
+            let window_options =
+                settings_window_options(Some(WindowBounds::Windowed(bounds)), initial_transparent);
+            let opened = cx.open_window(window_options, move |window, cx| {
                 let view = cx.new(|cx| {
                     SettingsView::new_with_recovery(
                         loaded.clone(),
@@ -304,22 +378,23 @@ pub fn run_settings_window() {
                 });
                 view
             });
-            match opened {
-                Ok(_) => {
-                    opentaskbar_core::log::info("Settings: window created");
-                    cx.activate(true);
-                }
-                Err(error) => {
-                    opentaskbar_core::log::error(format!(
-                        "Settings: window creation failed: {error}"
-                    ));
-                    cx.quit();
-                }
-            }
+            cx.spawn(async move |cx| {
+                let result = opened.await;
+                cx.update(|cx| match result {
+                    Ok(_) => {
+                        opentaskbar_core::log::info("Settings: window created");
+                        cx.activate(true);
+                    }
+                    Err(error) => {
+                        opentaskbar_core::log::error(format!(
+                            "Settings: window creation failed: {error}"
+                        ));
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
-    opentaskbar_design::d2d::release_thread_resources();
-    opentaskbar_design::spatial_glass::release_thread_resources();
-    opentaskbar_design::spatial_glass::release_shared_resources();
 }
 
 #[cfg(test)]
