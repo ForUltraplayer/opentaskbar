@@ -491,14 +491,15 @@ fn find_live_wallpaper_child(parent: RawHwnd, depth: u8) -> Option<RawHwnd> {
     }
 }
 
-/// Locates a live wallpaper renderer window (e.g. Wallpaper Engine, Lively)
-/// hosted under `Progman` (Win11 24H2+) or a sibling `WorkerW` (Win10/11).
+/// Locates the top-level desktop host (`Progman` on Win11 24H2+ or a sibling `WorkerW`
+/// on Win10/11) that contains a live wallpaper renderer child (e.g. Wallpaper Engine, Lively).
+/// WGC `CreateForWindow` requires a top-level HWND, so we return the host rather than the child.
 pub(super) fn find_live_wallpaper_hwnd() -> Option<RawHwnd> {
     // SAFETY: read-only Win32 window hierarchy queries.
     unsafe {
         let progman = FindWindowW(windows::core::w!("Progman").as_ptr(), std::ptr::null());
-        if let Some(found) = find_live_wallpaper_child(progman, 0) {
-            return Some(found);
+        if find_live_wallpaper_child(progman, 0).is_some() {
+            return Some(progman);
         }
         let mut workerw = std::ptr::null_mut();
         loop {
@@ -518,8 +519,8 @@ pub(super) fn find_live_wallpaper_hwnd() -> Option<RawHwnd> {
                 std::ptr::null(),
             )
             .is_null();
-            if !has_defview && let Some(found) = find_live_wallpaper_child(workerw, 0) {
-                return Some(found);
+            if !has_defview && find_live_wallpaper_child(workerw, 0).is_some() {
+                return Some(workerw);
             }
         }
     }
