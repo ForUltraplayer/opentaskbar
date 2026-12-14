@@ -379,6 +379,11 @@ const C3_NEW_KEYS: &[&str] = &[
     "DockEditEnter",
     "DockEditDone",
     "DockEditRemoveWidget",
+    // Stopwatch flyout state captions and lap counter.
+    "StopwatchStateReady",
+    "StopwatchStateRunning",
+    "StopwatchStatePaused",
+    "StopwatchLapCount",
 ];
 
 #[test]

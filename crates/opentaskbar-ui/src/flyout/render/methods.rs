@@ -221,7 +221,7 @@ pub fn show_flyout_impl<'a>(
     let live_tick_ms = if tick_enabled {
         live_tick_ms_for_spec(&spec)
     } else {
-        LIVE_TICK_MS
+        None
     };
     let mut state = Box::new(FlyoutState {
         hwnd,
@@ -324,13 +324,8 @@ pub fn show_flyout_impl<'a>(
         if has_background_tick() {
             SetTimer(hwnd, TIMER_BACKGROUND_TICK, BACKGROUND_TICK_MS, None);
         }
-        if tick_enabled {
-            SetTimer(
-                hwnd,
-                TIMER_LIVE,
-                live_tick_delay_now(state.live_tick_ms),
-                None,
-            );
+        if tick_enabled && let Some(interval) = state.live_tick_ms {
+            SetTimer(hwnd, TIMER_LIVE, live_tick_delay_now(interval), None);
         }
     }
     if let Some(ref handle) = state.live_update {

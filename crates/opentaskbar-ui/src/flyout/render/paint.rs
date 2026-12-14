@@ -5,6 +5,13 @@
 use crate::atmosphere::SurfaceAtmosphere;
 use crate::flyout::*;
 
+/// Stopwatch header dial: case radius, center inset from the right edge and
+/// center height (DIPs), plus the hero width kept clear beside the dial.
+const STOPWATCH_DIAL_RADIUS_DIPS: f32 = 38.0;
+const STOPWATCH_DIAL_RIGHT_INSET_DIPS: f32 = 60.0;
+const STOPWATCH_DIAL_CENTER_Y_DIPS: f32 = 64.0;
+const STOPWATCH_HERO_POCKET_DIPS: f32 = 104.0;
+
 impl FlyoutState<'_> {
     pub(crate) fn paint(&mut self) {
         let dpi = self.dpi;
@@ -168,6 +175,18 @@ impl FlyoutState<'_> {
             .map(|p| (p, p.palette(is_dark)));
         let header_ink = system_ink.or_else(|| atmosphere.map(|_| SurfaceAtmosphere::ink(is_dark)));
         let builtin_header = atmosphere.filter(|(scene, _)| scene.has_builtin_header());
+        // Stopwatch: a crafted header dial (mood, palette and the elapsed time read
+        // back from the hero readout), a split hero and a mood-tinted primary button.
+        let stopwatch_dial = atmosphere.and_then(|(scene, sky)| {
+            let SurfaceAtmosphere::Stopwatch(mood) = scene else {
+                return None;
+            };
+            let elapsed_cs = spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::Hero { value, .. } => stopwatch_elapsed_cs(value),
+                _ => None,
+            });
+            Some((mood, sky, elapsed_cs.unwrap_or(0)))
+        });
         let header_title_fg =
             builtin_header.map(|_| d2d_rgba(SurfaceAtmosphere::ink(is_dark), 1.0));
         let header_subtitle_fg =
@@ -236,6 +255,24 @@ impl FlyoutState<'_> {
                 unsafe {
                     let _painted =
                         paint_atmosphere_header(d2d, wf, dpi, scene, sky, is_dark, progress);
+                }
+            }
+            if let Some((mood, sky, elapsed_cs)) = stopwatch_dial {
+                // SAFETY: the factory and DC render target belong to this live paint pass.
+                unsafe {
+                    let _painted = crate::atmosphere_motif::draw_stopwatch_motif(
+                        d2d.factory(),
+                        d2d.target(),
+                        (
+                            wf - sf(STOPWATCH_DIAL_RIGHT_INSET_DIPS),
+                            sf(STOPWATCH_DIAL_CENTER_Y_DIPS),
+                        ),
+                        sf(STOPWATCH_DIAL_RADIUS_DIPS),
+                        mood,
+                        elapsed_cs,
+                        sky,
+                        is_dark,
+                    );
                 }
             }
             // Crisp top specular highlight along the upper flyout rim.
@@ -364,6 +401,75 @@ impl FlyoutState<'_> {
                 }
                 let yf = y as f32;
                 match block {
+                    FlyoutBlock::Hero { value, caption, .. }
+                        if stopwatch_dial.is_some() && value.contains('.') =>
+                    {
+                        // Stopwatch hero: a 40 DIP tabular `mm:ss` with smaller, muted
+                        // centiseconds on the same baseline, kept clear of the header dial.
+                        let val_h = s(46.0);
+                        let (top, bottom) = (yf, yf + val_h as f32);
+                        let right_limit = (pad_f + content_wf - sf(STOPWATCH_HERO_POCKET_DIPS))
+                            .max(pad_f + sf(120.0));
+                        let (clock, centis) =
+                            value.rsplit_once('.').unwrap_or((value.as_str(), ""));
+                        let main_px = sf(40.0);
+                        let centis_px = main_px * 0.7;
+                        let clock_w =
+                            d2d.measure_text_width(clock, main_px, DWRITE_FONT_WEIGHT_BOLD, true);
+                        d2d.draw_text(
+                            clock,
+                            d2d_rect(pad_f, top, right_limit, bottom),
+                            main_px,
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            TextAlign::Left,
+                            hero_fg,
+                            true,
+                        );
+                        // Both runs are vertically centred; shift the smaller one down so
+                        // the baselines meet (Segoe UI baseline sits ~0.41 em below centre).
+                        let drop = (main_px - centis_px) * 0.41;
+                        let hero_muted = d2d_rgba(header_ink.unwrap_or(pal.text_secondary), 0.62);
+                        d2d.draw_text(
+                            &format!(".{centis}"),
+                            d2d_rect(pad_f + clock_w, top + drop, right_limit, bottom + drop),
+                            centis_px,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            hero_muted,
+                            true,
+                        );
+                        if let Some(cap) = caption {
+                            // Mood dot + state caption (Ready / Running / Paused).
+                            let cap_top = bottom + sf(2.0);
+                            let cap_bottom = bottom + sf(20.0);
+                            let dot_r = sf(3.5);
+                            if let Some((_, sky, _)) = stopwatch_dial {
+                                d2d.fill_circle(
+                                    pad_f + dot_r,
+                                    (cap_top + cap_bottom) * 0.5,
+                                    dot_r,
+                                    d2d_rgba(sky.accent, 1.0),
+                                );
+                            }
+                            d2d.draw_text(
+                                cap,
+                                d2d_rect(
+                                    pad_f + dot_r * 2.0 + sf(6.0),
+                                    cap_top,
+                                    right_limit,
+                                    cap_bottom,
+                                ),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                hero_sub,
+                                false,
+                            );
+                            y += val_h + s(22.0);
+                        } else {
+                            y += val_h + s(6.0);
+                        }
+                    }
                     FlyoutBlock::Hero {
                         value,
                         caption,
@@ -3327,7 +3433,24 @@ impl FlyoutState<'_> {
                             } = button;
                             let left = (pad + (i as i32) * (bw + gap)) as f32;
                             let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
-                            let (fill, bd, fg) = if *primary {
+                            let stopwatch_tint = stopwatch_dial
+                                .filter(|_| *primary)
+                                .map(|(_, sky, _)| sky.accent);
+                            let (fill, bd, fg) = if let Some(tint) = stopwatch_tint {
+                                // Stopwatch Start/Pause wears the mood colour (turquoise
+                                // running, amber paused, blue ready) as a tinted glass pill.
+                                let fill_alpha = match (is_dark, hovered) {
+                                    (true, true) => 0.44,
+                                    (true, false) => 0.32,
+                                    (false, true) => 0.3,
+                                    (false, false) => 0.2,
+                                };
+                                (
+                                    d2d_rgba(tint, fill_alpha),
+                                    d2d_rgba(tint, if is_dark { 0.85 } else { 1.0 }),
+                                    if is_dark { primary_fg } else { text_fg },
+                                )
+                            } else if *primary {
                                 (
                                     if hovered && is_dark {
                                         d2d_rgba((0x2b, 0x40, 0x61), 1.0)

@@ -511,12 +511,17 @@ impl FlyoutState<'_> {
         self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
         if self.tick_enabled {
             // A running stopwatch switches the live cadence to 100 ms so its
-            // centiseconds stay live; pausing it restores the 1 s cadence.
+            // centiseconds stay live; an idle or paused one disarms the timer
+            // entirely (0-FPS idle) and Start/Resume re-arms it immediately.
             let interval = live_tick_ms_for_spec(&self.spec);
             if interval != self.live_tick_ms {
                 self.live_tick_ms = interval;
                 unsafe {
-                    SetTimer(self.hwnd, TIMER_LIVE, live_tick_delay_now(interval), None);
+                    if let Some(interval) = interval {
+                        SetTimer(self.hwnd, TIMER_LIVE, live_tick_delay_now(interval), None);
+                    } else {
+                        KillTimer(self.hwnd, TIMER_LIVE);
+                    }
                 }
             }
         }
@@ -1428,7 +1433,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         }
         WM_TIMER if wparam == TIMER_LIVE => {
             // Re-arm first so the next 1 s tick lands on the next second boundary.
-            if state.live_tick_ms == LIVE_TICK_MS {
+            if state.live_tick_ms == Some(LIVE_TICK_MS) {
                 unsafe {
                     SetTimer(hwnd, TIMER_LIVE, live_tick_delay_now(LIVE_TICK_MS), None);
                 }

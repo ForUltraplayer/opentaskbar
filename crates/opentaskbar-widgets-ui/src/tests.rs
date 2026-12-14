@@ -896,6 +896,115 @@ fn stopped_stopwatch_centiseconds_do_not_drift() {
 }
 
 #[test]
+fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
+    use opentaskbar_ui::atmosphere::{SurfaceAtmosphere, TimerMood};
+    use opentaskbar_ui::flyout::live_tick_ms_for_spec;
+
+    fn hero_caption(spec: &FlyoutSpec) -> Option<String> {
+        spec.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::Hero { caption, .. } => caption.clone(),
+            _ => None,
+        })
+    }
+    fn buttons(spec: &FlyoutSpec) -> Vec<(u32, String, bool)> {
+        spec.blocks
+            .iter()
+            .find_map(|block| match block {
+                FlyoutBlock::ButtonBar(buttons) => Some(
+                    buttons
+                        .iter()
+                        .map(|button| (button.id, button.label.clone(), button.primary))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+    fn notes(spec: &FlyoutSpec) -> Vec<String> {
+        spec.blocks
+            .iter()
+            .filter_map(|block| match block {
+                FlyoutBlock::Note(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let mut runtime = WidgetRuntime::default();
+
+    // Ready: idle mood, Start is the tinted primary, no laps yet, no live tick.
+    let idle = runtime.build_stopwatch_spec();
+    assert_eq!(
+        idle.atmosphere,
+        Some(SurfaceAtmosphere::Stopwatch(TimerMood::Idle))
+    );
+    assert_eq!(hero_caption(&idle), Some(loc::t("StopwatchStateReady")));
+    assert_eq!(
+        buttons(&idle),
+        vec![
+            (1, loc::t("TimedWidgetStart"), true),
+            (3, loc::t("StopwatchLap"), false),
+            (2, loc::t("Reset"), false),
+        ]
+    );
+    assert_eq!(notes(&idle), vec![loc::t("StopwatchNoLaps")]);
+    assert_eq!(live_tick_ms_for_spec(&idle), None);
+
+    // Running with two laps: Pause is primary, the lap counter leads the newest-first rows.
+    runtime.stopwatch_running = true;
+    runtime.stopwatch_secs = 75;
+    runtime.stopwatch_cs = 9;
+    runtime.stopwatch_laps = vec![(30, 10), (61, 50)];
+    let running = runtime.build_stopwatch_spec();
+    assert_eq!(
+        running.atmosphere,
+        Some(SurfaceAtmosphere::Stopwatch(TimerMood::Running))
+    );
+    assert_eq!(
+        hero_caption(&running),
+        Some(loc::t("StopwatchStateRunning"))
+    );
+    assert!(
+        running
+            .blocks
+            .iter()
+            .any(|block| matches!(block, FlyoutBlock::Hero { value, .. } if value == "01:15.09"))
+    );
+    assert_eq!(buttons(&running)[0], (1, loc::t("TimedWidgetPause"), true));
+    assert_eq!(
+        notes(&running),
+        vec![loc::t_fmt("StopwatchLapCount", &["2"])]
+    );
+    let laps: Vec<(String, String)> = running
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::StatRow { label, value } => Some((label.clone(), value.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        laps,
+        vec![
+            ("02".to_owned(), "01:01.50".to_owned()),
+            ("01".to_owned(), "00:30.10".to_owned()),
+        ]
+    );
+    assert!(live_tick_ms_for_spec(&running).is_some());
+
+    // Paused: elapsed time is kept, the caption says so and the live tick stops.
+    runtime.stopwatch_running = false;
+    let paused = runtime.build_stopwatch_spec();
+    assert_eq!(
+        paused.atmosphere,
+        Some(SurfaceAtmosphere::Stopwatch(TimerMood::Paused))
+    );
+    assert_eq!(hero_caption(&paused), Some(loc::t("StopwatchStatePaused")));
+    assert_eq!(buttons(&paused)[0], (1, loc::t("TimedWidgetStart"), true));
+    assert_eq!(live_tick_ms_for_spec(&paused), None);
+}
+
+#[test]
 fn direct_clicks_open_flyout_for_all_flyout_widgets() {
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();

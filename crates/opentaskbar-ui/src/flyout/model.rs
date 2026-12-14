@@ -453,17 +453,62 @@ pub fn live_tick_delay_now(interval: u32) -> u32 {
     live_tick_delay_ms(interval, u32::from(now.wMilliseconds))
 }
 
-/// Live tick interval for a live flyout showing `spec`: a running centisecond
-/// display (active stopwatch) repaints at [`LIVE_FAST_TICK_MS`] so the
-/// hundredths stay live; every other live flyout keeps the 1 s cadence.
-/// Pure spec-driven policy, so the `FlyoutSpec` contract stays unchanged.
+/// `true` when the spec's primary action button reads "Start", i.e. the
+/// centisecond timer behind it is idle or paused.
 #[must_use]
-pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> u32 {
-    if spec_shows_centiseconds(spec) && spec_timer_is_running(spec) {
-        LIVE_FAST_TICK_MS
-    } else {
-        LIVE_TICK_MS
+fn spec_timer_is_stopped(spec: &FlyoutSpec) -> bool {
+    let start_label = loc::t("TimedWidgetStart");
+    spec.blocks.iter().any(|block| {
+        matches!(block, FlyoutBlock::ButtonBar(buttons)
+            if buttons.iter().any(|FlyoutButton { label, .. }| *label == start_label))
+    })
+}
+
+/// Live tick interval for a live flyout showing `spec`, or `None` when the
+/// flyout must not tick at all. A running stopwatch repaints at
+/// [`LIVE_FAST_TICK_MS`] so the hundredths stay live; an idle or paused
+/// stopwatch shows a frozen readout, so it disarms the timer entirely (0-FPS
+/// idle) until Start/Resume re-arms it. Every other live flyout keeps the 1 s
+/// cadence. Pure spec-driven policy, so the `FlyoutSpec` contract stays unchanged.
+#[must_use]
+pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> Option<u32> {
+    use crate::atmosphere::{SurfaceAtmosphere, TimerMood};
+    if let Some(SurfaceAtmosphere::Stopwatch(mood)) = spec.atmosphere {
+        return (mood == TimerMood::Running).then_some(LIVE_FAST_TICK_MS);
     }
+    if spec_shows_centiseconds(spec) {
+        if spec_timer_is_running(spec) {
+            return Some(LIVE_FAST_TICK_MS);
+        }
+        if spec_timer_is_stopped(spec) {
+            return None;
+        }
+    }
+    Some(LIVE_TICK_MS)
+}
+
+/// Parses a stopwatch readout (`mm:ss.cc` or `h:mm:ss.cc`) into elapsed
+/// centiseconds, so the header dial places its hands from the same text the
+/// hero shows. Returns `None` for any other text.
+#[must_use]
+pub fn stopwatch_elapsed_cs(text: &str) -> Option<u64> {
+    let (clock, cs) = text.trim().rsplit_once('.')?;
+    if cs.len() != 2 || !cs.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let cs: u64 = cs.parse().ok()?;
+    let mut secs = 0_u64;
+    let mut parts = 0_usize;
+    for part in clock.split(':') {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let value: u64 = part.parse().ok()?;
+        secs = secs.checked_mul(60)?.checked_add(value)?;
+        parts += 1;
+    }
+    let elapsed = secs.saturating_mul(100).saturating_add(cs);
+    (2..=3).contains(&parts).then_some(elapsed)
 }
 
 /// Straight BGRA32 icon payload for `FlyoutBlock::ActionRow` / `AppRow`.
@@ -1125,12 +1170,12 @@ mod live_tick_tests {
     }
 
     #[test]
-    fn running_stopwatch_ticks_fast_paused_ticks_slow() {
+    fn running_stopwatch_ticks_fast_stopped_stopwatch_never_ticks() {
         assert_eq!(
             live_tick_ms_for_spec(&stopwatch_spec(true)),
-            LIVE_FAST_TICK_MS
+            Some(LIVE_FAST_TICK_MS)
         );
-        assert_eq!(live_tick_ms_for_spec(&stopwatch_spec(false)), LIVE_TICK_MS);
+        assert_eq!(live_tick_ms_for_spec(&stopwatch_spec(false)), None);
         // The 1 s cadence lands 30 ms past the next second; fast ticks are untouched.
         assert_eq!(live_tick_delay_ms(LIVE_TICK_MS, 0), 1030);
         assert_eq!(live_tick_delay_ms(LIVE_TICK_MS, 990), 40);
@@ -1138,6 +1183,38 @@ mod live_tick_tests {
             live_tick_delay_ms(LIVE_FAST_TICK_MS, 500),
             LIVE_FAST_TICK_MS
         );
+    }
+
+    #[test]
+    fn stopwatch_mood_alone_decides_the_live_cadence() {
+        use crate::atmosphere::{SurfaceAtmosphere, TimerMood};
+        let with_mood = |mood: TimerMood| FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::Stopwatch(mood)),
+            ..stopwatch_spec(mood == TimerMood::Running)
+        };
+        assert_eq!(live_tick_ms_for_spec(&with_mood(TimerMood::Idle)), None);
+        assert_eq!(live_tick_ms_for_spec(&with_mood(TimerMood::Paused)), None);
+        assert_eq!(
+            live_tick_ms_for_spec(&with_mood(TimerMood::Running)),
+            Some(LIVE_FAST_TICK_MS)
+        );
+        // The mood wins even when the button labels disagree with it.
+        let paused_with_pause_label = FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::Stopwatch(TimerMood::Paused)),
+            ..stopwatch_spec(true)
+        };
+        assert_eq!(live_tick_ms_for_spec(&paused_with_pause_label), None);
+    }
+
+    #[test]
+    fn stopwatch_readout_parses_into_centiseconds() {
+        assert_eq!(stopwatch_elapsed_cs("00:00.00"), Some(0));
+        assert_eq!(stopwatch_elapsed_cs("00:13.45"), Some(1345));
+        assert_eq!(stopwatch_elapsed_cs("59:59.99"), Some(359_999));
+        assert_eq!(stopwatch_elapsed_cs("1:02:03.04"), Some(372_304));
+        assert_eq!(stopwatch_elapsed_cs("12:34"), None);
+        assert_eq!(stopwatch_elapsed_cs("1.5 GB"), None);
+        assert_eq!(stopwatch_elapsed_cs("ab:cd.ef"), None);
     }
 
     #[test]
@@ -1155,7 +1232,7 @@ mod live_tick_tests {
                 right_meta: None,
             }],
         };
-        assert_eq!(live_tick_ms_for_spec(&clock), LIVE_TICK_MS);
+        assert_eq!(live_tick_ms_for_spec(&clock), Some(LIVE_TICK_MS));
         // A countdown hero shows `mm:ss` (no centiseconds), so it stays slow.
         let countdown = FlyoutSpec {
             atmosphere: None,
@@ -1176,7 +1253,7 @@ mod live_tick_tests {
                 ]),
             ],
         };
-        assert_eq!(live_tick_ms_for_spec(&countdown), LIVE_TICK_MS);
+        assert_eq!(live_tick_ms_for_spec(&countdown), Some(LIVE_TICK_MS));
     }
 
     #[test]
