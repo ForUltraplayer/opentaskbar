@@ -143,19 +143,20 @@ fn well_surface(
         )?
     };
     engine.draw_surface(size.0, size.1, |dc, w, h| {
-        let (red, green, blue) = palette.accent;
+        let (fr, fg, fb) = palette.selected_fill;
+        let (sr, sg, sb) = palette.selected_stroke;
         let inset = 0.5 * dpi;
         let radius = (radius * dpi - inset).clamp(0.0, w.min(h) * 0.5);
         let shape = rrect(inset, inset, w - inset, h - inset, radius);
         // SAFETY: draw_surface owns the active context and the brushes are local.
         unsafe {
             let fill = dc.CreateSolidColorBrush(
-                &color_rgba(red, green, blue, if glass { 0.04 } else { 0.06 }),
+                &color_rgba(fr, fg, fb, if glass { 0.04 } else { 0.06 }),
                 None,
             )?;
-            let stroke = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.55), None)?;
+            let stroke = dc.CreateSolidColorBrush(&color_rgba(sr, sg, sb, 0.48), None)?;
             dc.FillRoundedRectangle(&raw const shape, &fill);
-            dc.DrawRoundedRectangle(&raw const shape, &stroke, 1.25 * dpi, Some(&dashed));
+            dc.DrawRoundedRectangle(&raw const shape, &stroke, dpi, Some(&dashed));
         }
         Ok(())
     })
@@ -216,11 +217,13 @@ fn done_surface(
         (h * dpi).ceil() as u32,
         |dc, _, _| {
             let (red, green, blue) = palette.accent;
+            let (sr, sg, sb) = palette.selected_stroke;
+            let (ir, ig, ib) = palette.selected_fg;
             // SAFETY: local objects and the drawing context are valid until EndDraw.
             unsafe {
-                let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.94), None)?;
-                let stroke = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, 0.24), None)?;
-                let ink = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, 1.0), None)?;
+                let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.92), None)?;
+                let stroke = dc.CreateSolidColorBrush(&color_rgba(sr, sg, sb, 0.65), None)?;
+                let ink = dc.CreateSolidColorBrush(&color_rgba(ir, ig, ib, 1.0), None)?;
                 let prev = dcomp::set_dpi_transform(dc, dpi);
                 let shape = rrect(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5 - 0.5);
                 dc.FillRoundedRectangle(&raw const shape, &bg);

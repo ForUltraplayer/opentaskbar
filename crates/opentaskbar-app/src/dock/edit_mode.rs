@@ -850,13 +850,13 @@ impl Badge {
         let inward = layout::bounce_direction(edge);
         let inward_edge = if inward < 0.0 { cross_start } else { cross_end };
         let hover_only = overhang < BADGE_MIN_OVERHANG;
-        // Seat the remove badge cleanly inside the top-right corner of its own card
-        // so it never clips the dock edge or ambiguously overlaps the previous widget.
-        let inset = BADGE_RADIUS + 2.0;
-        let main = (main_end - inset).max(main_start + BADGE_RADIUS);
+        // Seat the remove badge tightly inside the top-right corner of its own card
+        // so it never clips the dock edge or overlaps widget text (e.g. percentages).
+        let radius = BADGE_RADIUS * 0.85 * scale;
+        let inset = radius + 1.0;
+        let main = (main_end - inset).max(main_start + radius);
         let cross = inward_edge - inward * inset;
         let (cx, cy) = axis.point(main, cross);
-        let radius = BADGE_RADIUS * scale;
         // Snap the surface origin just once. Hit testing uses this same center.
         let snap = |v: f32| ((v - radius) * dpi).round() / dpi + radius;
         Self {
