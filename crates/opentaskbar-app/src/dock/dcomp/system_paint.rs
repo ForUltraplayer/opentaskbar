@@ -454,6 +454,9 @@ impl DcompEngine {
                 SystemCard::Day {
                     percent,
                     hours,
+                    segments,
+                    start_label,
+                    end_label,
                     remaining,
                     metrics,
                 } => {
@@ -476,11 +479,12 @@ impl DcompEngine {
                         )?;
                     }
                     if let Some(line) = sys.timeline {
-                        let gap = 3.0;
-                        let cell = ((line.2 - line.0) - gap * 23.0) / 24.0;
-                        for hour in 0..24 {
-                            let x = line.0 + hour as f32 * (cell + gap);
-                            let passed = (hour as f32) < *hours;
+                        let count = (*segments).max(1);
+                        let gap = if count > 24 { 2.0 } else { 3.0 };
+                        let cell = ((line.2 - line.0) - gap * (count - 1) as f32) / count as f32;
+                        for idx in 0..count {
+                            let x = line.0 + idx as f32 * (cell + gap);
+                            let passed = (idx as f32) < *hours;
                             let (color, alpha) = if passed {
                                 (accent, 0.9)
                             } else {
@@ -490,8 +494,8 @@ impl DcompEngine {
                         }
                     }
                     if let Some(labels) = sys.timeline_labels {
-                        ink.text("00:00", 12.0, false, 1, labels, muted, 0.9)?;
-                        ink.text("24:00", 12.0, false, 2, labels, muted, 0.9)?;
+                        ink.text(start_label, 12.0, false, 1, labels, muted, 0.9)?;
+                        ink.text(end_label, 12.0, false, 2, labels, muted, 0.9)?;
                     }
                 }
             }

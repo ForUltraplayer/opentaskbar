@@ -309,6 +309,9 @@ fn clock_keeps_legacy_profile() {
         "crypto",
         "currency",
         "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
         "dev_datafast",
         "dev_dub",
     ] {

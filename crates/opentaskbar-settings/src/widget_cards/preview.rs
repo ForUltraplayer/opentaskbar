@@ -387,12 +387,12 @@ fn preview_spec(
                 || secondary.as_deref().is_some_and(|s| matches!(s, "—" | "…"));
             if needs_sample {
                 match id {
-                    "dev_github_notifications" | "githubactivity" => {
-                        "7".clone_into(primary);
-                    }
                     "dev_github_activity" => {
                         "14d".clone_into(primary);
-                        *heatmap_strip = Some([1, 2, 1, 3, 2, 4, 3, 2, 1, 3, 4, 2, 3, 4]);
+                        *heatmap_strip =
+                            Some(opentaskbar_widgets_ui::developer::sample_heatmap_cells(
+                                "dev_github_activity",
+                            ));
                     }
                     "dev_github_overview" => {
                         *primary = opentaskbar_widgets_ui::developer::sample_stars_value();
@@ -433,7 +433,7 @@ fn preview_spec(
             prs,
             issues,
             available,
-        } if !*available => {
+        } if !*available && opentaskbar_widgets_ui::canonical_widget_id(id) != "githubactivity" => {
             *available = true;
             "4".clone_into(prs);
             "7".clone_into(issues);
@@ -789,13 +789,17 @@ fn preview_spec(
         "main".clone_into(primary);
         *secondary = Some(loc::t_fmt("GitStatusChangedFiles", &["3"]));
     }
-    if id == "githubactivity"
-        && github_activity_preview_needs_fixture(
-            &opentaskbar_widgets_ui::github_activity_display_from_shared(&runtime.github_activity),
-        )
-        && let WidgetChipSpec::IslandDevPill { primary, .. } = &mut spec
+    if opentaskbar_widgets_ui::canonical_widget_id(id) == "githubactivity"
+        && github_activity_preview_needs_fixture(&runtime.github_activity_display_for_id(id))
+        && let WidgetChipSpec::GitHubPrIssues {
+            prs,
+            issues,
+            available,
+        } = &mut spec
     {
-        "7".clone_into(primary);
+        *available = true;
+        "4".clone_into(prs);
+        "7".clone_into(issues);
     }
     (spec, ChipPaintData::Live)
 }
@@ -1033,5 +1037,89 @@ mod tests {
         assert!(github_activity_preview_needs_fixture(
             &opentaskbar_widgets_ui::GitHubActivityDisplay::default()
         ));
+    }
+
+    #[test]
+    fn dev_github_activity_sample_heatmap_has_thirty_cells() {
+        let cells = opentaskbar_widgets_ui::developer::sample_heatmap_cells("dev_github_activity");
+        assert_eq!(cells.len(), 30);
+        assert!(cells.iter().any(|&level| level > 0));
+    }
+
+    #[test]
+    fn preview_spec_dev_github_activity_shows_sample_heatmap() {
+        let settings = DockSettings::default();
+        let runtime = preview_runtime(&settings);
+        let (spec, _) = preview_spec(&runtime, "dev_github_activity", &settings, true);
+        assert!(matches!(
+            spec,
+            WidgetChipSpec::IslandDevPill {
+                ref primary,
+                heatmap_strip: Some(cells),
+                ..
+            } if primary == "14d" && cells.len() == 30 && cells.iter().any(|&cell| cell > 0)
+        ));
+    }
+
+    #[test]
+    fn preview_spec_github_pr_issues_uses_sample_counts_when_unconfigured() {
+        let settings = DockSettings::default();
+        let runtime = preview_runtime(&settings);
+        for id in ["dev_github_notifications", "githubactivity"] {
+            let (spec, _) = preview_spec(&runtime, id, &settings, true);
+            assert!(
+                matches!(
+                    spec,
+                    WidgetChipSpec::GitHubPrIssues {
+                        ref prs,
+                        ref issues,
+                        available: true,
+                    } if prs == "4" && issues == "7"
+                ),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_spec_githubactivity_preserves_real_zero_counts() {
+        let settings = DockSettings::default();
+        let runtime = preview_runtime(&settings);
+        if let Ok(mut guard) = runtime.github_activity.lock() {
+            guard.snapshot = Some(widgets::telemetry::GitHubActivitySnapshot {
+                repository: "owner/repo".to_owned(),
+                account_login: "octocat".to_owned(),
+                open_pull_requests: 0,
+                open_issues: 0,
+                reviews_requested: 0,
+                latest_workflow: None,
+                retrieved_at_unix: 0,
+            });
+            guard.state = widgets::telemetry::GitHubActivityState::Available;
+        }
+        let (spec, _) = preview_spec(&runtime, "githubactivity", &settings, true);
+        assert!(matches!(
+            spec,
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true,
+            } if prs == "0" && issues == "0"
+        ));
+    }
+
+    #[test]
+    fn period_progress_previews_render_day_progress_specs() {
+        let settings = DockSettings::default();
+        let runtime = preview_runtime(&settings);
+        for id in [
+            "dayprogress",
+            "weekprogress",
+            "monthprogress",
+            "yearprogress",
+        ] {
+            let (spec, _) = preview_spec(&runtime, id, &settings, true);
+            assert!(matches!(spec, WidgetChipSpec::DayProgress { .. }), "{id}");
+        }
     }
 }

@@ -63,6 +63,8 @@ pub fn show_flyout_impl<'a>(
     let width_px = resolve_flyout_width_px(spec.width_dips, work_w, dpi);
     let pad = s(FLYOUT_PAD_DIPS);
     let (content_top_px, content_h_px, targets) = layout_flyout(&spec, width_px, dpi);
+    let (strip_viewport, strip_content_w_px) =
+        image_strip_bounds(&spec, width_px, dpi).map_or((None, 0), |(vp, w)| (Some(vp), w));
     let available_h = flyout_available_height(
         options.edge,
         options.use_anchor_position,
@@ -263,6 +265,9 @@ pub fn show_flyout_impl<'a>(
         viewport_h_px,
         content_h_px,
         scroll_y: 0,
+        strip_viewport,
+        strip_content_w_px,
+        strip_scroll_x: 0,
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,

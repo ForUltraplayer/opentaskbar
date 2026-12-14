@@ -581,7 +581,34 @@ fn metrics(data: &Data) -> Vec<(String, String)> {
 }
 
 pub(super) fn chip(widget: Widget, settings: &DockSettings, _is_dark: bool) -> WidgetChipSpec {
+    if widget == Widget::GitHubNotifications {
+        let (data, error) = snapshot(widget, settings);
+        return pr_issues_chip_from_data(data.as_deref(), error);
+    }
     island_chip(widget, settings)
+}
+
+/// Dock PR & Issues chip: both counts stay visible, including zeros.
+fn pr_issues_chip_from_data(data: Option<&Data>, error: Option<Error>) -> WidgetChipSpec {
+    if let Some(Data::GitHubNotifications {
+        open_prs,
+        open_issues,
+        ..
+    }) = data
+    {
+        WidgetChipSpec::GitHubPrIssues {
+            prs: format::compact_count(*open_prs),
+            issues: format::compact_count(*open_issues),
+            available: true,
+        }
+    } else {
+        let placeholder = if error.is_none() { "…" } else { "—" };
+        WidgetChipSpec::GitHubPrIssues {
+            prs: placeholder.to_owned(),
+            issues: placeholder.to_owned(),
+            available: false,
+        }
+    }
 }
 
 pub(super) fn tooltip(widget: Widget, settings: &DockSettings) -> String {
@@ -1254,13 +1281,11 @@ pub fn island_chip_from_data(
             let (strip, primary) = match data {
                 Some(Data::GitHubActivity {
                     dock_cells, streak, ..
-                }) => {
-                    let mut strip = [0u8; 14];
-                    let start = dock_cells.len().saturating_sub(14);
-                    strip.copy_from_slice(&dock_cells[start..]);
-                    (strip, loc::t_fmt("DeveloperDays", &[&streak.to_string()]))
-                }
-                _ => ([0u8; 14], placeholder()),
+                }) => (
+                    *dock_cells,
+                    loc::t_fmt("DeveloperDays", &[&streak.to_string()]),
+                ),
+                _ => ([0u8; HEATMAP_DOCK_DAYS], placeholder()),
             };
             WidgetChipSpec::IslandDevPill {
                 icon: IslandDevIcon::GitHub,
@@ -2208,7 +2233,7 @@ mod tests {
             WidgetChipSpec::IslandDevPill {
                 heatmap_strip: Some(strip),
                 ..
-            } if strip.len() == 14 && strip[0] == 1
+            } if strip.len() == HEATMAP_DOCK_DAYS && strip[0] == 1
         ));
         let act_detail = island_dev_detail_from_data(Widget::GitHubActivity, Some(&gh_act), None);
         assert!(matches!(
@@ -2344,6 +2369,39 @@ mod tests {
         assert!(matches!(
             lc_detail.body,
             IslandDevBody::StatGrid { columns: 4, boxed: true, ref cells, .. } if cells.len() == 4
+        ));
+    }
+
+    #[test]
+    fn dock_pr_issues_chip_keeps_both_counts_including_zeros() {
+        let quiet = Data::GitHubNotifications {
+            login: "octocat".to_owned(),
+            open_prs: 0,
+            open_issues: 0,
+            prs: Vec::new(),
+            issues: Vec::new(),
+        };
+        assert!(matches!(
+            pr_issues_chip_from_data(Some(&quiet), None),
+            WidgetChipSpec::GitHubPrIssues { ref prs, ref issues, available: true }
+                if prs == "0" && issues == "0"
+        ));
+        let busy = Data::GitHubNotifications {
+            login: "octocat".to_owned(),
+            open_prs: 7,
+            open_issues: 0,
+            prs: Vec::new(),
+            issues: Vec::new(),
+        };
+        assert!(matches!(
+            pr_issues_chip_from_data(Some(&busy), None),
+            WidgetChipSpec::GitHubPrIssues { ref prs, ref issues, available: true }
+                if prs == "7" && issues == "0"
+        ));
+        assert!(matches!(
+            pr_issues_chip_from_data(None, Some(Error::Unconfigured)),
+            WidgetChipSpec::GitHubPrIssues { ref prs, ref issues, available: false }
+                if prs == "—" && issues == "—"
         ));
     }
 }

@@ -1011,6 +1011,20 @@ pub struct DayProgressDetail {
     pub days_in_year: u32,
 }
 
+impl DayProgressDetail {
+    pub const fn week_remaining_days(&self) -> u32 {
+        7u32.saturating_sub(self.week_day_index)
+    }
+
+    pub const fn month_remaining_days(&self) -> u32 {
+        self.days_in_month.saturating_sub(self.day_of_month)
+    }
+
+    pub const fn year_remaining_days(&self) -> u32 {
+        self.days_in_year.saturating_sub(self.day_of_year)
+    }
+}
+
 /// Pure Day / Week / Month / Year progress computation for exact calendar dates.
 pub fn day_progress_detail_for(
     year: i32,

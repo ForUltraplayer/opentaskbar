@@ -234,6 +234,39 @@ impl WidgetRuntime {
         }
     }
 
+    fn githubactivity_pr_issues_chip(&self, id: &str) -> WidgetChipSpec {
+        let display = self.github_activity_display_for_id(id);
+        match (display.open_pull_requests, display.open_issues) {
+            (Some(prs), Some(issues)) => WidgetChipSpec::GitHubPrIssues {
+                prs: format::compact_count(u64::from(prs)),
+                issues: format::compact_count(u64::from(issues)),
+                available: true,
+            },
+            (Some(prs), None) => WidgetChipSpec::GitHubPrIssues {
+                prs: format::compact_count(u64::from(prs)),
+                issues: "0".to_owned(),
+                available: true,
+            },
+            (None, Some(issues)) => WidgetChipSpec::GitHubPrIssues {
+                prs: "0".to_owned(),
+                issues: format::compact_count(u64::from(issues)),
+                available: true,
+            },
+            (None, None) => {
+                let placeholder = if display.state_key == "GitHubActivityLoading" {
+                    "…"
+                } else {
+                    "—"
+                };
+                WidgetChipSpec::GitHubPrIssues {
+                    prs: placeholder.to_owned(),
+                    issues: placeholder.to_owned(),
+                    available: false,
+                }
+            }
+        }
+    }
+
     /// Resolve instance-specific productivity pages before falling back to generic Dock chips.
     pub fn island_chip_spec(
         &self,
@@ -669,7 +702,7 @@ impl WidgetRuntime {
                 }
             }
             "gitstatus" => self.gitstatus_dev_pill(raw_id),
-            "githubactivity" => self.githubactivity_dev_pill(raw_id),
+            "githubactivity" => self.githubactivity_pr_issues_chip(raw_id),
             "email" => {
                 let display = email_activity_display_from_shared(&self.email_activity);
                 let account = email::email_account_for_page(&display, raw_id);
@@ -695,6 +728,32 @@ impl WidgetRuntime {
                     ratio: day,
                     percent: day_progress_percent_text(day),
                     unit: format!("{} · {left_suffix}", loc::t("DayProgressUnit")),
+                }
+            }
+            "weekprogress" | "monthprogress" | "yearprogress" => {
+                let detail = telemetry::day_progress_detail();
+                let (ratio, unit_key, left_days) = match id {
+                    "weekprogress" => (
+                        detail.week_ratio,
+                        "WeekProgressUnit",
+                        detail.week_remaining_days(),
+                    ),
+                    "monthprogress" => (
+                        detail.month_ratio,
+                        "MonthProgressUnit",
+                        detail.month_remaining_days(),
+                    ),
+                    _ => (
+                        detail.year_ratio,
+                        "YearProgressUnit",
+                        detail.year_remaining_days(),
+                    ),
+                };
+                let left_suffix = loc::t_fmt("WidgetDurationDay", &[&left_days.to_string()]);
+                WidgetChipSpec::DayProgress {
+                    ratio,
+                    percent: day_progress_percent_text(ratio),
+                    unit: format!("{} · {left_suffix}", loc::t(unit_key)),
                 }
             }
             "prayer" => {
@@ -1744,6 +1803,18 @@ impl WidgetRuntime {
                     &[&format!("{:.0}", day * 100.0), &left.to_string()],
                 )
             }
+            "weekprogress" | "monthprogress" | "yearprogress" => {
+                let detail = telemetry::day_progress_detail();
+                let (ratio, left_days) = match id {
+                    "weekprogress" => (detail.week_ratio, detail.week_remaining_days()),
+                    "monthprogress" => (detail.month_ratio, detail.month_remaining_days()),
+                    _ => (detail.year_ratio, detail.year_remaining_days()),
+                };
+                loc::t_fmt(
+                    "WidgetPeriodProgressTooltip",
+                    &[&format!("{:.0}", ratio * 100.0), &left_days.to_string()],
+                )
+            }
             "stopwatch" | "countdown" | "focus" => {
                 let (label, seconds) = match id {
                     "stopwatch" => ("WidgetStopwatch", self.stopwatch_secs),
@@ -2280,6 +2351,9 @@ impl WidgetRuntime {
             | "crypto"
             | "stockmarket"
             | "dayprogress"
+            | "weekprogress"
+            | "monthprogress"
+            | "yearprogress"
             | "stats"
             | "netspeed"
             | "storage"
@@ -2618,6 +2692,9 @@ mod chip_behavior_tests {
         assert!(!widget_has_flyout("media"));
         assert!(!widget_has_flyout("bluetoothbattery"));
         assert!(widget_has_flyout("dayprogress"));
+        assert!(widget_has_flyout("weekprogress"));
+        assert!(widget_has_flyout("monthprogress"));
+        assert!(widget_has_flyout("yearprogress"));
 
         // Media body clicks are handled in place (no flyout); transport controls execute directly.
         assert_eq!(

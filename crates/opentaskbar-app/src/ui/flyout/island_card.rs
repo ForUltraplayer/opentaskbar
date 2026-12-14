@@ -140,6 +140,7 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
     matches!(
         canonical,
         "quicksettings"
+            | "clipboardhistory"
             | "audio"
             | "brightness"
             | "storage"
@@ -2480,9 +2481,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dock_keeps_its_own_flyout_for_the_eight_system_families() {
+    fn dock_keeps_dedicated_system_and_clipboard_flyouts() {
         for id in [
             "quicksettings",
+            "clipboardhistory",
             "audio",
             "storage",
             "stats",
@@ -2567,7 +2569,6 @@ mod tests {
             "social_youtube",
             "stickynotes",
             "quicknotes",
-            "clipboardhistory",
             "awake",
             "gitstatus",
             "githubactivity",
@@ -2584,6 +2585,9 @@ mod tests {
             "stopwatch",
             "countdown",
             "dayprogress",
+            "weekprogress",
+            "monthprogress",
+            "yearprogress",
             "social_twitch",
             "social_kick",
             "social_instagram",

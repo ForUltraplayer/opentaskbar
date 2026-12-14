@@ -317,27 +317,141 @@ fn clipboard_history_requires_consent_and_filters_saved_entries() {
 }
 
 #[test]
-fn clipboard_image_preview_is_bounded_and_rejects_oversized_payloads() {
+fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_and_release() {
     use base64::Engine as _;
     use std::io::Cursor;
 
-    // Oversized or invalid payloads are rejected before full decode.
-    assert!(decode_clipboard_image_bounded("", true).is_none());
-    assert!(decode_clipboard_image_bounded("not-valid-base64!!!", true).is_none());
-    let oversized = "A".repeat(MAX_CLIPBOARD_B64_BYTES + 4);
-    assert!(decode_clipboard_image_bounded(&oversized, true).is_none());
+    let path = temp_store_path();
+    let mut store = LocalWidgetStore::at(path.clone());
+    store.ensure_loaded();
 
-    // Valid small PNG produces both a 24x24 icon and a bounded premultiplied preview.
     let mut png_bytes = Vec::new();
-    let img = image::RgbaImage::from_pixel(32, 16, image::Rgba([0x20, 0x80, 0xf0, 0xff]));
-    image::DynamicImage::ImageRgba8(img)
+    let img = image::RgbaImage::from_pixel(160, 80, image::Rgba([0x20, 0x80, 0xf0, 0xff]));
+    let encoded_ok = image::DynamicImage::ImageRgba8(img)
         .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-        .expect("encode test PNG");
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-    let decoded = decode_clipboard_image_bounded(&b64, true).expect("valid PNG must decode");
-    assert_eq!((decoded.orig_w, decoded.orig_h), (32, 16));
-    assert_eq!((decoded.icon.width, decoded.icon.height), (24, 24));
-    let (pw, ph, pixels) = decoded.preview.as_deref().expect("preview must be present");
-    assert!(*pw <= CLIPBOARD_PREVIEW_MAX_EDGE && *ph <= CLIPBOARD_PREVIEW_MAX_EDGE);
-    assert_eq!(pixels.len(), (*pw * *ph * 4) as usize);
+        .is_ok();
+    assert!(encoded_ok);
+    let b64_a = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+    let mut png_bytes_b = Vec::new();
+    let img_b = image::RgbaImage::from_pixel(120, 120, image::Rgba([0xf0, 0x30, 0x40, 0xff]));
+    let encoded_b_ok = image::DynamicImage::ImageRgba8(img_b)
+        .write_to(&mut Cursor::new(&mut png_bytes_b), image::ImageFormat::Png)
+        .is_ok();
+    assert!(encoded_b_ok);
+    let b64_b = base64::engine::general_purpose::STANDARD.encode(&png_bytes_b);
+
+    let persisted = store.transact(|data| {
+        for idx in 0..15u64 {
+            data.add_clipboard_entry(
+                ClipboardEntryContent::Text(format!("Captured text item {idx}")),
+                Some("editor.exe".to_owned()),
+                100 + idx,
+                50,
+            )?;
+        }
+        data.add_clipboard_entry(
+            ClipboardEntryContent::PngBase64(b64_a.clone()),
+            Some("snip.exe".to_owned()),
+            200,
+            50,
+        )?;
+        data.add_clipboard_entry(
+            ClipboardEntryContent::PngBase64(b64_b.clone()),
+            Some("paint.exe".to_owned()),
+            201,
+            50,
+        )?;
+        Ok(())
+    });
+    assert!(persisted.is_ok());
+
+    let view = ClipboardHistoryView::default();
+    let spec = clipboard_history_spec(&store, &view, true, true);
+    let strip_pos = spec
+        .blocks
+        .iter()
+        .position(|block| matches!(block, FlyoutBlock::ImageStrip(_)));
+    let first_text_pos = spec
+        .blocks
+        .iter()
+        .position(|block| matches!(block, FlyoutBlock::AppRow { .. }));
+    assert!(strip_pos.is_some());
+    assert!(first_text_pos.is_some());
+    if let (Some(sp), Some(tp)) = (strip_pos, first_text_pos) {
+        assert!(sp < tp);
+    }
+
+    let strip_items = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ImageStrip(items) => Some(items),
+        _ => None,
+    });
+    assert!(strip_items.is_some());
+    if let Some(items) = strip_items {
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, CLIPBOARD_IMAGE_COPY_BASE);
+        assert_eq!(items[0].delete_id, CLIPBOARD_IMAGE_DELETE_BASE);
+        assert!(items[0].thumbnail.is_some());
+        if let Some(thumb) = &items[0].thumbnail {
+            assert!(thumb.width <= crate::clipboard_cache::CLIPBOARD_THUMB_MAX_EDGE);
+            assert!(thumb.height <= crate::clipboard_cache::CLIPBOARD_THUMB_MAX_EDGE);
+            assert_eq!(thumb.bgra.len(), (thumb.width * thumb.height * 4) as usize);
+        }
+    }
+
+    let text_rows: Vec<_> = spec
+        .blocks
+        .iter()
+        .filter(|block| matches!(block, FlyoutBlock::AppRow { .. }))
+        .collect();
+    assert_eq!(text_rows.len(), 15);
+    assert!(text_rows.iter().enumerate().all(|(idx, block)| matches!(
+        block,
+        FlyoutBlock::AppRow { id, close_id, icon, .. }
+            if *id == CLIPBOARD_COPY_BASE + idx as u32
+                && *close_id == Some(CLIPBOARD_DELETE_BASE + idx as u32)
+                && icon.is_none()
+    )));
+    assert_eq!(view.cached_image_count(), 2);
+    assert!(view.cached_image_bytes() > 0);
+
+    // Deleting an image entry immediately evicts its thumbnail and refreshes the strip.
+    let deleted_img = clipboard_image_entry_at(&store, 0, "");
+    assert!(deleted_img.is_ok());
+    if let Ok((img_id, _, _)) = deleted_img {
+        let rm = store.transact(|data| data.delete_clipboard_entry(img_id));
+        assert!(rm.is_ok());
+        view.evict_cached_image(img_id);
+    }
+    assert_eq!(view.cached_image_count(), 1);
+    let after_img_del = clipboard_history_spec(&store, &view, true, true);
+    let remaining_images = after_img_del.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ImageStrip(items) => Some(items.len()),
+        _ => None,
+    });
+    assert_eq!(remaining_images, Some(1));
+
+    // Deleting a text entry immediately refreshes the text list.
+    let deleted_text = clipboard_text_entry_at(&store, 0, "");
+    assert!(deleted_text.is_ok());
+    if let Ok((text_id, _, _)) = deleted_text {
+        let rm = store.transact(|data| data.delete_clipboard_entry(text_id));
+        assert!(rm.is_ok());
+    }
+    let after_text_del = clipboard_history_spec(&store, &view, true, true);
+    let remaining_text = after_text_del
+        .blocks
+        .iter()
+        .filter(|block| matches!(block, FlyoutBlock::AppRow { .. }))
+        .count();
+    assert_eq!(remaining_text, 14);
+
+    // Disabling clipboard history immediately releases cached thumbnails.
+    let _disabled = clipboard_history_spec(&store, &view, false, true);
+    assert_eq!(view.cached_image_count(), 0);
+    assert_eq!(view.cached_image_bytes(), 0);
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::remove_dir_all(parent);
+    }
 }

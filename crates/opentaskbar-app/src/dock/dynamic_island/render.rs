@@ -655,7 +655,10 @@ impl DynamicIslandWindow {
                 }
                 let width = if self.compact_widget(id) {
                     let canonical = registry::canonical_widget_id(id);
-                    if matches!(canonical, "clock" | "dayprogress") {
+                    if matches!(
+                        canonical,
+                        "clock" | "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress"
+                    ) {
                         let spec = rt.chip_spec(id, &self.settings, self.is_dark);
                         self.dcomp
                             .compact_island_chip_width(&spec)

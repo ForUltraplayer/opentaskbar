@@ -994,6 +994,9 @@ fn system_detail_layout_handles_non_finite_dimensions() {
     let card = SystemCard::Day {
         percent: "59%".into(),
         hours: 14.0,
+        segments: 24,
+        start_label: "00:00".into(),
+        end_label: "24:00".into(),
         remaining: "10h left".into(),
         metrics: [("70%".into(), "Week".into()), ("95%".into(), "Year".into())],
     };

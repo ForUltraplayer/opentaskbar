@@ -2,6 +2,7 @@
 use crate::flyout::*;
 
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const WM_MOUSEHWHEEL: u32 = 0x020E;
 pub const DWMWCP_ROUND: u32 = 2;
 pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 pub const MAX_FLYOUT_H_DIPS: f32 = 500.0;
@@ -701,6 +702,16 @@ pub enum BarTone {
 /// Drag group shared by all `AppTileGrid` tiles (grids are single-block).
 pub const APP_TILE_GRID_GROUP: u32 = 1;
 
+/// One thumbnail tile inside [`FlyoutBlock::ImageStrip`]: copy target (`id`),
+/// per-thumbnail delete button (`delete_id`), and optional downscaled BGRA32 bitmap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageStripItem {
+    pub id: u32,
+    pub delete_id: u32,
+    pub label: String,
+    pub thumbnail: Option<std::sync::Arc<FlyoutIcon>>,
+}
+
 /// One app tile inside [`FlyoutBlock::AppTileGrid`]: real icon above a short
 /// name, with a running dot when the app has live windows.
 #[derive(Clone, Debug, PartialEq)]
@@ -1037,6 +1048,9 @@ pub enum FlyoutBlock {
         size_dips: f32,
         centered: bool,
     },
+    /// Horizontal wheel-scrollable strip of downscaled image thumbnails, each with
+    /// its own copy target and top-right delete button.
+    ImageStrip(Vec<ImageStripItem>),
     /// Compact toolbar: `(id, accessible label, Segoe Fluent Icons glyph, active)`.
     IconBar {
         buttons: Vec<(u32, String, u16, bool)>,

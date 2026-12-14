@@ -1427,6 +1427,12 @@ impl WidgetRuntime {
     /// Compact Day Progress flyout: current date, elapsed/remaining breakdown, and
     /// Day / Week / Month / Year progress bars.
     pub fn build_day_progress_spec() -> FlyoutSpec {
+        Self::build_period_progress_spec("dayprogress")
+    }
+
+    /// Compact period progress flyout for `dayprogress`, `weekprogress`, `monthprogress`,
+    /// or `yearprogress`: focused period hero + elapsed/remaining tiles + all four bars.
+    pub fn build_period_progress_spec(canonical_id: &str) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
         let detail = telemetry::day_progress_detail();
         let fmt_hm = |h: u32, m: u32| {
@@ -1439,25 +1445,99 @@ impl WidgetRuntime {
         let remaining_label = loc::t("WidgetDetailRemaining");
         let month_name = telemetry::month_name(info.month);
         let year_label = info.year.to_string();
-        FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::DayProgress(DayArcPhase::from_hour(
-                info.hour,
-            ))),
-            title: loc::t("WidgetDayProgress"),
-            subtitle: Some(info.full_date.clone()),
-            width_dips: 292.0,
-            blocks: vec![
-                FlyoutBlock::Hero {
-                    value: day_progress_percent_text(detail.day_ratio),
-                    caption: Some(info.full_date),
-                    centered: false,
-                    large: false,
-                    right_meta: Some(loc::t_fmt(
-                        "DayProgressRemaining",
-                        &[&detail.remaining_hours.to_string()],
-                    )),
-                },
-                FlyoutBlock::MetricTiles(vec![
+        let (title_key, hero_ratio, right_meta, tiles) = match canonical_id {
+            "weekprogress" => (
+                "WidgetWeekProgress",
+                detail.week_ratio,
+                loc::t_fmt(
+                    "PeriodProgressRemainingDays",
+                    &[&detail.week_remaining_days().to_string()],
+                ),
+                vec![
+                    (elapsed_label, format!("{}/7", detail.week_day_index)),
+                    (
+                        remaining_label,
+                        loc::t_fmt(
+                            "WidgetDurationDay",
+                            &[&detail.week_remaining_days().to_string()],
+                        ),
+                    ),
+                    (
+                        month_name.clone(),
+                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
+                    ),
+                    (
+                        year_label,
+                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
+                    ),
+                ],
+            ),
+            "monthprogress" => (
+                "WidgetMonthProgress",
+                detail.month_ratio,
+                loc::t_fmt(
+                    "PeriodProgressRemainingDays",
+                    &[&detail.month_remaining_days().to_string()],
+                ),
+                vec![
+                    (
+                        elapsed_label,
+                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
+                    ),
+                    (
+                        remaining_label,
+                        loc::t_fmt(
+                            "WidgetDurationDay",
+                            &[&detail.month_remaining_days().to_string()],
+                        ),
+                    ),
+                    (
+                        loc::t("DayProgressWeek"),
+                        format!("{}/7", detail.week_day_index),
+                    ),
+                    (
+                        year_label,
+                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
+                    ),
+                ],
+            ),
+            "yearprogress" => (
+                "WidgetYearProgress",
+                detail.year_ratio,
+                loc::t_fmt(
+                    "PeriodProgressRemainingDays",
+                    &[&detail.year_remaining_days().to_string()],
+                ),
+                vec![
+                    (
+                        elapsed_label,
+                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
+                    ),
+                    (
+                        remaining_label,
+                        loc::t_fmt(
+                            "WidgetDurationDay",
+                            &[&detail.year_remaining_days().to_string()],
+                        ),
+                    ),
+                    (
+                        month_name.clone(),
+                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
+                    ),
+                    (
+                        loc::t("DayProgressWeek"),
+                        format!("{}/7", detail.week_day_index),
+                    ),
+                ],
+            ),
+            _ => (
+                "WidgetDayProgress",
+                detail.day_ratio,
+                loc::t_fmt(
+                    "DayProgressRemaining",
+                    &[&detail.remaining_hours.to_string()],
+                ),
+                vec![
                     (
                         elapsed_label,
                         fmt_hm(detail.elapsed_hours, detail.elapsed_mins),
@@ -1474,7 +1554,25 @@ impl WidgetRuntime {
                         year_label,
                         format!("{}/{}", detail.day_of_year, detail.days_in_year),
                     ),
-                ]),
+                ],
+            ),
+        };
+        FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::DayProgress(DayArcPhase::from_hour(
+                info.hour,
+            ))),
+            title: loc::t(title_key),
+            subtitle: Some(info.full_date.clone()),
+            width_dips: 292.0,
+            blocks: vec![
+                FlyoutBlock::Hero {
+                    value: day_progress_percent_text(hero_ratio),
+                    caption: Some(info.full_date),
+                    centered: false,
+                    large: false,
+                    right_meta: Some(right_meta),
+                },
+                FlyoutBlock::MetricTiles(tiles),
                 FlyoutBlock::Separator,
                 FlyoutBlock::ProgressBar {
                     label: loc::t("DayProgressDay"),

@@ -1630,26 +1630,61 @@ impl WidgetRuntime {
                 };
                 make_spec(headline, subtitle, rows, actions)
             }
-            "dayprogress" => {
-                let (day, week, year, left) = day_progress_metrics();
+            "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
+                let detail = telemetry::day_progress_detail();
+                let (headline, subtitle) = match id {
+                    "weekprogress" => (
+                        day_progress_percent_text(detail.week_ratio),
+                        loc::t_fmt(
+                            "PeriodProgressRemainingDays",
+                            &[&detail.week_remaining_days().to_string()],
+                        ),
+                    ),
+                    "monthprogress" => (
+                        day_progress_percent_text(detail.month_ratio),
+                        loc::t_fmt(
+                            "PeriodProgressRemainingDays",
+                            &[&detail.month_remaining_days().to_string()],
+                        ),
+                    ),
+                    "yearprogress" => (
+                        day_progress_percent_text(detail.year_ratio),
+                        loc::t_fmt(
+                            "PeriodProgressRemainingDays",
+                            &[&detail.year_remaining_days().to_string()],
+                        ),
+                    ),
+                    _ => (
+                        day_progress_percent_text(detail.day_ratio),
+                        loc::t_fmt(
+                            "DayProgressRemaining",
+                            &[&detail.remaining_hours.to_string()],
+                        ),
+                    ),
+                };
                 make_spec(
-                    day_progress_percent_text(day),
-                    loc::t_fmt("DayProgressRemaining", &[&left.to_string()]),
+                    headline,
+                    subtitle,
                     vec![
                         row(
                             loc::t("DayProgressDay"),
-                            day_progress_percent_text(day),
-                            Some(day),
+                            day_progress_percent_text(detail.day_ratio),
+                            Some(detail.day_ratio),
                         ),
                         row(
                             loc::t("DayProgressWeek"),
-                            day_progress_percent_text(week),
-                            Some(week),
+                            day_progress_percent_text(detail.week_ratio),
+                            Some(detail.week_ratio),
+                        ),
+                        row(
+                            loc::t("DayProgressMonth"),
+                            day_progress_percent_text(detail.month_ratio),
+                            Some(detail.month_ratio),
                         ),
                         row(
                             loc::t("DayProgressYear"),
-                            day_progress_percent_text(year),
-                            Some(year),
+                            day_progress_percent_text(detail.year_ratio),
+                            Some(detail.year_ratio),
                         ),
                     ],
                     Vec::new(),

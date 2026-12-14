@@ -63,6 +63,14 @@ impl DockState {
         };
         if registered {
             self.clipboard_history_listener_registered = enabled;
+            if !enabled
+                && !self.settings.is_widget_enabled("quicknotes")
+                && !self.settings.is_widget_enabled("todo")
+                && !self.settings.is_widget_enabled("filedrop")
+                && let Ok(mut store) = self.widget_runtime.local_widget_store.lock()
+            {
+                store.unload();
+            }
         } else {
             opentaskbar_core::log::warn("Could not update the local Clipboard History listener.");
         }

@@ -369,21 +369,17 @@ impl WidgetRuntime {
         };
         local_widgets::ordered_clipboard_entries(data)
             .into_iter()
-            .take(MAX_LIST_ROWS)
-            .map(|entry| {
-                let (text, mono) = match &entry.content {
-                    opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(text) => {
-                        (one_line(text, ROW_TEXT_CHARS), looks_like_code(text))
-                    }
-                    opentaskbar_core::local_widget_data::ClipboardEntryContent::PngBase64(_) => {
-                        (loc::t("ClipboardImage"), false)
-                    }
+            .filter_map(|entry| {
+                let opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(text) =
+                    &entry.content
+                else {
+                    return None;
                 };
-                ClipLine {
-                    text,
-                    mono,
+                Some(ClipLine {
+                    text: one_line(text, ROW_TEXT_CHARS),
+                    mono: looks_like_code(text),
                     copied: copied == Some(entry.id),
-                }
+                })
             })
             .collect()
     }
@@ -503,7 +499,7 @@ impl WidgetRuntime {
         opentaskbar_core::local_widget_data::ClipboardEntryContent,
     )> {
         let store = self.local_widget_store.lock().ok()?;
-        local_widgets::clipboard_entry_at(&store, index, "")
+        local_widgets::clipboard_text_entry_at(&store, index, "")
             .ok()
             .map(|(id, content, _)| (id, content))
     }

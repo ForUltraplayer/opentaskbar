@@ -1297,3 +1297,80 @@ fn a_long_check_row_grows_so_its_whole_text_shows() {
     assert_eq!(short, 38);
     assert!(long > short);
 }
+
+#[test]
+fn image_strip_horizontal_scroll_and_hit_testing_prioritizes_delete_button() {
+    use super::{
+        ImageStripItem, image_strip_bounds, image_strip_tile_rects, layout_flyout,
+        next_strip_scroll_x, resolve_hit_target,
+    };
+
+    let items: Vec<ImageStripItem> = (0..6u32)
+        .map(|i| ImageStripItem {
+            id: 4_000 + i,
+            delete_id: 5_000 + i,
+            label: format!("img-{i}"),
+            thumbnail: None,
+        })
+        .collect();
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: "Clipboard".to_owned(),
+        subtitle: Some("6 items".to_owned()),
+        width_dips: 360.0,
+        blocks: vec![FlyoutBlock::ImageStrip(items)],
+    };
+    let dpi = 1.0_f32;
+    let width_px = 360;
+    let (content_top, content_h, targets) = layout_flyout(&spec, width_px, dpi);
+    let bounds = image_strip_bounds(&spec, width_px, dpi);
+    assert!(bounds.is_some());
+    if let Some((vp, total_w)) = bounds {
+        let max_sx = (total_w - (vp.right - vp.left)).max(0);
+        assert!(max_sx > 0);
+        // Wheel down (negative delta) scrolls right; wheel up clamps at 0.
+        let scrolled = next_strip_scroll_x(0, max_sx, -120, 48, false);
+        assert_eq!(scrolled, 48);
+        assert_eq!(next_strip_scroll_x(0, max_sx, 120, 48, false), 0);
+        assert_eq!(next_strip_scroll_x(max_sx, max_sx, -120, 48, false), max_sx);
+        // Horizontal wheel positive delta scrolls right.
+        assert_eq!(next_strip_scroll_x(0, max_sx, 120, 48, true), 48);
+
+        let (tile0, del0) = image_strip_tile_rects(0, vp.left, vp.top, dpi);
+        let hit_del = resolve_hit_target(
+            &targets,
+            Some(vp),
+            content_top,
+            content_h,
+            0,
+            0,
+            (del0.left + 2, del0.top + 2),
+        );
+        assert_eq!(hit_del.map(|t| t.id), Some(5_000));
+
+        let hit_tile = resolve_hit_target(
+            &targets,
+            Some(vp),
+            content_top,
+            content_h,
+            0,
+            0,
+            (tile0.left + 4, tile0.bottom - 4),
+        );
+        assert_eq!(hit_tile.map(|t| t.id), Some(4_000));
+
+        // After scrolling horizontally by one tile pitch, clicking at the strip's left edge hits tile 1.
+        let (tile1, _) = image_strip_tile_rects(1, vp.left, vp.top, dpi);
+        let pitch = tile1.left - tile0.left;
+        let hit_after_scroll = resolve_hit_target(
+            &targets,
+            Some(vp),
+            content_top,
+            content_h,
+            0,
+            pitch,
+            (vp.left + 4, tile0.bottom - 4),
+        );
+        assert_eq!(hit_after_scroll.map(|t| t.id), Some(4_001));
+    }
+}

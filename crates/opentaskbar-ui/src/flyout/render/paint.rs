@@ -54,6 +54,9 @@ impl FlyoutState<'_> {
         let content_h_px = self.content_h_px;
         let scroll_y = self.scroll_y;
         let max_s = self.max_scroll();
+        let strip_scroll_x = self.strip_scroll_x;
+        let max_strip_sx = self.max_strip_scroll_x();
+        let strip_content_w_px = self.strip_content_w_px;
         let spatial_glass = &mut self.spatial_glass;
         let icon_bitmaps = &mut self.icon_bitmaps;
         let _ = self.shadow_rings;
@@ -271,6 +274,7 @@ impl FlyoutState<'_> {
                 );
                 let action_label = spec.blocks.iter().find_map(|block| match block {
                     FlyoutBlock::AppRow {
+                        identity,
                         pin_id,
                         stop_id,
                         close_id,
@@ -278,7 +282,7 @@ impl FlyoutState<'_> {
                         ..
                     } => {
                         let active = hovered_id.or(focused_id);
-                        let is_tray_row = stop_id.is_some() || close_id.is_some();
+                        let is_tray_row = identity.is_some() || stop_id.is_some();
                         if active == Some(*pin_id) && is_tray_row {
                             Some(loc::t(if *pinned {
                                 "UnpinTrayIcon"
@@ -287,7 +291,7 @@ impl FlyoutState<'_> {
                             }))
                         } else if active.is_some() && active == *stop_id {
                             Some(loc::t("Terminate"))
-                        } else if active.is_some() && active == *close_id {
+                        } else if is_tray_row && active.is_some() && active == *close_id {
                             Some(loc::t("CloseWindow"))
                         } else {
                             None
@@ -3013,13 +3017,13 @@ impl FlyoutState<'_> {
                     }
                     FlyoutBlock::AppRow {
                         id,
+                        identity,
                         title,
                         icon,
                         pin_id,
                         pinned,
                         stop_id,
                         close_id,
-                        ..
                     } => {
                         let [app, pin, stop, close] = app_row_targets_for(
                             pad,
@@ -3098,7 +3102,22 @@ impl FlyoutState<'_> {
                             // on a danger (red) fill so it reads as destructive at a
                             // glance, distinct from the graceful-close X beside it.
                             (*stop_id, stop, '\u{E7E8}', false, danger_bg, danger_fg),
-                            (*close_id, close, '\u{E711}', false, hover_bg, text_fg),
+                            (
+                                *close_id,
+                                close,
+                                '\u{E711}',
+                                false,
+                                if identity.is_none() && stop_id.is_none() {
+                                    danger_bg
+                                } else {
+                                    hover_bg
+                                },
+                                if identity.is_none() && stop_id.is_none() {
+                                    danger_fg
+                                } else {
+                                    text_fg
+                                },
+                            ),
                         ] {
                             let Some(btn_id) = btn_id else { continue };
                             let active = hovered_id == Some(btn_id) || focused_id == Some(btn_id);
@@ -4036,6 +4055,120 @@ impl FlyoutState<'_> {
                         }
                         y += sz + s(8.0);
                     }
+                    FlyoutBlock::ImageStrip(items) => {
+                        if !items.is_empty() {
+                            let strip_h = image_strip_height_px(items.len(), dpi);
+                            let tile_hf = sf(IMAGE_STRIP_TILE_H_DIPS);
+                            unsafe {
+                                d2d.target().PushAxisAlignedClip(
+                                    &d2d_rect(pad_f, yf, pad_f + content_wf, yf + strip_h as f32),
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                );
+                            }
+                            let del_idle_bg =
+                                d2d_rgba((0, 0, 0), if is_dark { 0.56 } else { 0.46 });
+                            let del_idle_fg = d2d_rgba((255, 255, 255), 0.92);
+                            for (index, item) in items.iter().enumerate() {
+                                let (raw_tile, raw_del) =
+                                    image_strip_tile_rects(index, pad, y, dpi);
+                                let tile_left = raw_tile.left - strip_scroll_x;
+                                let tile_right = raw_tile.right - strip_scroll_x;
+                                if tile_right <= pad || tile_left >= pad + content_w {
+                                    continue;
+                                }
+                                let tl = tile_left as f32;
+                                let tr = tile_right as f32;
+                                let tb = yf + tile_hf;
+                                let tile_hot =
+                                    hovered_id == Some(item.id) || focused_id == Some(item.id);
+                                d2d.fill_rrect_bordered(
+                                    tl,
+                                    yf,
+                                    tr,
+                                    tb,
+                                    card_r,
+                                    if tile_hot { hover_bg } else { card_bg },
+                                    if tile_hot { accent } else { subtle_border },
+                                    1.0,
+                                );
+                                let inset = sf(3.0);
+                                let inner_l = tl + inset;
+                                let inner_t = yf + inset;
+                                let inner_w = (tr - tl - inset * 2.0).max(1.0);
+                                let inner_h = (tb - yf - inset * 2.0).max(1.0);
+                                if let Some(thumb) = &item.thumbnail
+                                    && thumb.width > 0
+                                    && thumb.height > 0
+                                {
+                                    let (wf_t, hf_t) = (thumb.width as f32, thumb.height as f32);
+                                    let scale = (inner_w / wf_t).min(inner_h / hf_t);
+                                    let (dw, dh) = (wf_t * scale, hf_t * scale);
+                                    let cx = inner_l + (inner_w - dw) * 0.5;
+                                    let cy = inner_t + (inner_h - dh) * 0.5;
+                                    icon_bitmaps.draw_revision_icon(
+                                        d2d,
+                                        thumb.width,
+                                        thumb.height,
+                                        &thumb.bgra,
+                                        d2d_rect(cx, cy, cx + dw, cy + dh),
+                                    );
+                                } else {
+                                    d2d.draw_glyph(
+                                        '\u{E91B}',
+                                        d2d_rect(
+                                            inner_l,
+                                            inner_t,
+                                            inner_l + inner_w,
+                                            inner_t + inner_h,
+                                        ),
+                                        sf(24.0),
+                                        muted_fg,
+                                    );
+                                }
+                                let dl = (raw_del.left - strip_scroll_x) as f32;
+                                let dr = (raw_del.right - strip_scroll_x) as f32;
+                                let dt = raw_del.top as f32;
+                                let db = raw_del.bottom as f32;
+                                let del_hot = hovered_id == Some(item.delete_id)
+                                    || focused_id == Some(item.delete_id);
+                                d2d.fill_rrect(
+                                    dl,
+                                    dt,
+                                    dr,
+                                    db,
+                                    sf(5.0),
+                                    if del_hot { danger_bg } else { del_idle_bg },
+                                );
+                                d2d.draw_glyph(
+                                    '\u{E711}',
+                                    d2d_rect(dl, dt, dr, db),
+                                    sf(9.5),
+                                    if del_hot { danger_fg } else { del_idle_fg },
+                                );
+                            }
+                            if max_strip_sx > 0 && strip_content_w_px > 0 {
+                                let track_w = content_wf;
+                                let thumb_w = (track_w * track_w / strip_content_w_px as f32)
+                                    .clamp(sf(24.0).min(track_w), track_w);
+                                let ratio = strip_scroll_x as f32 / max_strip_sx as f32;
+                                let thumb_l = pad_f + (track_w - thumb_w) * ratio;
+                                let sb_h = sf(3.0).max(2.0);
+                                let sb_top = yf + tile_hf + sf(3.0);
+                                d2d.fill_rrect(
+                                    thumb_l,
+                                    sb_top,
+                                    thumb_l + thumb_w,
+                                    sb_top + sb_h,
+                                    sb_h * 0.5,
+                                    scroll_col,
+                                );
+                            }
+                            unsafe {
+                                d2d.target().PopAxisAlignedClip();
+                            }
+                            y += strip_h;
+                        }
+                    }
                     FlyoutBlock::IconBar { buttons, columns } => {
                         if !buttons.is_empty() {
                             let cols = i32::from((*columns).clamp(1, 4));
@@ -4147,10 +4280,15 @@ impl FlyoutState<'_> {
             if let Some(index) = keyboard_index
                 && let Some(t) = targets.get(index)
             {
+                let hx = if t.in_image_strip() {
+                    strip_scroll_x
+                } else {
+                    0
+                };
                 d2d.stroke_rrect(
-                    t.rect.left as f32 + sf(1.0),
+                    (t.rect.left - hx) as f32 + sf(1.0),
                     (t.rect.top - scroll_y) as f32 + sf(1.0),
-                    t.rect.right as f32 - sf(1.0),
+                    (t.rect.right - hx) as f32 - sf(1.0),
                     (t.rect.bottom - scroll_y) as f32 - sf(1.0),
                     pill_r,
                     accent,
