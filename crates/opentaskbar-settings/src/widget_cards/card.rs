@@ -458,6 +458,7 @@ impl SettingsView {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn widget_card_button(
     t: &UiTheme,
     id: SharedString,
