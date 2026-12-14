@@ -2354,6 +2354,7 @@ impl WidgetRuntime {
                         telemetry::refresh_stock_market(
                             &cache,
                             &symbol,
+                            &settings.stock_market_exchange(),
                             settings.stock_market_credential_revision(),
                             settings.stock_market_refresh_minutes(),
                             period,
@@ -2370,6 +2371,7 @@ impl WidgetRuntime {
                         telemetry::refresh_stock_market(
                             &cache,
                             &symbol,
+                            &settings.stock_market_exchange(),
                             settings.stock_market_credential_revision(),
                             settings.stock_market_refresh_minutes(),
                             period,

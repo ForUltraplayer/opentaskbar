@@ -2515,10 +2515,83 @@ pub fn normalized_google_client_id(value: &str) -> Option<String> {
     Some(id.to_owned())
 }
 
+/// Supported global stock exchanges: `(exchange_code, yahoo_symbol_suffix)`.
+/// US exchanges use an empty suffix and may also use MarketData.app when an API key is configured.
+pub const STOCK_EXCHANGES: &[(&str, &str)] = &[
+    // United States
+    ("NASDAQ", ""),
+    ("NYSE", ""),
+    ("NYSE ARCA", ""),
+    ("NYSE AMERICAN", ""),
+    // Turkey
+    ("BIST", ".IS"),
+    // Europe
+    ("LSE", ".L"),
+    ("XETRA", ".DE"),
+    ("EURONEXT PARIS", ".PA"),
+    ("EURONEXT AMSTERDAM", ".AS"),
+    ("EURONEXT BRUSSELS", ".BR"),
+    ("EURONEXT LISBON", ".LS"),
+    ("SIX", ".SW"),
+    ("BME", ".MC"),
+    ("BIT", ".MI"),
+    ("OMX STOCKHOLM", ".ST"),
+    ("OMX COPENHAGEN", ".CO"),
+    ("OMX HELSINKI", ".HE"),
+    ("OSLO", ".OL"),
+    ("WSE", ".WA"),
+    ("VIENNA", ".VI"),
+    ("ATHEX", ".AT"),
+    ("PRAGUE", ".PR"),
+    // Asia-Pacific
+    ("TSE", ".T"),
+    ("HKEX", ".HK"),
+    ("SSE", ".SS"),
+    ("SZSE", ".SZ"),
+    ("KRX", ".KS"),
+    ("KOSDAQ", ".KQ"),
+    ("TWSE", ".TW"),
+    ("NSE", ".NS"),
+    ("BSE", ".BO"),
+    ("SGX", ".SI"),
+    ("ASX", ".AX"),
+    ("NZX", ".NZ"),
+    ("IDX", ".JK"),
+    ("SET", ".BK"),
+    ("BURSA", ".KL"),
+    // Americas (ex-US) & Middle East / Africa
+    ("TSX", ".TO"),
+    ("TSXV", ".V"),
+    ("B3", ".SA"),
+    ("BMV", ".MX"),
+    ("TADAWUL", ".SR"),
+    ("TASE", ".TA"),
+    ("JSE", ".JO"),
+];
+
+#[must_use]
+pub fn stock_exchange_yahoo_suffix(exchange: &str) -> &'static str {
+    let normalized = exchange.trim().to_ascii_uppercase();
+    STOCK_EXCHANGES
+        .iter()
+        .find(|(code, _)| *code == normalized)
+        .map_or("", |(_, suffix)| *suffix)
+}
+
+#[must_use]
+pub fn is_us_stock_exchange(exchange: &str) -> bool {
+    let normalized = exchange.trim().to_ascii_uppercase();
+    matches!(
+        normalized.as_str(),
+        "NASDAQ" | "NYSE" | "NYSE ARCA" | "NYSE AMERICAN"
+    )
+}
+
 fn normalized_stock_exchange(value: &str) -> Option<String> {
     let exchange = value.trim().to_ascii_uppercase();
-    ["NASDAQ", "NYSE", "NYSE ARCA", "NYSE AMERICAN"]
-        .contains(&exchange.as_str())
+    STOCK_EXCHANGES
+        .iter()
+        .any(|(code, _)| *code == exchange)
         .then_some(exchange)
 }
 

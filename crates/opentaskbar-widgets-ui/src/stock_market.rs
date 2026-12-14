@@ -77,6 +77,7 @@ impl super::WidgetRuntime {
     /// Refreshes every configured Stock Market symbol and drops caches for removed symbols.
     pub fn refresh_stock_market_symbols(&self, settings: &DockSettings, force: bool) {
         let default_period = settings.stock_market_period();
+        let exchange = settings.stock_market_exchange();
         let primary = settings.stock_market_symbol();
         let primary_period = self.stock_market.lock().map_or(default_period, |cache| {
             if cache.symbol == primary {
@@ -88,6 +89,7 @@ impl super::WidgetRuntime {
         super::telemetry::refresh_stock_market(
             &self.stock_market,
             &primary,
+            &exchange,
             settings.stock_market_credential_revision(),
             settings.stock_market_refresh_minutes(),
             primary_period,
@@ -118,6 +120,7 @@ impl super::WidgetRuntime {
             super::telemetry::refresh_stock_market(
                 &cache,
                 sym,
+                &exchange,
                 settings.stock_market_credential_revision(),
                 settings.stock_market_refresh_minutes(),
                 period,

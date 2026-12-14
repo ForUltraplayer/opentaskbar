@@ -1,10 +1,13 @@
 use crate::telemetry::*;
-use opentaskbar_core::settings::StockMarketPeriod;
+use opentaskbar_core::settings::{
+    StockMarketPeriod, is_us_stock_exchange, stock_exchange_yahoo_suffix,
+};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MARKET_DATA_HOST: &str = "api.marketdata.app";
+const YAHOO_FINANCE_HOST: &str = "query1.finance.yahoo.com";
 const SEC_TICKERS_HOST: &str = "www.sec.gov";
 const SEC_TICKERS_PATH: &str = "/files/company_tickers.json";
 const SEC_USER_AGENT: &str = concat!(
@@ -89,6 +92,7 @@ pub struct StockMarketSnapshot {
 #[derive(Clone, Debug)]
 pub struct StockMarketCache {
     pub symbol: String,
+    pub exchange: String,
     pub period: StockMarketPeriod,
     pub snapshot: Option<StockMarketSnapshot>,
     pub status: StockMarketStatus,
@@ -104,6 +108,7 @@ impl Default for StockMarketCache {
     fn default() -> Self {
         Self {
             symbol: String::new(),
+            exchange: String::new(),
             period: StockMarketPeriod::Day,
             snapshot: None,
             status: StockMarketStatus::Idle,
@@ -129,6 +134,7 @@ enum StockMarketFetchError {
 
 struct StockMarketRefreshRequest<'a> {
     symbol: &'a str,
+    exchange: &'a str,
     credential_revision: u32,
     refresh_minutes: u32,
     period: StockMarketPeriod,
@@ -136,28 +142,35 @@ struct StockMarketRefreshRequest<'a> {
     include_list: bool,
 }
 
-/// Reads Market Data only when the widget is enabled and refresh is due. The API key is
-/// decrypted on the worker and sent only in the Authorization header.
+/// Reads stock market data when the widget is enabled and refresh is due.
+/// US exchanges use MarketData.app when an API key is configured; all other exchanges
+/// (and unconfigured US lookups) use Yahoo Finance without requiring an API key.
+#[allow(clippy::too_many_arguments)]
 pub fn refresh_stock_market(
     cache: &Arc<Mutex<StockMarketCache>>,
     symbol: &str,
+    exchange: &str,
     credential_revision: u32,
     refresh_minutes: u32,
     period: StockMarketPeriod,
     force: bool,
     include_list: bool,
 ) {
+    let exchange_owned = exchange.trim().to_ascii_uppercase();
     refresh_stock_market_with(
         cache,
         StockMarketRefreshRequest {
             symbol,
+            exchange: &exchange_owned,
             credential_revision,
             refresh_minutes,
             period,
             force,
             include_list,
         },
-        move |symbol, period| fetch_stock_market_snapshot(symbol, period, include_list),
+        move |symbol, exchange, period| {
+            fetch_stock_market_snapshot(symbol, exchange, period, include_list)
+        },
         |name, work| {
             std::thread::Builder::new()
                 .name(name)
@@ -173,7 +186,11 @@ fn refresh_stock_market_with<F, S>(
     fetch: F,
     spawn: S,
 ) where
-    F: FnOnce(String, StockMarketPeriod) -> Result<StockMarketSnapshot, StockMarketFetchError>
+    F: FnOnce(
+            String,
+            String,
+            StockMarketPeriod,
+        ) -> Result<StockMarketSnapshot, StockMarketFetchError>
         + Send
         + 'static,
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
@@ -185,6 +202,7 @@ fn refresh_stock_market_with<F, S>(
         }
         return;
     };
+    let exchange = request.exchange.trim().to_ascii_uppercase();
 
     let now = Instant::now();
     let generation = {
@@ -192,11 +210,13 @@ fn refresh_stock_market_with<F, S>(
             return;
         };
         if guard.symbol != symbol
+            || guard.exchange != exchange
             || guard.period != request.period
             || guard.credential_revision != request.credential_revision
         {
             clear_stock_market_cache(&mut guard);
             guard.symbol.clone_from(&symbol);
+            guard.exchange.clone_from(&exchange);
             guard.period = request.period;
             guard.credential_revision = request.credential_revision;
         }
@@ -225,9 +245,10 @@ fn refresh_stock_market_with<F, S>(
 
     let worker_cache = Arc::clone(cache);
     let worker_symbol = symbol.clone();
+    let worker_exchange = exchange.clone();
     let worker_period = request.period;
     let work = Box::new(move || {
-        let result = fetch(worker_symbol.clone(), worker_period);
+        let result = fetch(worker_symbol.clone(), worker_exchange, worker_period);
         complete_stock_market_fetch(
             &worker_cache,
             generation,
@@ -252,6 +273,7 @@ fn refresh_stock_market_with<F, S>(
 pub fn clear_stock_market_cache(cache: &mut StockMarketCache) {
     cache.generation = cache.generation.wrapping_add(1);
     cache.symbol.clear();
+    cache.exchange.clear();
     cache.period = StockMarketPeriod::Day;
     cache.snapshot = None;
     cache.status = StockMarketStatus::Idle;
@@ -343,14 +365,153 @@ fn record_stock_market_failure(
     }
 }
 
+pub(crate) fn yahoo_symbol_for_exchange(symbol: &str, exchange: &str) -> String {
+    let trimmed = symbol.trim().to_ascii_uppercase();
+    if trimmed.contains('.') {
+        return trimmed;
+    }
+    let suffix = stock_exchange_yahoo_suffix(exchange);
+    if suffix.is_empty() {
+        trimmed
+    } else {
+        format!("{trimmed}{suffix}")
+    }
+}
+
+fn yahoo_chart_params(period: StockMarketPeriod) -> (&'static str, &'static str) {
+    match period {
+        StockMarketPeriod::Day => ("1d", "15m"),
+        StockMarketPeriod::Week => ("5d", "60m"),
+        StockMarketPeriod::Month => ("1mo", "1d"),
+        StockMarketPeriod::Year => ("1y", "1d"),
+    }
+}
+
+fn fetch_yahoo_stock_market_snapshot(
+    symbol: &str,
+    exchange: &str,
+    period: StockMarketPeriod,
+) -> Result<StockMarketSnapshot, StockMarketFetchError> {
+    let yahoo_symbol = yahoo_symbol_for_exchange(symbol, exchange);
+    let (range, interval) = yahoo_chart_params(period);
+    let path = format!(
+        "/v8/finance/chart/{yahoo_symbol}?range={range}&interval={interval}&includePrePost=false"
+    );
+    let (status, body, retry_after) = winhttp_json(
+        "GET",
+        YAHOO_FINANCE_HOST,
+        &path,
+        &[("User-Agent", MARKET_DATA_USER_AGENT)],
+        None,
+    )
+    .ok_or(StockMarketFetchError::Failed)?;
+    if body.len() > MAX_MARKET_DATA_RESPONSE_BYTES {
+        return Err(StockMarketFetchError::Failed);
+    }
+    match status {
+        200 => {}
+        404 => return Err(StockMarketFetchError::NoData),
+        429 => return Err(StockMarketFetchError::RateLimited(retry_after)),
+        _ => return Err(StockMarketFetchError::Failed),
+    }
+    let json: Value = serde_json::from_str(&body).map_err(|_| StockMarketFetchError::Failed)?;
+    parse_yahoo_stock_chart_json(&json, symbol)
+}
+
+fn parse_yahoo_stock_chart_json(
+    json: &Value,
+    symbol: &str,
+) -> Result<StockMarketSnapshot, StockMarketFetchError> {
+    let result = json
+        .get("chart")
+        .and_then(|c| c.get("result"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or(StockMarketFetchError::NoData)?;
+    let meta = result.get("meta").ok_or(StockMarketFetchError::NoData)?;
+    let price = meta
+        .get("regularMarketPrice")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let previous_close = meta
+        .get("chartPreviousClose")
+        .or_else(|| meta.get("previousClose"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let change_percent = previous_close.map(|prev| ((price - prev) / prev) * 100.0);
+    let updated_unix = meta
+        .get("regularMarketTime")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(current_unix_seconds);
+
+    let mut candles = Vec::new();
+    if let (Some(timestamps), Some(quote)) = (
+        result.get("timestamp").and_then(Value::as_array),
+        result
+            .get("indicators")
+            .and_then(|i| i.get("quote"))
+            .and_then(Value::as_array)
+            .and_then(|q| q.first()),
+    ) {
+        let opens = quote.get("open").and_then(Value::as_array);
+        let highs = quote.get("high").and_then(Value::as_array);
+        let lows = quote.get("low").and_then(Value::as_array);
+        let closes = quote.get("close").and_then(Value::as_array);
+        if let (Some(opens), Some(highs), Some(lows), Some(closes)) = (opens, highs, lows, closes) {
+            for (idx, ts) in timestamps.iter().enumerate() {
+                let (Some(t), Some(o), Some(h), Some(l), Some(c)) = (
+                    ts.as_u64(),
+                    opens.get(idx).and_then(Value::as_f64),
+                    highs.get(idx).and_then(Value::as_f64),
+                    lows.get(idx).and_then(Value::as_f64),
+                    closes.get(idx).and_then(Value::as_f64),
+                ) else {
+                    continue;
+                };
+                if o.is_finite() && h.is_finite() && l.is_finite() && c.is_finite() {
+                    candles.push(StockCandle {
+                        timestamp_unix: t,
+                        open: o,
+                        high: h,
+                        low: l,
+                        close: c,
+                    });
+                }
+            }
+        }
+    }
+    if candles.len() > MAX_STOCK_CANDLES {
+        let start = candles.len() - MAX_STOCK_CANDLES;
+        candles.drain(..start);
+    }
+
+    Ok(StockMarketSnapshot {
+        symbol: symbol.to_owned(),
+        list: Vec::new(),
+        smart_mid: price,
+        smart_mid_change_percent: change_percent,
+        previous_close,
+        smart_mid_updated_unix: updated_unix,
+        last_trade: Some(price),
+        last_trade_updated_unix: Some(updated_unix),
+        candles,
+        retrieved_at_unix: current_unix_seconds(),
+    })
+}
+
 fn fetch_stock_market_snapshot(
     symbol: String,
+    exchange: String,
     period: StockMarketPeriod,
     _include_list: bool,
 ) -> Result<StockMarketSnapshot, StockMarketFetchError> {
-    let api_key = read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET)
-        .filter(|key| !key.trim().is_empty())
-        .ok_or(StockMarketFetchError::Unconfigured)?;
+    let api_key =
+        read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET).filter(|key| !key.trim().is_empty());
+    if !is_us_stock_exchange(&exchange) || api_key.is_none() {
+        return fetch_yahoo_stock_market_snapshot(&symbol, &exchange, period);
+    }
+    let api_key = api_key.ok_or(StockMarketFetchError::Unconfigured)?;
     let path = format!("/v1/stocks/prices/{symbol}/");
     let prices = request_market_data(&path, &api_key)?;
     let list = Vec::new();
@@ -865,6 +1026,7 @@ mod tests {
         let now = Instant::now();
         let cache = Arc::new(Mutex::new(StockMarketCache {
             symbol: "MSFT".to_owned(),
+            exchange: "NASDAQ".to_owned(),
             status: StockMarketStatus::RateLimited,
             retry_at: Some(now + Duration::from_mins(2)),
             credential_revision: 1,
@@ -875,13 +1037,14 @@ mod tests {
             &cache,
             StockMarketRefreshRequest {
                 symbol: "MSFT",
+                exchange: "NASDAQ",
                 credential_revision: 1,
                 refresh_minutes: 15,
                 period: StockMarketPeriod::Day,
                 force: true,
                 include_list: false,
             },
-            move |_, _| {
+            move |_, _, _| {
                 fetch_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(snapshot())
             },
@@ -953,5 +1116,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn yahoo_symbol_appends_exchange_suffix_unless_explicit() {
+        assert_eq!(yahoo_symbol_for_exchange("MSFT", "NASDAQ"), "MSFT");
+        assert_eq!(yahoo_symbol_for_exchange("thyao", "BIST"), "THYAO.IS");
+        assert_eq!(yahoo_symbol_for_exchange("THYAO.IS", "BIST"), "THYAO.IS");
+        assert_eq!(yahoo_symbol_for_exchange("7203", "TSE"), "7203.T");
+        assert_eq!(yahoo_symbol_for_exchange("SAP", "XETRA"), "SAP.DE");
+    }
+
+    #[test]
+    fn parse_yahoo_stock_chart_extracts_price_change_and_candles() {
+        let json: Value = serde_json::json!({
+            "chart": {
+                "result": [{
+                    "meta": {
+                        "regularMarketPrice": 310.0,
+                        "chartPreviousClose": 300.0,
+                        "regularMarketTime": 1_700_000_100_u64
+                    },
+                    "timestamp": [1_700_000_000_u64, 1_700_000_060_u64],
+                    "indicators": {
+                        "quote": [{
+                            "open": [300.0, 305.0],
+                            "high": [306.0, 311.0],
+                            "low": [299.0, 304.0],
+                            "close": [305.0, 310.0]
+                        }]
+                    }
+                }]
+            }
+        });
+        let snap = parse_yahoo_stock_chart_json(&json, "THYAO").expect("valid yahoo chart");
+        assert_eq!(snap.symbol, "THYAO");
+        assert_eq!(snap.smart_mid, 310.0);
+        assert_eq!(snap.previous_close, Some(300.0));
+        assert!((snap.smart_mid_change_percent.unwrap() - 3.333_333_3).abs() < 0.01);
+        assert_eq!(snap.candles.len(), 2);
+        assert_eq!(snap.candles[1].close, 310.0);
     }
 }

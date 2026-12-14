@@ -327,7 +327,10 @@ impl SettingsView {
             }),
         );
 
-        let exchanges = ["NASDAQ", "NYSE", "NYSE ARCA", "NYSE AMERICAN"];
+        let exchanges: Vec<&'static str> = opentaskbar_core::settings::STOCK_EXCHANGES
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
         let current_exchange = self.settings.stock_market_exchange();
         let exchange_index = exchanges
             .iter()
