@@ -523,6 +523,109 @@ impl DcompEngine {
         unsafe { paint_pill(&ink, pill, width_dips, height_dips, flex) }
     }
 
+    /// Paints a Period Progress dock chip in its configured display mode (`Both`, `Bar`, or `Percent`)
+    /// without a prefix unit label (unit stays in tooltip and flyout).
+    ///
+    /// # Safety
+    /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn draw_period_progress_chip(
+        &self,
+        dc: &ID2D1DeviceContext,
+        percent: &str,
+        ratio: f32,
+        mode: opentaskbar_core::settings::PeriodProgressChipMode,
+        width_dips: f32,
+        height_dips: f32,
+        is_dark: bool,
+    ) -> Result<()> {
+        use opentaskbar_core::settings::PeriodProgressChipMode;
+        let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
+        let fg = ink.fg();
+        let accent = ink.accent();
+        let compact = height_dips <= 42.0;
+        let pad = if compact { 9.0 } else { 10.0 };
+        let cy = height_dips * 0.5;
+        let seg_h = if compact { 11.0 } else { 12.0 };
+        let seg_top = (cy - seg_h * 0.5).round();
+        let lit = (ratio.clamp(0.0, 1.0) * 10.0).round() as usize;
+
+        // SAFETY: caller guarantees `dc` is live between BeginDraw and EndDraw.
+        unsafe {
+            match mode {
+                PeriodProgressChipMode::Percent => {
+                    ink.text(
+                        percent,
+                        12.5,
+                        true,
+                        0,
+                        (4.0, 0.0, (width_dips - 4.0).max(8.0), height_dips),
+                        fg,
+                        0.98,
+                    )?;
+                }
+                PeriodProgressChipMode::Bar => {
+                    let avail_w = (width_dips - pad * 2.0).max(30.0);
+                    let gap = 2.0_f32;
+                    let seg_w = ((avail_w - gap * 9.0) / 10.0).clamp(3.0, 5.0).floor();
+                    let total_w = seg_w * 10.0 + gap * 9.0;
+                    let start_x = ((width_dips - total_w) * 0.5).round().max(pad);
+                    for i in 0..10 {
+                        let left = (start_x + i as f32 * (seg_w + gap)).round();
+                        if left + seg_w > width_dips - pad + 1.0 {
+                            break;
+                        }
+                        let (color, alpha) = if i < lit {
+                            (accent, 0.95)
+                        } else {
+                            (ink.neutral(), if ink.is_dark { 0.14 } else { 0.10 })
+                        };
+                        ink.fill(
+                            (left, seg_top, left + seg_w, seg_top + seg_h),
+                            1.5,
+                            color,
+                            alpha,
+                        )?;
+                    }
+                }
+                PeriodProgressChipMode::Both => {
+                    let pct_w = ink.measure(percent, 12.5, true);
+                    ink.text(
+                        percent,
+                        12.5,
+                        true,
+                        1,
+                        (pad, 0.0, pad + pct_w + 1.0, height_dips),
+                        fg,
+                        0.98,
+                    )?;
+                    let dx = pad + pct_w + 7.0;
+                    let avail_w = (width_dips - pad - dx).max(30.0);
+                    let gap = 2.0_f32;
+                    let seg_w = ((avail_w - gap * 9.0) / 10.0).clamp(3.0, 5.0).floor();
+                    for i in 0..10 {
+                        let left = (dx + i as f32 * (seg_w + gap)).round();
+                        if left + seg_w > width_dips - pad + 1.0 {
+                            break;
+                        }
+                        let (color, alpha) = if i < lit {
+                            (accent, 0.95)
+                        } else {
+                            (ink.neutral(), if ink.is_dark { 0.14 } else { 0.10 })
+                        };
+                        ink.fill(
+                            (left, seg_top, left + seg_w, seg_top + seg_h),
+                            1.5,
+                            color,
+                            alpha,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Left-aligned compact capsule content for a System & Controls widget.
     pub(crate) fn create_system_pill_surface(
         &self,

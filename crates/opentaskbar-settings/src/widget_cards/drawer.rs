@@ -34,6 +34,63 @@ fn list_remove_button(
 
 impl SettingsView {
     /// Widget placement control used by the central Widgets page.
+    pub(crate) fn render_period_progress_drawer(
+        &self,
+        wid: &'static str,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use opentaskbar_core::settings::PeriodProgressChipMode;
+        let current = self.settings.period_progress_chip_mode(wid);
+        let control = segmented_track(
+            t,
+            [
+                (
+                    "both",
+                    PeriodProgressChipMode::Both,
+                    loc::t("PeriodProgressChipModeBoth"),
+                ),
+                (
+                    "bar",
+                    PeriodProgressChipMode::Bar,
+                    loc::t("PeriodProgressChipModeBar"),
+                ),
+                (
+                    "percent",
+                    PeriodProgressChipMode::Percent,
+                    loc::t("PeriodProgressChipModePercent"),
+                ),
+            ]
+            .into_iter()
+            .map(|(slug, mode, label)| {
+                segmented_item(
+                    format!("period-progress-mode-{wid}-{slug}"),
+                    t,
+                    label,
+                    current == mode,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.settings.period_progress_chip_mode(wid) != mode {
+                            this.settings.set_period_progress_chip_mode(wid, mode);
+                            this.auto_save(cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
+            .collect(),
+        );
+        vec![self.setting_row(
+            Some("PeriodProgressChipMode"),
+            t,
+            Some("\u{E916}"),
+            loc::t("PeriodProgressChipMode"),
+            None,
+            control,
+            SettingRowLayout::Inline,
+        )]
+    }
+
+    /// Widget placement control used by the central Widgets page.
     pub(crate) fn render_widget_placement_dropdown(
         &self,
         id: String,
@@ -197,6 +254,9 @@ impl SettingsView {
                 self.render_social_follower_drawer(wid, t, window, cx)
             }
             "calendar" => self.render_calendar_drawer(t, window, cx),
+            "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
+                self.render_period_progress_drawer(wid, t, cx)
+            }
             "prayer" => self.render_prayer_picker(t, window, cx),
             "email" => self.render_email_drawer(t, window, cx),
             "worldclock" => self.render_worldclock_watchlist(t, cx),

@@ -1801,7 +1801,11 @@
     "ThemeSaveAsNew": "另存为新主题",
     "ThemeUpdateCustom": "更新自定义主题",
     "ThemeAdvancedTokens": "高级令牌检查器",
-    "BorderStyleRowLabel": "{0} · {1}"
+    "BorderStyleRowLabel": "{0} · {1}",
+    "PeriodProgressChipMode": "停靠栏显示",
+    "PeriodProgressChipModeBoth": "进度条和百分比",
+    "PeriodProgressChipModeBar": "仅进度条",
+    "PeriodProgressChipModePercent": "仅百分比"
   },
   "shell": {
     "Version": "版本",

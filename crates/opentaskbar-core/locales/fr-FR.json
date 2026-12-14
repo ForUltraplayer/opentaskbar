@@ -1801,7 +1801,11 @@
     "ThemeSaveAsNew": "Enregistrer comme nouveau thème",
     "ThemeUpdateCustom": "Mettre à jour le thème personnalisé",
     "ThemeAdvancedTokens": "Inspecteur avancé de jetons",
-    "BorderStyleRowLabel": "{0} · {1}"
+    "BorderStyleRowLabel": "{0} · {1}",
+    "PeriodProgressChipMode": "Affichage dans le dock",
+    "PeriodProgressChipModeBoth": "Barre et pourcentage",
+    "PeriodProgressChipModeBar": "Barre uniquement",
+    "PeriodProgressChipModePercent": "Pourcentage uniquement"
   },
   "shell": {
     "Version": "Version",

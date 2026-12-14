@@ -2924,6 +2924,75 @@ impl FlyoutState<'_> {
                         }
                         y += if compact { s(16.0) } else { s(34.0) };
                     }
+                    FlyoutBlock::MiniProgressBar {
+                        label,
+                        value_text,
+                        ratio,
+                        tone,
+                    } => {
+                        let row_h = s(18.0);
+                        let row_hf = row_h as f32;
+                        let value_w = d2d
+                            .measure_text_width(
+                                value_text,
+                                sf(10.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                true,
+                            )
+                            .max(sf(28.0));
+                        let label_w = (content_wf * 0.34).clamp(sf(44.0), sf(84.0));
+                        let gap = sf(6.0);
+                        let bar_l = pad_f + label_w + gap;
+                        let bar_r = (pad_f + content_wf - value_w - gap).max(bar_l + sf(24.0));
+                        let bar_w = (bar_r - bar_l).max(sf(16.0));
+                        let bar_h = sf(4.0).max(3.0);
+                        let bar_r_rad = bar_h * 0.5;
+                        let bar_top = yf + (row_hf - bar_h) * 0.5;
+
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(pad_f, yf, pad_f + label_w, yf + row_hf),
+                            sf(10.5),
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            TextAlign::Left,
+                            muted_fg,
+                            false,
+                        );
+                        d2d.fill_rrect(
+                            bar_l,
+                            bar_top,
+                            bar_l + bar_w,
+                            bar_top + bar_h,
+                            bar_r_rad,
+                            track_col,
+                        );
+                        let fill_w = bar_w * ratio.clamp(0.0, 1.0);
+                        if fill_w > sf(1.5) {
+                            let meter_rgb = match tone {
+                                BarTone::Accent => pal.widget_accent,
+                                BarTone::Usage => opentaskbar_design::meter_color(&pal, *ratio),
+                                BarTone::Level => opentaskbar_design::level_color(&pal, *ratio),
+                            };
+                            d2d.fill_rrect(
+                                bar_l,
+                                bar_top,
+                                bar_l + fill_w.max(bar_h).min(bar_w),
+                                bar_top + bar_h,
+                                bar_r_rad,
+                                d2d_rgba(meter_rgb, 1.0),
+                            );
+                        }
+                        d2d.draw_text(
+                            value_text,
+                            d2d_rect(bar_r + gap, yf, pad_f + content_wf, yf + row_hf),
+                            sf(10.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Right,
+                            text_fg,
+                            true,
+                        );
+                        y += row_h;
+                    }
                     FlyoutBlock::ActionRow {
                         id,
                         title,
@@ -4641,7 +4710,19 @@ unsafe fn paint_atmosphere_header(
         std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
         // Only Prayer, Calendar and LiveStream keep a decorative header motif;
         // Clock and Weather draw theirs beside the hero readout.
-        if matches!(
+        if let SurfaceAtmosphere::DayProgress(phase) = scene {
+            crate::atmosphere_motif::draw_sky_horizon_motif(
+                d2d.factory(),
+                target,
+                width,
+                height,
+                dpi,
+                phase,
+                sky,
+                dark,
+                progress,
+            )?;
+        } else if matches!(
             scene,
             SurfaceAtmosphere::Prayer(_)
                 | SurfaceAtmosphere::Calendar(_)

@@ -1852,6 +1852,9 @@ impl WidgetRuntime {
             }
             "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),
+            "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
+                period_progress_width_dips(settings.period_progress_chip_mode(canonical))
+            }
             "stats" => stats_width_dips(self.stats_col_count),
             "storage" => {
                 let primary_only = setting_bool(settings, "StorageCompactMode", false);

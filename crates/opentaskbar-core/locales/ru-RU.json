@@ -1801,7 +1801,11 @@
     "ThemeSaveAsNew": "Сохранить как новую тему",
     "ThemeUpdateCustom": "Обновить пользовательскую тему",
     "ThemeAdvancedTokens": "Расширенный инспектор токенов",
-    "BorderStyleRowLabel": "{0} · {1}"
+    "BorderStyleRowLabel": "{0} · {1}",
+    "PeriodProgressChipMode": "Отображение в доке",
+    "PeriodProgressChipModeBoth": "Шкала и процент",
+    "PeriodProgressChipModeBar": "Только шкала",
+    "PeriodProgressChipModePercent": "Только процент"
   },
   "shell": {
     "Version": "Версия",

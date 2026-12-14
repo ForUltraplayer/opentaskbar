@@ -949,10 +949,6 @@ fn widget_has_card_drawer_matches_registry_settings_flag() {
     // arm in `render_widget_inline_settings`): no gear button may be shown.
     // A new drawer arm must be added here as filled, never as empty.
     const EMPTY_DRAWER_WIDGETS: &[&str] = &[
-        "dayprogress",
-        "weekprogress",
-        "monthprogress",
-        "yearprogress",
         "stopwatch",
         "battery",
         "quicksettings",

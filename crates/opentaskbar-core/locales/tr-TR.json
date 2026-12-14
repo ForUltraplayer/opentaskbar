@@ -1801,7 +1801,11 @@
     "ThemeSaveAsNew": "Yeni tema olarak kaydet",
     "ThemeUpdateCustom": "Özel temayı güncelle",
     "ThemeAdvancedTokens": "Gelişmiş belirteç düzenleyici",
-    "BorderStyleRowLabel": "{0} · {1}"
+    "BorderStyleRowLabel": "{0} · {1}",
+    "PeriodProgressChipMode": "Dock görünümü",
+    "PeriodProgressChipModeBoth": "Çubuk ve yüzde",
+    "PeriodProgressChipModeBar": "Yalnızca çubuk",
+    "PeriodProgressChipModePercent": "Yalnızca yüzde"
   },
   "shell": {
     "Version": "Sürüm",

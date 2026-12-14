@@ -1574,62 +1574,93 @@ impl WidgetRuntime {
                 ],
             ),
         };
+        let all_periods = [
+            (
+                "dayprogress",
+                loc::t("DayProgressDay"),
+                loc::t("DayProgressUnit"),
+                day_progress_percent_text(detail.day_ratio),
+                detail.day_ratio,
+            ),
+            (
+                "weekprogress",
+                loc::t("DayProgressWeek"),
+                loc::t("WeekProgressUnit"),
+                format!(
+                    "{} · {}/7",
+                    day_progress_percent_text(detail.week_ratio),
+                    detail.week_day_index
+                ),
+                detail.week_ratio,
+            ),
+            (
+                "monthprogress",
+                month_name.clone(),
+                month_name.clone(),
+                format!(
+                    "{} · {}/{}",
+                    day_progress_percent_text(detail.month_ratio),
+                    detail.day_of_month,
+                    detail.days_in_month
+                ),
+                detail.month_ratio,
+            ),
+            (
+                "yearprogress",
+                loc::t("DayProgressYear"),
+                loc::t("YearProgressUnit"),
+                format!(
+                    "{} · {}/{}",
+                    day_progress_percent_text(detail.year_ratio),
+                    detail.day_of_year,
+                    detail.days_in_year
+                ),
+                detail.year_ratio,
+            ),
+        ];
+        let primary_key = match canonical_id {
+            "weekprogress" | "monthprogress" | "yearprogress" => canonical_id,
+            _ => "dayprogress",
+        };
+        let mut blocks = vec![
+            FlyoutBlock::Hero {
+                value: day_progress_percent_text(hero_ratio),
+                caption: Some(info.full_date.clone()),
+                centered: false,
+                large: false,
+                right_meta: Some(right_meta),
+            },
+            FlyoutBlock::MetricTiles(tiles),
+            FlyoutBlock::Separator,
+        ];
+        if let Some((_, full_label, _, value_text, ratio)) =
+            all_periods.iter().find(|(id, ..)| *id == primary_key)
+        {
+            blocks.push(FlyoutBlock::ProgressBar {
+                label: full_label.clone(),
+                value_text: value_text.clone(),
+                ratio: *ratio,
+                tone: BarTone::Accent,
+            });
+        }
+        for (id, _, short_label, _, ratio) in &all_periods {
+            if *id != primary_key {
+                blocks.push(FlyoutBlock::MiniProgressBar {
+                    label: short_label.clone(),
+                    value_text: day_progress_percent_text(*ratio),
+                    ratio: *ratio,
+                    tone: BarTone::Accent,
+                });
+            }
+        }
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::DayProgress(DayArcPhase::from_hour(
                 info.hour,
             ))),
             title: loc::t(title_key),
-            subtitle: Some(info.full_date.clone()),
-            width_dips: 292.0,
-            blocks: vec![
-                FlyoutBlock::Hero {
-                    value: day_progress_percent_text(hero_ratio),
-                    caption: Some(info.full_date),
-                    centered: false,
-                    large: false,
-                    right_meta: Some(right_meta),
-                },
-                FlyoutBlock::MetricTiles(tiles),
-                FlyoutBlock::Separator,
-                FlyoutBlock::ProgressBar {
-                    label: loc::t("DayProgressDay"),
-                    value_text: day_progress_percent_text(detail.day_ratio),
-                    ratio: detail.day_ratio,
-                    tone: BarTone::Accent,
-                },
-                FlyoutBlock::ProgressBar {
-                    label: loc::t("DayProgressWeek"),
-                    value_text: format!(
-                        "{} · {}/7",
-                        day_progress_percent_text(detail.week_ratio),
-                        detail.week_day_index
-                    ),
-                    ratio: detail.week_ratio,
-                    tone: BarTone::Accent,
-                },
-                FlyoutBlock::ProgressBar {
-                    label: month_name,
-                    value_text: format!(
-                        "{} · {}/{}",
-                        day_progress_percent_text(detail.month_ratio),
-                        detail.day_of_month,
-                        detail.days_in_month
-                    ),
-                    ratio: detail.month_ratio,
-                    tone: BarTone::Accent,
-                },
-                FlyoutBlock::ProgressBar {
-                    label: loc::t("DayProgressYear"),
-                    value_text: format!(
-                        "{} · {}/{}",
-                        day_progress_percent_text(detail.year_ratio),
-                        detail.day_of_year,
-                        detail.days_in_year
-                    ),
-                    ratio: detail.year_ratio,
-                    tone: BarTone::Accent,
-                },
-            ],
+            subtitle: Some(info.full_date),
+            width_dips: 264.0,
+            blocks,
         }
     }
 

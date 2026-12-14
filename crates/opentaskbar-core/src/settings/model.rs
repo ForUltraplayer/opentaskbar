@@ -238,6 +238,47 @@ pub enum TemperatureUnit {
     Unknown,
 }
 
+/// Dock chip display mode for Period Progress widgets (`dayprogress`,
+/// `weekprogress`, `monthprogress`, `yearprogress`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeriodProgressChipMode {
+    /// Localized percentage + 10-segment bar (112 DIP).
+    #[default]
+    Both,
+    /// 10-segment bar only (76 DIP).
+    Bar,
+    /// Localized percentage only (52 DIP).
+    Percent,
+}
+
+impl PeriodProgressChipMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Bar => "bar",
+            Self::Percent => "percent",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "both" => Some(Self::Both),
+            "bar" => Some(Self::Bar),
+            "percent" => Some(Self::Percent),
+            _ => None,
+        }
+    }
+
+    pub fn from_str_sanitized(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_default()
+    }
+}
+
+pub fn default_period_progress_chip_mode() -> String {
+    PeriodProgressChipMode::Both.as_str().to_owned()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MiddleClickAction {
     #[default]
@@ -1219,6 +1260,18 @@ pub struct DockSettings {
     /// Crypto ticker pinned to the primary `crypto` dock chip without reordering `CryptoWatchlist`.
     #[serde(rename = "CryptoPinnedSymbol", default)]
     pub crypto_pinned_symbol: String,
+    /// Dock chip display mode for Day Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub day_progress_chip_mode: String,
+    /// Dock chip display mode for Week Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub week_progress_chip_mode: String,
+    /// Dock chip display mode for Month Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub month_progress_chip_mode: String,
+    /// Dock chip display mode for Year Progress (`"both"`, `"bar"`, or `"percent"`).
+    #[serde(default = "default_period_progress_chip_mode")]
+    pub year_progress_chip_mode: String,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub stack_folders: Vec<String>,
     #[serde(deserialize_with = "deserialize_null_default")]
@@ -1474,6 +1527,10 @@ impl Default for DockSettings {
             social_x_handle: String::new(),
             markets_primary_symbol: default_markets_primary_symbol(),
             crypto_pinned_symbol: String::new(),
+            day_progress_chip_mode: default_period_progress_chip_mode(),
+            week_progress_chip_mode: default_period_progress_chip_mode(),
+            month_progress_chip_mode: default_period_progress_chip_mode(),
+            year_progress_chip_mode: default_period_progress_chip_mode(),
             stack_folders: Vec::new(),
             app_groups: Vec::new(),
             profiles: Vec::new(),

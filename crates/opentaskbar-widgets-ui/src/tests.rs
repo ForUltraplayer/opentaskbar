@@ -4294,3 +4294,86 @@ fn ics_cells_include_spillover_days_and_stop_at_cell_41() {
         1 | (1 << 3) | (1 << 41)
     );
 }
+
+#[test]
+fn period_progress_chip_modes_widths_and_tooltip_units() {
+    use opentaskbar_core::settings::PeriodProgressChipMode;
+
+    let runtime = WidgetRuntime::default();
+    let mut settings = DockSettings::default();
+    let cases = [
+        ("dayprogress", "DayProgressUnit"),
+        ("weekprogress", "WeekProgressUnit"),
+        ("monthprogress", "MonthProgressUnit"),
+        ("yearprogress", "YearProgressUnit"),
+    ];
+
+    for (id, unit_key) in cases {
+        for (mode, expected_w) in [
+            (PeriodProgressChipMode::Both, 112.0),
+            (PeriodProgressChipMode::Bar, 76.0),
+            (PeriodProgressChipMode::Percent, 52.0),
+        ] {
+            settings.set_period_progress_chip_mode(id, mode);
+            assert!(
+                (runtime.widget_width_dips_with_settings(id, &settings) - expected_w).abs()
+                    < f32::EPSILON,
+                "{id} {mode:?} width"
+            );
+            let spec = runtime.chip_spec(id, &settings, true);
+            assert!(
+                matches!(
+                    spec,
+                    WidgetChipSpec::DayProgress {
+                        mode: actual_mode,
+                        ref percent,
+                        ..
+                    } if actual_mode == mode && !percent.is_empty()
+                ),
+                "{id} {mode:?} spec"
+            );
+            let tooltip = runtime.build_hover_tooltip(id, None, &settings);
+            assert!(
+                tooltip.contains(&loc::t(unit_key)),
+                "{id} tooltip should preserve {unit_key}: {tooltip}"
+            );
+        }
+    }
+}
+
+#[test]
+fn period_progress_flyout_uses_compact_sky_layout() {
+    for id in [
+        "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
+    ] {
+        let spec = WidgetRuntime::build_period_progress_spec(id);
+        assert!((spec.width_dips - 264.0).abs() < f32::EPSILON, "{id}");
+        assert!(
+            matches!(spec.atmosphere, Some(SurfaceAtmosphere::DayProgress(_))),
+            "{id}"
+        );
+        let progress_bars = spec
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, FlyoutBlock::ProgressBar { .. }))
+            .count();
+        let mini_bars = spec
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, FlyoutBlock::MiniProgressBar { .. }))
+            .count();
+        let tiles_count = spec.blocks.iter().find_map(|b| match b {
+            FlyoutBlock::MetricTiles(tiles) => Some(tiles.len()),
+            _ => None,
+        });
+        assert_eq!(progress_bars, 1, "{id} should have 1 primary progress bar");
+        assert_eq!(
+            mini_bars, 3,
+            "{id} should have 3 compact mini progress bars"
+        );
+        assert_eq!(tiles_count, Some(4), "{id} should have 2x2 metric tiles");
+    }
+}

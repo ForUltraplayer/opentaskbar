@@ -1801,7 +1801,11 @@
     "ThemeSaveAsNew": "Salvar como novo tema",
     "ThemeUpdateCustom": "Atualizar tema personalizado",
     "ThemeAdvancedTokens": "Inspetor avançado de tokens",
-    "BorderStyleRowLabel": "{0} · {1}"
+    "BorderStyleRowLabel": "{0} · {1}",
+    "PeriodProgressChipMode": "Exibição no dock",
+    "PeriodProgressChipModeBoth": "Barra e porcentagem",
+    "PeriodProgressChipModeBar": "Somente barra",
+    "PeriodProgressChipModePercent": "Somente porcentagem"
   },
   "shell": {
     "Version": "Versão",

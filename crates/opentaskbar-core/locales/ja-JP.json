@@ -1801,7 +1801,11 @@
     "ThemeSaveAsNew": "新しいテーマとして保存",
     "ThemeUpdateCustom": "カスタムテーマを更新",
     "ThemeAdvancedTokens": "高度なトークンインスペクター",
-    "BorderStyleRowLabel": "{0} · {1}"
+    "BorderStyleRowLabel": "{0} · {1}",
+    "PeriodProgressChipMode": "ドック表示",
+    "PeriodProgressChipModeBoth": "バーとパーセント",
+    "PeriodProgressChipModeBar": "バーのみ",
+    "PeriodProgressChipModePercent": "パーセントのみ"
   },
   "shell": {
     "Version": "バージョン",
