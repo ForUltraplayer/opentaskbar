@@ -1288,7 +1288,26 @@ impl WidgetRuntime {
                     ),
                 ];
                 let today = (info.year, info.month, info.day);
-                for entry in self.reminders.book().on_day(today).take(3) {
+                if let Some(view) = super::calendar::current_view(settings) {
+                    let offset = telemetry::local_utc_offset_secs();
+                    let next_today = view.next.filter(|ev| {
+                        (ev.start_unix + offset).div_euclid(86_400)
+                            == super::calendar::day_number(today)
+                    });
+                    if let Some(ev) = view.current.or(next_today) {
+                        rows.push(row(
+                            super::calendar::format_clock_hm(ev.start_unix, offset, true),
+                            super::calendar::event_title(&ev),
+                            None,
+                        ));
+                    }
+                }
+                for entry in self
+                    .reminders
+                    .book()
+                    .on_day(today)
+                    .take(4usize.saturating_sub(rows.len()))
+                {
                     let label = match entry.kind {
                         reminders::EntryKind::Note => loc::t("CalendarDayNote"),
                         reminders::EntryKind::Reminder => {
@@ -1297,6 +1316,7 @@ impl WidgetRuntime {
                     };
                     rows.push(row(label, entry.text.clone(), None));
                 }
+                rows.truncate(4);
                 // The card's gear opens the full calendar and reminder editor.
                 make_spec(
                     time,

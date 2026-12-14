@@ -1,9 +1,10 @@
 //! Calendar & Next Meeting widget polling, chip formatting, flyout builder, and Dynamic Island view.
 
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use opentaskbar_core::civil_from_days;
+use opentaskbar_core::{civil_from_days, days_from_civil};
 
 use super::{
     DockSettings, FlyoutBlock, FlyoutSpec, IslandDetailAction, IslandDetailSpec, WidgetChipSpec,
@@ -75,7 +76,7 @@ pub fn force_refresh(settings: &DockSettings) {
 fn poll_inner(settings: &DockSettings, reloaded: bool, force: bool) {
     let Ok(mut feed) = FEED.lock() else { return };
     let now = Instant::now();
-    let enabled = settings.is_widget_enabled("calendar");
+    let enabled = settings.is_widget_enabled("calendar") || settings.is_widget_enabled("clock");
     let local_path = settings.calendar_ics_path.trim();
 
     if !enabled && !feed.enabled && !force {
@@ -84,6 +85,8 @@ fn poll_inner(settings: &DockSettings, reloaded: bool, force: bool) {
 
     let enabled_changed = feed.enabled != enabled;
     let path_changed = feed.local_path != local_path;
+    // The cached stamp is the URL half of is_configured. Checking the secret
+    // store on every tick would reintroduce periodic disk access for clock-only users.
     let stamp = if reloaded || enabled_changed || path_changed || force {
         credential_stamp()
     } else {
@@ -105,17 +108,15 @@ fn poll_inner(settings: &DockSettings, reloaded: bool, force: bool) {
         }
     }
 
+    if feed.credential_stamp.is_none() && feed.local_path.is_empty() {
+        feed.error = Some(CalendarError::Unconfigured);
+        return;
+    }
     if !feed.enabled
         || feed.busy
         || (!force && feed.next_poll.is_some_and(|next| now < next))
         || feed.cooldown.is_some_and(|until| now < until)
     {
-        return;
-    }
-
-    if feed.credential_stamp.is_none() && feed.local_path.is_empty() {
-        feed.error = Some(CalendarError::Unconfigured);
-        feed.next_poll = Some(now + POLL_INTERVAL);
         return;
     }
 
@@ -218,6 +219,83 @@ fn snapshot(settings: &DockSettings) -> (Option<Arc<Vec<CalendarEvent>>>, Option
     (events, error)
 }
 
+type Date = (i32, u32, u32);
+
+pub(crate) fn day_number((year, month, day): Date) -> i64 {
+    days_from_civil(year.into(), month.into(), day.into())
+}
+
+fn local_span(ev: &CalendarEvent, offset: i64) -> (i64, i64) {
+    // DTEND is exclusive. An instant without a duration still marks its start day.
+    let last = (ev.end_unix - 1).max(ev.start_unix);
+    (
+        (ev.start_unix + offset).div_euclid(SECONDS_PER_DAY),
+        (last + offset).div_euclid(SECONDS_PER_DAY),
+    )
+}
+
+fn overlapping(events: &[CalendarEvent], offset: i64, start: i64, end: i64) -> Vec<CalendarEvent> {
+    events
+        .iter()
+        .filter(|ev| {
+            let (first, last) = local_span(ev, offset);
+            first <= end && last >= start
+        })
+        .cloned()
+        .collect()
+}
+
+/// Cached occurrences overlapping the requested local month.
+pub fn events_for_month(settings: &DockSettings, year: i32, month: u32) -> Vec<CalendarEvent> {
+    if !(1..=12).contains(&month) {
+        return Vec::new();
+    }
+    let Some(events) = snapshot(settings).0 else {
+        return Vec::new();
+    };
+    let start = day_number((year, month, 1));
+    overlapping(
+        &events,
+        telemetry::local_utc_offset_secs(),
+        start,
+        start + i64::from(telemetry::days_in_month(year, month)) - 1,
+    )
+}
+
+/// Cached occurrences overlapping a local date, in feed order.
+pub fn events_for_date(settings: &DockSettings, date: Date) -> Vec<CalendarEvent> {
+    let Some(events) = snapshot(settings).0 else {
+        return Vec::new();
+    };
+    let day = day_number(date);
+    overlapping(&events, telemetry::local_utc_offset_secs(), day, day)
+}
+
+fn marked_days(events: &[CalendarEvent], offset: i64, start: i64, end: i64) -> HashSet<Date> {
+    let mut days = HashSet::new();
+    for ev in events {
+        let (first, last) = local_span(ev, offset);
+        for day in first.max(start)..=last.min(end) {
+            let (y, m, d) = civil_from_days(day);
+            days.insert((y as i32, m as u32, d as u32));
+        }
+    }
+    days
+}
+
+/// Local dates with cached events, clipped to the inclusive Unix day range.
+pub fn event_days_in_range(settings: &DockSettings, start_day: i64, end_day: i64) -> HashSet<Date> {
+    let Some(events) = snapshot(settings).0 else {
+        return HashSet::new();
+    };
+    marked_days(
+        &events,
+        telemetry::local_utc_offset_secs(),
+        start_day,
+        end_day,
+    )
+}
+
 /// Evaluates the live calendar view from the current cache, or `None` if unavailable/unconfigured.
 pub fn current_view(settings: &DockSettings) -> Option<CalendarView> {
     let (events, _) = snapshot(settings);
@@ -254,7 +332,7 @@ pub fn launch_primary_meeting(settings: &DockSettings) -> bool {
         .is_some_and(|link| launch_meeting_url(&link.url))
 }
 
-fn event_title(ev: &CalendarEvent) -> String {
+pub(crate) fn event_title(ev: &CalendarEvent) -> String {
     let trimmed = ev.summary.trim();
     if trimmed.is_empty() {
         loc::t("CalendarUntitled")
@@ -293,7 +371,7 @@ fn format_duration_short(minutes: i64) -> String {
     }
 }
 
-fn format_clock_hm(unix: i64, local_offset_secs: i64, clock_24h: bool) -> String {
+pub(crate) fn format_clock_hm(unix: i64, local_offset_secs: i64, clock_24h: bool) -> String {
     let local_secs = (unix + local_offset_secs).rem_euclid(SECONDS_PER_DAY);
     let hour = (local_secs / 3600) as u32;
     let minute = ((local_secs % 3600) / 60) as u32;
@@ -826,5 +904,39 @@ pub(super) fn island(settings: &DockSettings) -> IslandDetailSpec {
             caption: String::new(),
             meta: String::new(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    #[test]
+    fn events_for_date_and_event_days_in_range_respect_local_midnight() {
+        let day = day_number((2026, 12, 31));
+        let offset = 3600;
+        let midnight = day * SECONDS_PER_DAY - offset;
+        let events = [CalendarEvent {
+            uid: String::new(),
+            summary: String::new(),
+            start_unix: midnight - 60,
+            end_unix: midnight + SECONDS_PER_DAY,
+            all_day: false,
+            location: None,
+            meeting: None,
+        }];
+        assert_eq!(overlapping(&events, offset, day, day), events);
+        assert_eq!(
+            overlapping(&events, offset, day + 1, day + 1),
+            Vec::<CalendarEvent>::new()
+        );
+        assert_eq!(
+            marked_days(&events, offset, day - 1, day + 1),
+            HashSet::from([(2026, 12, 30), (2026, 12, 31)])
+        );
+        assert_eq!(
+            marked_days(&events, offset, day, day),
+            HashSet::from([(2026, 12, 31)])
+        );
     }
 }

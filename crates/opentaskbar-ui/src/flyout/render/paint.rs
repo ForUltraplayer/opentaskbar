@@ -583,6 +583,7 @@ impl FlyoutState<'_> {
                         day_id_base,
                         marked_cells,
                         note_cells,
+                        ics_cells,
                     } => {
                         let nav_h = s(30.0);
                         let nav_hf = nav_h as f32;
@@ -780,20 +781,22 @@ impl FlyoutState<'_> {
                                     let dot_r = sf(1.8);
                                     let cx = (l + r) / 2.0;
                                     let note_col = if is_today { primary_fg } else { accent_blue };
-                                    match (has_note, has_rem) {
-                                        (true, true) => {
-                                            d2d.fill_circle(cx - sf(2.8), dot_y, dot_r, note_col);
-                                            d2d.fill_circle(cx + sf(2.8), dot_y, dot_r, amber_dot);
-                                        }
-                                        (true, false) => {
-                                            d2d.fill_circle(cx, dot_y, dot_r, note_col);
-                                        }
-                                        (false, true) => {
-                                            let rem_col =
-                                                if is_today { primary_fg } else { amber_dot };
-                                            d2d.fill_circle(cx, dot_y, dot_r, rem_col);
-                                        }
-                                        (false, false) => {}
+                                    let has_ics = ics_cells & (1 << cell) != 0;
+                                    let rem_col = if is_today && !has_note {
+                                        primary_fg
+                                    } else {
+                                        amber_dot
+                                    };
+                                    let dots = [
+                                        has_note.then_some(note_col),
+                                        has_rem.then_some(rem_col),
+                                        has_ics.then_some(success),
+                                    ];
+                                    let count = dots.iter().flatten().count();
+                                    let mut x = cx - (count as f32 - 1.0) * sf(2.8);
+                                    for color in dots.into_iter().flatten() {
+                                        d2d.fill_circle(x, dot_y, dot_r, color);
+                                        x += sf(5.6);
                                     }
                                 }
                                 y += 6 * cell_h + s(6.0);

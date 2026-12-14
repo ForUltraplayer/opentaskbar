@@ -2067,7 +2067,7 @@ impl WidgetRuntime {
                     (shown_y, shown_m),
                     selected,
                     view,
-                    &panel,
+                    &mut panel,
                     settings,
                     is_dark,
                 );
@@ -2166,6 +2166,13 @@ impl WidgetRuntime {
                                 }
                             }
                         },
+                        LiveEvent::Click(id @ reminders::ICS_JOIN_BASE..=319) => {
+                            if view == flyout::CalendarView::Days
+                                && let Some(url) = panel.meeting_url(id)
+                            {
+                                calendar::launch_meeting_url(url);
+                            }
+                        }
                         LiveEvent::Click(id) if reminders::owns(id) => {
                             if let Some(day) = selected {
                                 let (now, _) = reminders::LocalMoment::now();
@@ -2186,7 +2193,7 @@ impl WidgetRuntime {
                         (shown_y, shown_m),
                         selected,
                         view,
-                        &panel,
+                        &mut panel,
                         settings,
                         is_dark,
                     ))

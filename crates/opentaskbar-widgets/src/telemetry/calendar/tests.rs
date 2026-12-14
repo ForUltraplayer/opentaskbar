@@ -121,10 +121,17 @@ fn expands_daily_and_weekly_rrule_with_byday_exdate_and_cancelled_skips() {
         "END:VCALENDAR\r\n",
     );
 
-    // 10:00 UTC -> window is [Dec 7 08:00, Dec 9 10:00], covering Dec 7 09:00 and Dec 9 09:00.
     let now = utc(2026, 12, 7, 10, 0, 0);
     let events = parse_ics_window(ics, now, 0);
 
+    // Check the original live slice of the wider grid expansion.
+    let events: Vec<_> = events
+        .into_iter()
+        .filter(|ev| {
+            ev.end_unix > now - CALENDAR_WINDOW_PAST_SECS
+                && ev.start_unix <= now + CALENDAR_WINDOW_FUTURE_SECS
+        })
+        .collect();
     // Daily standup should appear on Dec 7 and Dec 9, skipping Dec 8 (EXDATE).
     let daily: Vec<i64> = events
         .iter()
@@ -171,9 +178,10 @@ fn expands_monthly_rrule_and_respects_count_and_recurrence_id_override() {
     );
     let now = utc(2026, 12, 7, 12, 0, 0);
     let events = parse_ics_window(ics, now, 0);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].summary, "Monthly All-Hands (Moved)");
-    assert_eq!(events[0].start_unix, utc(2026, 12, 7, 17, 0, 0));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].start_unix, utc(2026, 11, 2, 16, 0, 0));
+    assert_eq!(events[1].summary, "Monthly All-Hands (Moved)");
+    assert_eq!(events[1].start_unix, utc(2026, 12, 7, 17, 0, 0));
 }
 
 #[test]
@@ -365,4 +373,29 @@ END:VCALENDAR\r\n";
     let events = parse_ics_window(ics, now, 0);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].uid, "valid-event");
+}
+
+#[test]
+fn grid_window_is_bounded_and_preserves_live_meetings() {
+    let now = utc(2026, 12, 7, 9, 0, 0);
+    let series = "BEGIN:VEVENT\nUID:daily\nDTSTART:20260101T090000Z\nDURATION:PT15M\nRRULE:FREQ=DAILY\nEND:VEVENT\n";
+    let events = parse_ics_window(&format!("BEGIN:VCALENDAR\n{series}END:VCALENDAR"), now, 0);
+    assert_eq!(events.len(), 136);
+    assert_eq!(events[0].start_unix, now - 45 * SECONDS_PER_DAY);
+    assert_eq!(events[135].start_unix, now + 90 * SECONDS_PER_DAY);
+    assert_eq!(
+        evaluate_calendar_view(&events, now, 0, true),
+        evaluate_calendar_view(&events[45..48], now, 0, true)
+    );
+
+    let many = (0..10)
+        .map(|i| series.replace("UID:daily", &format!("UID:{i}")))
+        .collect::<String>();
+    let events = parse_ics_window(&format!("BEGIN:VCALENDAR\n{many}END:VCALENDAR"), now, 0);
+    assert_eq!(events.len(), 1_000);
+    assert!(
+        events
+            .iter()
+            .any(|ev| ev.uid == "9" && ev.start_unix == now)
+    );
 }
