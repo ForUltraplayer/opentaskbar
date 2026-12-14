@@ -125,6 +125,10 @@ impl Layout {
         let h = h.max(240.0);
         let dpi = dpi.max(0.5).min(h / 360.0).min(w / 480.0).max(0.5);
 
+        // Match the active monitor's aspect ratio (e.g. 16:9 -> 0.5625, 16:10 -> 0.625)
+        // so full-screen/maximized windows fill the card 1:1 without zoom or letterboxing.
+        let aspect = (h / w).clamp(0.5, 0.75);
+
         let (width, height, center, grid_cols, grid_rows, grid_gap_x, grid_gap_y) = match style {
             AltTabStyle::OverviewGrid => {
                 let visible = count.clamp(1, MAX_GRID_VISIBLE);
@@ -143,18 +147,18 @@ impl Layout {
                     .clamp(120.0 * dpi, 420.0 * dpi);
                 let cell_h = ((max_h - gap_y * (rows.saturating_sub(1)) as f32) / rows as f32)
                     .clamp(78.0 * dpi, 270.0 * dpi);
-                let cw = cell_w.min(cell_h / 0.625).round().max(96.0);
-                let ch = (cw * 0.625).round().max(64.0);
+                let cw = cell_w.min(cell_h / aspect).round().max(96.0);
+                let ch = (cw * aspect).round().max(64.0);
                 (cw, ch, (w * 0.5, h * 0.46), cols, rows, gap_x, gap_y)
             }
             AltTabStyle::ReflectiveDeck => {
                 let cw = (w * 0.39).min(h * 0.74).round().max(160.0);
-                let ch = (cw * 0.625).round().max(100.0);
+                let ch = (cw * aspect).round().max(100.0);
                 (cw, ch, (w * 0.5, h * 0.39), 1, 1, 0.0, 0.0)
             }
             _ => {
                 let cw = (w * 0.42).min(h * 0.82).round().max(160.0);
-                let ch = (cw * 0.625).round().max(100.0);
+                let ch = (cw * aspect).round().max(100.0);
                 (cw, ch, (w * 0.5, h * 0.44), 1, 1, 0.0, 0.0)
             }
         };
