@@ -868,6 +868,9 @@ pub struct SettingsView {
     #[allow(dead_code)] // retained for the test fixture surface
     pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,
     pub(crate) disabled_hint_focus: HashMap<String, FocusHandle>,
+    /// One stable focus handle per rendered toggle switch, keyed by element id, so
+    /// Tab order and keyboard focus survive re-renders of the `&self` page builders.
+    pub(crate) switch_focus: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
     pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
     /// rendered caret in agreement even for non-ASCII (e.g. Turkish) text.

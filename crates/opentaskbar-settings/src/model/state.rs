@@ -167,6 +167,8 @@ impl SettingsView {
         let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
         // Rounded Win11 chrome / no phantom NC skirt (after the backdrop margins are set),
         // the real app icon and the cross-process single-instance marker.
+        // GPUI test windows have no HWND or Common Controls v6 activation context.
+        #[cfg(not(test))]
         window_chrome::apply_window_chrome(hwnd);
         window_chrome::apply_app_icon(hwnd);
         window_chrome::mark_settings_window(hwnd);
@@ -341,6 +343,7 @@ impl SettingsView {
             focus,
             settings_window_size,
             disabled_hint_focus,
+            switch_focus: std::cell::RefCell::new(HashMap::new()),
             active_disabled_hint: None,
             search_text: String::new(),
             search_selection: 0..0,
