@@ -1929,13 +1929,25 @@ pub fn collapse_app_groups(
     }
 }
 
+/// Normalized time `0..=1` of a close animation.
+fn close_time(started: Instant, duration: Duration, now: Instant) -> f32 {
+    (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32().max(0.001))
+        .min(1.0)
+}
+
+/// Shrink and fade of a closing icon: the shared `Gentle` spring played over
+/// the configured close duration, exactly `1.0` at its end.
 pub fn close_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
     started.map_or(0.0, |started| {
-        let time = (now.saturating_duration_since(started).as_secs_f32()
-            / duration.as_secs_f32().max(0.001))
-        .min(1.0);
-        // Smooth cubic ease-out so app-close shrink/fade decelerates naturally.
-        1.0 - (1.0 - time).powi(3)
+        close_shrink_progress(close_time(started, duration, now))
+    })
+}
+
+/// Collapse of a closing icon's cell: the shared `Fluid` spring, starting on
+/// the same frame as [`close_progress`] so the neighbours flow into the gap.
+pub fn close_layout_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
+    started.map_or(0.0, |started| {
+        close_reflow_progress(close_time(started, duration, now))
     })
 }
 

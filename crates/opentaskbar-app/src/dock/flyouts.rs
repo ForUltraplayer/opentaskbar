@@ -492,9 +492,14 @@ impl DockState {
         };
         // `(slot, main center, icon bottom, icon size)` the ghost lowers onto.
         let mut ghost_anchor = None;
+        // A held press squishes the icon along the press axis (none with motion off).
+        let held_press = press_scale_for(animations.press_depth);
+        let motion_on = self.animations_effective();
         for (idx, &slot_center) in app_centers.iter().enumerate() {
             let dragging_this = active_drag.is_some_and(|d| d.idx == idx);
             let press_factor = self.slots[idx].press_scale;
+            let (squish_x, squish_y) =
+                axis_scale(press_squish(press_factor, held_press, motion_on), vertical);
             let press_dip_dips = (1.0 - press_factor) * 14.0;
             // Icon artwork is smaller than the cell (reference icon 28/34/38 vs cell 38/44/50).
             let dim = icon_size * self.slots[idx].scale * press_factor;
@@ -609,8 +614,11 @@ impl DockState {
                     badge.hide();
                 }
             } else {
-                let (width, height, sink) =
-                    (dim * pose.scale_x, dim * pose.scale_y, dim * pose.sink);
+                let (width, height, sink) = (
+                    dim * pose.scale_x * squish_x,
+                    dim * pose.scale_y * squish_y,
+                    dim * pose.sink,
+                );
                 // Effects scale with the dock; positive lift moves away from the
                 // screen edge on every dock edge, shift runs along the dock.
                 let lift_away = bounce_direction(edge) * pose.lift * small;
@@ -786,6 +794,8 @@ impl DockState {
                 // Distortion-free active indicator morph (symmetric rounded clip on 16 DIP pill).
                 let presence = self.slots[idx].indicator_presence;
                 let active_t = self.slots[idx].indicator_active;
+                // The active pill handed over from a sibling slot slides in.
+                let indicator_shift = self.indicator_slide.offset_for(&self.slots[idx].key);
                 let attention = self.slots[idx].attention_lit();
                 if self.slot_visuals[idx].bg.is_some()
                     || self.slot_visuals[idx].active_tile.is_some()
@@ -871,7 +881,7 @@ impl DockState {
                     };
                     if vertical {
                         let dot_center = axis.point(
-                            icon_main_center,
+                            icon_main_center + indicator_shift,
                             pill_cross_center - bounce_direction(edge) * (base * 0.5 - 7.5 * small),
                         );
                         let center_px = (dot_center.0 * dpi, dot_center.1 * dpi);
@@ -885,7 +895,8 @@ impl DockState {
                             center_px,
                         );
                     } else {
-                        let dx_px = (slot_center + slide_x) * dpi - dot_surf_w_px * 0.5 * dot_scale;
+                        let dx_px = (slot_center + slide_x + indicator_shift) * dpi
+                            - dot_surf_w_px * 0.5 * dot_scale;
                         let dy_px = (dot_top + indicator_height * 0.5 * small) * dpi
                             - dot_surf_h_px * 0.5 * dot_scale;
                         self.slot_visuals[idx].dot.set_rect_and_opacity(

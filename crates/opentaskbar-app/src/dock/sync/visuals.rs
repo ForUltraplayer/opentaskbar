@@ -116,6 +116,8 @@ impl DockState {
             // any native flight plus its settle timer are dropped.
             self.snap_hide_slide();
             self.glass_light.snap();
+            // Reflow and indicator slide end on the computed layout.
+            self.snap_reflow();
             self.sync_window_input_and_visibility();
             self.scroll_offset = self
                 .scroll_target
@@ -178,6 +180,9 @@ impl DockState {
             moving = true;
         }
         self.sync_window_input_and_visibility();
+
+        // Layout reflow (`Fluid` pill extent) and the indicator slide (`Snappy`).
+        moving |= self.step_reflow(now, dt);
 
         // Fisheye targets come from the *resting* layout (frozen per hover
         // session) and the budget is computed once per frame: O(N), and the

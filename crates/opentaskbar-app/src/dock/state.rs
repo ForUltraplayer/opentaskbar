@@ -567,7 +567,8 @@ impl DockSlot {
 
     pub(crate) fn layout_fraction(&self, now: Instant) -> f32 {
         if self.is_exiting() {
-            1.0 - close_progress(self.close_started, self.close_duration, now)
+            // The cell collapses on `Fluid`, starting with the `Gentle` shrink.
+            1.0 - close_layout_progress(self.close_started, self.close_duration, now)
         } else if self.open_started.is_some() {
             cubic_ease_out(open_progress(self.open_started, self.open_duration, now))
         } else {
@@ -1183,6 +1184,10 @@ pub struct DockState {
     /// `true` while the compositor plays an auto-hide flight on the root
     /// visual; the UI thread only holds one settle timer for it.
     pub(crate) hide_native: bool,
+    /// Displayed pill extent while a layout change reflows (`Fluid`).
+    pub(crate) pill_reflow: PillReflow,
+    /// Active indicator sliding to a sibling slot (`Snappy`).
+    pub(crate) indicator_slide: IndicatorSlide,
     pub(crate) hide_opacity_applied: f32,
     pub(crate) target_hidden: bool,
     /// Smoothed motion of the glass hover light (pointer follow + intensity
@@ -1770,6 +1775,8 @@ impl DockState {
                 crate::dock::SPRING_HIDE_REVEAL,
             ),
             hide_native: false,
+            pill_reflow: PillReflow::resting(),
+            indicator_slide: IndicatorSlide::resting(),
             hide_opacity_applied: 1.0,
             target_hidden: false,
             glass_light: crate::dock::dcomp::GlassHoverLight::new(),

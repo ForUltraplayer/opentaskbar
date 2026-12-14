@@ -592,7 +592,7 @@ impl SettingsView {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
-                let _ = cx.update(gpui::App::refresh_windows);
+                cx.update(gpui::App::refresh_windows);
                 cx.background_executor()
                     .timer(Duration::from_millis(1800))
                     .await;
