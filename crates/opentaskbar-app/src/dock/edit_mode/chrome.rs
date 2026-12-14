@@ -70,7 +70,8 @@ pub(super) struct Item {
     badge: VisualNode,
     grip: VisualNode,
     pub(super) hit: Option<(ContentItem, DipRect)>,
-    pub(super) badge_hit: Option<(&'static str, Badge)>,
+    pub(super) removable_rect: Option<(RemovableItem, DipRect)>,
+    pub(super) badge_hit: Option<(RemovableItem, Badge, String)>,
 }
 
 /// Drag lift shadows. They exist in both modes, rasterized once per size.
@@ -376,7 +377,54 @@ impl DockState {
             .filter(|_| any_drag)
             .map(|drag| drag.source);
         let hovered = self.edit.hovered.filter(|_| !any_drag && p >= 1.0);
-        let removal = self.edit.removal;
+        let hovered_removable = self
+            .edit
+            .hovered_removable
+            .as_ref()
+            .filter(|_| !any_drag && p >= 1.0)
+            .cloned();
+        let removal = self.edit.removal.clone();
+        let base_cell = self.size_profile().cell;
+        let shell_cross_start = t + (b - t - base_cell) * 0.5;
+        let cell_inset = layout::cell_inset_dips(b - t);
+        let shell_slots: Vec<(usize, RemovableItem, DipRect, String)> = {
+            let extra_base =
+                self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len() + 1;
+            let mut extra = Vec::with_capacity(ShellButton::ALL.len() + 1);
+            for kind in ShellButton::ALL {
+                if !is_shell_button_visible(&self.settings, kind) {
+                    continue;
+                }
+                let main_start = self.shell_center_x_in(kind, sm) - base_cell * 0.5;
+                let rect = axis.rect(
+                    main_start,
+                    shell_cross_start.max(t + 2.0),
+                    main_start + base_cell,
+                    (shell_cross_start + base_cell).min(b - 2.0),
+                );
+                extra.push((
+                    extra_base + kind.index(),
+                    RemovableItem::Shell(kind),
+                    rect,
+                    kind.label(),
+                ));
+            }
+            if self.settings.show_recycle_bin {
+                let rect = axis.rect(
+                    sm.right_anchor_x - base_cell,
+                    (t + cell_inset).max(t + 2.0),
+                    sm.right_anchor_x,
+                    (b - cell_inset).min(b - 2.0),
+                );
+                extra.push((
+                    extra_base + ShellButton::ALL.len(),
+                    RemovableItem::RecycleBin,
+                    rect,
+                    loc::t("RecycleBin"),
+                ));
+            }
+            extra
+        };
         let _ = self.edit.layout;
         let viewport_end = end - self.edit.reserve_dips();
         let Some(v) = self.edit.visuals.as_mut() else {
@@ -429,16 +477,17 @@ impl DockState {
             mid + done_cross * 0.5,
         );
         v.done_rect = done;
-        let done_opacity = match self.edit.pressed.map(|press| press.control) {
+        let done_opacity = match self.edit.pressed.as_ref().map(|press| &press.control) {
             Some(Control::Done) => 1.0,
             _ if self.edit.hovered_control == Some(Control::Done) => 1.0,
             _ => 0.88,
         };
-        let done_scale = if self.edit.pressed.map(|press| press.control) == Some(Control::Done) {
-            0.95
-        } else {
-            1.0
-        };
+        let done_scale =
+            if self.edit.pressed.as_ref().map(|press| &press.control) == Some(&Control::Done) {
+                0.95
+            } else {
+                1.0
+            };
         let (done_w, done_h) = (done.2 - done.0, done.3 - done.1);
         v.done.set_rect_and_opacity(
             done_scale,
@@ -469,6 +518,7 @@ impl DockState {
 
         for item in &mut v.items {
             item.hit = None;
+            item.removable_rect = None;
             item.badge_hit = None;
         }
         // A damped overshoot on the chrome spring pops the badges in.
@@ -476,24 +526,36 @@ impl DockState {
         let mut hover_rect = None;
         let mut placeholder_rect = None;
         for cell in cells {
-            let (slot, id, slide) = match cell.item {
+            let (slot, removable, slide) = match cell.item {
                 ContentItem::App(i) if !self.slots[i].is_exiting() => {
-                    (i, None, self.slots[i].slide_x)
+                    let rem = app_slot_removable(&self.slots[i], i)
+                        .map(|target| (target, self.slots[i].label.clone()));
+                    (i, rem, self.slots[i].slide_x)
                 }
                 ContentItem::Stack(i) => {
-                    (self.slots.len() + i, None, self.stack_visuals[i].slide_x)
+                    let stack = &self.stack_visuals[i];
+                    (
+                        self.slots.len() + i,
+                        Some((
+                            RemovableItem::Stack {
+                                path: stack.path.clone(),
+                            },
+                            stack.label.clone(),
+                        )),
+                        stack.slide_x,
+                    )
                 }
                 ContentItem::Widget(i) => {
                     let w = &self.widget_visuals[i];
                     (
                         self.slots.len() + self.stack_visuals.len() + i,
-                        Some(w.id),
+                        Some((RemovableItem::Widget(w.id), widget_accessible_name(w.id))),
                         w.slide_x,
                     )
                 }
                 ContentItem::Tray => (
                     self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len(),
-                    None,
+                    Some((RemovableItem::Tray, loc::t("TrayApps"))),
                     self.edit.tray_slide,
                 ),
                 _ => continue,
@@ -518,6 +580,7 @@ impl DockState {
                     badge,
                     grip,
                     hit: None,
+                    removable_rect: None,
                     badge_hit: None,
                 });
             }
@@ -548,15 +611,17 @@ impl DockState {
             } else {
                 item.grip.hide();
             }
-            let Some(id) = id.filter(|_| source != Some(cell.item)) else {
+            let Some((target, label)) = removable.filter(|_| source != Some(cell.item)) else {
                 continue;
             };
+            item.removable_rect = Some((target.clone(), rect));
             let badge = Badge::new(rect, edge, overhang, badge_scale, dpi);
-            if badge.hover_only && hovered != Some(cell.item) {
+            if badge.hover_only && hovered_removable.as_ref() != Some(&target) {
                 continue;
             }
             let alpha = removal
-                .filter(|r| r.id == id)
+                .as_ref()
+                .filter(|r| r.item == target)
                 .map_or(p, |r| p * (1.0 - r.progress));
             let scale = badge.radius * 2.0 * dpi / (2.0 * BADGE_RADIUS * dpi).ceil();
             item.badge.set_rect_and_opacity(
@@ -566,7 +631,49 @@ impl DockState {
                 (badge.y - badge.radius) * dpi,
                 alpha,
             );
-            item.badge_hit = Some((id, badge));
+            item.badge_hit = Some((target, badge, label));
+        }
+        // System shell buttons (Start, Search, Task View) and Recycle Bin.
+        for (slot, target, rect, label) in shell_slots {
+            let (l, r) = axis.main_span(rect);
+            if r < sm.vp_left || l > sm.vp_right || r - l < 12.0 {
+                continue;
+            }
+            while slot >= v.items.len() {
+                let badge = self.dcomp.create_node()?;
+                badge.try_set_content(Some(&v.badge))?;
+                v.badge_layer.add_child(&badge);
+                let grip = self.dcomp.create_node()?;
+                grip.try_set_content(Some(&v.grip))?;
+                v.badge_layer.add_child(&grip);
+                v.items.push(Item {
+                    badge,
+                    grip,
+                    hit: None,
+                    removable_rect: None,
+                    badge_hit: None,
+                });
+            }
+            let item = &mut v.items[slot];
+            item.grip.hide();
+            item.removable_rect = Some((target.clone(), rect));
+            let badge = Badge::new(rect, edge, overhang, badge_scale, dpi);
+            if badge.hover_only && hovered_removable.as_ref() != Some(&target) {
+                continue;
+            }
+            let alpha = removal
+                .as_ref()
+                .filter(|r| r.item == target)
+                .map_or(p, |r| p * (1.0 - r.progress));
+            let scale = badge.radius * 2.0 * dpi / (2.0 * BADGE_RADIUS * dpi).ceil();
+            item.badge.set_rect_and_opacity(
+                scale,
+                scale,
+                (badge.x - badge.radius) * dpi,
+                (badge.y - badge.radius) * dpi,
+                alpha,
+            );
+            item.badge_hit = Some((target, badge, label));
         }
         for item in &v.items {
             if item.badge_hit.is_none() {

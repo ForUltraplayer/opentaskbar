@@ -815,33 +815,38 @@ impl DockState {
     }
 
     pub(crate) fn app_strip_width_at(&self, now: Instant, resting: bool) -> f32 {
+        let removal = self.app_or_stack_removal_gap();
         let folders = self.stack_visuals.len();
         if folders == 0 {
-            return if resting {
+            let width = if resting {
                 self.rest_apps_width_at(now)
             } else {
                 self.live_apps_width_dips_at(now)
             };
+            return (width - removal).max(0.0);
         }
         let gap = widget_gap(&self.settings);
-        if resting {
+        let width = if resting {
             let apps = self.rest_apps_width_at(now);
             let stack_width = self.size_profile().cell;
             let stacks_w = stack_width * folders as f32 + gap * folders.saturating_sub(1) as f32;
-            return if apps == 0.0 {
+            if apps == 0.0 {
                 stacks_w
             } else {
                 apps + gap + stacks_w
-            };
-        }
-        let (slot_widths, stack_widths) = self.slot_and_stack_widths(now);
-        let apps = self.apps_width_from(&slot_widths, now);
-        let stacks_w = stack_widths.iter().sum::<f32>() + gap * folders.saturating_sub(1) as f32;
-        if apps == 0.0 {
-            stacks_w
+            }
         } else {
-            apps + gap + stacks_w
-        }
+            let (slot_widths, stack_widths) = self.slot_and_stack_widths(now);
+            let apps = self.apps_width_from(&slot_widths, now);
+            let stacks_w =
+                stack_widths.iter().sum::<f32>() + gap * folders.saturating_sub(1) as f32;
+            if apps == 0.0 {
+                stacks_w
+            } else {
+                apps + gap + stacks_w
+            }
+        };
+        (width - removal).max(0.0)
     }
 
     /// Horizontal growth available to a hover arch (P0-1/P0-2).

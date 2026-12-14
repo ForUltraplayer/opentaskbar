@@ -1720,6 +1720,7 @@
     "DockEditEnter": "Edit dock",
     "DockEditDone": "Done",
     "DockEditRemoveWidget": "Remove widget",
+    "DockEditRemoveItem": "Remove: {0}",
     "TaskbarReplacementConsentTitle": "Replace the Windows taskbar?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar can hide the Windows taskbar and use the dock in its place.\n\nThe Windows taskbar comes back automatically when OpenTaskbar exits, and you can bring it back at any time with \"Restore Windows taskbar\" in Settings.\n\nChoose Yes to hide the Windows taskbar, or No to keep it and run the dock next to it. Start, Search and Quick Settings will also move next to the dock when they open."
   },

@@ -9,6 +9,8 @@ impl DockState {
         let (pill_cross_start, pill_cross_end) = axis.cross_span(pill);
         let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
         let edge = effective_edge(&self.settings);
+        let (tray_rem_scale, tray_rem_opacity) =
+            self.edit.tray_removal_pose().unwrap_or((1.0, 1.0));
         // Never walk past the pinned list: a reload that removed a pin should
         // already have rebuilt (pruned) the visuals, but clamp defensively so a
         // stale count can never panic here; excess visuals are hidden below.
@@ -89,7 +91,9 @@ impl DockState {
                 main_center - bg_main_size * 0.5,
                 cross_center - bg_cross_size * 0.5 + cross_shift,
             );
-            if pressed || self.hovered_tray_pin == Some(index) {
+            if tray_rem_opacity < 1.0 {
+                visual.bg.hide();
+            } else if pressed || self.hovered_tray_pin == Some(index) {
                 visual.bg.set_content(Some(if pressed {
                     &self.shell_bg_press
                 } else {
@@ -106,15 +110,19 @@ impl DockState {
             } else {
                 visual.bg.hide();
             }
-            let dim = base * 0.64 * visual.hover_scale * visual.press_scale;
+            let dim = base * 0.64 * visual.hover_scale * visual.press_scale * tray_rem_scale;
             let scale = dim * dpi / icon_cache::ICON_PX as f32;
             let (icon_x, icon_y) = axis.point(
                 main_center - dim * 0.5,
                 cross_center - dim * 0.5 + cross_shift,
             );
-            visual
-                .icon
-                .set_transform(scale, scale, icon_x * dpi, icon_y * dpi);
+            visual.icon.set_rect_and_opacity(
+                scale,
+                scale,
+                icon_x * dpi,
+                icon_y * dpi,
+                tray_rem_opacity,
+            );
         }
         for visual in self.tray_pin_visuals.iter().skip(count) {
             visual.bg.hide();
@@ -185,6 +193,10 @@ impl DockState {
                 0.0
             };
             let visual = &self.stack_visuals[index];
+            let (rem_scale, rem_opacity) = self
+                .edit
+                .stack_removal_pose(&visual.path)
+                .unwrap_or((1.0, 1.0));
             let (main_start, main_end) = axis.main_span(rect);
             let main_start = main_start + visual.slide_x;
             let main_end = main_end + visual.slide_x;
@@ -192,7 +204,9 @@ impl DockState {
             let (bg_x, bg_y) = axis.point(main_center - base * 0.5, cross_center - base * 0.5);
             let box_x_px = (bg_x * dpi).round();
             let box_y_px = (bg_y * dpi).round();
-            if pressed && !fisheye_on {
+            if rem_opacity < 1.0 {
+                visual.bg.hide();
+            } else if pressed && !fisheye_on {
                 visual.bg.set_content(Some(&self.shell_bg_press));
                 visual.bg.set_transform(1.0, 1.0, box_x_px, box_y_px);
             } else if hovered && !fisheye_on {
@@ -201,7 +215,7 @@ impl DockState {
             } else {
                 visual.bg.hide();
             }
-            let dim = icon_size * scale.max(1.0) * press_scale;
+            let dim = icon_size * scale.max(1.0) * press_scale * rem_scale;
             let press_dip = (1.0 - press_scale) * 14.0;
             let lift_away = layout::bounce_direction(edge) * lift;
             let cross_icon_center = if axis == layout::DockAxis::Vertical {
@@ -214,11 +228,12 @@ impl DockState {
                 main_icon_center - dim * glyph_scale * 0.5,
                 cross_icon_center - dim * glyph_scale * 0.5,
             );
-            visual.icon.set_transform(
+            visual.icon.set_rect_and_opacity(
                 dim * glyph_scale * dpi / icon_px,
                 dim * glyph_scale * dpi / icon_px,
                 icon_x * dpi,
                 icon_y * dpi,
+                rem_opacity,
             );
         }
         for visual in self.stack_visuals.iter().skip(rects.len()) {
@@ -250,10 +265,15 @@ impl DockState {
             .iter()
             .find(|hover| hover.key == RECYCLE_BIN_EFFECT_KEY)
             .and_then(|hover| hover.pose(&animations.mouseover, now));
-        let pose = [click, hover]
+        let mut pose = [click, hover]
             .into_iter()
             .flatten()
             .fold(IconPose::REST, IconPose::combine);
+        if let Some((rem_scale, rem_opacity)) = self.edit.recycle_bin_removal_pose() {
+            pose.scale_x *= rem_scale;
+            pose.scale_y *= rem_scale;
+            pose.opacity *= rem_opacity;
+        }
 
         let dim = profile.icon * self.bin_hover_scale * self.bin_press_scale;
         let (width, height) = (dim * pose.scale_x, dim * pose.scale_y);

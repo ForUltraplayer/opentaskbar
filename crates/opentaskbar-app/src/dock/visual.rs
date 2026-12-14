@@ -2007,7 +2007,17 @@ impl DockState {
         if !layout::take_deferred_reload(&mut self.settings_reload_pending) {
             return;
         }
-        let removed = self.commit_widget_removal();
+        let commit = self.commit_widget_removal();
+        if commit == edit_mode::RemovalCommit::AlreadySaved {
+            if self.reload_msg != 0 {
+                // SAFETY: same asynchronous reload broadcast as persisted dock drags.
+                unsafe {
+                    PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+                }
+            }
+            return;
+        }
+        let removed = commit == edit_mode::RemovalCommit::SettingsMutated;
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
             opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
         } else if removed && self.reload_msg != 0 {

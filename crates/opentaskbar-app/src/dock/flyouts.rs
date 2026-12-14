@@ -293,7 +293,8 @@ impl DockState {
             let pressed = self.pressed_shell == Some(kind);
             let hover_t = ((self.shell_scales[i] - 1.0) / 0.07).clamp(0.0, 1.0);
             let press_scale = self.shell_press_scales[i];
-            let scale = self.shell_scales[i] * press_scale;
+            let (rem_scale, rem_opacity) = self.edit.shell_removal_pose(kind).unwrap_or((1.0, 1.0));
+            let scale = self.shell_scales[i] * press_scale * rem_scale;
             let press_dip_px = (1.0 - press_scale) * 10.0 * dpi;
             let lift_px = if pressed {
                 0.6 * dpi
@@ -310,7 +311,9 @@ impl DockState {
             } else {
                 lift_px
             };
-            if let Some(bubble) = &self.icon_bubble {
+            if rem_opacity < 1.0 {
+                self.shell_bgs[i].hide();
+            } else if let Some(bubble) = &self.icon_bubble {
                 position_shell_bubble(
                     &self.shell_bgs[i],
                     bubble,
@@ -363,7 +366,7 @@ impl DockState {
                 } else {
                     lift_px + press_dip_px
                 };
-            self.shell_icons[i].set_transform(scale, scale, gx_px, gy_px);
+            self.shell_icons[i].set_rect_and_opacity(scale, scale, gx_px, gy_px, rem_opacity);
         }
 
         let divider_cross = pill_cross_center;
@@ -548,7 +551,13 @@ impl DockState {
             } else {
                 IconPose::REST
             };
-            let pose = events.combine(arrival).combine(departure);
+            let mut pose = events.combine(arrival).combine(departure);
+            if let Some((rem_scale, rem_opacity)) = self.edit.app_removal_pose(&self.slots[idx].key)
+            {
+                pose.scale_x *= rem_scale;
+                pose.scale_y *= rem_scale;
+                pose.opacity *= rem_opacity;
+            }
             let desired_opacity = pose.opacity;
             if desired_opacity < 1.0 || self.slot_visuals[idx].fading {
                 self.slot_visuals[idx].icon.set_opacity(desired_opacity);
@@ -1331,14 +1340,18 @@ impl DockState {
                 };
                 let box_x_px = snap_if_rest(box_x * dpi, tray_vel_x);
                 let box_y_px = snap_if_rest(box_y * dpi, tray_vel_y);
-                let scale = self.tray_hover_scale * self.tray_press_scale;
+                let (tray_rem_scale, tray_rem_opacity) =
+                    self.edit.tray_removal_pose().unwrap_or((1.0, 1.0));
+                let scale = self.tray_hover_scale * self.tray_press_scale * tray_rem_scale;
                 let tray_press_dip = (1.0 - self.tray_press_scale) * 10.0 * dpi;
                 let tray_cross_shift_px = if vertical {
                     -bounce_direction(edge) * tray_press_dip
                 } else {
                     tray_press_dip
                 };
-                if let Some(bubble) = &self.icon_bubble {
+                if tray_rem_opacity < 1.0 {
+                    self.tray_bg.hide();
+                } else if let Some(bubble) = &self.icon_bubble {
                     position_shell_bubble(
                         &self.tray_bg,
                         bubble,
@@ -1378,7 +1391,8 @@ impl DockState {
                 let ty_px = box_y_px
                     + (box_sz_px - drawn_px) * 0.5
                     + if vertical { 0.0 } else { tray_cross_shift_px };
-                self.tray_node.set_transform(scale, scale, tx_px, ty_px);
+                self.tray_node
+                    .set_rect_and_opacity(scale, scale, tx_px, ty_px, tray_rem_opacity);
                 self.update_tray_pin_visuals(tray_rect, pill_rect);
             } else {
                 self.tray_bg.hide();
