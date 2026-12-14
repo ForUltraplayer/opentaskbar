@@ -24,10 +24,10 @@ pub const CALENDAR_MAX_URL_LEN: usize = 2048;
 /// Maximum accepted length of a local `.ics` file path.
 pub const CALENDAR_MAX_PATH_LEN: usize = 512;
 
-/// Lookback window for active meetings when expanding `.ics` events (2 hours).
+/// Live view lookback for `.ics` events (2 hours).
 pub const CALENDAR_WINDOW_PAST_SECS: i64 = 2 * 3600;
 
-/// Lookahead window for upcoming meetings when expanding `.ics` events (48 hours).
+/// Live view lookahead for `.ics` events (48 hours).
 pub const CALENDAR_WINDOW_FUTURE_SECS: i64 = 48 * 3600;
 
 /// Lead time (15 minutes) at which the calendar transitions to [`CalendarMood::UpcomingSoon`].
@@ -37,6 +37,9 @@ pub const CALENDAR_SOON_THRESHOLD_SECS: i64 = 15 * 60;
 pub const CALENDAR_MAX_UPCOMING_EVENTS: usize = 5;
 
 const SECONDS_PER_DAY: i64 = 86_400;
+const CALENDAR_GRID_PAST_DAYS: i64 = 45;
+const CALENDAR_GRID_FUTURE_DAYS: i64 = 90;
+const MAX_EXPANDED_EVENTS: usize = 1_000;
 const MAX_RRULE_ITERATIONS: usize = 10_000;
 const MAX_VEVENTS_PARSED: usize = 4_000;
 
@@ -321,8 +324,13 @@ pub fn evaluate_calendar_view(
 ) -> CalendarView {
     let today_day = (now_unix + local_offset_secs).div_euclid(SECONDS_PER_DAY);
 
-    let mut active_timed: Vec<&CalendarEvent> = events
-        .iter()
+    let live = || {
+        events.iter().filter(|ev| {
+            ev.start_unix <= now_unix + CALENDAR_WINDOW_FUTURE_SECS
+                && ev.end_unix > now_unix - CALENDAR_WINDOW_PAST_SECS
+        })
+    };
+    let mut active_timed: Vec<&CalendarEvent> = live()
         .filter(|ev| !ev.all_day && ev.start_unix <= now_unix && now_unix < ev.end_unix)
         .collect();
     // Prefer an active meeting with a joinable call link, then earliest start, then soonest end.
@@ -335,8 +343,7 @@ pub fn evaluate_calendar_view(
     });
     let current = active_timed.first().copied().cloned();
 
-    let next = events
-        .iter()
+    let next = live()
         .filter(|ev| !ev.all_day && ev.start_unix > now_unix)
         .min_by(|a, b| {
             a.start_unix
@@ -371,8 +378,7 @@ pub fn evaluate_calendar_view(
         .as_ref()
         .map(|ev| ((ev.start_unix - now_unix + 59) / 60).max(1));
 
-    let mut upcoming: Vec<CalendarEvent> = events
-        .iter()
+    let mut upcoming: Vec<CalendarEvent> = live()
         .filter(|ev| (show_all_day || !ev.all_day) && ev.end_unix > now_unix)
         .cloned()
         .collect();
@@ -704,7 +710,7 @@ struct RawVEvent {
     recurrence_id: Option<i64>,
 }
 
-/// Parses an RFC 5545 `.ics` payload and expands events within `[now - 2h, now + 48h]`.
+/// Parses an RFC 5545 `.ics` payload and expands events within `[now - 45d, now + 90d]`.
 #[must_use]
 pub fn parse_ics_window(
     content: &str,
@@ -891,9 +897,11 @@ pub fn parse_ics_window(
         }
     }
 
-    let window_start = now_unix - CALENDAR_WINDOW_PAST_SECS;
-    let window_end = now_unix + CALENDAR_WINDOW_FUTURE_SECS;
+    let window_start = now_unix - CALENDAR_GRID_PAST_DAYS * SECONDS_PER_DAY;
+    let window_end = now_unix + CALENDAR_GRID_FUTURE_DAYS * SECONDS_PER_DAY;
     let mut out = Vec::new();
+    // Reserve space for live meetings even when earlier series fill the grid budget.
+    let mut live = Vec::new();
 
     for ev in &raw_events {
         if ev.status == "CANCELLED" {
@@ -918,12 +926,13 @@ pub fn parse_ics_window(
             ev.description.as_deref(),
         );
 
-        if let Some(ref rule_str) = ev.rrule {
+        let expanded;
+        let occurrences = if let Some(ref rule_str) = ev.rrule {
             let mut excluded: HashSet<i64> = ev.exdates.iter().copied().collect();
             if let Some(uid_overrides) = overridden.get(ev.uid.as_str()) {
                 excluded.extend(uid_overrides.iter().copied());
             }
-            let occurrences = expand_rrule(
+            expanded = expand_rrule(
                 start,
                 duration_secs,
                 rule_str,
@@ -933,42 +942,41 @@ pub fn parse_ics_window(
                 &timezones,
                 local_offset_secs,
             );
-            for occ_start in occurrences {
-                let occ_end = occ_start + duration_secs;
-                if occ_end > window_start && occ_start <= window_end {
-                    out.push(CalendarEvent {
-                        uid: ev.uid.clone(),
-                        summary: ev.summary.clone(),
-                        start_unix: occ_start,
-                        end_unix: occ_end,
-                        all_day: start.all_day,
-                        location: ev.location.clone(),
-                        meeting: meeting.clone(),
-                    });
+            expanded.as_slice()
+        } else {
+            std::slice::from_ref(&start.unix)
+        };
+        for &start_unix in occurrences {
+            let end_unix = start_unix + duration_secs;
+            if start_unix > window_end || (start_unix < window_start && end_unix <= window_start) {
+                continue;
+            }
+            let in_live_window = start_unix <= now_unix + CALENDAR_WINDOW_FUTURE_SECS
+                && end_unix > now_unix - CALENDAR_WINDOW_PAST_SECS;
+            if live.len() + out.len() == MAX_EXPANDED_EVENTS {
+                if !in_live_window {
+                    continue;
+                }
+                if out.pop().is_none() {
+                    break;
                 }
             }
-        } else {
-            let end_unix = start.unix + duration_secs;
-            // Include single events overlapping the window (or zero-duration events inside it).
-            let overlaps = if duration_secs == 0 {
-                start.unix >= window_start && start.unix <= window_end
-            } else {
-                end_unix > window_start && start.unix <= window_end
-            };
-            if overlaps {
-                out.push(CalendarEvent {
-                    uid: ev.uid.clone(),
-                    summary: ev.summary.clone(),
-                    start_unix: start.unix,
-                    end_unix,
-                    all_day: start.all_day,
-                    location: ev.location.clone(),
-                    meeting,
-                });
-            }
+            let target = if in_live_window { &mut live } else { &mut out };
+            target.push(CalendarEvent {
+                uid: ev.uid.clone(),
+                summary: ev.summary.clone(),
+                start_unix,
+                end_unix,
+                all_day: start.all_day,
+                location: ev.location.clone(),
+                meeting: meeting.clone(),
+            });
+        }
+        if live.len() == MAX_EXPANDED_EVENTS {
+            break;
         }
     }
-
+    out.extend(live);
     out.sort_by(|a, b| {
         a.start_unix
             .cmp(&b.start_unix)
@@ -1487,7 +1495,9 @@ fn expand_rrule(
         if cand_unix > window_end {
             return false;
         }
-        if !excluded.contains(&cand_unix) && cand_unix + duration_secs > window_start {
+        if !excluded.contains(&cand_unix)
+            && (cand_unix >= window_start || cand_unix + duration_secs > window_start)
+        {
             results.push(cand_unix);
         }
         true

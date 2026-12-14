@@ -1754,6 +1754,7 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
             flyout::CalendarView::Days,
             &reminders::ReminderBook::default(),
             None,
+            &settings,
         )
         .atmosphere,
         Some(SurfaceAtmosphere::Clock(_))
@@ -4193,4 +4194,22 @@ fn period_progress_widgets_render_chips_flyouts_and_island_cards() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn ics_cells_include_spillover_days_and_stop_at_cell_41() {
+    let start = calendar::day_number((2025, 12, 29));
+    let dates = [
+        (2025, 12, 28),
+        (2025, 12, 29),
+        (2026, 1, 1),
+        (2026, 2, 8),
+        (2026, 2, 9),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        WidgetRuntime::ics_cells(start, &dates),
+        1 | (1 << 3) | (1 << 41)
+    );
 }

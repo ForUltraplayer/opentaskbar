@@ -812,6 +812,8 @@ pub enum FlyoutBlock {
         marked_cells: u64,
         /// Bit `cell_index` is set for a day cell that carries a day-note dot (accent blue).
         note_cells: u64,
+        /// Days with one or more cached calendar occurrences (green).
+        ics_cells: u64,
     },
     /// Adaptive grid of real app icons with names underneath (group flyout).
     /// Column count derives from the content width; tiles carry no mandatory

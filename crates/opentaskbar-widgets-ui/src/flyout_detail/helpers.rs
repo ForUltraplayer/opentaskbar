@@ -62,6 +62,7 @@ impl WidgetRuntime {
                     flyout::CalendarView::Days,
                     self.reminders.book(),
                     None,
+                    settings,
                 )
             }
             "stats" => {
