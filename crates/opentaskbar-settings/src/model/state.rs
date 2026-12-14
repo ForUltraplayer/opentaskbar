@@ -158,6 +158,7 @@ impl SettingsView {
             false,
         )
         .with_theme_tint(tint_rgb, rim_rgb);
+        window.set_background_appearance(crate::settings_window_background(glass_cfg.enabled));
         let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
         // Rounded Win11 chrome / no phantom NC skirt (after the backdrop margins are set),
         // the real app icon and the cross-process single-instance marker.

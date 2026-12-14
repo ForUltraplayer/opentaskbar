@@ -474,6 +474,8 @@ impl SettingsView {
         .with_theme_tint(tint_rgb, None);
         let hwnd = if self.last_glass_hwnd_state != Some((is_dark, glass_cfg.enabled)) {
             self.last_glass_hwnd_state = Some((is_dark, glass_cfg.enabled));
+            // GPUI 0.3.0 clears Opaque swapchains to white: Glass needs Transparent.
+            window.set_background_appearance(crate::settings_window_background(glass_cfg.enabled));
             let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
             // `configure_host_backdrop_window` just reset the DWM frame margins: re-apply the
             // rounded chrome on top (idempotent; the NC subclass is installed only once).

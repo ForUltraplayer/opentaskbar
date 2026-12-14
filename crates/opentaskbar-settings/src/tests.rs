@@ -4,8 +4,9 @@ use super::{
     city_list, civil_from_days, close_spawned_settings_windows, field_cell_hsv, fit_settings_size,
     gradient_stop_at, inspect_backup, persist_theme_tokens, read_density_override,
     reorder_gradient_stop, resolve_startup_toggle, safe_backup_path, settings_corner_radius,
-    settings_layout_mode, settings_root_draws_border, settings_search, settings_window_options,
-    weather_country_for, widget_glyph, write_density_override, zip_store, zip_unstore,
+    settings_layout_mode, settings_root_draws_border, settings_search, settings_window_background,
+    settings_window_options, weather_country_for, widget_glyph, write_density_override, zip_store,
+    zip_unstore,
 };
 use gpui::{WindowBounds, px, size};
 use opentaskbar_core::i18n as loc;
@@ -215,14 +216,24 @@ fn widget_density_override_uses_canonical_pascal_case_keys() {
 
 #[test]
 fn settings_window_is_transparent_and_fits_small_work_areas() {
-    let options = settings_window_options(None);
-    // Opaque tells GPUI to pass ACCENT_DISABLED directly (avoiding
-    // ACCENT_ENABLE_TRANSPARENTGRADIENT / 0x00000000 black corner bleed on Win11)
-    // while GPUI still keeps its DXGI_ALPHA_MODE_PREMULTIPLIED swapchain.
-    assert!(matches!(
-        options.window_background,
+    // GPUI 0.3.0 clears Opaque swapchains to white, so Glass runs Transparent and
+    // every other background stays Opaque.
+    assert_eq!(
+        settings_window_background(true),
+        gpui::WindowBackgroundAppearance::Transparent
+    );
+    assert_eq!(
+        settings_window_background(false),
         gpui::WindowBackgroundAppearance::Opaque
-    ));
+    );
+    assert_eq!(
+        settings_window_options(None, true).window_background,
+        gpui::WindowBackgroundAppearance::Transparent
+    );
+    assert_eq!(
+        settings_window_options(None, false).window_background,
+        gpui::WindowBackgroundAppearance::Opaque
+    );
 
     // Unknown work area keeps the default dialog size.
     assert_eq!(fit_settings_size(None), size(px(WIN_W), px(WIN_H)));
@@ -249,7 +260,7 @@ fn settings_window_is_transparent_and_fits_small_work_areas() {
         origin: gpui::point(px(0.0), px(0.0)),
         size: fitted,
     };
-    let clamped = settings_window_options(Some(WindowBounds::Windowed(bounds)));
+    let clamped = settings_window_options(Some(WindowBounds::Windowed(bounds)), false);
     let minimum = clamped.window_min_size.expect("minimum size");
     assert_eq!(minimum, fitted);
     assert!(!clamped.is_resizable);
@@ -514,7 +525,7 @@ fn saved_brush_token_reaches_live_palette() {
 fn settings_window_uses_the_fixed_dialog_size_and_disables_resize() {
     assert_eq!(WIN_W, 1040.0);
     assert_eq!(WIN_H, 740.0);
-    let options = settings_window_options(None);
+    let options = settings_window_options(None, false);
     let minimum = options
         .window_min_size
         .expect("the dialog must have a minimum size");

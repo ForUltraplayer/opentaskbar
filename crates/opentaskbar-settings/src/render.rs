@@ -277,6 +277,10 @@ impl Render for SettingsView {
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
         self.sync_settings_glass(window);
+        // Mirrors the window background that `sync_settings_glass` just applied.
+        let glass_enabled = self
+            .last_glass_hwnd_state
+            .is_some_and(|(_, enabled)| enabled);
         self.sync_ai_identity_cache_for_page();
         let mut t = UiTheme::for_settings_background(
             is_dark,
@@ -1559,7 +1563,8 @@ impl Render for SettingsView {
         {
             self.theme_studio_focus.focus(window, cx);
         }
-        div()
+        let canvas_bg = t.canvas_bg;
+        let root = div()
             .id("settings")
             .track_focus(&self.focus)
             .tab_group()
@@ -1731,8 +1736,20 @@ impl Render for SettingsView {
             .when(email_consent_overlay.is_some(), |root| {
                 root.child(email_consent_overlay.unwrap())
             })
-            .child(FocusModalityObserver)
-            .into_any_element()
+            .child(FocusModalityObserver);
+        if glass_enabled {
+            // Transparent swapchain: the SpatialGlassHost shows through the rounded root.
+            root.into_any_element()
+        } else {
+            // GPUI 0.3.0 clears Opaque swapchains to white; a full-bleed backing keeps
+            // that clear color out of the rounded corners (DWM clips the window edge).
+            div()
+                .w_full()
+                .h_full()
+                .bg(rgba(canvas_bg))
+                .child(root)
+                .into_any_element()
+        }
     }
 }
 
