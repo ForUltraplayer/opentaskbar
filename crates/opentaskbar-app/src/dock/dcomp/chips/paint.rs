@@ -622,7 +622,12 @@ fn stable_clock_time(time: &str) -> String {
         .collect()
 }
 
-const DOCK_CLOCK_RIGHT_PAD: f32 = 8.0;
+const DOCK_CLOCK_PAD: f32 = 9.0;
+
+// Center the whole glyph + label group even when a layout minimum leaves slack.
+fn clock_inset(width: f32, content: f32) -> f32 {
+    ((width - content) * 0.5).max(0.0)
+}
 
 fn todo_badge_bounds(width: f32, has_remaining: bool, label_width: f32) -> Option<(f32, f32)> {
     let right = width - 10.0;
@@ -639,7 +644,7 @@ fn dock_clock_beside_columns(first_width: f32) -> (f32, f32, f32) {
 
 fn dock_clock_beside_min_width(time_w: f32, date_w: f32) -> f32 {
     let (_, _, date_left) = dock_clock_beside_columns(time_w.max(40.0));
-    (date_left + date_w + DOCK_CLOCK_RIGHT_PAD + 2.0).max(126.0)
+    (date_left + date_w + DOCK_CLOCK_PAD).max(126.0)
 }
 
 fn clock_stacked_date_label(date: &str, weekday: &str) -> String {
@@ -656,7 +661,7 @@ fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
     } else {
         0.0
     };
-    ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD + 2.0
+    ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD
 }
 
 type ChipTarget<R> =
@@ -735,7 +740,7 @@ impl DcompEngine {
                 true,
             )?;
             let date_w = measure(&label, design::fonts::scaled_size(10.0), false)?;
-            return Some((39.0 + time_w.max(date_w)).max(106.0));
+            return Some((38.0 + time_w.max(date_w)).max(106.0));
         }
         let time_w = measure(
             &steady_time,
@@ -2294,7 +2299,7 @@ impl DcompEngine {
                         // Hidden date style: centered clock icon + crisp tabular time.
                         let time_w = measure_text_w(&steady_time, &fmt_15_b_l);
                         let width_dips = reserve_motif(26.0 + time_w)?;
-                        let start_x = ((width_dips - (18.0 + time_w)) * 0.5).max(8.0);
+                        let start_x = clock_inset(width_dips, 18.0 + time_w);
                         draw_clock_glyph(
                             rect(start_x, cy - 8.0, start_x + 15.0, cy + 8.0),
                             14.0,
@@ -2315,14 +2320,15 @@ impl DcompEngine {
                         let text_width = measure_text_w(&steady_time, &fmt_14_b_l)
                             .max(measure_text_w(&sub_line, &fmt_10_l));
                         let width_dips = reserve_motif(29.0 + text_width)?;
+                        let inset = clock_inset(width_dips, 20.0 + text_width);
                         let (l, r, t_fmt, s_fmt) = if show_icon {
                             draw_clock_glyph(
-                                rect(9.0, cy - 8.0, 24.0, cy + 8.0),
+                                rect(inset, cy - 8.0, inset + 15.0, cy + 8.0),
                                 14.0,
                                 clock_icon_col,
                                 0.88,
                             )?;
-                            (29.0, width_dips - 8.0, &fmt_14_b_l, &fmt_10_l)
+                            (inset + 20.0, width_dips - inset + 2.0, &fmt_14_b_l, &fmt_10_l)
                         } else {
                             (6.0, width_dips - 6.0, &fmt_14_b_c, &fmt_10_c)
                         };
@@ -2335,22 +2341,26 @@ impl DcompEngine {
                         );
                     } else {
                         // Both horizontal orders share the measured columns and divider.
-                        draw_clock_glyph(
-                            rect(9.0, cy - 8.0, 24.0, cy + 8.0),
-                            14.0,
-                            clock_icon_col,
-                            0.90,
-                        )?;
                         let weekday_width = if show_wd { measure_text_w(weekday, &fmt_10_l) } else { 0.0 };
                         let date_w = measure_text_w(date, &fmt_12_b_l).max(weekday_width);
                         let time_w = measure_text_w(&steady_time, &fmt_14_b_l).max(40.0);
                         let (first_w, second_w) = if date_first { (date_w, time_w) } else { (time_w, date_w) };
                         let (first_right, div_x, second_left) = dock_clock_beside_columns(first_w);
-                        let right = reserve_motif(second_left + second_w)? - DOCK_CLOCK_RIGHT_PAD;
+                        let available = reserve_motif(second_left + second_w)?;
+                        let inset = clock_inset(available, second_left + second_w - DOCK_CLOCK_PAD);
+                        let shift = inset - DOCK_CLOCK_PAD;
+                        let right = available - inset + 2.0;
+                        let (first_right, div_x, second_left) = (first_right + shift, div_x + shift, second_left + shift);
+                        draw_clock_glyph(
+                            rect(inset, cy - 8.0, inset + 15.0, cy + 8.0),
+                            14.0,
+                            clock_icon_col,
+                            0.90,
+                        )?;
                         let (time_l, time_r, date_l, date_r) = if date_first {
-                            (second_left, right, 28.0, first_right)
+                            (second_left, right, 28.0 + shift, first_right)
                         } else {
-                            (28.0, first_right, second_left, right)
+                            (28.0 + shift, first_right, second_left, right)
                         };
                         draw_centered_text(time, &fmt_14_b_l, rect(time_l, 0.0, time_r, height_dips), &p_brush);
                         draw_vdiv(div_x, 18.0);
@@ -5466,6 +5476,21 @@ fn email_badge_distinguishes_unknown_from_zero() {
 
 #[cfg(test)]
 #[test]
+fn clock_content_has_equal_margins_across_sizes() {
+    for (content, minimum) in [
+        (18.0 + 42.0, 76.0),
+        (20.0 + 58.0, 106.0),
+        (33.0 + 42.0 + 60.0, 144.0),
+    ] {
+        for width in [minimum, minimum + 12.0, minimum + 40.0] {
+            let left = clock_inset(width, content);
+            assert_eq!(left, width - (left + content));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn dock_clock_beside_width_accommodates_localized_date_and_time() {
     for (time_w, date_w) in [(32.0, 28.0), (44.0, 76.0), (100.0, 125.0)] {
         let width = dock_clock_beside_min_width(time_w, date_w);
@@ -5474,7 +5499,7 @@ fn dock_clock_beside_width_accommodates_localized_date_and_time() {
             let (first_right, divider, second_left) = dock_clock_beside_columns(first);
             assert!(first_right - 28.0 >= first);
             assert!(first_right < divider && divider < second_left);
-            assert!(width - DOCK_CLOCK_RIGHT_PAD - second_left >= second);
+            assert!(width - DOCK_CLOCK_PAD - second_left >= second);
         }
     }
 }

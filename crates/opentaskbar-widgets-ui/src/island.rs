@@ -970,6 +970,7 @@ impl WidgetRuntime {
                                 };
                                 let size_label = ext_badge.clone();
                                 IslandFileTile {
+                                    thumbnail: opentaskbar_ui::file_thumbnail::request(entry, None),
                                     index,
                                     name,
                                     size_label,

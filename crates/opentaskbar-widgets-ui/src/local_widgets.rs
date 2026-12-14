@@ -465,6 +465,7 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
     } else {
         for (index, entry) in entries.iter().enumerate() {
             blocks.push(FlyoutBlock::FileReferenceRow {
+                entry: (**entry).clone(),
                 id: FILE_DROP_ROW_BASE + index as u32,
                 remove_id: FILE_DROP_REMOVE_BASE + index as u32,
                 title: file_drop_display_name(&entry.path),

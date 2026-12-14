@@ -3947,7 +3947,7 @@ impl FlyoutState<'_> {
                         id,
                         remove_id,
                         title,
-                        ..
+                        entry,
                     } => {
                         let h = sf(33.0);
                         let remove_w = sf(30.0);
@@ -3960,17 +3960,32 @@ impl FlyoutState<'_> {
                         if hovered {
                             d2d.fill_rrect(pad_f, yf, row_right, yf + h, pill_r, hover_bg);
                         }
-                        d2d.draw_glyph(
-                            '\u{E8A5}',
-                            d2d_rect(
-                                pad_f + sf(1.0),
-                                yf + sf(7.0),
-                                pad_f + sf(20.0),
-                                yf + sf(26.0),
-                            ),
-                            sf(18.0),
-                            text_fg,
-                        );
+                        if let Some(thumb) =
+                            crate::file_thumbnail::request(entry, Some(self.hwnd as usize))
+                        {
+                            let (w, h, pixels) = thumb.pixels();
+                            let scale = sf(22.0) / (*w).max(*h) as f32;
+                            let (dx, dy) = (*w as f32 * scale * 0.5, *h as f32 * scale * 0.5);
+                            let (x, y) = (pad_f + sf(11.0), yf + sf(16.5));
+                            d2d.draw_premultiplied_bgra_bitmap(
+                                *w,
+                                *h,
+                                pixels,
+                                d2d_rect(x - dx, y - dy, x + dx, y + dy),
+                            );
+                        } else {
+                            d2d.draw_glyph(
+                                '\u{E8A5}',
+                                d2d_rect(
+                                    pad_f + sf(1.0),
+                                    yf + sf(7.0),
+                                    pad_f + sf(20.0),
+                                    yf + sf(26.0),
+                                ),
+                                sf(18.0),
+                                text_fg,
+                            );
+                        }
                         d2d.draw_text(
                             title,
                             d2d_rect(pad_f + sf(28.0), yf, remove_left - sf(4.0), yf + h),

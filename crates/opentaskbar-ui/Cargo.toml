@@ -19,6 +19,7 @@ gpui = ["dep:gpui", "dep:raw-window-handle"]
 store = []
 
 [dependencies]
+image = { workspace = true, features = ["bmp", "gif", "jpeg", "webp"] }
 opentaskbar-core = { path = "../opentaskbar-core" }
 opentaskbar-design = { path = "../opentaskbar-design" }
 opentaskbar-platform = { path = "../opentaskbar-platform" }

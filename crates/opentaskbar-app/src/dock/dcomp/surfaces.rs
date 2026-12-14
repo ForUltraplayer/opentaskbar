@@ -1968,15 +1968,20 @@ impl DcompEngine {
                                 let tcx = (tr.left + tr.right) * 0.5;
                                 let doc_t = tr.top + 8.0;
                                 let doc_r = opentaskbar_design::d2d::d2d_rect(tcx - 11.0, doc_t, tcx + 11.0, doc_t + 26.0);
-                                dc.FillRoundedRectangle(&rounded(doc_r, 3.0), &fill2_brush);
-                                let (br, bg, bb) = tile.badge_rgb;
-                                let badge_b = dc.CreateSolidColorBrush(
-                                    &color_rgba(br, bg, bb, 0.96),
-                                    None,
-                                )?;
-                                let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 2.0, doc_r.top + 13.0, doc_r.right - 2.0, doc_r.bottom - 3.0);
-                                dc.FillRoundedRectangle(&rounded(badge_r, 2.0), &badge_b);
-                                draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &white_brush);
+                                let preview = opentaskbar_design::d2d::d2d_rect(tcx - 17.0, doc_t, tcx + 17.0, doc_r.bottom);
+                                if !tile.thumbnail.as_ref().is_some_and(|thumb| {
+                                    self.draw_live_thumbnail(dc, rounded(preview, 4.0), thumb.pixels()).unwrap_or(false)
+                                }) {
+                                    dc.FillRoundedRectangle(&rounded(doc_r, 3.0), &fill2_brush);
+                                    let (br, bg, bb) = tile.badge_rgb;
+                                    let badge_b = dc.CreateSolidColorBrush(
+                                        &color_rgba(br, bg, bb, 0.96),
+                                        None,
+                                    )?;
+                                    let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 2.0, doc_r.top + 13.0, doc_r.right - 2.0, doc_r.bottom - 3.0);
+                                    dc.FillRoundedRectangle(&rounded(badge_r, 2.0), &badge_b);
+                                    draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &white_brush);
+                                }
                                 draw_text(
                                     &tile.name,
                                     &fmt_small_c,

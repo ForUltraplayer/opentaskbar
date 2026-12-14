@@ -31,6 +31,7 @@ pub mod chip_spec;
 pub mod context_menu;
 #[cfg(feature = "gpui")]
 pub mod drag;
+pub mod file_thumbnail;
 pub mod flyout;
 pub mod host;
 pub mod hotkey_capture;

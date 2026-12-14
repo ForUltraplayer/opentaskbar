@@ -231,7 +231,7 @@ impl DcompEngine {
     ///
     /// # Safety
     /// `dc` must be between `BeginDraw` and `EndDraw`.
-    unsafe fn draw_live_thumbnail(
+    pub(super) unsafe fn draw_live_thumbnail(
         &self,
         dc: &ID2D1DeviceContext,
         dest: D2D1_ROUNDED_RECT,

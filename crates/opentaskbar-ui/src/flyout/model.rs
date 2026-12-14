@@ -1092,6 +1092,7 @@ pub enum FlyoutBlock {
     },
     /// File Drop entry with a separate remove target on the trailing edge.
     FileReferenceRow {
+        entry: opentaskbar_core::local_widget_data::FileDropEntry,
         id: u32,
         remove_id: u32,
         title: String,
