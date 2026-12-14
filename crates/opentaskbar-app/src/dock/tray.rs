@@ -26,11 +26,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWLP_USERDATA,
-    GetClassNameW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK, MessageBoxW, PostMessageW,
-    SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_USER,
-    WS_EX_TOOLWINDOW,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK,
+    MessageBoxW, PostMessageW, SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
 
 use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
@@ -1626,6 +1626,7 @@ fn restore_app_window(hwnd: usize, pid: u32, path: &str, generation: usize) -> b
         };
         request_window_foreground(
             IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0,
+            GetForegroundWindow() == hwnd,
             || ShowWindowAsync(hwnd, show) != 0,
             || SetForegroundWindow(hwnd) != 0,
         )
@@ -1634,12 +1635,15 @@ fn restore_app_window(hwnd: usize, pid: u32, path: &str, generation: usize) -> b
 
 fn request_window_foreground(
     needs_show: bool,
+    already_foreground: bool,
     show: impl FnOnce() -> bool,
     set_foreground: impl FnOnce() -> bool,
 ) -> bool {
     if needs_show {
         // ShowWindowAsync only acknowledges that restoration was requested.
         show();
+    } else if already_foreground {
+        return true;
     }
     set_foreground()
 }
@@ -1730,20 +1734,26 @@ fn activate_background_app(
     app.pid = pids.first().copied().unwrap_or(resolved_pid);
 
     let mut hidden_window = None;
-    for &pid in &pids {
-        if let Some(window) = tracker::find_app_window(pid) {
+    let mut activate_visible_window = || {
+        for &pid in &pids {
+            let Some(window) = tracker::find_app_window(pid) else {
+                continue;
+            };
             // SAFETY: the window was just found for this verified process.
             if unsafe { IsWindowVisible(window as HWND) } != 0 {
-                if double_click.is_none()
-                    && cached_window != Some((window, pid))
+                if (double_click.is_some() || cached_window != Some((window, pid)))
                     && try_window_activation(owner, window, pid, &app.exe_path, generation)
                 {
-                    return;
+                    return true;
                 }
             } else if hidden_window.is_none() {
                 hidden_window = Some((window, pid));
             }
         }
+        false
+    };
+    if double_click.is_none() && activate_visible_window() {
+        return;
     }
     // The process is verified running with the matching image path. Normally,
     // activation must reuse that instance (#425/#428).
@@ -1811,11 +1821,18 @@ fn activate_background_app(
         }
     }
     if double_click.is_some() {
-        if activation_is_current(generation)
-            && source_flyout
-                .as_ref()
-                .is_none_or(|handle| !handle.is_closed())
-        {
+        let gesture_is_current = || {
+            activation_is_current(generation)
+                && source_flyout
+                    .as_ref()
+                    .is_none_or(|handle| !handle.is_closed())
+        };
+        // Explorer can lack a clickable native icon while the Windows taskbar
+        // is hidden. A visible window can still satisfy the user's activation.
+        if gesture_is_current() && !multiple_icons && activate_visible_window() {
+            return;
+        }
+        if gesture_is_current() {
             show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
         }
         return;
@@ -3287,18 +3304,45 @@ mod tray_fix_tests {
 
     #[test]
     fn accepted_restore_does_not_complete_failed_foreground_activation() {
-        assert!(!super::request_window_foreground(true, || true, || false));
-        assert!(!super::request_window_foreground(true, || false, || false));
-        assert!(super::request_window_foreground(true, || true, || true));
+        assert!(!super::request_window_foreground(
+            true,
+            false,
+            || true,
+            || false
+        ));
+        assert!(!super::request_window_foreground(
+            true,
+            false,
+            || false,
+            || false
+        ));
         assert!(super::request_window_foreground(
+            true,
+            false,
+            || true,
+            || true
+        ));
+        assert!(super::request_window_foreground(
+            false,
             false,
             || panic!("visible window"),
             || true
         ));
         assert!(!super::request_window_foreground(
             false,
+            false,
             || panic!("visible window"),
             || false
+        ));
+    }
+
+    #[test]
+    fn visible_foreground_window_already_satisfies_activation() {
+        assert!(super::request_window_foreground(
+            false,
+            true,
+            || panic!("visible window"),
+            || panic!("already in the foreground")
         ));
     }
 
