@@ -1612,6 +1612,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · prom. {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "No se encontraron unidades fijas",
+    "StorageDiskCleanup": "Liberador de espacio en disco",
     "WeatherLoading": "Cargando el tiempo",
     "WeatherSource": "Fuente del tiempo",
     "WeatherTooltip": "Tiempo — {0}",

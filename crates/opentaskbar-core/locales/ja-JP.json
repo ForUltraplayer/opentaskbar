@@ -1612,6 +1612,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · 平均 {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "固定ドライブが見つかりません",
+    "StorageDiskCleanup": "ディスク クリーンアップ",
     "WeatherLoading": "天気を読み込み中",
     "WeatherSource": "天気情報の出典",
     "WeatherTooltip": "天気 — {0}",

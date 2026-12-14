@@ -205,3 +205,89 @@ fn chrome_profile_shortcut_round_trips_identity_and_launch_arguments() {
     assert!(find_chrome_shortcut(&dir, exe, "Chrome.UserData.Profile8", 0).is_none());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn disk_cleanup_drive_letter_validation_accepts_ascii_letters_and_rejects_untrusted_inputs() {
+    for upper in 'A'..='Z' {
+        let s = upper.to_string();
+        assert_eq!(validate_drive_letter(&s), Some(upper));
+    }
+    for lower in 'a'..='z' {
+        let s = lower.to_string();
+        assert_eq!(
+            validate_drive_letter(&s),
+            Some(lower.to_ascii_uppercase()),
+            "lowercase {lower} should normalize to uppercase"
+        );
+    }
+    for bad in [
+        "",
+        " ",
+        "C:",
+        r"C:\",
+        "CC",
+        "1",
+        "../",
+        r"..\..\Windows",
+        "C & calc.exe",
+        "C;whoami",
+        "C|dir",
+        "C\0",
+        "İ",
+        "Ç",
+    ] {
+        assert_eq!(
+            validate_drive_letter(bad),
+            None,
+            "{bad:?} must be rejected by drive-letter validation"
+        );
+    }
+}
+
+#[test]
+fn disk_cleanup_target_resolves_cleanmgr_or_falls_back_to_storage_sense() {
+    let sys_dir = Path::new(r"C:\Windows\System32");
+    assert_eq!(
+        resolve_disk_cleanup_target(Some(sys_dir), Some("c"), |_| true),
+        DiskCleanupTarget::Cleanmgr(
+            PathBuf::from(r"C:\Windows\System32\cleanmgr.exe"),
+            "/d C".to_owned(),
+        )
+    );
+    assert_eq!(
+        resolve_disk_cleanup_target(Some(sys_dir), Some("D"), |_| true),
+        DiskCleanupTarget::Cleanmgr(
+            PathBuf::from(r"C:\Windows\System32\cleanmgr.exe"),
+            "/d D".to_owned(),
+        )
+    );
+    // Untrusted or missing drive letters never enter command arguments.
+    assert_eq!(
+        resolve_disk_cleanup_target(Some(sys_dir), Some("C & calc"), |_| true),
+        DiskCleanupTarget::Cleanmgr(
+            PathBuf::from(r"C:\Windows\System32\cleanmgr.exe"),
+            String::new(),
+        )
+    );
+    assert_eq!(
+        resolve_disk_cleanup_target(Some(sys_dir), None, |_| true),
+        DiskCleanupTarget::Cleanmgr(
+            PathBuf::from(r"C:\Windows\System32\cleanmgr.exe"),
+            String::new(),
+        )
+    );
+    // Missing cleanmgr.exe (e.g. Server/LTSC) falls back to Storage Sense.
+    assert_eq!(
+        resolve_disk_cleanup_target(Some(sys_dir), Some("C"), |_| false),
+        DiskCleanupTarget::StorageSenseFallback
+    );
+    // Missing or relative system directory falls back instead of using PATH.
+    assert_eq!(
+        resolve_disk_cleanup_target(None, Some("C"), |_| true),
+        DiskCleanupTarget::StorageSenseFallback
+    );
+    assert_eq!(
+        resolve_disk_cleanup_target(Some(Path::new("System32")), Some("C"), |_| true),
+        DiskCleanupTarget::StorageSenseFallback
+    );
+}

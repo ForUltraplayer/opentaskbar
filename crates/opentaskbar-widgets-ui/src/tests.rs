@@ -4294,3 +4294,60 @@ fn ics_cells_include_spillover_days_and_stop_at_cell_41() {
         1 | (1 << 3) | (1 << 41)
     );
 }
+
+#[test]
+fn storage_flyout_includes_explorer_and_disk_cleanup_button_bars() {
+    let drives = vec![
+        telemetry::DriveSpace {
+            letter: 'C',
+            free_gb: 120.0,
+            total_gb: 500.0,
+        },
+        telemetry::DriveSpace {
+            letter: 'D',
+            free_gb: 400.0,
+            total_gb: 1000.0,
+        },
+    ];
+    let spec = WidgetRuntime::build_storage_spec(&drives);
+    let button_bars: Vec<&[opentaskbar_ui::flyout::FlyoutButton]> = spec
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::ButtonBar(buttons) => Some(buttons.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(button_bars.len(), 2);
+    assert_eq!(button_bars[0].len(), 1);
+    assert_eq!(button_bars[0][0].id, 1);
+    assert_eq!(button_bars[0][0].label, loc::t("OpenFileExplorer"));
+    assert!(!button_bars[0][0].primary);
+    assert_eq!(button_bars[1].len(), 1);
+    assert_eq!(button_bars[1][0].id, 2);
+    assert_eq!(button_bars[1][0].label, loc::t("StorageDiskCleanup"));
+    assert!(!button_bars[1][0].primary);
+    assert_eq!(button_bars[1][0].glyph, Some(0xEA99));
+
+    // The Disk Cleanup ButtonBar must appear immediately below OpenFileExplorer.
+    let explorer_idx = spec
+        .blocks
+        .iter()
+        .position(|b| matches!(b, FlyoutBlock::ButtonBar(btns) if btns.first().is_some_and(|btn| btn.id == 1)))
+        .expect("explorer button bar");
+    assert!(matches!(
+        spec.blocks.get(explorer_idx + 1),
+        Some(FlyoutBlock::ButtonBar(btns)) if btns.first().is_some_and(|btn| btn.id == 2)
+    ));
+}
+
+#[test]
+fn storage_island_card_includes_explorer_and_disk_cleanup_actions() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let spec = runtime.island_detail_spec("storage", &settings);
+    let action_ids: Vec<&str> = spec.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(action_ids, vec!["explorer", "disk_cleanup"]);
+    assert_eq!(spec.actions[0].label, loc::t("OpenFileExplorer"));
+    assert_eq!(spec.actions[1].label, loc::t("StorageDiskCleanup"));
+}

@@ -1612,6 +1612,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · 平均 {1}% · 内存 {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "未找到固定驱动器",
+    "StorageDiskCleanup": "磁盘清理",
     "WeatherLoading": "正在加载天气",
     "WeatherSource": "天气来源",
     "WeatherTooltip": "天气 — {0}",

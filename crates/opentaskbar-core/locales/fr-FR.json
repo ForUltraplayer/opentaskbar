@@ -1612,6 +1612,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · moy. {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "Aucun disque fixe trouvé",
+    "StorageDiskCleanup": "Nettoyage de disque",
     "WeatherLoading": "Chargement de la météo",
     "WeatherSource": "Source de la météo",
     "WeatherTooltip": "Météo — {0}",
