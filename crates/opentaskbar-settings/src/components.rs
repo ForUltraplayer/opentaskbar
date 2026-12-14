@@ -587,14 +587,6 @@ impl gpui::Element for ViewportPopover {
     }
 }
 
-impl IntoElement for ViewportPopover {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// Navigation policy shared by the popup menu (wrap) and searchable dropdowns (clamp).
 /// Canonical definition lives in `opentaskbar-ui`'s host module.
 pub use opentaskbar_ui::host::{StepMode, step_index};

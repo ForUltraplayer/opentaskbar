@@ -70,7 +70,7 @@ impl ScrollbarGeometry {
     fn from_handle(handle: &ScrollHandle) -> Option<Self> {
         Self::new(
             handle.bounds().size.height.into(),
-            handle.max_offset().height.into(),
+            handle.max_offset().y.into(),
         )
     }
 
@@ -984,7 +984,7 @@ impl Render for SettingsView {
             FocusPolicy::Always,
         )
         .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-            this.search_focus.focus(window);
+            this.search_focus.focus(window, cx);
             cx.notify();
         }))
         .on_key_down(
@@ -1001,7 +1001,7 @@ impl Render for SettingsView {
                         this.clear_search();
                         this.highlight_row = None;
                         this.scroll_anchor = None;
-                        this.focus.focus(window);
+                        this.focus.focus(window, cx);
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -1042,7 +1042,7 @@ impl Render for SettingsView {
                         this.clear_search();
                         this.highlight_row = None;
                         this.scroll_anchor = None;
-                        this.search_focus.focus(window);
+                        this.search_focus.focus(window, cx);
                         cx.notify();
                     }))
                     .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
@@ -1549,14 +1549,14 @@ impl Render for SettingsView {
             && !self.email_consent_open
             && !self.widget_panel_focus.contains_focused(window, cx)
         {
-            self.widget_panel_focus.focus(window);
+            self.widget_panel_focus.focus(window, cx);
         }
         if theme_studio_overlay.is_some()
             && !self.brush_picker_open
             && !self.email_consent_open
             && !self.theme_studio_focus.contains_focused(window, cx)
         {
-            self.theme_studio_focus.focus(window);
+            self.theme_studio_focus.focus(window, cx);
         }
         div()
             .id("settings")
@@ -1567,29 +1567,29 @@ impl Render for SettingsView {
                     set_window_focus_modality(window_id_u64(window), InputModality::Keyboard, cx);
                 if this.email_consent_open {
                     if this.email_consent_cancel_focus.is_focused(window) {
-                        this.email_consent_continue_focus.focus(window);
+                        this.email_consent_continue_focus.focus(window, cx);
                     } else if this.email_consent_continue_focus.is_focused(window) {
-                        this.email_consent_body_focus.focus(window);
+                        this.email_consent_body_focus.focus(window, cx);
                     } else {
-                        this.email_consent_cancel_focus.focus(window);
+                        this.email_consent_cancel_focus.focus(window, cx);
                     }
                 } else if this.brush_picker_open {
-                    window.focus_next();
+                    window.focus_next(cx);
                     if !this.brush_picker_focus.contains_focused(window, cx) {
-                        this.brush_picker_focus.focus(window);
+                        this.brush_picker_focus.focus(window, cx);
                     }
                 } else if this.theme_studio_open {
-                    window.focus_next();
+                    window.focus_next(cx);
                     if !this.theme_studio_focus.contains_focused(window, cx) {
-                        this.theme_studio_focus.focus(window);
+                        this.theme_studio_focus.focus(window, cx);
                     }
                 } else if this.widget_panel.is_some() {
-                    window.focus_next();
+                    window.focus_next(cx);
                     if !this.widget_panel_focus.contains_focused(window, cx) {
-                        this.widget_panel_focus.focus(window);
+                        this.widget_panel_focus.focus(window, cx);
                     }
                 } else {
-                    window.focus_next();
+                    window.focus_next(cx);
                 }
                 cx.notify();
             }))
@@ -1598,29 +1598,29 @@ impl Render for SettingsView {
                     set_window_focus_modality(window_id_u64(window), InputModality::Keyboard, cx);
                 if this.email_consent_open {
                     if this.email_consent_cancel_focus.is_focused(window) {
-                        this.email_consent_body_focus.focus(window);
+                        this.email_consent_body_focus.focus(window, cx);
                     } else if this.email_consent_body_focus.is_focused(window) {
-                        this.email_consent_continue_focus.focus(window);
+                        this.email_consent_continue_focus.focus(window, cx);
                     } else {
-                        this.email_consent_cancel_focus.focus(window);
+                        this.email_consent_cancel_focus.focus(window, cx);
                     }
                 } else if this.brush_picker_open {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                     if !this.brush_picker_focus.contains_focused(window, cx) {
-                        this.brush_picker_focus.focus(window);
+                        this.brush_picker_focus.focus(window, cx);
                     }
                 } else if this.theme_studio_open {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                     if !this.theme_studio_focus.contains_focused(window, cx) {
-                        this.theme_studio_focus.focus(window);
+                        this.theme_studio_focus.focus(window, cx);
                     }
                 } else if this.widget_panel.is_some() {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                     if !this.widget_panel_focus.contains_focused(window, cx) {
-                        this.widget_panel_focus.focus(window);
+                        this.widget_panel_focus.focus(window, cx);
                     }
                 } else {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                 }
                 cx.notify();
             }))
@@ -1640,7 +1640,7 @@ impl Render for SettingsView {
                 if this.theme_studio_open {
                     this.theme_studio_open = false;
                     if let Some(prev) = this.overlay_return_focus.take() {
-                        prev.focus(window);
+                        prev.focus(window, cx);
                     }
                     cx.notify();
                     cx.stop_propagation();
@@ -1648,7 +1648,7 @@ impl Render for SettingsView {
                 }
                 if this.email_consent_open {
                     this.email_consent_open = false;
-                    this.email_connect_focus.focus(window);
+                    this.email_connect_focus.focus(window, cx);
                     cx.notify();
                     cx.stop_propagation();
                     return;

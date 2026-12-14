@@ -333,13 +333,13 @@ impl SettingsView {
                 let _ = key_entity.update(app, |this, cx| match key {
                     "enter" => {
                         if this.commit_stepper_edit(cx) {
-                            this.focus.focus(window);
+                            this.focus.focus(window, cx);
                         }
                         cx.stop_propagation();
                     }
                     "escape" => {
                         this.cancel_stepper_edit(cx);
-                        this.focus.focus(window);
+                        this.focus.focus(window, cx);
                         cx.stop_propagation();
                     }
                     _ if this.handle_text_field_key_down(
@@ -753,7 +753,7 @@ impl SettingsView {
                 cx.notify();
             });
             if opened {
-                toggle_focus.focus(window);
+                toggle_focus.focus(window, app);
             }
         });
 

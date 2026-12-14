@@ -1,7 +1,7 @@
 //! Text entry helpers for in-app UI surfaces.
 //!
-//! GPUI 0.2 does not ship a ready-made `Input` element. `TextInput` delegates layout and
-//! painting to the wrapped element (usually a stateful `Div`), then registers the owning
+//! `TextInput` delegates layout and painting to the wrapped element
+//! (usually a stateful `Div`), then registers the owning
 //! entity as the active IME/text handler for the frame. Character input, IME composition
 //! and paste are handled by the platform; the entity supplies the buffer via
 //! `EntityInputHandler`.
@@ -13,8 +13,8 @@
 #[cfg(feature = "gpui")]
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Window, div, prelude::*, px, rgba,
+    Entity, EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, LayoutId, Pixels,
+    Window, div, prelude::*, px, rgba,
 };
 
 #[cfg(feature = "gpui")]
@@ -36,19 +36,6 @@ where
 {
     pub fn new(inner: D, focus: FocusHandle, view: Entity<T>) -> Self {
         Self { inner, focus, view }
-    }
-}
-
-#[cfg(feature = "gpui")]
-impl<T, D> IntoElement for TextInput<T, D>
-where
-    T: EntityInputHandler,
-    D: Element,
-{
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

@@ -89,7 +89,7 @@ impl SettingsView {
         fonts::apply_settings(&settings);
         sync_from_settings(&settings);
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         let mut disabled_hint_focus = HashMap::new();
         let mut hint_ids = Vec::new();
         for (prefix, count) in [
@@ -124,7 +124,7 @@ impl SettingsView {
         }
         let window_id = window_id_u64(window);
         let _ = set_window_focus_modality(window_id, InputModality::Pointer, cx);
-        cx.on_window_closed(move |app| {
+        cx.on_window_closed(move |app, _| {
             if !app
                 .windows()
                 .iter()
@@ -887,7 +887,7 @@ impl SettingsView {
         edit.max = bounds.1;
         self.stepper_edit = Some(edit);
         self.end_stepper_repeat(cx);
-        self.stepper_edit_focus.focus(window);
+        self.stepper_edit_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1174,18 +1174,18 @@ impl SettingsView {
 
     /// Restores keyboard focus to the control that opened an overlay, falling back
     /// to the Settings root when no prior handle was captured.
-    pub(crate) fn restore_overlay_focus(&mut self, window: &mut Window) {
+    pub(crate) fn restore_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.overlay_return_focus.take() {
-            previous.focus(window);
+            previous.focus(window, cx);
         } else {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
     }
 
     pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.brush_picker_open {
             self.brush_picker_open = false;
-            self.restore_overlay_focus(window);
+            self.restore_overlay_focus(window, cx);
             cx.notify();
         }
     }
@@ -1237,7 +1237,7 @@ impl SettingsView {
             self.sync_widget_editor_inputs(panel.editor, cx);
             self.widget_runtime.tick_timers(&self.settings);
         }
-        self.restore_overlay_focus(window);
+        self.restore_overlay_focus(window, cx);
         cx.notify();
     }
 

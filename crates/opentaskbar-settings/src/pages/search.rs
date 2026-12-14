@@ -93,7 +93,7 @@ impl SettingsView {
                 .await;
             // `spawn` hands us an app context; refresh_windows schedules the frame that
             // runs the anchor callback registered during render.
-            let _ = cx.update(|app| app.refresh_windows());
+            cx.update(|app| app.refresh_windows());
             cx.background_executor()
                 .timer(Duration::from_millis(1800))
                 .await;

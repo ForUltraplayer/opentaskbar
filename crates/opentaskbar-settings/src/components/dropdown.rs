@@ -33,7 +33,7 @@ fn dropdown_scroll_shell(
     let estimate =
         count as f32 * (fonts::control_min_height(30.0, CONTROL_FONT_SIZE, 4.0) + 2.0) + 8.0;
     let viewport = POPOVER_MAX_H;
-    let measured: f32 = handle.max_offset().height.into();
+    let measured: f32 = handle.max_offset().y.into();
     let content = if measured > 0.0 {
         viewport + measured
     } else {
@@ -308,7 +308,7 @@ pub fn dropdown_labeled(
             .max_h(px(POPOVER_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&handle)
-            .on_scroll_wheel(|_, _, cx| cx.refresh_windows())
+            .on_scroll(|_, _, cx| cx.refresh_windows())
             .p(px(4.0))
             .rounded(px(POPOVER_RADIUS))
             .bg(rgba(theme.popover_bg))

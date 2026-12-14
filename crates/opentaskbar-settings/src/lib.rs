@@ -21,11 +21,10 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Application, Bounds, Context, EntityInputHandler,
-    FocusHandle, InteractiveElement, KeyBinding, KeyDownEvent, MouseButton, ScrollAnchor,
-    ScrollHandle, SharedString, TitlebarOptions, UTF16Selection, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, img, prelude::*,
-    pulsating_between, px, rgba, size,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, EntityInputHandler, FocusHandle,
+    InteractiveElement, KeyBinding, KeyDownEvent, MouseButton, ScrollAnchor, ScrollHandle,
+    SharedString, TitlebarOptions, UTF16Selection, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, actions, div, img, prelude::*, pulsating_between, px, rgba, size,
 };
 use opentaskbar_core::dynamic_island;
 use opentaskbar_core::hotkey;
@@ -258,7 +257,16 @@ pub fn run_settings_window() {
     let loaded = startup.settings;
     let settings_unreadable = startup.unreadable;
     opentaskbar_core::log::info("Settings: configuration loaded");
-    Application::new()
+    let platform = match gpui_platform_windows::WindowsPlatform::new(false) {
+        Ok(platform) => platform,
+        Err(error) => {
+            opentaskbar_core::log::error(format!(
+                "Settings: failed to initialize Windows platform: {error:#}"
+            ));
+            return;
+        }
+    };
+    gpui::Application::with_platform(std::rc::Rc::new(platform))
         .with_assets(fonts::EmbeddedAssets)
         .run(move |cx: &mut App| {
             opentaskbar_core::log::info("Settings: GPUI initialized");
@@ -281,7 +289,7 @@ pub fn run_settings_window() {
                 None => Bounds::centered(None, win_size, cx),
             };
             let window_options = settings_window_options(Some(WindowBounds::Windowed(bounds)));
-            let opened = cx.open_window(window_options, |window, cx| {
+            let opened = cx.open_window(window_options, move |window, cx| {
                 let view = cx.new(|cx| {
                     SettingsView::new_with_recovery(
                         loaded.clone(),
@@ -304,18 +312,22 @@ pub fn run_settings_window() {
                 });
                 view
             });
-            match opened {
-                Ok(_) => {
-                    opentaskbar_core::log::info("Settings: window created");
-                    cx.activate(true);
-                }
-                Err(error) => {
-                    opentaskbar_core::log::error(format!(
-                        "Settings: window creation failed: {error}"
-                    ));
-                    cx.quit();
-                }
-            }
+            cx.spawn(async move |cx| {
+                let result = opened.await;
+                cx.update(|cx| match result {
+                    Ok(_) => {
+                        opentaskbar_core::log::info("Settings: window created");
+                        cx.activate(true);
+                    }
+                    Err(error) => {
+                        opentaskbar_core::log::error(format!(
+                            "Settings: window creation failed: {error}"
+                        ));
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
     opentaskbar_design::d2d::release_thread_resources();
     opentaskbar_design::spatial_glass::release_thread_resources();

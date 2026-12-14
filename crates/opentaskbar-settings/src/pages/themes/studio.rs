@@ -39,7 +39,7 @@ impl SettingsView {
         self.theme_studio_open = true;
         self.theme_studio_scroll
             .set_offset(gpui::point(px(0.0), px(0.0)));
-        self.custom_theme_name_focus.focus(window);
+        self.custom_theme_name_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -252,7 +252,7 @@ impl SettingsView {
             FocusPolicy::Always,
         )
         .on_click(cx.listener(|this, _, win, cx| {
-            this.custom_theme_name_focus.focus(win);
+            this.custom_theme_name_focus.focus(win, cx);
             cx.notify();
         }))
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, win, cx| {
@@ -645,7 +645,7 @@ impl SettingsView {
                                 .on_click(cx.listener(|this, _, win, cx| {
                                     this.theme_studio_open = false;
                                     if let Some(prev) = this.overlay_return_focus.take() {
-                                        prev.focus(win);
+                                        prev.focus(win, cx);
                                     }
                                     cx.notify();
                                 }))
@@ -672,7 +672,7 @@ impl SettingsView {
                     cx.listener(|this, _, win, cx| {
                         this.theme_studio_open = false;
                         if let Some(prev) = this.overlay_return_focus.take() {
-                            prev.focus(win);
+                            prev.focus(win, cx);
                         }
                         cx.notify();
                     }),

@@ -33,6 +33,7 @@ zip.workspace = true
 opentaskbar-design = { path = "../opentaskbar-design", features = ["testing"] }
 
 [target.'cfg(windows)'.dependencies]
+gpui_platform_windows.workspace = true
 windows = { workspace = true, features = [
   "ApplicationModel",
   "Data_Xml_Dom",
