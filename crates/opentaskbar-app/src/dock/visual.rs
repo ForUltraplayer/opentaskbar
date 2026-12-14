@@ -1115,6 +1115,14 @@ impl DockState {
                 .widget_runtime
                 .chip_spec(id, &self.settings, self.is_dark);
             self.dcomp.dock_weather_width(&spec, width)
+        } else if matches!(
+            widgets::registry::canonical_widget_id(id),
+            "currency" | "crypto" | "stockmarket"
+        ) {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.dock_finance_width(&spec, width)
         } else {
             width
         };

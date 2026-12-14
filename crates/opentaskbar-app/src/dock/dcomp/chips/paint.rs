@@ -138,13 +138,14 @@ fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
         WidgetChipSpec::Currency {
             pair,
             rate,
+            change,
             stale,
             status,
             ..
         } => Some(IslandQuotePill {
             ticker: pair,
             value: rate.as_deref().unwrap_or(status),
-            delta: None,
+            delta: change.as_deref(),
             icon: None,
             color: None,
             stale: *stale,
@@ -740,6 +741,60 @@ impl DcompEngine {
             self.cached_text_format(size, bold, 1)
                 .map_or(0.0, |fmt| self.measure_chip_text(text, &fmt, 38.0))
         })
+    }
+
+    /// Width that lets the finance chip's profit/loss delta actually fit:
+    /// mirrors `draw_finance_chip` layout (logo, symbol, price, delta).
+    /// The static descriptor width drops the delta via its fit check
+    /// whenever the pair/price text runs long, hiding the change entirely.
+    pub(crate) fn dock_finance_width(&self, spec: &WidgetChipSpec, base_width: f32) -> f32 {
+        let measure = |text: &str, size: f32, bold: bool| {
+            self.cached_text_format(design::fonts::scaled_size(size), bold, 1)
+                .map_or(0.0, |fmt| self.measure_chip_text(text, &fmt, 38.0))
+        };
+        let (symbol, price, delta): (&str, Option<&str>, Option<&str>) = match spec {
+            WidgetChipSpec::Currency {
+                pair,
+                rate,
+                change,
+                stale,
+                status,
+                ..
+            } => (
+                pair,
+                rate.as_deref(),
+                if *stale {
+                    Some(status.as_str())
+                } else {
+                    change.as_deref()
+                },
+            ),
+            WidgetChipSpec::Crypto {
+                symbol,
+                price,
+                change,
+                ..
+            }
+            | WidgetChipSpec::StockMarket {
+                symbol,
+                price,
+                change,
+                ..
+            } => (symbol, price.as_deref(), change.as_deref()),
+            _ => return base_width,
+        };
+        let Some(price) = price else {
+            return base_width;
+        };
+        // Logo slot (16) + gaps (7 after logo, 6 before price, 6 before
+        // delta) + pads, mirroring `draw_finance_chip`.
+        let mut needed = 10.0 + 16.0 + 7.0 + 1.0 + 6.0 + 11.0;
+        needed += measure(symbol, 12.0, true);
+        needed += measure(price, 12.0, false) + 2.0;
+        if let Some(delta) = delta.filter(|d| !d.is_empty()) {
+            needed += 6.0 + measure(delta, 11.0, true) + 2.0;
+        }
+        base_width.max(needed)
     }
 
     pub(crate) fn compact_island_chip_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
@@ -5407,7 +5462,7 @@ mod vertical_icon_tests {
         assert_eq!(secondary, "");
 
         let pill = quote_pill(&currency).expect("currency pill");
-        assert!(pill.delta.is_none());
+        assert_eq!(pill.delta, Some("+0.2%"));
         let crypto = WidgetChipSpec::Crypto {
             icon: WidgetIcon::Glyph(0),
             symbol: "BTC".into(),
