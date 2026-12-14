@@ -1620,6 +1620,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · gem. {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "Geen vaste schijven gevonden",
+    "StorageDiskCleanup": "Schijfopruiming",
     "WeatherLoading": "Weer laden",
     "WeatherSource": "Weerbron",
     "WeatherTooltip": "Weer — {0}",

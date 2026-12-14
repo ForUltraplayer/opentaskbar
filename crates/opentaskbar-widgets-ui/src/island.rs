@@ -2207,7 +2207,10 @@ impl WidgetRuntime {
                     headline,
                     loc::t("WidgetStorage"),
                     rows,
-                    vec![act("explorer", loc::t("OpenFileExplorer"), false)],
+                    vec![
+                        act("explorer", loc::t("OpenFileExplorer"), false),
+                        act("disk_cleanup", loc::t("StorageDiskCleanup"), false),
+                    ],
                 )
             }
             "media" => {
@@ -3189,6 +3192,11 @@ impl WidgetRuntime {
             }
             ("storage", "explorer") => {
                 pins::launch("explorer.exe".to_owned());
+                true
+            }
+            ("storage", "disk_cleanup") => {
+                let first_drive = self.poll_snapshot.fixed_drives().first().map(|d| d.letter);
+                pins::launch_disk_cleanup(first_drive);
                 true
             }
             ("media", "prev") => {

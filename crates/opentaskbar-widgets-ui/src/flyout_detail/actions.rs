@@ -2755,46 +2755,12 @@ impl WidgetRuntime {
             // `StorageWidget` expanded drives flyout (DriveType.Fixed && IsReady).
             "storage" => {
                 let drives = self.poll_snapshot.fixed_drives();
-                let mut blocks: Vec<FlyoutBlock> = drives
-                    .iter()
-                    .take(6)
-                    .map(|d| {
-                        let used = (d.total_gb - d.free_gb).max(0.0);
-                        FlyoutBlock::ProgressBar {
-                            label: format!("{}:", d.letter),
-                            value_text: d.format_capacity_pair(),
-                            ratio: (used / d.total_gb.max(1.0)) as f32,
-                            tone: BarTone::Usage,
-                        }
-                    })
-                    .collect();
-                if drives.len() > 6 {
-                    blocks.push(FlyoutBlock::Note(format!("+{}", drives.len() - 6)));
-                }
-                if blocks.is_empty() {
-                    blocks.push(FlyoutBlock::Note(loc::t("StorageNoFixedDrives")));
-                }
-                blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-                    1,
-                    loc::t("OpenFileExplorer"),
-                    false,
-                )]));
-                let peak_ratio = drives
-                    .iter()
-                    .map(|d| ((d.total_gb - d.free_gb).max(0.0)) / d.total_gb.max(1.0))
-                    .fold(0.0_f64, f64::max);
-                let spec = FlyoutSpec {
-                    atmosphere: Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::Storage(
-                        opentaskbar_ui::atmosphere::StorageMood::from_usage(peak_ratio),
-                    )),
-                    title: loc::t("WidgetStorage"),
-                    subtitle: None,
-                    width_dips: 286.0,
-                    blocks,
-                };
-                if show_primary!(spec) == Some(1) {
-                    pins::launch("explorer.exe".to_owned());
+                let spec = Self::build_storage_spec(drives);
+                let first_drive = drives.first().map(|d| d.letter);
+                match show_primary!(spec) {
+                    Some(1) => pins::launch("explorer.exe".to_owned()),
+                    Some(2) => pins::launch_disk_cleanup(first_drive),
+                    _ => {}
                 }
             }
             // Exact `KeyboardLayoutWidget.BuildFlyoutContent` (`BadgeRow` with code pill + full name)

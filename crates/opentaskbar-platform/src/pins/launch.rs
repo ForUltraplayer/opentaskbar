@@ -1,7 +1,8 @@
 #![allow(clippy::borrow_as_ptr)]
 #![allow(clippy::redundant_closure_for_method_calls)]
+use std::ffi::OsString;
 use std::fs;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use opentaskbar_core::log;
@@ -13,6 +14,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::w;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -35,6 +37,102 @@ pub fn launch_with_args(target: String, args: String) {
 
 pub fn launch_app(source: String, window: Option<usize>, elevated: bool) {
     launch_impl(move || resolve_app_target(source, window), elevated, None);
+}
+
+/// Windows Settings URI used when `cleanmgr.exe` is absent (e.g. Server/LTSC SKUs).
+pub const STORAGE_SENSE_URI: &str = "ms-settings:storagesense";
+
+/// Resolved launch target for Windows Disk Cleanup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiskCleanupTarget {
+    /// Absolute `<SystemDir>\cleanmgr.exe` path paired with validated `/d X`
+    /// arguments (or an empty string when no valid drive letter is supplied).
+    Cleanmgr(PathBuf, String),
+    /// Fallback to `ms-settings:storagesense` when `cleanmgr.exe` is unavailable.
+    StorageSenseFallback,
+}
+
+/// Validates a Windows drive letter strictly against ASCII `A..=Z`.
+/// Normalizes lowercase `a..=z` to uppercase and rejects empty strings,
+/// multi-character inputs, path traversal, shell metacharacters, and non-ASCII.
+#[must_use]
+pub fn validate_drive_letter(input: &str) -> Option<char> {
+    let mut chars = input.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    ch.is_ascii_alphabetic().then(|| ch.to_ascii_uppercase())
+}
+
+/// Pure target resolution for Disk Cleanup: builds `<system_dir>\cleanmgr.exe`
+/// (rejecting missing or relative system directories) and validates the optional
+/// drive letter into `/d X`, falling back to `StorageSenseFallback` if
+/// `cleanmgr.exe` is not present.
+#[must_use]
+pub fn resolve_disk_cleanup_target(
+    system_dir: Option<&Path>,
+    drive_letter: Option<&str>,
+    cleanmgr_exists: impl FnOnce(&Path) -> bool,
+) -> DiskCleanupTarget {
+    let Some(dir) = system_dir.filter(|path| path.is_absolute()) else {
+        return DiskCleanupTarget::StorageSenseFallback;
+    };
+    let exe = dir.join("cleanmgr.exe");
+    if !cleanmgr_exists(&exe) {
+        return DiskCleanupTarget::StorageSenseFallback;
+    }
+    let args = drive_letter
+        .and_then(validate_drive_letter)
+        .map(|letter| format!("/d {letter}"))
+        .unwrap_or_default();
+    DiskCleanupTarget::Cleanmgr(exe, args)
+}
+
+fn system_directory() -> Option<PathBuf> {
+    let mut buf = vec![0u16; 260];
+    // SAFETY: `buf` is a writable UTF-16 buffer of length `buf.len()`.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 {
+        return None;
+    }
+    if len >= buf.len() {
+        buf.resize(len + 1, 0);
+        // SAFETY: `buf` was resized to hold the required length plus NUL terminator.
+        let second = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if second == 0 || second >= buf.len() {
+            return None;
+        }
+        buf.truncate(second);
+    } else {
+        buf.truncate(len);
+    }
+    Some(PathBuf::from(OsString::from_wide(&buf)))
+}
+
+/// Launches Windows Disk Cleanup (`<SystemDir>\cleanmgr.exe /d X`) without shell
+/// interpretation or forced elevation, falling back to `ms-settings:storagesense`
+/// when `cleanmgr.exe` is not installed.
+pub fn launch_disk_cleanup(drive_letter: Option<char>) {
+    let mut letter_buf = [0u8; 4];
+    let letter_str: Option<&str> = match drive_letter {
+        Some(ch) => Some(ch.encode_utf8(&mut letter_buf)),
+        None => None,
+    };
+    let sys_dir = system_directory();
+    match resolve_disk_cleanup_target(sys_dir.as_deref(), letter_str, Path::is_file) {
+        DiskCleanupTarget::Cleanmgr(exe, args) => {
+            let target = exe.to_string_lossy().into_owned();
+            if args.is_empty() {
+                launch(target);
+            } else {
+                launch_with_args(target, args);
+            }
+        }
+        DiskCleanupTarget::StorageSenseFallback => {
+            launch(STORAGE_SENSE_URI.to_owned());
+        }
+    }
 }
 
 fn resolve_app_target(source: String, window: Option<usize>) -> String {

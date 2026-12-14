@@ -1620,6 +1620,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · 평균 {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "고정 드라이브가 없습니다",
+    "StorageDiskCleanup": "디스크 정리",
     "WeatherLoading": "날씨를 불러오는 중",
     "WeatherSource": "날씨 출처",
     "WeatherTooltip": "날씨 — {0}",

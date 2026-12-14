@@ -2,7 +2,7 @@
 use crate::*;
 use opentaskbar_ui::atmosphere::{
     AnalyticsAtmosphereKind, AudioMood, BrightnessMood, CountdownMood, DayArcPhase, SkyTime,
-    SurfaceAtmosphere, TimerMood,
+    StorageMood, SurfaceAtmosphere, TimerMood,
 };
 use opentaskbar_ui::flyout::FlyoutButton;
 use opentaskbar_widgets::telemetry::TrafficWindow;
@@ -2108,5 +2108,51 @@ impl WidgetRuntime {
             _ => {}
         }
         blocks
+    }
+
+    /// Expanded fixed-drives flyout for the Storage widget (`DriveType.Fixed && IsReady`),
+    /// with full-width File Explorer and Disk Cleanup action buttons.
+    pub fn build_storage_spec(drives: &[telemetry::DriveSpace]) -> FlyoutSpec {
+        let mut blocks: Vec<FlyoutBlock> = drives
+            .iter()
+            .take(6)
+            .map(|d| {
+                let used = (d.total_gb - d.free_gb).max(0.0);
+                FlyoutBlock::ProgressBar {
+                    label: format!("{}:", d.letter),
+                    value_text: d.format_capacity_pair(),
+                    ratio: (used / d.total_gb.max(1.0)) as f32,
+                    tone: BarTone::Usage,
+                }
+            })
+            .collect();
+        if drives.len() > 6 {
+            blocks.push(FlyoutBlock::Note(format!("+{}", drives.len() - 6)));
+        }
+        if blocks.is_empty() {
+            blocks.push(FlyoutBlock::Note(loc::t("StorageNoFixedDrives")));
+        }
+        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
+            1,
+            loc::t("OpenFileExplorer"),
+            false,
+        )]));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(2, loc::t("StorageDiskCleanup"), false).with_glyph(0xEA99),
+        ]));
+        let peak_ratio = drives
+            .iter()
+            .map(|d| ((d.total_gb - d.free_gb).max(0.0)) / d.total_gb.max(1.0))
+            .fold(0.0_f64, f64::max);
+        FlyoutSpec {
+            atmosphere: Some(SurfaceAtmosphere::Storage(StorageMood::from_usage(
+                peak_ratio,
+            ))),
+            title: loc::t("WidgetStorage"),
+            subtitle: None,
+            width_dips: 286.0,
+            blocks,
+        }
     }
 }

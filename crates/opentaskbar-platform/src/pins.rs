@@ -39,6 +39,10 @@ use opentaskbar_core::i18n as loc;
 use super::taskbar_pin_monitor::extract_aumids;
 
 mod launch;
+pub use launch::{
+    DiskCleanupTarget, STORAGE_SENSE_URI, launch_disk_cleanup, resolve_disk_cleanup_target,
+    validate_drive_letter,
+};
 use launch::{
     launch as launch_via_shell, launch_app as launch_app_via_shell,
     launch_elevated as launch_elevated_via_shell, launch_with_args as launch_with_args_via_shell,

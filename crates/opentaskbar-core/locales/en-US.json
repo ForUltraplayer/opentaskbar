@@ -1620,6 +1620,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "CPU {0}% · avg {1}% · RAM {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "No fixed drives found",
+    "StorageDiskCleanup": "Disk Cleanup",
     "WeatherLoading": "Loading weather",
     "WeatherSource": "Weather source",
     "WeatherTooltip": "Weather — {0}",

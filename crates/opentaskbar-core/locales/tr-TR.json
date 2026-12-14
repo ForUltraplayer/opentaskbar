@@ -1620,6 +1620,7 @@
     "StatsGpuTooltipWithTemp": "GPU %{0} · {1}°C",
     "StatsTooltip": "CPU %{0} · ort. %{1} · RAM %{2} · {3} · {4} {5}",
     "StorageNoFixedDrives": "Sabit sürücü bulunamadı",
+    "StorageDiskCleanup": "Disk temizleme",
     "WeatherLoading": "Hava durumu yükleniyor",
     "WeatherSource": "Hava durumu kaynağı",
     "WeatherTooltip": "Hava Durumu — {0}",

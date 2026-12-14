@@ -564,6 +564,8 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
     "AwakeStayAwake",
     "AwakeTurnOff",
     "AwakeKeepDisplay",
+    // Storage widget Disk Cleanup action.
+    "StorageDiskCleanup",
 ];
 
 /// Baseline number of values that are byte-identical to en-US in each catalog. This is a

@@ -1620,6 +1620,7 @@
     "StatsGpuTooltipWithTemp": "GPU {0}% · {1}°C",
     "StatsTooltip": "ЦП {0}% · сер. {1}% · ОЗП {2}% · {3} · {4} {5}",
     "StorageNoFixedDrives": "Фіксовані диски не знайдено",
+    "StorageDiskCleanup": "Очищення диска",
     "WeatherLoading": "Завантаження погоди",
     "WeatherSource": "Джерело погоди",
     "WeatherTooltip": "Погода — {0}",
