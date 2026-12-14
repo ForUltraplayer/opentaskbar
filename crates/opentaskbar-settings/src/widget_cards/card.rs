@@ -417,9 +417,17 @@ impl SettingsView {
                         .child(self.widget_enable_switch(wid, false, t, cx)),
                 )
             });
+        let card_row_id = format!("widget-{wid}");
+        let highlighted = self.highlight_row.as_deref() == Some(card_row_id.as_str());
+        let anchor = if highlighted {
+            self.scroll_anchor.clone()
+        } else {
+            None
+        };
         apply_focus_ring(
             div()
-                .id(SharedString::from(format!("widget-{wid}")))
+                .id(SharedString::from(card_row_id))
+                .anchor_scroll(anchor)
                 .tab_index(0)
                 .w_full()
                 .min_w_0()

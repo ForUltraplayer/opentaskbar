@@ -393,6 +393,18 @@ pub(crate) fn spawn_settings_for_widget(widget_id: &str) {
     } else {
         registry::canonical_widget_id(trimmed)
     };
+    // Zero-spawn shortcut: when Settings is already open, forward the widget deep link
+    // directly over WM_COPYDATA instead of spawning a short-lived child process.
+    if let Some(hwnd) = settings_ui::find_settings_window() {
+        if let Some(link) = settings_ui::DeepLink::for_widget(target) {
+            if settings_ui::forward_settings_deep_link(hwnd, &link) {
+                return;
+            }
+        } else {
+            settings_ui::window_chrome::focus_settings_hwnd(hwnd);
+            return;
+        }
+    }
     let Ok(exe) = std::env::current_exe() else {
         opentaskbar_core::log::error("Cannot open widget settings: current_exe failed.");
         return;

@@ -199,6 +199,10 @@ pub use self::backup::*;
 pub use self::model::*;
 pub use self::theme_editor::*;
 pub use self::widget_cards::*;
+pub use self::window_chrome::{
+    DeepLink, encode_deep_link_payload, find_settings_window, forward_settings_deep_link,
+    parse_deep_link_payload,
+};
 
 /// Window options for the Settings dialog, kept as a function so the fixed-size/resize contract
 /// can be tested directly instead of by scanning this file's source text.
@@ -244,9 +248,12 @@ fn settings_window_options_for(
 
 pub fn run_settings_window() {
     // Single-instance Settings even for external launches: a second `--settings` process
-    // focuses the existing window and exits. The lock lives until this function returns.
+    // forwards any deep link and focuses the existing window before exiting. The lock lives
+    // until this function returns.
     opentaskbar_core::log::info("Settings: startup requested");
-    let Some(_instance_lock) = window_chrome::acquire_settings_instance() else {
+    let startup_deep_link = window_chrome::DeepLink::from_cli_args(std::env::args().skip(1));
+    let forward = (!startup_deep_link.is_empty()).then_some(&startup_deep_link);
+    let Some(_instance_lock) = window_chrome::acquire_settings_instance(forward) else {
         opentaskbar_core::log::info("Settings: instance acquisition declined");
         return;
     };

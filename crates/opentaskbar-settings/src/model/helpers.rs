@@ -91,10 +91,19 @@ pub fn spawn_settings_window() {
 pub fn spawn_settings_window_for_section(
     section: Option<opentaskbar_core::external_command::SettingsSection>,
 ) {
-    // Single-instance Settings: focus the live window instead of starting a second process.
-    // (The `--settings` process also holds a named mutex, so a racing launch still dedups.)
-    if window_chrome::focus_existing_settings_window() {
-        return;
+    // Single-instance Settings: forward any section deep link and focus the live window instead
+    // of starting a second process. (The `--settings` process also holds a named mutex, so a
+    // racing launch still dedups.)
+    if let Some(hwnd) = window_chrome::find_settings_window() {
+        if let Some(section) = section {
+            let link = window_chrome::DeepLink::for_section(section);
+            if window_chrome::forward_settings_deep_link(hwnd, &link) {
+                return;
+            }
+        } else {
+            window_chrome::focus_settings_hwnd(hwnd);
+            return;
+        }
     }
     let Ok(exe) = std::env::current_exe() else {
         opentaskbar_core::log::error("Cannot open Settings: current_exe failed.");

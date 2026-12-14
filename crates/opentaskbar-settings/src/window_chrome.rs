@@ -9,7 +9,9 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
@@ -17,25 +19,29 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_STYLE, GetPropW, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, HTBORDER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-    IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LoadImageW, PostMessageW, RemovePropW,
-    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetPropW,
-    SetWindowPos, ShowWindow, WM_APP, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED,
-    WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    AllowSetForegroundWindow, BringWindowToTop, ChangeWindowMessageFilterEx, EnumWindows,
+    GWL_STYLE, GetPropW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HTBORDER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
+    IsWindowVisible, IsZoomed, LR_DEFAULTCOLOR, LoadImageW, MSGFLT_ALLOW, PostMessageW,
+    RemovePropW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetPropW, SetWindowPos, ShowWindow,
+    WM_APP, WM_COPYDATA, WM_DISPLAYCHANGE, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_SETICON, WM_SETTINGCHANGE, WM_THEMECHANGED, WS_BORDER,
+    WS_CAPTION, WS_DLGFRAME, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
+use opentaskbar_core::external_command::SettingsSection;
 use opentaskbar_platform::win32_helpers::{set_window_long_ptr, wide};
 
 /// Window property that marks the live Settings HWND (cross-process, via a global atom).
@@ -50,9 +56,24 @@ pub const WM_APP_REFRAME: u32 = WM_APP + 0x0A11;
 /// Application icon resource id embedded in `OpenTaskBar.exe` (`1 ICON "OpenTaskBar.ico"`).
 pub const APP_ICON_RESOURCE_ID: usize = 1;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
+/// `COPYDATASTRUCT.dwData` tag identifying a Settings deep-link payload (`"OTSD"`).
+pub const SETTINGS_DEEP_LINK_MAGIC: usize = 0x4F54_5344;
+/// Maximum number of UTF-16 code units allowed in a Settings deep-link `WM_COPYDATA` payload.
+pub const MAX_DEEP_LINK_UTF16_UNITS: usize = 512;
+/// Maximum byte length of a Settings deep-link `WM_COPYDATA` payload (`512 * 2`).
+pub const MAX_DEEP_LINK_BYTES: usize = MAX_DEEP_LINK_UTF16_UNITS * 2;
+/// Timeout (ms) for forwarding a deep link to the running Settings window via `WM_COPYDATA`.
+const DEEP_LINK_SEND_TIMEOUT_MS: u32 = 2000;
+const TOKEN_QUERY: u32 = 0x0008;
+const TOKEN_ELEVATION_CLASS: u32 = 20;
 
-// `windows-sys` gates `CreateMutexW` behind `Win32_Security` (not enabled), so bind it
-// directly; a null `SECURITY_ATTRIBUTES` pointer is all we ever pass.
+#[repr(C)]
+struct TokenElevation {
+    token_is_elevated: u32,
+}
+
+// `windows-sys` gates `CreateMutexW` and token APIs behind `Win32_Security` (not enabled), so
+// bind them directly; a null `SECURITY_ATTRIBUTES` pointer is all we ever pass.
 #[link(name = "kernel32")]
 unsafe extern "system" {
     #[link_name = "CreateMutexW"]
@@ -63,10 +84,184 @@ unsafe extern "system" {
     ) -> isize;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    #[link_name = "OpenProcessToken"]
+    fn open_process_token(
+        process_handle: HANDLE,
+        desired_access: u32,
+        token_handle: *mut HANDLE,
+    ) -> i32;
+    #[link_name = "GetTokenInformation"]
+    fn get_token_information(
+        token_handle: HANDLE,
+        token_information_class: u32,
+        token_information: *mut core::ffi::c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+/// Returns `true` when the current process runs with an elevated (administrator) token.
+fn is_process_elevated() -> bool {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: read-only elevation query against the current process token.
+    unsafe {
+        if open_process_token(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0
+            || token.is_null()
+        {
+            return false;
+        }
+        let mut elevation = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut returned = 0u32;
+        let ok = get_token_information(
+            token,
+            TOKEN_ELEVATION_CLASS,
+            (&raw mut elevation).cast(),
+            size_of::<TokenElevation>() as u32,
+            &raw mut returned,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.token_is_elevated != 0
+    }
+}
+
+/// Validated navigation target forwarded to the running Settings window via `WM_COPYDATA`
+/// or parsed from process startup CLI arguments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeepLink {
+    pub widget: Option<&'static str>,
+    pub section: Option<SettingsSection>,
+}
+
+impl DeepLink {
+    /// Returns `true` when neither a widget nor a section target is present.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.widget.is_none() && self.section.is_none()
+    }
+
+    /// Parses `--settings-widget` and `--settings-section` arguments from a CLI slice/iterator.
+    #[must_use]
+    pub fn from_cli_args<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+        Self {
+            widget: crate::settings_widget_deep_link(items.iter().cloned()),
+            section: opentaskbar_core::external_command::parse_settings_section_arg(items.iter()),
+        }
+    }
+
+    /// Validates a widget id against the built-in widget catalog and wraps it in a [`DeepLink`].
+    #[must_use]
+    pub fn for_widget(raw: &str) -> Option<Self> {
+        let widget =
+            crate::settings_widget_deep_link(["--settings-widget".to_owned(), raw.to_owned()])?;
+        Some(Self {
+            widget: Some(widget),
+            section: None,
+        })
+    }
+
+    /// Wraps a [`SettingsSection`] in a [`DeepLink`].
+    #[must_use]
+    pub const fn for_section(section: SettingsSection) -> Self {
+        Self {
+            widget: None,
+            section: Some(section),
+        }
+    }
+}
+
+/// Encodes a [`DeepLink`] into the `WM_COPYDATA` UTF-16LE wire format (no trailing NUL,
+/// max [`MAX_DEEP_LINK_UTF16_UNITS`] code units): `"v1\nwidget=<id>\nsection=<slug>"`.
+///
+/// Returns an empty vector when `link` is empty or exceeds the wire length cap.
+#[must_use]
+pub fn encode_deep_link_payload(link: &DeepLink) -> Vec<u16> {
+    if link.is_empty() {
+        return Vec::new();
+    }
+    let mut text = String::from("v1");
+    if let Some(widget) = link.widget {
+        text.push_str("\nwidget=");
+        text.push_str(widget);
+    }
+    if let Some(section) = link.section {
+        text.push_str("\nsection=");
+        text.push_str(section.slug());
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() > MAX_DEEP_LINK_UTF16_UNITS {
+        return Vec::new();
+    }
+    units
+}
+
+/// Parses and re-validates a UTF-16LE Settings deep-link payload.
+///
+/// Unknown keys, unknown widget IDs, and unknown section slugs are safely ignored; returns
+/// `None` for empty, oversized, NUL-containing, malformed, or version-mismatched payloads, or
+/// when no valid target remains after re-validation.
+#[must_use]
+pub fn parse_deep_link_payload(units: &[u16]) -> Option<DeepLink> {
+    if units.is_empty() || units.len() > MAX_DEEP_LINK_UTF16_UNITS || units.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf16(units).ok()?;
+    let mut lines = text.split('\n');
+    if lines.next()? != "v1" {
+        return None;
+    }
+    let mut widget = None;
+    let mut section = None;
+    for line in lines {
+        if let Some(raw_widget) = line.strip_prefix("widget=") {
+            if let Some(id) = crate::settings_widget_deep_link([
+                "--settings-widget".to_owned(),
+                raw_widget.to_owned(),
+            ]) {
+                widget = Some(id);
+            }
+        } else if let Some(raw_section) = line.strip_prefix("section=")
+            && let Some(parsed) = opentaskbar_core::external_command::parse_settings_section_arg([
+                "--settings-section",
+                raw_section,
+            ])
+        {
+            section = Some(parsed);
+        }
+    }
+    let link = DeepLink { widget, section };
+    (!link.is_empty()).then_some(link)
+}
+
+/// Validates and parses a raw `WM_COPYDATA` UTF-16LE byte buffer (even length, `<= 1024` bytes).
+#[must_use]
+pub fn parse_deep_link_bytes(bytes: &[u8]) -> Option<DeepLink> {
+    if bytes.is_empty() || bytes.len() > MAX_DEEP_LINK_BYTES || !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect();
+    parse_deep_link_payload(&units)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WindowChanges {
     pub display: bool,
     pub theme: bool,
+    pub deep_link: Option<DeepLink>,
 }
 
 #[derive(Default)]
@@ -82,6 +277,7 @@ static WINDOW_CHANGE_STATE: Mutex<WindowChangeState> = Mutex::new(WindowChangeSt
     pending: WindowChanges {
         display: false,
         theme: false,
+        deep_link: None,
     },
     closed: false,
     waker: None,
@@ -108,7 +304,7 @@ pub(crate) fn next_window_change() -> impl Future<Output = Option<WindowChanges>
             if state.closed {
                 return Poll::Ready(None);
             }
-            if state.pending.display || state.pending.theme {
+            if state.pending.display || state.pending.theme || state.pending.deep_link.is_some() {
                 return Poll::Ready(Some(std::mem::take(&mut state.pending)));
             }
             state.waker = Some(cx.waker().clone());
@@ -126,6 +322,9 @@ pub(crate) fn notify_window_change(change: WindowChanges) {
         }
         state.pending.display |= change.display;
         state.pending.theme |= change.theme;
+        if let Some(link) = change.deep_link {
+            state.pending.deep_link = Some(link);
+        }
         state.waker.take()
     });
     if let Some(waker) = waker {
@@ -295,6 +494,7 @@ unsafe extern "system" fn nc_subclass_proc(
             notify_window_change(WindowChanges {
                 display: true,
                 theme: false,
+                deep_link: None,
             });
             // SAFETY: forwarding to GPUI's window proc so its own display metrics update.
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -304,8 +504,40 @@ unsafe extern "system" fn nc_subclass_proc(
             notify_window_change(WindowChanges {
                 display: false,
                 theme: true,
+                deep_link: None,
             });
             // SAFETY: forwarding to GPUI's window proc for its own appearance handling.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_COPYDATA => {
+            if lparam != 0 {
+                // SAFETY: `lparam` points to a live `COPYDATASTRUCT` for the duration of
+                // `WM_COPYDATA`. Never borrow GPUI `App` here; only signal `WINDOW_CHANGE_STATE`.
+                let cds = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+                if cds.dwData == SETTINGS_DEEP_LINK_MAGIC {
+                    let byte_len = cds.cbData as usize;
+                    if !cds.lpData.is_null()
+                        && byte_len > 0
+                        && byte_len <= MAX_DEEP_LINK_BYTES
+                        && byte_len.is_multiple_of(2)
+                    {
+                        // SAFETY: `cds.lpData` is valid for `byte_len` readable bytes during
+                        // `WM_COPYDATA`.
+                        let raw = unsafe {
+                            std::slice::from_raw_parts(cds.lpData.cast::<u8>(), byte_len)
+                        };
+                        if let Some(link) = parse_deep_link_bytes(raw) {
+                            notify_window_change(WindowChanges {
+                                display: false,
+                                theme: false,
+                                deep_link: Some(link),
+                            });
+                        }
+                    }
+                    return 1;
+                }
+            }
+            // SAFETY: unrelated `WM_COPYDATA` messages pass through to GPUI's window proc.
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         // GPUI's `handle_size_move_loop` starts a 10ms Win32 timer that forces a full
@@ -339,6 +571,13 @@ pub fn install_nc_subclass(hwnd: HWND) {
         }
         if SetWindowSubclass(hwnd, Some(nc_subclass_proc), NC_SUBCLASS_ID, 0) == 0 {
             return;
+        }
+        // Only relax UIPI for `WM_COPYDATA` when Settings itself runs elevated so an unelevated
+        // dock or launcher can still forward navigation deep links (re-validated against the
+        // built-in catalog on receipt).
+        if is_process_elevated() {
+            let _ =
+                ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());
         }
         // Re-run WM_NCCALCSIZE once (SWP_FRAMECHANGED) so the full-window client rect takes
         // effect. It is posted rather than called here: this runs inside GPUI's view
@@ -461,22 +700,81 @@ pub fn find_settings_window() -> Option<HWND> {
     (!search.found.is_null()).then_some(search.found)
 }
 
-/// Restores (if minimized) and focuses an existing Settings window. Returns `true` when one
-/// was found, in which case no second Settings process/window must be created.
-pub fn focus_existing_settings_window() -> bool {
-    let Some(hwnd) = find_settings_window() else {
-        return false;
-    };
+/// Restores (if minimized or hidden) and brings a live Settings HWND to the foreground.
+pub fn focus_settings_hwnd(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
     // SAFETY: plain show/focus calls on a window that was alive during enumeration;
     // a window that closed in between makes these calls fail harmlessly.
     unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &raw mut pid);
+        if pid != 0 {
+            AllowSetForegroundWindow(pid);
+        }
         if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
     }
+}
+
+/// Forwards a validated [`DeepLink`] to a live Settings window via `WM_COPYDATA` and brings
+/// that window to the foreground. Returns `true` when the target window acknowledged delivery.
+pub fn forward_settings_deep_link(hwnd: HWND, link: &DeepLink) -> bool {
+    if hwnd.is_null() || link.is_empty() {
+        return false;
+    }
+    let units = encode_deep_link_payload(link);
+    if units.is_empty() {
+        return false;
+    }
+    let cds = COPYDATASTRUCT {
+        dwData: SETTINGS_DEEP_LINK_MAGIC,
+        cbData: (units.len() * size_of::<u16>()) as u32,
+        lpData: units.as_ptr().cast_mut().cast(),
+    };
+    let mut result: usize = 0;
+    // SAFETY: `cds` and `units` stay alive for the entire synchronous `SendMessageTimeoutW` call;
+    // `SMTO_ABORTIFHUNG | SMTO_BLOCK` with a 2 s cap avoids hanging on a stalled receiver.
+    let sent = unsafe {
+        let mut settings_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &raw mut settings_pid);
+        if settings_pid != 0 {
+            AllowSetForegroundWindow(settings_pid);
+        }
+        SendMessageTimeoutW(
+            hwnd,
+            WM_COPYDATA,
+            0,
+            std::ptr::addr_of!(cds) as LPARAM,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            DEEP_LINK_SEND_TIMEOUT_MS,
+            &raw mut result,
+        )
+    };
+    focus_settings_hwnd(hwnd);
+    sent != 0 && result != 0
+}
+
+fn focus_existing_settings_window_with_deep_link(forward: Option<&DeepLink>) -> bool {
+    let Some(hwnd) = find_settings_window() else {
+        return false;
+    };
+    if let Some(link) = forward.filter(|link| !link.is_empty()) {
+        let _ = forward_settings_deep_link(hwnd, link);
+    } else {
+        focus_settings_hwnd(hwnd);
+    }
     true
+}
+
+/// Restores (if minimized) and focuses an existing Settings window. Returns `true` when one
+/// was found, in which case no second Settings process/window must be created.
+pub fn focus_existing_settings_window() -> bool {
+    focus_existing_settings_window_with_deep_link(None)
 }
 
 /// Per-session ownership of the Settings window, held for the `--settings` process lifetime.
@@ -485,9 +783,9 @@ pub struct SettingsInstanceLock {
 }
 
 /// Acquires the Settings single-instance lock. `None` means another `--settings` process
-/// already owns it; that process' window has then been focused (it may still be starting,
-/// so the lookup is retried briefly).
-pub fn acquire_settings_instance() -> Option<SettingsInstanceLock> {
+/// already owns it; any `forward` deep link has been delivered via `WM_COPYDATA` and that
+/// process' window has been focused (it may still be starting, so the lookup is retried briefly).
+pub fn acquire_settings_instance(forward: Option<&DeepLink>) -> Option<SettingsInstanceLock> {
     let name = wide(SETTINGS_MUTEX_NAME);
     // SAFETY: named mutex with a NUL-terminated name; the handle stays open (and owned) for
     // the rest of the process, released by the OS on exit.
@@ -497,7 +795,7 @@ pub fn acquire_settings_instance() -> Option<SettingsInstanceLock> {
     };
     if handle == 0 {
         // Cannot coordinate: fall back to the window lookup only.
-        return if focus_existing_settings_window() {
+        return if focus_existing_settings_window_with_deep_link(forward) {
             None
         } else {
             Some(SettingsInstanceLock { _handle: 0 })
@@ -507,7 +805,7 @@ pub fn acquire_settings_instance() -> Option<SettingsInstanceLock> {
         return Some(SettingsInstanceLock { _handle: handle });
     }
     for _ in 0..30 {
-        if focus_existing_settings_window() {
+        if focus_existing_settings_window_with_deep_link(forward) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
