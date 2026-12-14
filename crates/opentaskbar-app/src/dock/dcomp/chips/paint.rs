@@ -154,6 +154,31 @@ fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
     }
 }
 
+/// Finance price candidates from most to least precise (`51,2074` → `51,20`
+/// → `51,2` → `51`), used only when a compact chip must fit the pair label
+/// and the delta together. Whole-number values yield a single entry.
+fn finance_price_variants(text: &str) -> Vec<String> {
+    let mut out = vec![text.to_owned()];
+    let Some(pos) = text.rfind([',', '.']) else {
+        return out;
+    };
+    let fraction = text.len() - pos - 1;
+    for keep in [2usize, 1, 0] {
+        if keep >= fraction {
+            continue;
+        }
+        let candidate = if keep == 0 {
+            text[..pos].to_owned()
+        } else {
+            text[..pos + 1 + keep].to_owned()
+        };
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
 fn vertical_primary_font_size(id: &str) -> f32 {
     if id == "crypto" { 9.0 } else { 12.0 }
 }
@@ -1796,26 +1821,49 @@ impl DcompEngine {
                 if let Some(price_str) = price {
                     let delta_str = delta.filter(|d| !d.is_empty());
                     let delta_w = delta_str.map_or(0.0, |d| measure_text_w(d, &fmt_11_b_r) + 2.0);
-                    let price_w = measure_text_w(price_str, &fmt_12_l) + 2.0;
+                    let delta_gap = if delta_str.is_some() { 6.0 } else { 0.0 };
+                    let price_w_small = measure_text_w(price_str, &fmt_10_l) + 2.0;
                     let gap = 6.0_f32;
-                    let avail = right - x;
-                    let pair_w = sym_w + 1.0 + gap + price_w;
-                    let show_symbol = pair_w <= avail;
-                    let show_delta = delta_str.is_some() && pair_w + gap + delta_w <= avail;
-                    if show_symbol {
-                        let sym_r = (x + sym_w + 1.0).min(right);
-                        draw_text(symbol, &fmt_12_b_l, rect(x, 0.0, sym_r, height_dips), &p_brush);
-                        x = (sym_r + gap).min(right);
-                    }
+                    // The profit/loss delta keeps priority: reserve its space first
+                    // so overflow compaction cannot hide the change percentage. The
+                    // pair label and the price size give way instead.
+                    let show_delta =
+                        delta_str.is_some() && right - x - delta_w - delta_gap >= 24.0;
                     let price_r = if show_delta {
-                        (right - delta_w - gap).max(x + 12.0)
+                        right - delta_w - delta_gap
                     } else {
                         right
                     };
+                    // Compaction first trims the price's extra decimals, so the
+                    // pair label survives next to the delta instead of vanishing.
+                    let mut price_out = std::borrow::Cow::Borrowed(price_str);
+                    let mut show_symbol = false;
+                    for candidate in finance_price_variants(price_str) {
+                        let width = if candidate == price_str {
+                            price_w_small
+                        } else {
+                            measure_text_w(&candidate, &fmt_12_l) + 2.0
+                        };
+                        if sym_w + 1.0 + gap + width <= price_r - x {
+                            show_symbol = true;
+                            price_out = std::borrow::Cow::Owned(candidate);
+                            break;
+                        }
+                    }
+                    let price_out = price_out.as_ref();
+                    if show_symbol {
+                        let sym_r = (x + sym_w + 1.0).min(price_r);
+                        draw_text(symbol, &fmt_12_b_l, rect(x, 0.0, sym_r, height_dips), &p_brush);
+                        x = (sym_r + gap).min(price_r);
+                    }
                     if price_r > x + 4.0 {
                         draw_text(
-                            price_str,
-                            if price_w <= price_r - x { &fmt_12_l } else { &fmt_10_l },
+                            price_out,
+                            if measure_text_w(price_out, &fmt_12_l) + 2.0 <= price_r - x {
+                                &fmt_12_l
+                            } else {
+                                &fmt_10_l
+                            },
                             rect(x, 0.0, price_r, height_dips),
                             &p_brush,
                         );
@@ -5445,6 +5493,23 @@ mod vertical_icon_tests {
             assert!(design::icons::lucide(name).is_some());
         }
         assert_eq!(vertical_widget_icon("clock"), None);
+    }
+
+    #[test]
+    fn finance_price_variants_go_from_precise_to_whole() {
+        assert_eq!(
+            finance_price_variants("51,2074"),
+            ["51,2074", "51,20", "51,2", "51"]
+        );
+        assert_eq!(
+            finance_price_variants("1.469,1632"),
+            ["1.469,1632", "1.469,16", "1.469,1", "1.469"]
+        );
+        assert_eq!(
+            finance_price_variants("$47.570,50"),
+            ["$47.570,50", "$47.570,5", "$47.570"]
+        );
+        assert_eq!(finance_price_variants("425"), ["425"]);
     }
 
     #[test]
