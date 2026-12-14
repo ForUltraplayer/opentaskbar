@@ -1,8 +1,9 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::redundant_closure_for_method_calls)]
+use crate::components::control_paint;
 use crate::*;
-use plainui::components::{EmptyState, Typography};
+use plainui::components::{Button, ButtonVariant as PlainButtonVariant, EmptyState, Typography};
 use plainui::semantic::SemanticColor;
 use plainui::style::Style;
 use plainui::tokens::{TextSize, Weight};
@@ -172,74 +173,90 @@ impl SettingsView {
             let focus = self.switch_focus_handle(&gpui::ElementId::from(result_id.clone()), cx);
             let focus_key = focus.clone();
             blocks.push(
-                apply_focus_ring(
-                    div()
-                        .id(result_id)
-                        .track_focus(&focus)
-                        .tab_index(0)
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .px(px(14.0))
-                        .py(px(11.0))
-                        .rounded(px(10.0))
-                        .bg(rgba(t.surface))
-                        .border_1()
-                        .border_color(rgba(t.border))
-                        .cursor_pointer(),
-                    t,
-                    FocusPolicy::FocusVisible,
-                )
-                .hover(move |style| style.bg(rgba(hover_bg)).border_color(rgba(hover_border)))
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    // Enter is handled below. GPUI also turns that key into a click on
-                    // key-up; accepting both would open the result twice.
-                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                        return;
-                    }
-                    this.open_search_result(target.clone(), cx);
-                }))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                    if !focus_key.is_focused(window) || this.search_focus.is_focused(window) {
-                        return;
-                    }
-                    if this
-                        .ime_marked
-                        .as_ref()
-                        .is_some_and(|(field, _)| matches!(field, ActiveTextField::Search))
-                    {
-                        return;
-                    }
-                    let stroke = &ev.keystroke;
-                    if ev.is_held
-                        || ev.prefer_character_input
-                        || stroke.is_ime_in_progress()
-                        || stroke.modifiers.modified()
-                        || stroke.key.as_str() != "enter"
-                    {
-                        return;
-                    }
-                    this.open_search_result(key_target.clone(), cx);
-                    cx.stop_propagation();
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            Typography::new(title)
-                                .size(TextSize::Base)
-                                .weight(Weight::Medium)
-                                .color(SemanticColor::Foreground),
-                        )
-                        .child(Typography::caption(location)),
-                )
-                .child(icon_glyph("\u{E76B}", 12.0, t.text_secondary))
-                .into_any_element(),
+                Button::with_id(result_id, title.clone())
+                    .variant(PlainButtonVariant::Secondary)
+                    .focus_handle(focus)
+                    .full_width(true)
+                    .style(
+                        Style::new()
+                            .h_auto()
+                            .px(14.0)
+                            .py(11.0)
+                            .rounded(10.0)
+                            .bg(control_paint(t.surface))
+                            .border_width(1.0)
+                            .border_color(control_paint(t.border)),
+                    )
+                    .hover_style(
+                        Style::new()
+                            .bg(control_paint(hover_bg))
+                            .border_color(control_paint(hover_border)),
+                    )
+                    .active_style(Style::new().bg(control_paint(hover_bg)))
+                    .focus_style(Style::new().border_width(1.0).border_color(control_paint(
+                        if t.focus_visible {
+                            t.focus_indicator
+                        } else {
+                            t.border
+                        },
+                    )))
+                    .customize(|el| el.flex_col().items_stretch().min_w_0())
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // Enter is handled below. GPUI also turns that key into a click on
+                        // key-up; accepting both would open the result twice.
+                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            return;
+                        }
+                        this.open_search_result(target.clone(), cx);
+                    }))
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        if !focus_key.is_focused(window) || this.search_focus.is_focused(window) {
+                            return;
+                        }
+                        if this
+                            .ime_marked
+                            .as_ref()
+                            .is_some_and(|(field, _)| matches!(field, ActiveTextField::Search))
+                        {
+                            return;
+                        }
+                        let stroke = &ev.keystroke;
+                        if ev.is_held
+                            || ev.prefer_character_input
+                            || stroke.is_ime_in_progress()
+                            || stroke.modifiers.modified()
+                            || stroke.key.as_str() != "enter"
+                        {
+                            return;
+                        }
+                        this.open_search_result(key_target.clone(), cx);
+                        cx.stop_propagation();
+                    }))
+                    .content(
+                        div()
+                            .flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        Typography::new(title)
+                                            .size(TextSize::Base)
+                                            .weight(Weight::Medium)
+                                            .color(SemanticColor::Foreground),
+                                    )
+                                    .child(Typography::caption(location)),
+                            )
+                            .child(icon_glyph("\u{E76B}", 12.0, t.text_secondary)),
+                    )
+                    .into_any_element(),
             );
         }
         blocks

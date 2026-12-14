@@ -2655,9 +2655,6 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
     state.move_active(-9, filtered.len());
     assert_eq!(state.active, 0);
 
-    // Highlight the second filtered row before handing the state to the harness.
-    state.move_active(1, filtered.len());
-
     struct DropdownEnterHarness {
         theme: UiTheme,
         state: SearchableDropdownState,
@@ -2670,7 +2667,16 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
             let entity = cx.entity();
             let handlers = SearchableDropdownHandlers {
                 on_toggle: Rc::new(|_, _| {}),
-                on_key_down: Rc::new(|_, _, _| {}),
+                on_key_down: Rc::new(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    let delta = match event.keystroke.key.as_str() {
+                        "up" => -1,
+                        "down" => 1,
+                        _ => return,
+                    };
+                    let len = this.state.filtered_indices(&this.options).len();
+                    this.state.move_active(delta, len);
+                    cx.notify();
+                })),
                 on_close: Rc::new(|_, _| {}),
                 active: Rc::new(move |app: &mut gpui::App| entity.read(app).state.active),
             };
@@ -2702,6 +2708,12 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
     cx.update(|window, cx| window.focus(&focus, cx));
     cx.run_until_parked();
 
+    for (key, expected) in [("down", 1), ("up", 0), ("down", 1)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, app| harness.read(app).state.active), expected);
+        assert!(counters.iter().all(|counter| counter.get() == 0));
+    }
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let highlighted = 3; // filtered[active] with active == 1
@@ -2997,4 +3009,73 @@ fn theme_surface_tabs_follow_arrow_keys(cx: &mut gpui::TestAppContext) {
             "{key}"
         );
     }
+}
+
+#[gpui::test]
+fn hotkey_clear_and_banner_action_activate_independently(cx: &mut gpui::TestAppContext) {
+    use crate::components::{StatusBannerKind, UiTheme, status_banner};
+    use crate::pages::preferences::hotkey_clear_button;
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, Window, div, point};
+
+    #[derive(Default)]
+    struct Controls {
+        clears: usize,
+        actions: usize,
+    }
+    impl gpui::Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = UiTheme::new(false);
+            let action = div()
+                .id("banner-action")
+                .w(px(120.0))
+                .h(px(32.0))
+                .on_click(cx.listener(|this, _, _, _| this.actions += 1))
+                .child("Retry");
+            div()
+                .size_full()
+                .child(div().absolute().top_0().left_0().child(hotkey_clear_button(
+                    "clear-test",
+                    &theme,
+                    "Shortcut",
+                    cx.listener(|this, _, _, _| this.clears += 1),
+                )))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(60.0))
+                        .left_0()
+                        .w(px(300.0))
+                        .child(status_banner(
+                            &theme,
+                            StatusBannerKind::Error,
+                            "Error",
+                            Some(action.into_any_element()),
+                        )),
+                )
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, _| Controls::default());
+    cx.run_until_parked();
+    cx.simulate_click(point(px(12.0), px(12.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).clears), 1);
+    let keystroke = gpui::Keystroke {
+        key: "enter".into(),
+        ..Default::default()
+    };
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).clears), 2);
+    cx.simulate_click(point(px(100.0), px(80.0)), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let controls = view.read(app);
+        assert_eq!((controls.clears, controls.actions), (2, 1));
+    });
 }
