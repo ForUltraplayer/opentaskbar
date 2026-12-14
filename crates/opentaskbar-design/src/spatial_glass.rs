@@ -1158,20 +1158,13 @@ mod imp {
             }
         }
 
-        /// Flushes pending WinRT Composition mutations synchronously so the glass backdrop
-        /// presents on the same DWM frame as a sibling `IDCompositionDevice::Commit()`.
+        /// Flushes pending WinRT Composition mutations via `Compositor::RequestCommitAsync()`
+        /// so the glass backdrop presents in sync with a sibling `IDCompositionDevice::Commit()`.
         pub fn commit_if_dirty(&self) {
             if !self.dirty.replace(false) {
                 return;
             }
-            if let Ok(dcomp_device) =
-                self.compositor
-                    .cast::<windows::Win32::Graphics::DirectComposition::IDCompositionDevice>()
-            {
-                unsafe {
-                    let _ = dcomp_device.Commit();
-                }
-            }
+            let _ = self.compositor.RequestCommitAsync();
         }
         /// Synchronizes glass capsule geometry and root slide offset (`offset_x_px`, `offset_y_px`).
         /// Steady-state frames with unchanged dimensions do zero surface redraws.
@@ -1244,17 +1237,19 @@ mod imp {
                 && let Some(segment) = self.secondary.take()
             {
                 segment.detach_from(&self.root, &self.point_light);
+                self.dirty.set(true);
             }
             if !self.config.enabled {
                 return;
             }
-            if self.brush_dirty
-                && let Err(error) = self.rebuild_glass_brush()
-            {
-                // Retried on the next config change rather than every frame.
-                self.brush_dirty = false;
-                opentaskbar_core::log::warn(format!("glass brush rebuild failed: {error}"));
-                return;
+            if self.brush_dirty {
+                if let Err(error) = self.rebuild_glass_brush() {
+                    // Retried on the next config change rather than every frame.
+                    self.brush_dirty = false;
+                    opentaskbar_core::log::warn(format!("glass brush rebuild failed: {error}"));
+                    return;
+                }
+                self.dirty.set(true);
             }
             self.primary
                 .sync(seg0, dpi, animating, &self.compositor, &self.gfx_device);
@@ -1265,6 +1260,7 @@ mod imp {
                     && segment.attach_to(&self.root, &self.point_light).is_ok()
                 {
                     self.secondary = Some(segment);
+                    self.dirty.set(true);
                 }
                 if let Some(segment) = &mut self.secondary {
                     segment.sync(rect, dpi, animating, &self.compositor, &self.gfx_device);
