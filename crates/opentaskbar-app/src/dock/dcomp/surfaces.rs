@@ -904,12 +904,12 @@ impl DcompEngine {
             // Notch: extend the rounded rect above the surface so only the bottom
             // corners are rounded and the top edge stays razor-flat at y = 0.
             let capsule = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: inset,
-                    top: if r.top_flush { -radius } else { inset },
-                    right: w - inset,
-                    bottom: h - inset,
-                },
+                rect: opentaskbar_design::d2d::d2d_rect(
+                    inset,
+                    if r.top_flush { -radius } else { inset },
+                    w - inset,
+                    h - inset,
+                ),
                 radiusX: radius,
                 radiusY: radius,
             };
@@ -946,12 +946,12 @@ impl DcompEngine {
                 for x in r.dividers_dips {
                     let (left, right) = hairline_bounds_dips(*x, dpi);
                     dc.FillRectangle(
-                        &D2D_RECT_F {
+                        &opentaskbar_design::d2d::d2d_rect(
                             left,
-                            top: r.layout.chip_top + 8.0,
+                            r.layout.chip_top + 8.0,
                             right,
-                            bottom: (header - 8.0).max(r.layout.chip_top + 9.0),
-                        },
+                            (header - 8.0).max(r.layout.chip_top + 9.0),
+                        ),
                         &div,
                     );
                 }
@@ -975,12 +975,7 @@ impl DcompEngine {
                         let br = island_geo::BUTTON_RADIUS_DIPS.max(6.0);
                         dc.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: l,
-                                    top: t,
-                                    right: rr,
-                                    bottom: b,
-                                },
+                                rect: opentaskbar_design::d2d::d2d_rect(l, t, rr, b),
                                 radiusX: br,
                                 radiusY: br,
                             },
@@ -991,12 +986,7 @@ impl DcompEngine {
                         self,
                         dc,
                         glyph,
-                        D2D_RECT_F {
-                            left: l,
-                            top: t,
-                            right: rr,
-                            bottom: b,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(l, t, rr, b),
                         12.0,
                         pal.text_primary,
                         if is_hovered || is_pressed { 0.98 } else { 0.78 },
@@ -1052,12 +1042,7 @@ impl DcompEngine {
                 let dot_r = (b - t) * 0.5;
                 dc.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: *l,
-                            top: *t,
-                            right: *rr,
-                            bottom: *b,
-                        },
+                        rect: opentaskbar_design::d2d::d2d_rect(*l, *t, *rr, *b),
                         radiusX: dot_r,
                         radiusY: dot_r,
                     },
@@ -1140,11 +1125,8 @@ impl DcompEngine {
                 M31: prev.M31,
                 M32: prev.M32,
             });
-            let rect = |rc: (f32, f32, f32, f32)| D2D_RECT_F {
-                left: rc.0,
-                top: rc.1,
-                right: rc.2,
-                bottom: rc.3,
+            let rect = |rc: (f32, f32, f32, f32)| {
+                opentaskbar_design::d2d::d2d_rect(rc.0, rc.1, rc.2, rc.3)
             };
             let rounded = |rc: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
                 rect: rc,
@@ -1251,10 +1233,12 @@ impl DcompEngine {
                                 )?;
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            right: bar.left + fill_w.max(radius * 2.0),
-                                            ..bar
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(
+                                            bar.left,
+                                            bar.top,
+                                            bar.left + fill_w.max(radius * 2.0),
+                                            bar.bottom,
+                                        ),
                                         radius,
                                     ),
                                     &fill,
@@ -1349,12 +1333,7 @@ impl DcompEngine {
         self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
             let prev = set_dpi_transform(dc, dpi);
             // Island-local rect -> panel-local rect.
-            let local = |rect: (f32, f32, f32, f32)| D2D_RECT_F {
-                left: rect.0 - pl,
-                top: rect.1 - pt,
-                right: rect.2 - pl,
-                bottom: rect.3 - pt,
-            };
+            let local = |rect: (f32, f32, f32, f32)| opentaskbar_design::d2d::d2d_rect(rect.0 - pl, rect.1 - pt, rect.2 - pl, rect.3 - pt);
             let rounded = |rect: D2D_RECT_F, radius: f32| D2D1_ROUNDED_RECT {
                 rect,
                 radiusX: radius,
@@ -1441,12 +1420,7 @@ impl DcompEngine {
                     } else {
                         color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.12 })
                     };
-                    let stroke_rc = D2D_RECT_F {
-                        left: rc.left + 0.5,
-                        top: rc.top + 0.5,
-                        right: rc.right - 0.5,
-                        bottom: rc.bottom - 0.5,
-                    };
+                    let stroke_rc = opentaskbar_design::d2d::d2d_rect(rc.left + 0.5, rc.top + 0.5, rc.right - 0.5, rc.bottom - 0.5);
                     scratch.SetColor(&border);
                     dc.DrawRoundedRectangle(&rounded(stroke_rc, 7.5), &scratch, 1.0, None);
                     let text_brush = match text_color {
@@ -1460,11 +1434,7 @@ impl DcompEngine {
                     draw_text(
                         label,
                         &fmt_button,
-                        D2D_RECT_F {
-                            left: rc.left + pad_x,
-                            right: rc.right - pad_x,
-                            ..rc
-                        },
+                        opentaskbar_design::d2d::d2d_rect(rc.left + pad_x, rc.top, rc.right - pad_x, rc.bottom),
                         text_brush,
                     );
                     Ok(())
@@ -1591,11 +1561,7 @@ impl DcompEngine {
                         draw_text(
                             &email.provider_name,
                             &fmt_hd,
-                            D2D_RECT_F {
-                                left: title_l,
-                                right: (title_l + name_w).min(hd.right - 30.0),
-                                ..hd
-                            },
+                            opentaskbar_design::d2d::d2d_rect(title_l, hd.top, (title_l + name_w).min(hd.right - 30.0), hd.bottom),
                             &p_brush,
                         );
                         let badge_r = hd.right;
@@ -1607,12 +1573,7 @@ impl DcompEngine {
                                 .map_or_else(|| "—".to_owned(), |count| count.to_string());
                             let bw = (txt.chars().count() as f32 * 6.5 + 12.0).clamp(20.0, 36.0);
                             let bl = (badge_r - bw).max(title_l + name_w + 4.0);
-                            let br = D2D_RECT_F {
-                                left: bl,
-                                top: hd_cy - 9.0,
-                                right: badge_r,
-                                bottom: hd_cy + 9.0,
-                            };
+                            let br = opentaskbar_design::d2d::d2d_rect(bl, hd_cy - 9.0, badge_r, hd_cy + 9.0);
                             dc.FillRoundedRectangle(
                                 &rounded(br, 9.0),
                                 if count > 0 { &accent_brush } else { &fill2_brush },
@@ -1632,11 +1593,7 @@ impl DcompEngine {
                             draw_text(
                                 &email.address,
                                 &fmt_small,
-                                D2D_RECT_F {
-                                    left: acct_l,
-                                    right: acct_r,
-                                    ..hd
-                                },
+                                opentaskbar_design::d2d::d2d_rect(acct_l, hd.top, acct_r, hd.bottom),
                                 &muted_brush,
                             );
                         }
@@ -1657,23 +1614,13 @@ impl DcompEngine {
                                 draw_text(
                                     &email.setup_title,
                                     &fmt_row_b,
-                                    D2D_RECT_F {
-                                        left: text_l,
-                                        top: ir.top,
-                                        right: hd.right,
-                                        bottom: ir.top + 18.0,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(text_l, ir.top, hd.right, ir.top + 18.0),
                                     &p_brush,
                                 );
                                 draw_text(
                                     &email.setup_message,
                                     &fmt_small,
-                                    D2D_RECT_F {
-                                        left: text_l,
-                                        top: ir.top + 18.0,
-                                        right: hd.right,
-                                        bottom: ir.top + 46.0,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(text_l, ir.top + 18.0, hd.right, ir.top + 46.0),
                                     &s_brush,
                                 );
                             }
@@ -1735,12 +1682,7 @@ impl DcompEngine {
                                 draw_text(
                                     &row_data.initials,
                                     &fmt_badge_c,
-                                    D2D_RECT_F {
-                                        left: av_cx - av_r,
-                                        top: rcy - av_r,
-                                        right: av_cx + av_r,
-                                        bottom: rcy + av_r,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(av_cx - av_r, rcy - av_r, av_cx + av_r, rcy + av_r),
                                     &av_txt,
                                 );
                                 let text_l = rr.left + 36.0;
@@ -1748,34 +1690,19 @@ impl DcompEngine {
                                 draw_text(
                                     &row_data.sender,
                                     if row_data.unread { &fmt_row_b } else { &fmt_row },
-                                    D2D_RECT_F {
-                                        left: text_l,
-                                        top: rr.top + 2.0,
-                                        right: time_l - 6.0,
-                                        bottom: rcy + 1.0,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(text_l, rr.top + 2.0, time_l - 6.0, rcy + 1.0),
                                     if row_data.unread { &p_brush } else { &s_brush },
                                 );
                                 draw_text(
                                     &row_data.subject,
                                     &fmt_small,
-                                    D2D_RECT_F {
-                                        left: text_l,
-                                        top: rcy,
-                                        right: time_l - 6.0,
-                                        bottom: rr.bottom - 1.0,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(text_l, rcy, time_l - 6.0, rr.bottom - 1.0),
                                     if row_data.unread { &s_brush } else { &muted_brush },
                                 );
                                 draw_text(
                                     &row_data.time_label,
                                     &fmt_meta_r,
-                                    D2D_RECT_F {
-                                        left: time_l,
-                                        top: rr.top + 2.0,
-                                        right: rr.right - 2.0,
-                                        bottom: rcy + 2.0,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(time_l, rr.top + 2.0, rr.right - 2.0, rcy + 2.0),
                                     &muted_brush,
                                 );
                                 if row_data.unread {
@@ -1804,10 +1731,7 @@ impl DcompEngine {
                                 draw_text(
                                     &email.folder_label,
                                     &fmt_small,
-                                    D2D_RECT_F {
-                                        right: (fr.left + 120.0).min(fr.right),
-                                        ..fr
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(fr.left, fr.top, (fr.left + 120.0).min(fr.right), fr.bottom),
                                     &muted_brush,
                                 );
                                 for (idx, (label, &br_raw)) in [
@@ -1857,12 +1781,7 @@ impl DcompEngine {
                                     );
                                 }
                                 let rcy = (rr.top + rr.bottom) * 0.5;
-                                let ck = D2D_RECT_F {
-                                    left: rr.left + 4.0,
-                                    top: rcy - 8.0,
-                                    right: rr.left + 20.0,
-                                    bottom: rcy + 8.0,
-                                };
+                                let ck = opentaskbar_design::d2d::d2d_rect(rr.left + 4.0, rcy - 8.0, rr.left + 20.0, rcy + 8.0);
                                 if task.completed {
                                     dc.FillRoundedRectangle(&rounded(ck, 4.5), &accent_brush);
                                     dc.DrawLine(
@@ -1887,12 +1806,7 @@ impl DcompEngine {
                                         None,
                                     );
                                 }
-                                let txt_r = D2D_RECT_F {
-                                    left: ck.right + 10.0,
-                                    top: rr.top,
-                                    right: rr.right - 6.0,
-                                    bottom: rr.bottom,
-                                };
+                                let txt_r = opentaskbar_design::d2d::d2d_rect(ck.right + 10.0, rr.top, rr.right - 6.0, rr.bottom);
                                 draw_text(
                                     &task.title,
                                     &fmt_row,
@@ -1922,20 +1836,11 @@ impl DcompEngine {
                             );
                             let send_w = (todo.submit_label.chars().count() as f32 * 6.8 + 20.0)
                                 .clamp(58.0, 96.0);
-                            let send_r = D2D_RECT_F {
-                                left: (cr.right - 4.0 - send_w).max(cr.left + 60.0),
-                                top: cr.top + 4.0,
-                                right: cr.right - 4.0,
-                                bottom: cr.bottom - 4.0,
-                            };
+                            let send_r = opentaskbar_design::d2d::d2d_rect((cr.right - 4.0 - send_w).max(cr.left + 60.0), cr.top + 4.0, cr.right - 4.0, cr.bottom - 4.0);
                             draw_text(
                                 &todo.placeholder,
                                 &fmt_row,
-                                D2D_RECT_F {
-                                    left: cr.left + 10.0,
-                                    right: send_r.left - 8.0,
-                                    ..cr
-                                },
+                                opentaskbar_design::d2d::d2d_rect(cr.left + 10.0, cr.top, send_r.left - 8.0, cr.bottom),
                                 &muted_brush,
                             );
                             dc.FillRoundedRectangle(&rounded(send_r, 7.0), &accent_brush);
@@ -1947,20 +1852,13 @@ impl DcompEngine {
                         draw_text(
                             &fd.title,
                             &fmt_hd,
-                            D2D_RECT_F {
-                                right: (hd.left + title_w).min(hd.right - 64.0),
-                                ..hd
-                            },
+                            opentaskbar_design::d2d::d2d_rect(hd.left, hd.top, (hd.left + title_w).min(hd.right - 64.0), hd.bottom),
                             &p_brush,
                         );
                         draw_text(
                             &fd.count_label,
                             &fmt_small,
-                            D2D_RECT_F {
-                                left: hd.left + title_w + 4.0,
-                                right: (hd.right - 64.0).max(hd.left + title_w + 10.0),
-                                ..hd
-                            },
+                            opentaskbar_design::d2d::d2d_rect(hd.left + title_w + 4.0, hd.top, (hd.right - 64.0).max(hd.left + title_w + 10.0), hd.bottom),
                             &muted_brush,
                         );
                         if let Some(&clear_raw) = layout.buttons.first() {
@@ -2022,35 +1920,20 @@ impl DcompEngine {
                                 // Document icon with colored extension badge
                                 let tcx = (tr.left + tr.right) * 0.5;
                                 let doc_t = tr.top + 8.0;
-                                let doc_r = D2D_RECT_F {
-                                    left: tcx - 11.0,
-                                    top: doc_t,
-                                    right: tcx + 11.0,
-                                    bottom: doc_t + 26.0,
-                                };
+                                let doc_r = opentaskbar_design::d2d::d2d_rect(tcx - 11.0, doc_t, tcx + 11.0, doc_t + 26.0);
                                 dc.FillRoundedRectangle(&rounded(doc_r, 3.0), &fill2_brush);
                                 let (br, bg, bb) = tile.badge_rgb;
                                 let badge_b = dc.CreateSolidColorBrush(
                                     &color_rgba(br, bg, bb, 0.96),
                                     None,
                                 )?;
-                                let badge_r = D2D_RECT_F {
-                                    left: doc_r.left + 2.0,
-                                    top: doc_r.top + 13.0,
-                                    right: doc_r.right - 2.0,
-                                    bottom: doc_r.bottom - 3.0,
-                                };
+                                let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 2.0, doc_r.top + 13.0, doc_r.right - 2.0, doc_r.bottom - 3.0);
                                 dc.FillRoundedRectangle(&rounded(badge_r, 2.0), &badge_b);
                                 draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &white_brush);
                                 draw_text(
                                     &tile.name,
                                     &fmt_small_c,
-                                    D2D_RECT_F {
-                                        left: tr.left + 5.0,
-                                        top: doc_r.bottom + 4.0,
-                                        right: tr.right - 5.0,
-                                        bottom: (doc_r.bottom + 20.0).min(tr.bottom),
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(tr.left + 5.0, doc_r.bottom + 4.0, tr.right - 5.0, (doc_r.bottom + 20.0).min(tr.bottom)),
                                     &p_brush,
                                 );
                                 if hovered_tile
@@ -2077,20 +1960,12 @@ impl DcompEngine {
                             } else if hovered {
                                 dc.FillRoundedRectangle(&rounded(rr, 9.0), &fill_brush);
                             }
-                            let code_r = D2D_RECT_F {
-                                left: rr.left + 8.0,
-                                right: (rr.left + 62.0).min(rr.right - 24.0),
-                                ..rr
-                            };
+                            let code_r = opentaskbar_design::d2d::d2d_rect(rr.left + 8.0, rr.top, (rr.left + 62.0).min(rr.right - 24.0), rr.bottom);
                             draw_text(&row_data.code, &fmt_row_b, code_r, &p_brush);
                             draw_text(
                                 &row_data.display_name,
                                 &fmt_row,
-                                D2D_RECT_F {
-                                    left: code_r.right + 4.0,
-                                    right: (rr.right - 24.0).max(code_r.right + 8.0),
-                                    ..rr
-                                },
+                                opentaskbar_design::d2d::d2d_rect(code_r.right + 4.0, rr.top, (rr.right - 24.0).max(code_r.right + 8.0), rr.bottom),
                                 if row_data.active || hovered {
                                     &p_brush
                                 } else {
@@ -2137,12 +2012,7 @@ impl DcompEngine {
                                     },
                                 );
                                 let mcy = (mr.top + mr.bottom) * 0.5;
-                                let icon_rc = D2D_RECT_F {
-                                    left: mr.left,
-                                    top: mr.top + 8.0,
-                                    right: mr.right,
-                                    bottom: mcy + 4.0,
-                                };
+                                let icon_rc = opentaskbar_design::d2d::d2d_rect(mr.left, mr.top + 8.0, mr.right, mcy + 4.0);
                                 let _ = draw_fluent_str_d2d(
                                     self,
                                     dc,
@@ -2161,11 +2031,7 @@ impl DcompEngine {
                                 draw_text(
                                     &shot.modes[i],
                                     &fmt_small_c,
-                                    D2D_RECT_F {
-                                        top: mcy + 5.0,
-                                        bottom: mr.bottom - 6.0,
-                                        ..mr
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(mr.left, mcy + 5.0, mr.right, mr.bottom - 6.0),
                                     if pressed {
                                         &accent_brush
                                     } else if hovered {
@@ -2190,24 +2056,14 @@ impl DcompEngine {
                                 dc.FillRoundedRectangle(&rounded(th, 5.0), &fill2_brush);
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            left: th.left + 5.0,
-                                            top: th.top + 5.0,
-                                            right: th.right - 5.0,
-                                            bottom: th.bottom - 5.0,
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(th.left + 5.0, th.top + 5.0, th.right - 5.0, th.bottom - 5.0),
                                         2.5,
                                     ),
                                     &fill_brush,
                                 );
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            left: th.right - 16.0,
-                                            top: th.top + 11.0,
-                                            right: th.right - 8.0,
-                                            bottom: th.bottom - 8.0,
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(th.right - 16.0, th.top + 11.0, th.right - 8.0, th.bottom - 8.0),
                                         2.0,
                                     ),
                                     &accent_soft,
@@ -2223,12 +2079,7 @@ impl DcompEngine {
                                 draw_text(
                                     filename,
                                     &fmt_small,
-                                    D2D_RECT_F {
-                                        left: th.right + 10.0,
-                                        top: fr.top + 2.0,
-                                        right: name_r_limit.max(th.right + 20.0),
-                                        bottom: fr.bottom,
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(th.right + 10.0, fr.top + 2.0, name_r_limit.max(th.right + 20.0), fr.bottom),
                                     &s_brush,
                                 );
                             }
@@ -2309,10 +2160,7 @@ impl DcompEngine {
                                 )?;
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            right: (bar.left + fill_width).min(bar.right),
-                                            ..bar
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_width).min(bar.right), bar.bottom),
                                         radius,
                                     ),
                                     &fill,
@@ -2362,10 +2210,7 @@ impl DcompEngine {
                                 )?;
                                 dc.FillRoundedRectangle(
                                     &rounded(
-                                        D2D_RECT_F {
-                                            right: (bar.left + fill_width).min(bar.right),
-                                            ..bar
-                                        },
+                                        opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_width).min(bar.right), bar.bottom),
                                         radius,
                                     ),
                                     &fill,
@@ -2553,11 +2398,7 @@ impl DcompEngine {
                     }
                     // Optically center the play triangle inside its circular button.
                     let glyph_rc = if is_play && !media.playing {
-                        D2D_RECT_F {
-                            left: rc.left + 1.5,
-                            right: rc.right + 1.5,
-                            ..rc
-                        }
+                        opentaskbar_design::d2d::d2d_rect(rc.left + 1.5, rc.top, rc.right + 1.5, rc.bottom)
                     } else {
                         rc
                     };
@@ -2616,10 +2457,7 @@ impl DcompEngine {
                         )?;
                         dc.FillRoundedRectangle(
                             &rounded(
-                                D2D_RECT_F {
-                                    right: (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right),
-                                    ..bar
-                                },
+                                opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
                                 bar_r,
                             ),
                             &fill,
@@ -2807,10 +2645,7 @@ impl DcompEngine {
                         );
                         dc.FillRoundedRectangle(
                             &rounded(
-                                D2D_RECT_F {
-                                    right: (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right),
-                                    ..bar
-                                },
+                                opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
                                 bar_r,
                             ),
                             &fill,
@@ -2999,10 +2834,7 @@ impl DcompEngine {
                     )?;
                     dc.FillRoundedRectangle(
                         &rounded(
-                            D2D_RECT_F {
-                                right: (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right),
-                                ..bar
-                            },
+                            opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, (bar.left + fill_w.max(bar_r * 2.0)).min(bar.right), bar.bottom),
                             bar_r,
                         ),
                         &fill,
@@ -3062,12 +2894,7 @@ impl DcompEngine {
                     draw_text(
                         label,
                         &fmt_cal_dow,
-                        D2D_RECT_F {
-                            left: cl,
-                            top: dow_rc.top,
-                            right: cl + cell_w,
-                            bottom: dow_rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(cl, dow_rc.top, cl + cell_w, dow_rc.bottom),
                         &dow_brush,
                     );
                 }
@@ -3169,12 +2996,7 @@ impl DcompEngine {
                     };
                     let cl = grid_rc.left + col as f32 * cell_w;
                     let ct = grid_rc.top + row as f32 * cell_h;
-                    let cell_rect = D2D_RECT_F {
-                        left: cl,
-                        top: ct,
-                        right: cl + cell_w,
-                        bottom: ct + cell_h,
-                    };
+                    let cell_rect = opentaskbar_design::d2d::d2d_rect(cl, ct, cl + cell_w, ct + cell_h);
                     let day_u32 = day_num.max(0) as u32;
                     let is_today = in_month && day_u32 == clock.today_day;
                     let is_selected = in_month
@@ -3187,12 +3009,7 @@ impl DcompEngine {
                     let pill_sz = cell_w.min(cell_h).clamp(14.0, 20.0);
                     let cx = (cell_rect.left + cell_rect.right) * 0.5;
                     let cy = (cell_rect.top + cell_rect.bottom) * 0.5;
-                    let pill = D2D_RECT_F {
-                        left: cx - pill_sz * 0.5,
-                        top: cy - pill_sz * 0.5,
-                        right: cx + pill_sz * 0.5,
-                        bottom: cy + pill_sz * 0.5,
-                    };
+                    let pill = opentaskbar_design::d2d::d2d_rect(cx - pill_sz * 0.5, cy - pill_sz * 0.5, cx + pill_sz * 0.5, cy + pill_sz * 0.5);
                     if is_selected {
                         dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &selected_bg_brush);
                         if is_today {
@@ -3335,12 +3152,7 @@ impl DcompEngine {
                                     &note_dot_brush
                                 },
                             );
-                            let text_rc = D2D_RECT_F {
-                                left: crc.left + 14.0,
-                                top: crc.top,
-                                right: (drc.left - 2.0).max(crc.left + 18.0),
-                                bottom: crc.bottom,
-                            };
+                            let text_rc = opentaskbar_design::d2d::d2d_rect(crc.left + 14.0, crc.top, (drc.left - 2.0).max(crc.left + 18.0), crc.bottom);
                             draw_text(&entry.text, &fmt_drawer_chip, text_rc, &p_brush);
                             let del_hov = clock.hovered_delete_note == Some(idx);
                             if del_hov {
@@ -3384,12 +3196,7 @@ impl DcompEngine {
                         if clock.note_input_focused { 1.3 } else { 0.9 },
                         None,
                     );
-                    let in_text_rc = D2D_RECT_F {
-                        left: in_rc.left + 8.0,
-                        top: in_rc.top,
-                        right: (in_rc.right - 6.0).max(in_rc.left + 16.0),
-                        bottom: in_rc.bottom,
-                    };
+                    let in_text_rc = opentaskbar_design::d2d::d2d_rect(in_rc.left + 8.0, in_rc.top, (in_rc.right - 6.0).max(in_rc.left + 16.0), in_rc.bottom);
                     if clock.note_draft.is_empty() && !clock.note_input_focused {
                         draw_text(&clock.note_placeholder, &fmt_drawer_chip, in_text_rc, &s_brush);
                     } else {
@@ -3547,12 +3354,7 @@ impl DcompEngine {
                     if py + pill_h > pills_rc.bottom + 2.0 {
                         break;
                     }
-                    let prc = D2D_RECT_F {
-                        left: px,
-                        top: py,
-                        right: (px + pw).min(pills_rc.right),
-                        bottom: py + pill_h,
-                    };
+                    let prc = opentaskbar_design::d2d::d2d_rect(px, py, (px + pw).min(pills_rc.right), py + pill_h);
                     dc.FillRoundedRectangle(&rounded(prc, 6.0), &pill_bg);
                     draw_text(text, &fmt_pill, prc, &s_brush);
                     px += pw + pill_gap;
@@ -3671,12 +3473,7 @@ impl DcompEngine {
                     draw_text(
                         &row.day,
                         &fmt_day,
-                        D2D_RECT_F {
-                            left: rc.left,
-                            top: rc.top,
-                            right: day_r,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(rc.left, rc.top, day_r, rc.bottom),
                         &p_brush,
                     );
                     let (fglyph, fcol) = weather_visual(row.kind);
@@ -3684,12 +3481,7 @@ impl DcompEngine {
                         self,
                         dc,
                         fglyph,
-                        D2D_RECT_F {
-                            left: icon_l,
-                            top: rc.top,
-                            right: icon_r,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(icon_l, rc.top, icon_r, rc.bottom),
                         14.0,
                         fcol,
                         0.96,
@@ -3697,43 +3489,23 @@ impl DcompEngine {
                     draw_text(
                         &row.low_text,
                         &fmt_lo,
-                        D2D_RECT_F {
-                            left: lo_l,
-                            top: rc.top,
-                            right: lo_r,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(lo_l, rc.top, lo_r, rc.bottom),
                         &s_brush,
                     );
                     draw_text(
                         &row.high_text,
                         &fmt_hi,
-                        D2D_RECT_F {
-                            left: hi_l,
-                            top: rc.top,
-                            right: rc.right,
-                            bottom: rc.bottom,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(hi_l, rc.top, rc.right, rc.bottom),
                         &p_brush,
                     );
 
-                    let track_rc = D2D_RECT_F {
-                        left: bar_l,
-                        top: bar_cy - 2.5,
-                        right: bar_r,
-                        bottom: bar_cy + 2.5,
-                    };
+                    let track_rc = opentaskbar_design::d2d::d2d_rect(bar_l, bar_cy - 2.5, bar_r, bar_cy + 2.5);
                     dc.FillRoundedRectangle(&rounded(track_rc, 2.5), &track_brush);
 
                     let span_w = (bar_r - bar_l).max(1.0);
                     let s0 = row.bar_start.clamp(0.0, 0.9);
                     let s1 = row.bar_end.clamp((s0 + 0.18).min(1.0), 1.0);
-                    let fill_rc = D2D_RECT_F {
-                        left: bar_l + span_w * s0,
-                        top: track_rc.top,
-                        right: bar_l + span_w * s1,
-                        bottom: track_rc.bottom,
-                    };
+                    let fill_rc = opentaskbar_design::d2d::d2d_rect(bar_l + span_w * s0, track_rc.top, bar_l + span_w * s1, track_rc.bottom);
                     let stops = [
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
@@ -3811,12 +3583,7 @@ impl DcompEngine {
                                     .or_else(|| crypto_brand_color(&row.ticker)),
                             ),
                         };
-                        let icon = D2D_RECT_F {
-                            right: rc.left + 24.0,
-                            top: rc.top + 12.0,
-                            bottom: rc.bottom - 12.0,
-                            ..rc
-                        };
+                        let icon = opentaskbar_design::d2d::d2d_rect(rc.left, rc.top + 12.0, rc.left + 24.0, rc.bottom - 12.0);
                         if let Some(path) = path {
                             let color = if row.ticker == "AAPL" {
                                 pal.text_primary
@@ -3829,28 +3596,18 @@ impl DcompEngine {
                             draw_text(mark, &ticker, icon, &s_brush);
                         }
                         let split = rc.left + (rc.right - rc.left) * 0.5;
-                        let label = D2D_RECT_F {
-                            left: rc.left + 36.0,
-                            right: split,
-                            ..rc
-                        };
+                        let label = opentaskbar_design::d2d::d2d_rect(rc.left + 36.0, rc.top, split, rc.bottom);
                         if let Some(name) = row.name() {
                             draw_text(
                                 name,
                                 &ticker,
-                                D2D_RECT_F {
-                                    bottom: rc.top + 28.0,
-                                    ..label
-                                },
+                                opentaskbar_design::d2d::d2d_rect(label.left, label.top, label.right, rc.top + 28.0),
                                 &p_brush,
                             );
                             draw_text(
                                 &row.ticker,
                                 &fmt_label,
-                                D2D_RECT_F {
-                                    top: rc.top + 24.0,
-                                    ..label
-                                },
+                                opentaskbar_design::d2d::d2d_rect(label.left, rc.top + 24.0, label.right, label.bottom),
                                 &s_brush,
                             );
                         } else {
@@ -3859,15 +3616,7 @@ impl DcompEngine {
                         draw_text(
                             &row.price,
                             &price,
-                            D2D_RECT_F {
-                                left: split,
-                                bottom: if row.change.is_some() {
-                                    rc.top + 28.0
-                                } else {
-                                    rc.bottom
-                                },
-                                ..rc
-                            },
+                            opentaskbar_design::d2d::d2d_rect(split, rc.top, rc.right, if row.change.is_some() { rc.top + 28.0 } else { rc.bottom }),
                             &p_brush,
                         );
                         if let Some(change) = &row.change {
@@ -3883,11 +3632,7 @@ impl DcompEngine {
                             draw_text(
                                 change,
                                 &fmt_value,
-                                D2D_RECT_F {
-                                    left: split,
-                                    top: rc.top + 24.0,
-                                    ..rc
-                                },
+                                opentaskbar_design::d2d::d2d_rect(split, rc.top + 24.0, rc.right, rc.bottom),
                                 &brush,
                             );
                         }
@@ -3963,12 +3708,7 @@ impl DcompEngine {
                             &self.d2d_factory,
                             dc,
                             design::brand_paths::GITHUB_STAR_PATH,
-                            D2D_RECT_F {
-                                left: inner_l,
-                                top: hdr_cy - 8.0,
-                                right: inner_l + 16.0,
-                                bottom: hdr_cy + 8.0,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(inner_l, hdr_cy - 8.0, inner_l + 16.0, hdr_cy + 8.0),
                             star_rgb,
                             0.98,
                         );
@@ -3977,12 +3717,7 @@ impl DcompEngine {
                         draw_text(
                             total_stars,
                             &fmt_stars_total,
-                            D2D_RECT_F {
-                                left: count_l,
-                                top: inner_t,
-                                right: count_r,
-                                bottom: inner_t + hdr_h,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(count_l, inner_t, count_r, inner_t + hdr_h),
                             &p_brush,
                         );
                         if let Some(delta) = delta_text.as_deref().filter(|s| !s.is_empty()) {
@@ -3990,12 +3725,7 @@ impl DcompEngine {
                             draw_text(
                                 delta,
                                 &fmt_dev_title,
-                                D2D_RECT_F {
-                                    left: (count_r + 4.0).min(inner_r),
-                                    top: inner_t + 3.0,
-                                    right: (inner_r - 56.0).max(count_r + 4.0),
-                                    bottom: inner_t + hdr_h,
-                                },
+                                opentaskbar_design::d2d::d2d_rect((count_r + 4.0).min(inner_r), inner_t + 3.0, (inner_r - 56.0).max(count_r + 4.0), inner_t + hdr_h),
                                 delta_brush,
                             );
                         }
@@ -4003,12 +3733,7 @@ impl DcompEngine {
                             draw_text(
                                 &dev.meta,
                                 &fmt_dev_meta,
-                                D2D_RECT_F {
-                                    left: (inner_r - 80.0).max(count_l),
-                                    top: inner_t + 4.0,
-                                    right: inner_r,
-                                    bottom: inner_t + hdr_h,
-                                },
+                                opentaskbar_design::d2d::d2d_rect((inner_r - 80.0).max(count_l), inner_t + 4.0, inner_r, inner_t + hdr_h),
                                 &s_brush,
                             );
                         }
@@ -4138,12 +3863,7 @@ impl DcompEngine {
                         &self.d2d_factory,
                         dc,
                         crate::dock::dcomp::island_dev_icon_path(dev.icon),
-                        D2D_RECT_F {
-                            left: hdr_l,
-                            top: hdr_cy - 8.0,
-                            right: hdr_l + 16.0,
-                            bottom: hdr_cy + 8.0,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(hdr_l, hdr_cy - 8.0, hdr_l + 16.0, hdr_cy + 8.0),
                         pal.text_primary,
                         0.96,
                     );
@@ -4162,21 +3882,11 @@ impl DcompEngine {
                     draw_text(
                         &dev.title,
                         &fmt_gh_title,
-                        D2D_RECT_F {
-                            left: hdr_l + 24.0,
-                            top: hdr_t,
-                            right: title_r,
-                            bottom: hdr_t + hdr_h,
-                        },
+                        opentaskbar_design::d2d::d2d_rect(hdr_l + 24.0, hdr_t, title_r, hdr_t + hdr_h),
                         &p_brush,
                     );
                     if !dev.meta.is_empty() {
-                        let badge_rc = D2D_RECT_F {
-                            left: (hdr_r - badge_w).max(hdr_l + 24.0),
-                            top: hdr_t + 1.0,
-                            right: hdr_r,
-                            bottom: hdr_t + hdr_h - 1.0,
-                        };
+                        let badge_rc = opentaskbar_design::d2d::d2d_rect((hdr_r - badge_w).max(hdr_l + 24.0), hdr_t + 1.0, hdr_r, hdr_t + hdr_h - 1.0);
                         let (bg_rgb, fg_rgb) = if dev.meta_positive {
                             (pal.success, pal.success)
                         } else if dev.meta == opentaskbar_core::i18n::t("GitHubActivityWorkflowFailed")
@@ -4241,19 +3951,11 @@ impl DcompEngine {
                         let count_w = (self.live_text_width(&count_text, &fmt_gh_count, 36.0)
                             + 10.0)
                             .clamp(20.0, 40.0);
-                        let count_rc = D2D_RECT_F {
-                            left: (hdr_rc.right - count_w).max(hdr_rc.left + 16.0),
-                            top: hdr_rc.top + 1.0,
-                            right: hdr_rc.right,
-                            bottom: hdr_rc.bottom - 1.0,
-                        };
+                        let count_rc = opentaskbar_design::d2d::d2d_rect((hdr_rc.right - count_w).max(hdr_rc.left + 16.0), hdr_rc.top + 1.0, hdr_rc.right, hdr_rc.bottom - 1.0);
                         draw_text(
                             &col.label,
                             &fmt_gh_col,
-                            D2D_RECT_F {
-                                right: (count_rc.left - 4.0).max(hdr_rc.left),
-                                ..hdr_rc
-                            },
+                            opentaskbar_design::d2d::d2d_rect(hdr_rc.left, hdr_rc.top, (count_rc.left - 4.0).max(hdr_rc.left), hdr_rc.bottom),
                             &s_brush,
                         );
                         scratch.SetColor(&count_bg);
@@ -4281,11 +3983,7 @@ impl DcompEngine {
                                 draw_text(
                                     &row_text,
                                     &fmt_gh_row,
-                                    D2D_RECT_F {
-                                        left: row_rc.left + 4.0,
-                                        right: row_rc.right - 4.0,
-                                        ..row_rc
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(row_rc.left + 4.0, row_rc.top, row_rc.right - 4.0, row_rc.bottom),
                                     &p_brush,
                                 );
                                 btn_idx += 1;
@@ -4323,12 +4021,7 @@ impl DcompEngine {
                             &self.d2d_factory,
                             dc,
                             crate::dock::dcomp::island_dev_icon_path(dev.icon),
-                            D2D_RECT_F {
-                                left: inner_l,
-                                top: hdr_cy - 8.0,
-                                right: inner_l + 16.0,
-                                bottom: hdr_cy + 8.0,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(inner_l, hdr_cy - 8.0, inner_l + 16.0, hdr_cy + 8.0),
                             icon_rgb,
                             0.94,
                         );
@@ -4336,12 +4029,7 @@ impl DcompEngine {
                         draw_text(
                             &dev.title,
                             &fmt_dev_title,
-                            D2D_RECT_F {
-                                left: inner_l + 24.0,
-                                top: inner_t,
-                                right: (inner_r - meta_w).max(inner_l + 60.0),
-                                bottom: inner_t + hdr_h,
-                            },
+                            opentaskbar_design::d2d::d2d_rect(inner_l + 24.0, inner_t, (inner_r - meta_w).max(inner_l + 60.0), inner_t + hdr_h),
                             &p_brush,
                         );
                         if !dev.meta.is_empty() {
@@ -4353,12 +4041,7 @@ impl DcompEngine {
                             draw_text(
                                 &dev.meta,
                                 m_fmt,
-                                D2D_RECT_F {
-                                    left: (inner_r - 160.0).max(inner_l + 24.0),
-                                    top: inner_t + 2.0,
-                                    right: inner_r,
-                                    bottom: inner_t + hdr_h,
-                                },
+                                opentaskbar_design::d2d::d2d_rect((inner_r - 160.0).max(inner_l + 24.0), inner_t + 2.0, inner_r, inner_t + hdr_h),
                                 m_brush,
                             );
                         }
@@ -4375,12 +4058,7 @@ impl DcompEngine {
                                         draw_text(
                                             msg,
                                             &fmt_dev_item,
-                                            D2D_RECT_F {
-                                                left: inner_l,
-                                                top: body_t + 8.0,
-                                                right: inner_r,
-                                                bottom: content_b,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(inner_l, body_t + 8.0, inner_r, content_b),
                                             &s_brush,
                                         );
                                     }
@@ -4421,12 +4099,7 @@ impl DcompEngine {
                                             &self.d2d_factory,
                                             dc,
                                             glyph_path,
-                                            D2D_RECT_F {
-                                                left: inner_l,
-                                                top: rcy - 7.0,
-                                                right: inner_l + 14.0,
-                                                bottom: rcy + 7.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(inner_l, rcy - 7.0, inner_l + 14.0, rcy + 7.0),
                                             glyph_rgb,
                                             0.96,
                                         );
@@ -4437,32 +4110,17 @@ impl DcompEngine {
                                         draw_text(
                                             &item.title,
                                             &fmt_dev_item,
-                                            D2D_RECT_F {
-                                                left: inner_l + 22.0,
-                                                top: rt + 3.0,
-                                                right: title_r,
-                                                bottom: rb,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(inner_l + 22.0, rt + 3.0, title_r, rb),
                                             &p_brush,
                                         );
                                         draw_text(
                                             &item.number,
                                             &fmt_dev_meta,
-                                            D2D_RECT_F {
-                                                left: title_r + 4.0,
-                                                top: rt + 4.0,
-                                                right: (inner_r - badge_w - 6.0).max(title_r + 8.0),
-                                                bottom: rb,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(title_r + 4.0, rt + 4.0, (inner_r - badge_w - 6.0).max(title_r + 8.0), rb),
                                             &s_brush,
                                         );
                                         if !item.badge.is_empty() {
-                                            let brc = D2D_RECT_F {
-                                                left: inner_r - badge_w,
-                                                top: rcy - 8.5,
-                                                right: inner_r,
-                                                bottom: rcy + 8.5,
-                                            };
+                                            let brc = opentaskbar_design::d2d::d2d_rect(inner_r - badge_w, rcy - 8.5, inner_r, rcy + 8.5);
                                             dc.FillRoundedRectangle(&rounded(brc, 8.5), &badge_bg);
                                             draw_text(
                                                 &item.badge,
@@ -4518,12 +4176,7 @@ impl DcompEngine {
                                         draw_text(
                                             &name,
                                             &fmt_dev_key,
-                                            D2D_RECT_F {
-                                                left: col_x(col),
-                                                top: body_t,
-                                                right: col_x(col) + 26.0,
-                                                bottom: body_t + 11.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(col_x(col), body_t, col_x(col) + 26.0, body_t + 11.0),
                                             &s_brush,
                                         );
                                     }
@@ -4537,12 +4190,7 @@ impl DcompEngine {
                                         let y = grid_t + row as f32 * (grid.cell_h + DEV_HEATMAP_GAP);
                                         dc.FillRoundedRectangle(
                                             &rounded(
-                                                D2D_RECT_F {
-                                                    left: x,
-                                                    top: y,
-                                                    right: x + grid.cell_w,
-                                                    bottom: y + grid.cell_h,
-                                                },
+                                                opentaskbar_design::d2d::d2d_rect(x, y, x + grid.cell_w, y + grid.cell_h),
                                                 2.0,
                                             ),
                                             &brushes[level],
@@ -4565,12 +4213,7 @@ impl DcompEngine {
                                     layout.GetMetrics(&mut metrics)?;
                                     Ok(metrics.widthIncludingTrailingWhitespace.ceil())
                                 };
-                                let row = |left: f32, width: f32| D2D_RECT_F {
-                                    left,
-                                    top: ly - 1.0,
-                                    right: left + width,
-                                    bottom: ly + 12.0,
-                                };
+                                let row = |left: f32, width: f32| opentaskbar_design::d2d::d2d_rect(left, ly - 1.0, left + width, ly + 12.0);
                                 let more_w = text_w(more_label)?;
                                 let more_l = inner_r - more_w;
                                 // Five 9 DIP swatches on an 11 DIP pitch.
@@ -4582,12 +4225,7 @@ impl DcompEngine {
                                     let sx = sw_x + lvl as f32 * 11.0;
                                     dc.FillRoundedRectangle(
                                         &rounded(
-                                            D2D_RECT_F {
-                                                left: sx,
-                                                top: ly + 1.0,
-                                                right: sx + 9.0,
-                                                bottom: ly + 10.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(sx, ly + 1.0, sx + 9.0, ly + 10.0),
                                             2.0,
                                         ),
                                         brush,
@@ -4628,12 +4266,7 @@ impl DcompEngine {
                                 )?;
                                 for (i, cell) in cells.iter().take(cols).enumerate() {
                                     let x = inner_l + i as f32 * (col_w + gap);
-                                    let cell_rc = D2D_RECT_F {
-                                        left: x,
-                                        top: body_t,
-                                        right: (x + col_w).min(inner_r),
-                                        bottom: (body_t + grid_h).min(content_b),
-                                    };
+                                    let cell_rc = opentaskbar_design::d2d::d2d_rect(x, body_t, (x + col_w).min(inner_r), (body_t + grid_h).min(content_b));
                                     let val_brush = if cell.accent_positive {
                                         &ok_brush
                                     } else {
@@ -4644,42 +4277,26 @@ impl DcompEngine {
                                         draw_text(
                                             &cell.value,
                                             &fmt_dev_val_c,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top + 6.0,
-                                                bottom: cell_rc.top + 26.0,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top + 6.0, cell_rc.right, cell_rc.top + 26.0),
                                             val_brush,
                                         );
                                         draw_text(
                                             &cell.label,
                                             &fmt_dev_key_c,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top + 27.0,
-                                                bottom: cell_rc.bottom - 4.0,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top + 27.0, cell_rc.right, cell_rc.bottom - 4.0),
                                             &s_brush,
                                         );
                                     } else {
                                         draw_text(
                                             &cell.value,
                                             &fmt_dev_val,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top,
-                                                bottom: cell_rc.top + 21.0,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top, cell_rc.right, cell_rc.top + 21.0),
                                             val_brush,
                                         );
                                         draw_text(
                                             &cell.label,
                                             &fmt_dev_key,
-                                            D2D_RECT_F {
-                                                top: cell_rc.top + 22.0,
-                                                bottom: cell_rc.bottom,
-                                                ..cell_rc
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(cell_rc.left, cell_rc.top + 22.0, cell_rc.right, cell_rc.bottom),
                                             &s_brush,
                                         );
                                     }
@@ -4690,12 +4307,7 @@ impl DcompEngine {
                                 {
                                     let label_w = if label.is_empty() { 0.0 } else { 84.0 };
                                     let bar_r = (inner_r - label_w - 8.0).max(inner_l + 40.0);
-                                    let bar_rc = D2D_RECT_F {
-                                        left: inner_l,
-                                        top: sub_t + 4.0,
-                                        right: bar_r,
-                                        bottom: sub_t + 10.0,
-                                    };
+                                    let bar_rc = opentaskbar_design::d2d::d2d_rect(inner_l, sub_t + 4.0, bar_r, sub_t + 10.0);
                                     let track_b = dc.CreateSolidColorBrush(
                                         &color_rgba(
                                             ink.0,
@@ -4710,10 +4322,7 @@ impl DcompEngine {
                                     if fw > 1.0 {
                                         dc.FillRoundedRectangle(
                                             &rounded(
-                                                D2D_RECT_F {
-                                                    right: bar_rc.left + fw,
-                                                    ..bar_rc
-                                                },
+                                                opentaskbar_design::d2d::d2d_rect(bar_rc.left, bar_rc.top, bar_rc.left + fw, bar_rc.bottom),
                                                 3.0,
                                             ),
                                             &p_brush,
@@ -4723,12 +4332,7 @@ impl DcompEngine {
                                         draw_text(
                                             label,
                                             &fmt_dev_meta,
-                                            D2D_RECT_F {
-                                                left: bar_r + 8.0,
-                                                top: sub_t,
-                                                right: inner_r,
-                                                bottom: sub_t + 16.0,
-                                            },
+                                            opentaskbar_design::d2d::d2d_rect(bar_r + 8.0, sub_t, inner_r, sub_t + 16.0),
                                             &s_brush,
                                         );
                                     }
@@ -4805,31 +4409,18 @@ impl DcompEngine {
                     draw_text(
                         &row.label,
                         &fmt_label,
-                        D2D_RECT_F {
-                            right: rc.left + label_w,
-                            bottom: text_bottom,
-                            ..rc
-                        },
+                        opentaskbar_design::d2d::d2d_rect(rc.left, rc.top, rc.left + label_w, text_bottom),
                         &s_brush,
                     );
                     draw_text(
                         &row.value,
                         &fmt_value,
-                        D2D_RECT_F {
-                            left: (rc.left + label_w + 8.0).min(rc.right),
-                            bottom: text_bottom,
-                            ..rc
-                        },
+                        opentaskbar_design::d2d::d2d_rect((rc.left + label_w + 8.0).min(rc.right), rc.top, rc.right, text_bottom),
                         &p_brush,
                     );
                     if let Some(progress) = row.progress.filter(|p| p.is_finite()) {
                         let ratio = progress.clamp(0.0, 1.0);
-                        let bar = D2D_RECT_F {
-                            left: rc.left,
-                            top: rc.bottom - 5.0,
-                            right: rc.right,
-                            bottom: rc.bottom - 1.0,
-                        };
+                        let bar = opentaskbar_design::d2d::d2d_rect(rc.left, rc.bottom - 5.0, rc.right, rc.bottom - 1.0);
                         scratch.SetColor(&track);
                         dc.FillRoundedRectangle(&rounded(bar, 2.0), &scratch);
                         let fill_w = (bar.right - bar.left) * ratio;
@@ -4844,10 +4435,7 @@ impl DcompEngine {
                             scratch.SetColor(&color_rgba(color.0, color.1, color.2, 0.95));
                             dc.FillRoundedRectangle(
                                 &rounded(
-                                    D2D_RECT_F {
-                                        right: bar.left + fill_w.max(4.0),
-                                        ..bar
-                                    },
+                                    opentaskbar_design::d2d::d2d_rect(bar.left, bar.top, bar.left + fill_w.max(4.0), bar.bottom),
                                     2.0,
                                 ),
                                 &scratch,

@@ -1989,7 +1989,9 @@ fn match_pinned_app<'a>(apps: &'a [BackgroundApp], pin_key: &str) -> Option<&'a 
 #[derive(Clone, Copy)]
 struct PinnedMenuPlacement {
     point: POINT,
+    #[allow(dead_code)]
     align_bottom: bool,
+    #[allow(dead_code)]
     align_right: bool,
 }
 

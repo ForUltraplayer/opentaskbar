@@ -713,22 +713,6 @@ pub fn ordered_clipboard_entries(data: &LocalWidgetData) -> Vec<&ClipboardHistor
     entries
 }
 
-pub fn clipboard_entry_at(
-    store: &LocalWidgetStore,
-    index: usize,
-    search: &str,
-) -> io::Result<(u64, ClipboardEntryContent, bool)> {
-    let data = store
-        .data()
-        .ok_or_else(|| io::Error::other("local widget data is unavailable"))?;
-    ordered_clipboard_entries(data)
-        .into_iter()
-        .filter(|entry| clipboard_entry_matches(entry, search))
-        .nth(index)
-        .map(|entry| (entry.id, entry.content.clone(), entry.pinned))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))
-}
-
 pub fn clipboard_text_entry_at(
     store: &LocalWidgetStore,
     index: usize,

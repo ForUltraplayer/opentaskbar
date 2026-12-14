@@ -16,8 +16,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 pub const COMPACT_HEIGHT_DIPS: f32 = island_geo::COMPACT_HEIGHT_DIPS;
+#[allow(dead_code)]
 pub const EXPANDED_HEIGHT_DIPS: f32 = island_geo::EXPANDED_HEIGHT_DIPS;
-pub const MAX_WIDTH_DIPS: f32 = island_geo::MAX_WIDTH_DIPS;
 /// Chip height when the header has no page dots (single page).
 pub const CHIP_H_DIPS: f32 = 38.0;
 /// Chip height when the bottom of the header carries the page dots.
@@ -2626,46 +2626,12 @@ pub struct DetailLine {
     pub accent: bool,
 }
 
-impl DetailLine {
-    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            value: value.into(),
-            accent: false,
-        }
-    }
-
-    pub fn accent(mut self) -> Self {
-        self.accent = true;
-        self
-    }
-}
-
 /// Per-widget details provider result (`GetDetails()` on TimedWidgetTile / Clock / etc.).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WidgetDetails {
     pub widget_id: String,
     pub title: String,
     pub lines: Vec<DetailLine>,
-}
-
-impl WidgetDetails {
-    pub fn new(widget_id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self {
-            widget_id: widget_id.into(),
-            title: title.into(),
-            lines: Vec::new(),
-        }
-    }
-
-    pub fn line(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
-        self.lines.push(DetailLine::new(label, value));
-        self
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
 }
 
 /// Global input pre-process outcome. `Consumed` means the dock must not forward
@@ -2681,24 +2647,27 @@ pub enum IslandInput {
     Escape,
     Left,
     Right,
-    Other,
 }
 
 /// Island page specification: collapsed chip width and optional expanded width.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
 pub struct PageWidth {
     pub collapsed: f32,
     pub expanded: f32,
 }
 
+#[allow(dead_code)]
 pub const STANDARD_PAGE: PageWidth = PageWidth {
     collapsed: 168.0,
     expanded: island_geo::EXPANDED_PREFERRED_MIN_DIPS,
 };
+#[allow(dead_code)]
 pub const TIMED_PAGE: PageWidth = PageWidth {
     collapsed: 196.0,
     expanded: island_geo::EXPANDED_PREFERRED_MIN_DIPS,
 };
+#[allow(dead_code)]
 pub const MEDIA_PAGE: PageWidth = PageWidth {
     collapsed: 314.0,
     expanded: 560.0,

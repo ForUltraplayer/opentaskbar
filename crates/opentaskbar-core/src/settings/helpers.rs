@@ -1054,16 +1054,6 @@ impl DockSettings {
         );
     }
 
-    /// Every configured prayer location, primary first (when configured).
-    pub fn prayer_locations(&self) -> Vec<(String, String)> {
-        let mut locations: Vec<(String, String)> = Vec::new();
-        if let Some((country, city)) = self.prayer_location() {
-            locations.push((country.trim().to_ascii_uppercase(), city.trim().to_owned()));
-        }
-        locations.extend(self.prayer_extra_locations());
-        locations
-    }
-
     /// Dock widget IDs: primary keeps `prayer`, extras use `prayer@<slug>`.
     pub fn prayer_instance_ids(&self) -> Vec<String> {
         std::iter::once("prayer".to_owned())
@@ -1148,24 +1138,6 @@ impl DockSettings {
             }
         }
         out
-    }
-
-    pub fn set_markets_extra_symbols(&mut self, symbols: &[String]) {
-        let primary = normalized_market_symbol(&self.markets_primary_symbol)
-            .unwrap_or_else(default_markets_primary_symbol);
-        let mut kept = Vec::new();
-        for entry in symbols {
-            let Some(symbol) = normalized_market_symbol(entry) else {
-                continue;
-            };
-            if symbol != primary && !kept.contains(&symbol) {
-                kept.push(symbol);
-            }
-            if kept.len() + 1 >= MAX_MARKETS_SYMBOLS {
-                break;
-            }
-        }
-        self.set_extra_string_list("MarketsExtraSymbols", kept);
     }
 
     /// Every configured Markets ticker, primary first.
@@ -2169,11 +2141,6 @@ pub fn split_location_instance(id: &str) -> Option<(&str, &str)> {
     (!base.is_empty() && !slug.trim().is_empty()).then_some((base, slug.trim()))
 }
 
-/// Dock widget ID of an extra weather city, e.g. `weather@new_york`.
-pub fn weather_instance_id(city: &str) -> String {
-    weather_instance_id_at(city, 0)
-}
-
 pub(crate) fn weather_instance_id_at(city: &str, position: usize) -> String {
     let slug = location_slug(city);
     let slug = if slug.is_empty() {
@@ -2184,18 +2151,6 @@ pub(crate) fn weather_instance_id_at(city: &str, position: usize) -> String {
     format!("weather@{slug}")
 }
 
-/// Parses `weather@<slug>` into its slug.
-pub fn parse_weather_instance_id(id: &str) -> Option<String> {
-    let (base, slug) = split_location_instance(id)?;
-    base.eq_ignore_ascii_case("weather")
-        .then(|| slug.to_owned())
-}
-
-/// Dock widget ID of an extra prayer location, e.g. `prayer@tr_istanbul`.
-pub fn prayer_instance_id(country: &str, city: &str) -> String {
-    prayer_instance_id_at(country, city, 0)
-}
-
 pub(crate) fn prayer_instance_id_at(country: &str, city: &str, position: usize) -> String {
     let slug = location_slug(&format!("{}_{}", country.trim(), city.trim()));
     let slug = if slug.is_empty() {
@@ -2204,12 +2159,6 @@ pub(crate) fn prayer_instance_id_at(country: &str, city: &str, position: usize) 
         slug
     };
     format!("prayer@{slug}")
-}
-
-/// Parses `prayer@<slug>` into its slug.
-pub fn parse_prayer_instance_id(id: &str) -> Option<String> {
-    let (base, slug) = split_location_instance(id)?;
-    base.eq_ignore_ascii_case("prayer").then(|| slug.to_owned())
 }
 
 fn parse_prayer_location_token(token: &str) -> Option<(String, String)> {
@@ -2255,13 +2204,6 @@ fn parse_currency_pair_token(token: &str) -> Option<(String, String)> {
 const MARKETS_INSTANCE_PREFIX: &str = "markets:";
 const CRYPTO_INSTANCE_PREFIX: &str = "crypto:";
 const STOCK_MARKET_INSTANCE_PREFIX: &str = "stockmarket:";
-
-/// Dock widget ID of an additional Markets symbol, e.g. `markets:ETH`.
-pub fn markets_instance_id(symbol: &str) -> String {
-    let normalized =
-        normalized_market_symbol(symbol).unwrap_or_else(|| symbol.trim().to_ascii_uppercase());
-    format!("{MARKETS_INSTANCE_PREFIX}{normalized}")
-}
 
 /// Parses `markets:<SYMBOL>` (prefix ASCII case-insensitive) into an upper-case symbol.
 pub fn parse_markets_instance_id(id: &str) -> Option<String> {

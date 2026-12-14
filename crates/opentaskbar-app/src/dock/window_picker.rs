@@ -8,6 +8,8 @@
 //! [`crate::window_picker`]; this module owns the window, DWM registrations and the
 //! modal message loop. `super::preview` supplies the shared DWM identity type and
 //! the Aero-Peek teardown used by the rest of the dock.
+// The picker screen was removed (see `dock::tests`); implementation retained pending its removal decision.
+#![allow(dead_code)]
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
@@ -731,7 +733,6 @@ fn select_window(state: &mut PickerState) {
         let _ = tracker::activate_or_toggle_verified(&identity, 0);
         // The picker owns a separate window/state; ask the dock to record the
         // activated app so the next dock click toggles it instead of re-activating.
-        crate::dock::run::post_external_foreground_changed();
     }
 }
 

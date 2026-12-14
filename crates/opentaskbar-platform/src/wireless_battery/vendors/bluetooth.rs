@@ -505,13 +505,6 @@ impl BtTopology {
     }
 }
 
-/// A battery property on a connected, healthy device in the Bluetooth setup class.
-pub struct PnpBluetoothBattery {
-    pub instance: String,
-    pub name: String,
-    pub percent: u32,
-}
-
 pub fn collect_bluetooth_topology(cancel: &AtomicBool) -> Option<BtTopology> {
     let set = unsafe {
         SetupDiGetClassDevsW(

@@ -6,17 +6,6 @@
 )]
 use crate::*;
 
-pub fn action_row(id: u32, title: impl Into<String>, badge: Option<String>) -> FlyoutBlock {
-    FlyoutBlock::ActionRow {
-        id,
-        title: title.into(),
-        subtitle: None,
-        badge,
-        icon: None,
-        destructive: false,
-    }
-}
-
 pub const GROUPS_FLYOUT_ACTION_BASE: u32 = 100;
 pub const GROUPS_FLYOUT_ICON_PX: u32 = 32;
 
@@ -71,48 +60,6 @@ pub fn app_group_member_title(member_path: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(trimmed);
     prettify_app_stem(stem)
-}
-
-pub fn resolve_app_group_member_icon(member_path: &str) -> Option<FlyoutIcon> {
-    let trimmed = member_path.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut candidates = Vec::with_capacity(2);
-    if trimmed.to_ascii_lowercase().contains(r"\windowsapps\")
-        && let Some(aumid) = pins::resolve_windowsapps_aumid(trimmed)
-    {
-        candidates.push(format!("shell:AppsFolder\\{aumid}"));
-    }
-    candidates.push(trimmed.to_owned());
-
-    for cand in &candidates {
-        if let Some(raw) = icon_cache::read_cached_raw(cand) {
-            return Some(FlyoutIcon {
-                width: raw.width,
-                height: raw.height,
-                bgra: raw.pixels.to_vec(),
-            });
-        }
-    }
-    for cand in &candidates {
-        if let Some((width, height, bgra)) =
-            icon_cache::lookup_memory_cached(cand, GROUPS_FLYOUT_ICON_PX)
-        {
-            return Some(FlyoutIcon {
-                width,
-                height,
-                bgra,
-            });
-        }
-    }
-    icon_cache::resolve_first_valid(&candidates, GROUPS_FLYOUT_ICON_PX).map(
-        |(width, height, bgra)| FlyoutIcon {
-            width,
-            height,
-            bgra,
-        },
-    )
 }
 
 pub fn group_member_matches_running_window(

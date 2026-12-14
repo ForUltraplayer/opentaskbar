@@ -155,11 +155,6 @@ impl MarketQuote {
     }
 
     #[must_use]
-    pub fn compact_price(&self) -> String {
-        format_market_price_compact(&self.symbol, self.price)
-    }
-
-    #[must_use]
     pub fn full_price(&self) -> String {
         format_market_price_full(&self.symbol, self.price)
     }
@@ -537,33 +532,6 @@ pub fn format_market_delta(change_pct: f64) -> String {
     }
 }
 
-/// Normalizes a price series into `[0.18..=0.95]` so `FlyoutBlock::Chart` (which scales
-/// relative to the series maximum) renders price movement across the full plot height.
-#[must_use]
-pub fn normalize_market_sparkline(prices: &[f64]) -> Vec<f32> {
-    let valid: Vec<f64> = prices
-        .iter()
-        .copied()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .collect();
-    if valid.is_empty() {
-        return Vec::new();
-    }
-    if valid.len() == 1 {
-        return vec![0.55, 0.55];
-    }
-    let min = valid.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let span = max - min;
-    if !span.is_finite() || span <= f64::EPSILON * max.max(1.0) {
-        return vec![0.55; valid.len()];
-    }
-    valid
-        .into_iter()
-        .map(|v| (0.18 + ((v - min) / span) * 0.77) as f32)
-        .collect()
-}
-
 /// Computes the backoff delay (in seconds) after a failed or rate-limited fetch.
 #[must_use]
 pub fn markets_backoff_secs(consecutive_failures: u32, retry_after: Option<u32>) -> u64 {
@@ -842,14 +810,6 @@ where
         guard.status = MarketsStatus::Error;
     }
     spawned
-}
-
-// ---- Live-fetched Markets symbol catalog (zero hardcoded fallback) ----
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MarketCatalogEntry {
-    pub code: String,
-    pub label: String,
 }
 
 #[cfg(test)]

@@ -6,14 +6,16 @@ use std::sync::Mutex;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_CONTROL,
-    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
-    VK_SHIFT, keybd_event,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, keybd_event,
 };
 
 #[cfg(test)]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+#[cfg(test)]
 const VK_A_U16: u16 = 0x41;
 
+#[cfg(test)]
 static HELD_MODIFIERS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
 /// Generic `VK_SHIFT` / `VK_CONTROL` / `VK_MENU` are aliases: a key-up for the
@@ -31,6 +33,7 @@ const PHYSICAL_MODIFIERS: [u16; 8] = [
 ];
 
 /// Maps a generic or physical modifier to the physical key we can release.
+#[cfg(test)]
 fn physical_modifier(vk: u16) -> Option<u16> {
     match vk {
         VK_SHIFT => Some(VK_LSHIFT),
@@ -66,6 +69,7 @@ fn release_order(keys: Vec<u16>) -> Vec<u16> {
 
 /// Remembers a modifier pressed by a chord sender so `release_stuck_modifiers`
 /// can clean it up if a keystroke is lost during a session lock transition.
+#[cfg(test)]
 pub fn note_modifier_pressed(vk: u16) {
     let Some(vk) = physical_modifier(vk) else {
         return;
@@ -77,6 +81,7 @@ pub fn note_modifier_pressed(vk: u16) {
     }
 }
 
+#[cfg(test)]
 pub fn note_modifier_released(vk: u16) {
     let Some(vk) = physical_modifier(vk) else {
         return;
@@ -153,12 +158,11 @@ fn release_stuck_modifiers_with<H, F, G>(
 /// transition cannot leak into the next keystroke. `SendInput` emits real
 /// scan-code key-ups; `keybd_event` is the fallback if UIPI blocks injection.
 pub fn release_stuck_modifiers() {
-    release_stuck_modifiers_with(
-        &physical_modifiers,
-        &HELD_MODIFIERS,
-        &send_inputs,
-        &keybd_fallback,
-    );
+    #[cfg(test)]
+    let held = &HELD_MODIFIERS;
+    #[cfg(not(test))]
+    let held = &Mutex::new(Vec::new());
+    release_stuck_modifiers_with(&physical_modifiers, held, &send_inputs, &keybd_fallback);
 }
 
 fn key_input(vk: u16, flags: u32, scan: u16) -> INPUT {

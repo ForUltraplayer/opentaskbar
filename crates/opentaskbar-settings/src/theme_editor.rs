@@ -141,9 +141,6 @@ pub fn editor_tokens_for_category(category_index: usize) -> Vec<&'static str> {
         .collect()
 }
 
-/// Shared handler shape used by the theme-editor sliders.
-pub type UiHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
-
 pub const THEME_TOKEN_CATEGORIES: &[&str] = &[
     "SectionSurfaces",
     "ThemeCategoryText",

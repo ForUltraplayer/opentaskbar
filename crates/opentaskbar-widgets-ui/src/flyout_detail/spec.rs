@@ -1461,12 +1461,6 @@ impl WidgetRuntime {
         }
     }
 
-    /// Compact Day Progress flyout: current date, elapsed/remaining breakdown, and
-    /// Day / Week / Month / Year progress bars.
-    pub fn build_day_progress_spec() -> FlyoutSpec {
-        Self::build_period_progress_spec("dayprogress")
-    }
-
     /// Compact period progress flyout for `dayprogress`, `weekprogress`, `monthprogress`,
     /// or `yearprogress`: focused period hero + elapsed/remaining tiles + all four bars.
     pub fn build_period_progress_spec(canonical_id: &str) -> FlyoutSpec {

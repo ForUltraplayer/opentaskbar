@@ -13,6 +13,7 @@ pub(super) enum Move {
     End,
 }
 
+#[cfg(test)]
 pub(super) fn select(count: usize, current: Option<usize>, step: Move) -> Option<usize> {
     select_for_style(AltTabStyle::CoverFlow, count, current, step, 1)
 }
@@ -78,12 +79,6 @@ impl Spring {
         }
     }
 
-    pub fn shift_by(&mut self, delta: f32) {
-        if delta.is_finite() {
-            self.offset = (self.offset + delta).clamp(-6.0, 6.0);
-        }
-    }
-
     pub fn tick(&mut self, seconds: f32) {
         // Analytic solution for a critically damped spring, independent of timer jitter.
         const RATE: f32 = 24.0;
@@ -114,7 +109,6 @@ pub(super) struct Layout {
     pub strip_y: f32,
     pub dpi: f32,
     pub grid_cols: usize,
-    pub grid_rows: usize,
     pub grid_gap_x: f32,
     pub grid_gap_y: f32,
 }
@@ -129,7 +123,7 @@ impl Layout {
         // so full-screen/maximized windows fill the card 1:1 without zoom or letterboxing.
         let aspect = (h / w).clamp(0.5, 0.75);
 
-        let (width, height, center, grid_cols, grid_rows, grid_gap_x, grid_gap_y) = match style {
+        let (width, height, center, grid_cols, grid_gap_x, grid_gap_y) = match style {
             AltTabStyle::OverviewGrid => {
                 let visible = count.clamp(1, MAX_GRID_VISIBLE);
                 let cols = match visible {
@@ -149,17 +143,17 @@ impl Layout {
                     .clamp(78.0 * dpi, 270.0 * dpi);
                 let cw = cell_w.min(cell_h / aspect).round().max(96.0);
                 let ch = (cw * aspect).round().max(64.0);
-                (cw, ch, (w * 0.5, h * 0.46), cols, rows, gap_x, gap_y)
+                (cw, ch, (w * 0.5, h * 0.46), cols, gap_x, gap_y)
             }
             AltTabStyle::ReflectiveDeck => {
                 let cw = (w * 0.39).min(h * 0.74).round().max(160.0);
                 let ch = (cw * aspect).round().max(100.0);
-                (cw, ch, (w * 0.5, h * 0.39), 1, 1, 0.0, 0.0)
+                (cw, ch, (w * 0.5, h * 0.39), 1, 0.0, 0.0)
             }
             _ => {
                 let cw = (w * 0.42).min(h * 0.82).round().max(160.0);
                 let ch = (cw * aspect).round().max(100.0);
-                (cw, ch, (w * 0.5, h * 0.44), 1, 1, 0.0, 0.0)
+                (cw, ch, (w * 0.5, h * 0.44), 1, 0.0, 0.0)
             }
         };
 
@@ -178,7 +172,6 @@ impl Layout {
             strip_y,
             dpi,
             grid_cols,
-            grid_rows,
             grid_gap_x,
             grid_gap_y,
         }
@@ -539,11 +532,13 @@ impl Pose {
         }
     }
 
+    #[cfg(test)]
     pub fn project_point(self, layout: Layout, u: f32, v: f32) -> Option<(f32, f32)> {
         let m = self.matrix(layout);
         project_with_matrix(m, u, v)
     }
 
+    #[cfg(test)]
     pub fn projected_center(self, layout: Layout) -> Option<(f32, f32)> {
         self.project_point(layout, layout.width * 0.5, layout.height * 0.5)
     }

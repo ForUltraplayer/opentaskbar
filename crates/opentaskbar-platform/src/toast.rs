@@ -14,7 +14,6 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use windows::Data::Xml::Dom::XmlDocument;
@@ -188,7 +187,6 @@ pub struct ActiveToast {
 #[derive(Default)]
 struct ToastStateStore {
     active: Vec<ActiveToast>,
-    update_subscribers: Vec<Sender<()>>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -262,28 +260,10 @@ pub fn active_toasts() -> Vec<ActiveToast> {
     state.active.clone()
 }
 
-/// Subscribes to the `UpdateRequested` event.
-pub fn subscribe_update_requests() -> Receiver<()> {
-    let (tx, rx) = mpsc::channel();
-    lock().update_subscribers.push(tx);
-    rx
-}
-
-/// Raises `UpdateRequested`. Called by `handle_activation_argument`.
-pub fn notify_update_requested() {
-    let mut state = lock();
-    state.update_subscribers.retain(|tx| tx.send(()).is_ok());
-}
-
 /// Handles a toast activation CLI argument (`--update`, `action=update` or an update URL).
 pub fn handle_activation_argument(argument: &str) -> bool {
     let normalized = argument.trim().trim_start_matches('-').to_ascii_lowercase();
-    if normalized == "update" || normalized.starts_with("action=update") {
-        notify_update_requested();
-        true
-    } else {
-        false
-    }
+    normalized == "update" || normalized.starts_with("action=update")
 }
 
 #[cfg(test)]

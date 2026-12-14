@@ -509,6 +509,7 @@ pub fn battery_fill_fraction(percent: u32) -> f32 {
 
 /// Non-overlapping horizontal layout for one `AiDual` row: `(lbl_r, bar_l, bar_w, reset_rect)`.
 /// Never produces negative widths or right-edge overflow even on narrow chips.
+#[cfg(test)]
 pub fn ai_dual_row_geometry(width_dips: f32) -> (f32, f32, f32, Option<(f32, f32)>) {
     ai_dual_row_geometry_with_label(width_dips, 21.0)
 }
@@ -679,62 +680,6 @@ pub unsafe fn draw_bar(
                 None,
             )?;
             dc.FillRoundedRectangle(&rrect(l, t, l + fw, t + h, rad), &fb);
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn draw_arc_ring(
-    factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
-    cx: f32,
-    cy: f32,
-    rad: f32,
-    ratio: f32,
-    thickness: f32,
-    track: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
-    color: Rgb,
-    alpha: f32,
-    stroke: &ID2D1StrokeStyle,
-) -> Result<()> {
-    let clamped = ratio.clamp(0.0, 1.0);
-    let ell = D2D1_ELLIPSE {
-        point: Vector2 { X: cx, Y: cy },
-        radiusX: rad,
-        radiusY: rad,
-    };
-    unsafe {
-        dc.DrawEllipse(&ell, track, thickness, None);
-        let brush =
-            dc.CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, alpha), None)?;
-        if clamped >= 0.995 {
-            dc.DrawEllipse(&ell, &brush, thickness, None);
-        } else if clamped > 0.005 {
-            let end_ang = -std::f32::consts::FRAC_PI_2 + clamped * std::f32::consts::TAU;
-            let geom = factory.CreatePathGeometry()?;
-            let sink = geom.Open()?;
-            sink.BeginFigure(Vector2 { X: cx, Y: cy - rad }, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: Vector2 {
-                    X: cx + end_ang.cos() * rad,
-                    Y: cy + end_ang.sin() * rad,
-                },
-                size: D2D_SIZE_F {
-                    width: rad,
-                    height: rad,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: if clamped > 0.5 {
-                    D2D1_ARC_SIZE_LARGE
-                } else {
-                    D2D1_ARC_SIZE_SMALL
-                },
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-            dc.DrawGeometry(&geom, &brush, thickness, Some(stroke));
         }
     }
     Ok(())

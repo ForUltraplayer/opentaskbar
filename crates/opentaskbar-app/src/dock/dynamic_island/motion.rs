@@ -91,17 +91,24 @@ pub(crate) const OPEN_ALPHA_MS: f32 = 140.0;
 /// Close duration of every channel (the existing close curve).
 pub(crate) const CLOSE_MS: f32 = 130.0;
 /// Outgoing content fade.
+#[allow(dead_code)]
 pub(crate) const CONTENT_OUT_MS: f32 = 90.0;
 /// Outgoing content horizontal drift (DIPs).
+#[allow(dead_code)]
 pub(crate) const CONTENT_OUT_SHIFT_DIPS: f32 = 4.0;
 /// Incoming content fade and its delay.
+#[allow(dead_code)]
 pub(crate) const CONTENT_IN_MS: f32 = 160.0;
+#[allow(dead_code)]
 pub(crate) const CONTENT_IN_DELAY_MS: f32 = 40.0;
 /// Incoming content rise (DIPs).
+#[allow(dead_code)]
 pub(crate) const CONTENT_RISE_DIPS: f32 = 6.0;
 /// Incoming content horizontal hint in the navigation direction (DIPs).
+#[allow(dead_code)]
 pub(crate) const CONTENT_HINT_DIPS: f32 = 8.0;
 /// Toggle track color crossfade (the shared hover duration).
+#[allow(dead_code)]
 pub(crate) const TRACK_MS: f32 = 120.0;
 /// Hover plate fade in and out.
 pub(crate) const PLATE_IN_MS: f32 = 120.0;
@@ -109,10 +116,11 @@ pub(crate) const PLATE_OUT_MS: f32 = 90.0;
 /// Press plate opacity step.
 pub(crate) const PRESS_ALPHA_MS: f32 = 60.0;
 /// Press scale of a held primary button.
+#[allow(dead_code)]
 pub(crate) const PRESS_SCALE: f32 = 0.97;
 /// Discrete progress changes (countdown, day progress) and the battery gauge.
+#[allow(dead_code)]
 pub(crate) const FILL_MS: f32 = 260.0;
-pub(crate) const BATTERY_FILL_MS: f32 = 320.0;
 /// Two toggles (Awake main and keep-display), two fills.
 pub(crate) const TOGGLES: usize = 2;
 pub(crate) const FILLS: usize = 2;
@@ -369,6 +377,7 @@ pub(crate) struct CardMotionState {
     pub track: [TweenChannel; TOGGLES],
     /// Active pill `[x, w]`.
     pub pill: [SpringChannel; 2],
+    #[allow(dead_code)]
     pub pill_shown: bool,
     /// Hover plate `[x, y, w, h]` and opacity.
     pub plate: [SpringChannel; 4],
@@ -716,6 +725,7 @@ impl CardMotionState {
     // ---- content switch ----------------------------------------------------
 
     /// Crossfades to new content; `dir` is the navigation direction (−1, 0, 1).
+    #[allow(dead_code)]
     pub(crate) fn start_content_switch(&mut self, dir: f32, now: Instant) {
         let dir = finite_or(dir, 0.0).signum();
         self.content_alpha[0].start(1.0, 0.0, CONTENT_OUT_MS, Ease::Linear, now);
@@ -748,6 +758,7 @@ impl CardMotionState {
     // ---- controls ----------------------------------------------------------
 
     /// Glides toggle `idx` to on/off; `travel` is the thumb travel (DIPs).
+    #[allow(dead_code)]
     pub(crate) fn toggle(&mut self, idx: usize, on: bool, travel: f32, now: Instant) {
         let (Some(thumb), Some(track)) = (self.thumb.get_mut(idx), self.track.get_mut(idx)) else {
             return;
@@ -761,15 +772,8 @@ impl CardMotionState {
         }
     }
 
-    /// Places toggle `idx` without motion (first paint, data refresh).
-    pub(crate) fn set_toggle(&mut self, idx: usize, on: bool, travel: f32) {
-        if let (Some(thumb), Some(track)) = (self.thumb.get_mut(idx), self.track.get_mut(idx)) {
-            thumb.jump(if on { travel } else { 0.0 });
-            *track = TweenChannel::at(f32::from(u8::from(on)));
-        }
-    }
-
     /// Slides the active pill indicator to `(x, w)`; appears in place the first time.
+    #[allow(dead_code)]
     pub(crate) fn select_pill(&mut self, x: f32, w: f32, now: Instant) {
         if !self.pill_shown {
             self.pill[0].jump(x);
@@ -827,6 +831,7 @@ impl CardMotionState {
     }
 
     /// Press scale and press-plate opacity of the hovered control.
+    #[allow(dead_code)]
     pub(crate) fn set_press(&mut self, down: bool, now: Instant) {
         self.press.params = if down {
             SPRING_PRESS_DOWN
@@ -839,6 +844,7 @@ impl CardMotionState {
     }
 
     /// Eases fill `idx` to `ratio` (a value channel: no spring, no overshoot).
+    #[allow(dead_code)]
     pub(crate) fn set_fill(&mut self, idx: usize, ratio: f32, dur_ms: f32, now: Instant) {
         let enabled = self.enabled;
         let Some(fill) = self.fill.get_mut(idx) else {
@@ -857,6 +863,7 @@ impl CardMotionState {
 
     /// Runs fill `idx` linearly from `ratio` to empty over `remaining_secs`: one
     /// curve for the whole countdown, no per-second tick.
+    #[allow(dead_code)]
     pub(crate) fn run_countdown_fill(
         &mut self,
         idx: usize,
@@ -882,6 +889,7 @@ impl CardMotionState {
     }
 
     /// Freezes fill `idx` at its exact value (pause, reset).
+    #[allow(dead_code)]
     pub(crate) fn hold_fill(&mut self, idx: usize, now: Instant) {
         if let Some(fill) = self.fill.get_mut(idx) {
             fill.hold_at(now);

@@ -4,6 +4,7 @@
     clippy::duration_suboptimal_units
 )]
 use super::*;
+use crate::dock::layout::{centered_shell_rect, content_strip_width};
 
 /// Test-local forwards to the production `*_for`/`*_with` entry points (the
 /// old default-argument wrappers were removed as dead production code).
@@ -27,20 +28,11 @@ fn compute_window_rect(
     compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
 }
 
-fn read_stack_entries(path: &str) -> Option<Vec<layout::StackEntry>> {
-    read_stack_entries_bounded(path, layout::STACK_FLYOUT_MAX_ITEMS).map(|(entries, _)| entries)
-}
-
 fn widget_has_flyout_ci(id: &str) -> bool {
     let canonical = registry::canonical_widget_id(id);
     widgets::widget_has_flyout(canonical)
         || registry::widget_descriptor(canonical).is_some_and(|widget| widget.has_flyout)
         || widgets::widget_has_flyout(&id.to_ascii_lowercase())
-}
-
-/// Number of visible items in a folder stack (test helper; runtime hover uses `FolderSnapshotCache`).
-fn stack_item_count(path: &str) -> Option<usize> {
-    read_stack_entries(path).map(|entries| entries.len())
 }
 
 #[test]

@@ -220,6 +220,7 @@ pub fn is_pinned_token(token: &str) -> bool {
 }
 
 /// Insertion index with hysteresis to stop a drag from flickering between slots.
+#[cfg(test)]
 pub fn insertion_index(
     slots: &[(f32, f32)],
     pointer: f32,
@@ -418,20 +419,6 @@ pub fn build_quoted_arguments(args: &[String]) -> String {
         .join(" ")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TrayPinKeyKind {
-    Guid,
-    Uid,
-    Path,
-    Wildcard,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrayPinKey {
-    pub kind: TrayPinKeyKind,
-    pub value: String,
-}
-
 /// Dropping files onto the Recycle Bin icon deletes them; other drops are ignored.
 pub fn drop_targets_recycle_bin(hit_bin: bool, paths: &[String]) -> bool {
     hit_bin && !paths.is_empty() && paths.iter().all(|p| !p.trim().is_empty())
@@ -443,6 +430,7 @@ pub fn folder_stack_preview_cells(count: usize) -> Vec<(usize, usize)> {
     (0..count.min(8)).map(|i| (i % 4, i / 4)).collect()
 }
 
+#[cfg(test)]
 pub fn stack_badge_text(new_items: usize) -> String {
     if new_items == 0 {
         String::new()
@@ -551,12 +539,14 @@ pub const fn escape_cancels_drag(any_drag_active: bool) -> bool {
 
 /// One-shot latch read by the activation branches: a release reported after an
 /// Escape-cancelled gesture must not launch, open, resize or persist anything.
+#[cfg(test)]
 pub const fn click_after_drag_cancel(suppress: bool) -> bool {
     !suppress
 }
 
 /// Index of the first Escape keystroke in `vks`, bounded to `max` steps. Used by
 /// the pure routing policy to collapse a multi-key burst to one Escape edge.
+#[cfg(test)]
 pub fn first_escape_keydown(vks: &[u16], escape_vk: u16, max: usize) -> Option<usize> {
     vks.iter().take(max).position(|&vk| vk == escape_vk)
 }
@@ -585,12 +575,6 @@ pub const fn keyboard_escape_should_route(
     ctrl_down: bool,
 ) -> bool {
     vk_down && !injected && vk == escape_vk && !win_down && !ctrl_down
-}
-
-#[cfg(test)]
-/// Where focus goes after a flyout/stack closes (reference focus-return handling).
-pub fn focus_return_target(flyout_open: bool, dock_item: Option<usize>) -> Option<usize> {
-    if flyout_open { dock_item } else { None }
 }
 
 pub use opentaskbar_ui::layout::themed_full_width_active;

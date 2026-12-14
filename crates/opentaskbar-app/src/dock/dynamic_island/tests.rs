@@ -1746,6 +1746,7 @@ fn surface_livestream_palette_changes_with_live_count() {
     assert_ne!(idle.colors, live.colors);
     assert_ne!(idle.accent, live.accent);
 }
+#[test]
 fn worldclock_and_notes_surface_atmospheres_meet_wcag_aa_contrast_and_are_distinct() {
     use crate::widgets::media_ambient::wcag_contrast_ratio;
 

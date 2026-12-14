@@ -222,7 +222,6 @@ struct CardVisuals {
 #[derive(Clone, Copy, Debug)]
 struct HeightMorph {
     shift_per_dip: f32,
-    target: f32,
 }
 
 /// What the dismissal poll does with an Explorer press while the File Drop card is open.
@@ -1167,7 +1166,7 @@ impl IslandCardState<'_> {
             }
             let shown = model.shown_spec();
             let label = loc::t("WidgetOpenDetails");
-            let render = model.render(&shown, &label, dpi, is_dark, glass, hovered, pressed);
+            let render = model.render(&shown, &label, dpi, is_dark, hovered, pressed);
             (
                 key,
                 dcomp.create_island_detail_surface(&render),
@@ -1419,7 +1418,6 @@ impl IslandCardState<'_> {
         }
         let morph = HeightMorph {
             shift_per_dip: shift_px as f32 / delta,
-            target,
         };
         let curve = self.card_motion.height_curve(now);
         let (w, _) = self.size_px();

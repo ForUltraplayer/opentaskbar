@@ -5,6 +5,9 @@
 //! so they can be unit tested against the reference vectors; `dock::window_picker` owns the
 //! native Win32 popup, DWM thumbnails and the modal message loop.
 
+// The picker screen was removed (see `dock::tests`); implementation retained pending its removal decision.
+#![allow(dead_code)]
+
 use std::collections::HashSet;
 
 use opentaskbar_shell::tracker::RunningWindow;

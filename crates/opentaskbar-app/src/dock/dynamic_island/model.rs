@@ -27,6 +27,7 @@ fn main_dock_monitor<'a>(
 
 /// Returns whether Dynamic Island is effectively active on `device_name` given the
 /// current connected monitor snapshot and settings (ignoring follow-mouse relocation).
+#[allow(dead_code)]
 pub fn is_dynamic_island_active_on_monitor(
     monitors: &[MonitorInfo],
     settings: &DockSettings,
@@ -556,6 +557,7 @@ pub fn details_morph(
 
 /// `WidthForCurrentPage`: reference grows the island *height* to 246 DIP and picks an
 /// expanded width of at least 540 DIP (560 for media), never "collapsed + 246".
+#[allow(dead_code)]
 pub fn width_for_page(widget_id: &str, expanded: bool) -> f32 {
     let page = page_width(widget_id);
     if expanded {
@@ -565,6 +567,7 @@ pub fn width_for_page(widget_id: &str, expanded: bool) -> f32 {
     }
 }
 
+#[allow(dead_code)]
 pub fn page_width(widget_id: &str) -> PageWidth {
     match widget_id.to_ascii_lowercase().as_str() {
         "media" => MEDIA_PAGE,
@@ -577,7 +580,7 @@ pub fn page_width(widget_id: &str) -> PageWidth {
 // The former local copies silently diverged from production (different arity,
 // different `move_widget` offset type) and were tested instead of the real code.
 
-/// Mutable island state. `SetExpanded` starts a 180ms eased width transition;
+/// Mutable island state.
 /// `pre_process_input` consumes navigation keys while expanded.
 pub struct IslandState {
     pub visible: bool,
@@ -585,7 +588,6 @@ pub struct IslandState {
     pub expanded: bool,
     pub page_ids: Vec<String>,
     pub details: Option<WidgetDetails>,
-    pub(crate) animation_started: Option<Instant>,
     pub(crate) details_requested: bool,
 }
 
@@ -606,11 +608,11 @@ impl IslandState {
             expanded: false,
             page_ids,
             details: None,
-            animation_started: None,
             details_requested: false,
         }
     }
 
+    #[allow(dead_code)]
     pub fn current_widget(&self) -> Option<&str> {
         self.page_ids.get(self.page_index).map(String::as_str)
     }
@@ -621,27 +623,11 @@ impl IslandState {
             return false;
         }
         self.expanded = expanded;
-        self.animation_started = Some(Instant::now());
         if !expanded {
             self.details = None;
             self.details_requested = false;
         }
         true
-    }
-
-    pub fn animation_progress(&self, now: Instant) -> f32 {
-        let Some(started) = self.animation_started else {
-            return 1.0;
-        };
-        (now.saturating_duration_since(started).as_millis() as f32 / ISLAND_ANIM_MS as f32)
-            .clamp(0.0, 1.0)
-    }
-
-    #[cfg(test)]
-    pub fn animation_done(&self, now: Instant) -> bool {
-        self.animation_started.is_some_and(|started| {
-            now.saturating_duration_since(started) >= Duration::from_millis(ISLAND_ANIM_MS)
-        })
     }
 
     pub fn go_page(&mut self, direction: isize) -> bool {
@@ -685,7 +671,6 @@ impl IslandState {
         self.expanded = false;
         self.details = None;
         self.details_requested = false;
-        self.animation_started = None;
         self.page_index = 0;
     }
 }

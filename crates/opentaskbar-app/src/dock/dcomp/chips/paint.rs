@@ -96,20 +96,17 @@ struct IslandQuotePill<'a> {
     ticker: &'a str,
     value: &'a str,
     delta: Option<&'a str>,
+    #[allow(dead_code)]
     icon: Option<&'a WidgetIcon>,
-    color: Option<Rgb>,
-    stale: bool,
 }
 
 fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
-    use design::brand_paths::{crypto_brand_color, stock_brand_color};
     match spec {
         WidgetChipSpec::Crypto {
             icon,
             symbol,
             price,
             change,
-            stale,
             status,
             ..
         }
@@ -118,7 +115,6 @@ fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
             symbol,
             price,
             change,
-            stale,
             status,
             ..
         } => Some(IslandQuotePill {
@@ -126,20 +122,11 @@ fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
             value: price.as_deref().unwrap_or(status),
             delta: change.as_deref(),
             icon: Some(icon),
-            color: if matches!(spec, WidgetChipSpec::Crypto { .. }) {
-                crypto_brand_color(symbol)
-            } else if symbol == "AAPL" {
-                None
-            } else {
-                stock_brand_color(symbol)
-            },
-            stale: *stale,
         }),
         WidgetChipSpec::Currency {
             pair,
             rate,
             change,
-            stale,
             status,
             ..
         } => Some(IslandQuotePill {
@@ -147,8 +134,6 @@ fn quote_pill(spec: &WidgetChipSpec) -> Option<IslandQuotePill<'_>> {
             value: rate.as_deref().unwrap_or(status),
             delta: change.as_deref(),
             icon: None,
-            color: None,
-            stale: *stale,
         }),
         _ => None,
     }

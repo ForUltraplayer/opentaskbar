@@ -771,12 +771,6 @@ fn focus_existing_settings_window_with_deep_link(forward: Option<&DeepLink>) -> 
     true
 }
 
-/// Restores (if minimized) and focuses an existing Settings window. Returns `true` when one
-/// was found, in which case no second Settings process/window must be created.
-pub fn focus_existing_settings_window() -> bool {
-    focus_existing_settings_window_with_deep_link(None)
-}
-
 /// Per-session ownership of the Settings window, held for the `--settings` process lifetime.
 pub struct SettingsInstanceLock {
     _handle: isize,

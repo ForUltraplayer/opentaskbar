@@ -21,7 +21,6 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::{
@@ -41,15 +40,6 @@ use windows_sys::Win32::System::Threading::{
 
 /// Endpoint as `(endpoint id, friendly name)`.
 pub type AudioDevice = (String, String);
-
-/// Process-wide device generation. Every endpoint callback bumps it so consumers
-/// can invalidate cached device lists.
-static DEVICE_GENERATION: AtomicUsize = AtomicUsize::new(1);
-
-/// Current endpoint generation (increases on every consumed device event).
-pub fn device_generation() -> usize {
-    DEVICE_GENERATION.load(Ordering::Acquire)
-}
 
 // ---------------------------------------------------------------------------------------------
 // PolicyConfigClient (undocumented COM interface; declared locally to avoid Cargo.toml changes)

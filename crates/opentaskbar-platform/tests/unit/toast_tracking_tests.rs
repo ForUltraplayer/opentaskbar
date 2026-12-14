@@ -19,14 +19,10 @@ fn xml_escaping_and_templates() {
 }
 
 #[test]
-fn activation_raises_event_only_for_update() {
-    let rx = subscribe_update_requests();
+fn activation_argument_matches_update_forms() {
     assert!(handle_activation_argument("--update"));
     assert!(handle_activation_argument("action=update"));
     assert!(!handle_activation_argument("--settings"));
-    assert!(rx.try_recv().is_ok());
-    assert!(rx.try_recv().is_ok());
-    assert!(rx.try_recv().is_err());
 }
 
 #[test]

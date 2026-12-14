@@ -1304,22 +1304,6 @@ pub(crate) fn post_fullscreen_recheck() {
     }
 }
 
-/// Tells every dock that another app was activated by the window picker, so the
-/// dock records it for the click-to-toggle bridge.
-pub(crate) fn post_external_foreground_changed() {
-    let hwnds = {
-        let guard = ACTIVE_DOCK_HWNDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        collect_live_dock_hwnds(&guard)
-    };
-    for hwnd in hwnds {
-        // SAFETY: posting to a dock window; a destroyed window only makes it fail.
-        unsafe {
-            let _ = PostMessageW(hwnd as HWND, WM_APP_EXTERNAL_FOREGROUND, 0, 0);
-        }
-    }
-}
 pub unsafe extern "system" fn external_minimize_hook(
     _hook: HANDLE,
     event: u32,

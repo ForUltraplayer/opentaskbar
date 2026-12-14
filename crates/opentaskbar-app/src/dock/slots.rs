@@ -1458,7 +1458,6 @@ pub(super) fn build_slot_list(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_label: None,
                     group_members: Vec::new(),
                 });
             }
@@ -1589,7 +1588,6 @@ pub(super) fn build_slot_list(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_label: None,
                     group_members: Vec::new(),
                 });
             }
@@ -1653,7 +1651,6 @@ pub(super) fn build_slot_list(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_label: None,
             group_members: Vec::new(),
         });
     }
@@ -1724,7 +1721,6 @@ pub(super) fn build_slot_list(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_label: None,
             group_members: Vec::new(),
         });
     }
@@ -1853,7 +1849,7 @@ pub fn collapse_app_groups(
             primary_hwnd,
             _,
         ) = resolved[0].clone();
-        let (_, _, sec_icon_source, _, _, sec_label) = resolved[1].clone();
+        let (_, _, sec_icon_source, _, _, _sec_label) = resolved[1].clone();
 
         let mut combined_windows = Vec::new();
         let mut is_foreground = false;
@@ -1919,7 +1915,6 @@ pub fn collapse_app_groups(
             group_index: Some(gidx),
             group_id: group.id.clone(),
             secondary_icon_source: (!sec_icon_source.trim().is_empty()).then_some(sec_icon_source),
-            secondary_label: Some(sec_label),
             group_members,
         };
 
@@ -2333,17 +2328,6 @@ pub fn compute_window_rect_with(
     } else {
         rect
     }
-}
-
-/// Persisted `settings.extra` toggle (`1` = on, `0` = off). The default keeps
-/// the window picker available.
-pub fn extra_flag(settings: &DockSettings, key: &str, default: bool) -> bool {
-    settings
-        .extra
-        .get(key)
-        .and_then(|value| value.as_i64())
-        .map(|value| value != 0)
-        .unwrap_or(default)
 }
 
 #[cfg(test)]

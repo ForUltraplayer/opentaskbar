@@ -336,6 +336,7 @@ pub struct ScrollMetrics {
 /// `vp_left..vp_right` sits flush inside the dock pill (`pill_left + 1 .. pill_left + pill_w - 1`),
 /// with `CONTENT_EDGE_PAD_DIPS` inner padding on both ends. Content width comes from the same
 /// [`content_strip_width`] helper as pill auto-sizing (#185).
+#[cfg(test)]
 pub fn compute_scroll_metrics(
     vp_left: f32,
     vp_right: f32,
@@ -541,9 +542,9 @@ pub struct DockSlot {
     /// Stable id of the app group this slot was collapsed from (`""` when the
     /// slot is not a group slot). Set together with `group_index` by
     /// `collapse_app_groups`; unlike the index it survives group reordering.
+    #[allow(dead_code)]
     pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
-    pub(crate) secondary_label: Option<String>,
 }
 
 impl DockSlot {

@@ -54,6 +54,7 @@ pub fn fisheye_enabled(settings: &DockSettings) -> bool {
 
 /// Raised-cosine target scale shared by app slots and shell buttons.
 /// `expansion_fraction` is the captured budget fraction (1.0 = full radius).
+#[cfg(test)]
 pub fn fisheye_target_scale(
     settings: &DockSettings,
     pointer_x: Option<f32>,
@@ -377,6 +378,7 @@ impl WindowCreationFollowUp {
     }
 
     /// True while a follow-up chain is still pending.
+    #[cfg(test)]
     pub fn is_active(&self) -> bool {
         self.armed
     }
@@ -541,8 +543,6 @@ pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32
 
 /// Row cap for one folder-stack flyout.
 pub const STACK_FLYOUT_MAX_ITEMS: usize = 40;
-/// Item counts in the hover tooltip are re-read at most this often.
-pub const STACK_COUNT_TTL: Duration = Duration::from_secs(2);
 
 /// One child of a folder stack (pure data, filled by the dock from `read_dir`).
 #[derive(Clone, Debug, PartialEq, Eq)]

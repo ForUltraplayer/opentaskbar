@@ -17,16 +17,6 @@ pub use opentaskbar_ui::launcher_compat;
 
 pub mod icon_cache {
     pub use opentaskbar_platform::icon_cache::*;
-
-    /// Converts a cached process executable icon directly into a `FlyoutIcon`.
-    pub fn process_flyout_icon(exe_path: &str) -> Option<crate::ui::flyout::FlyoutIcon> {
-        let raw = opentaskbar_platform::icon_cache::extract_process_icon_cached(exe_path)?;
-        Some(crate::ui::flyout::FlyoutIcon {
-            width: raw.width,
-            height: raw.height,
-            bgra: raw.pixels.to_vec(),
-        })
-    }
 }
 
 pub use opentaskbar_design::theme_packs;

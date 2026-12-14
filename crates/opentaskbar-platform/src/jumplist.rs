@@ -42,7 +42,9 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2093,6 +2095,7 @@ pub fn resolve_working_directory(executable: &str, explicit: &str) -> String {
 }
 
 /// Explorer special-case: `explorer.exe /select,<path>` needs shell execute and `/select,`.
+#[cfg(test)]
 pub fn explorer_select(path: &str) -> BuildLaunchInfo {
     let mut info = BuildLaunchInfo::new("explorer.exe");
     info.arguments = format!("/select,{}", quote_argument(path));

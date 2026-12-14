@@ -245,23 +245,6 @@ fn overlapping(events: &[CalendarEvent], offset: i64, start: i64, end: i64) -> V
         .collect()
 }
 
-/// Cached occurrences overlapping the requested local month.
-pub fn events_for_month(settings: &DockSettings, year: i32, month: u32) -> Vec<CalendarEvent> {
-    if !(1..=12).contains(&month) {
-        return Vec::new();
-    }
-    let Some(events) = snapshot(settings).0 else {
-        return Vec::new();
-    };
-    let start = day_number((year, month, 1));
-    overlapping(
-        &events,
-        telemetry::local_utc_offset_secs(),
-        start,
-        start + i64::from(telemetry::days_in_month(year, month)) - 1,
-    )
-}
-
 /// Cached occurrences overlapping a local date, in feed order.
 pub fn events_for_date(settings: &DockSettings, date: Date) -> Vec<CalendarEvent> {
     let Some(events) = snapshot(settings).0 else {

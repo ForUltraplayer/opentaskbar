@@ -20,8 +20,6 @@ pub const LLKHF_INJECTED: u32 = 0x10;
 /// `LLKHF_ALTDOWN`: an Alt modifier was held for the low-level key event.
 pub const LLKHF_ALTDOWN: u32 = 0x20;
 /// Win32 class name of the shell's per-monitor XAML/CoreWindow island host.
-pub const CORE_WINDOW_CLASS: &str = "windows.ui.core.corewindow";
-pub const HOVER_INTENT_MS: u64 = 350;
 /// First-hover debounce before the thumbnail preview is shown.
 ///
 /// 100 ms keeps a short grace so a fast sweep across the dock does not flicker
@@ -156,6 +154,7 @@ pub fn section_width(cell: f32, gap: f32, count: usize) -> f32 {
 
 /// Total content width of the four dock sections, including both inner edges.
 /// Shared by pill auto-sizing and the scroll viewport so they cannot drift.
+#[cfg(test)]
 pub fn content_strip_width(shell_w: f32, apps_w: f32, widgets_w: f32, trail_w: f32) -> f32 {
     content_strip_width_with_edge_pad(shell_w, apps_w, widgets_w, trail_w, CONTENT_EDGE_PAD_DIPS)
 }
@@ -171,6 +170,7 @@ pub(crate) fn content_strip_width_with_edge_pad(
 }
 
 /// DIP rect of a shell cell centered on `center_x` (anchor/hit-test/draw parity).
+#[cfg(test)]
 pub fn centered_shell_rect(
     center_x: f32,
     base: f32,
@@ -254,7 +254,6 @@ pub const SLOT_EXPANSION_FACTOR: f32 = 0.95;
 pub const MAX_LIFT_DIPS: f32 = 4.0;
 pub const MIN_NO_OVERLAP_GAP_DIPS: f32 = 4.0;
 pub const SPRING_STIFFNESS: f32 = 280.0;
-pub const SPRING_DAMPING: f32 = 30.0;
 /// Crisp tracking spring while the pointer is over the apps strip.
 pub const HOVER_SPRING_STIFFNESS: f32 = 500.0;
 /// Softer decay once the pointer leaves (critically damped, no overshoot).
@@ -522,25 +521,6 @@ pub fn side_dock_height_dips(
     let natural = cell_dips * count + chrome_dips + 24.0 + desktop_inset;
     let available = available_dips.max(MIN_CELL_SIZE_DIPS);
     natural.clamp((MIN_CELL_SIZE_DIPS + chrome_dips).min(available), available)
-}
-
-/// Window classes that must never be treated as overlapping application windows.
-pub fn is_shell_overlay_class(class_name: &str) -> bool {
-    matches!(
-        class_name.to_ascii_lowercase().as_str(),
-        "progman"
-            | "workerw"
-            | "shell_traywnd"
-            | "shell_secondarytraywnd"
-            | "xamlexplorerhostislandwindow"
-            | "multitaskingviewframe"
-            | "taskswitcherwnd"
-            // Windows 10/11 Start flyout and its light-dismiss surface. Without these,
-            // smart auto-hide sees Start as an overlapping app window.
-            | CORE_WINDOW_CLASS
-            | "startmenusizingframe"
-            | "shell_lightdismissoverlay"
-    )
 }
 
 /// `WM_APP_WINKEY_REVEAL` posts from the low-level hook must ignore injected

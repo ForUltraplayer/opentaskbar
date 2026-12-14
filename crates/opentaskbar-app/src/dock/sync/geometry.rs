@@ -1664,41 +1664,6 @@ impl DockState {
         ))
     }
 
-    /// DIP rect of the shell button under the *live* (possibly magnified)
-    /// layout. Unlike `shell_button_anchor_dips` this follows the same geometry
-    /// that hit-testing uses at press time, so a flyout lands on the cell the
-    /// user actually clicked. The press scale shrinks the cell symmetrically
-    /// around its center; we fold it in so the anchor matches the pressed cell.
-    pub(crate) fn live_shell_button_anchor_dips(&self, kind: ShellButton) -> Option<DipRect> {
-        if !is_shell_button_visible(&self.settings, kind) {
-            return None;
-        }
-        let base = self.size_profile().cell;
-        let now = Instant::now();
-        let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry_at(now);
-        let sm = self.live_scroll_metrics();
-        let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let pill = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
-        let (main_start, main_end) = axis.main_span(pill);
-        let (cross_start, cross_end) = axis.cross_span(pill);
-        let center = self
-            .shell_center_x_with(kind, &sm, false)
-            .clamp(main_start + 1.0, (main_end - 1.0).max(main_start + 1.0));
-        let pressed = self.pressed_shell == Some(kind);
-        let scale = if pressed {
-            self.shell_press_scales[kind.index()]
-        } else {
-            1.0
-        };
-        let half = base * 0.5 * scale;
-        Some(axis.rect(
-            center - half,
-            cross_start + 4.0,
-            center + half,
-            cross_end - 4.0,
-        ))
-    }
-
     /// Physical screen rect of a shell button in the current dock window, built
     /// on `shell_button_anchor_dips` (the resting layout). This is exactly the
     /// rect `refresh_shell_button_anchors` publishes, so the press-time anchor
@@ -1711,21 +1676,6 @@ impl DockState {
         }
         let window = (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom);
         shell_button_screen_anchor_in(window, self.shell_button_anchor_dips(kind), self.dpi)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn live_shell_button_screen_anchor(
-        &self,
-        kind: ShellButton,
-    ) -> (i32, i32, i32, i32) {
-        let mut win_rc: RECT = unsafe { std::mem::zeroed() };
-        unsafe {
-            GetWindowRect(self.hwnd as HWND, &mut win_rc);
-        }
-        let window = (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom);
-        self.live_shell_button_anchor_dips(kind)
-            .map(|button| anchor_from_window_rect(window, button, self.dpi))
-            .unwrap_or((0, 0, 0, 0))
     }
 
     /// Publishes the screen rects of the dock's Start, Search and tray/notification

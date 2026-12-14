@@ -293,6 +293,7 @@ pub fn restore_hop_dips(tau: f32) -> f32 {
 }
 
 /// Distributes slot expansions without ever exceeding the available budget.
+#[cfg(test)]
 pub fn compute_slot_extras(scales: &[f32], base_sizes: &[f32], available: f32) -> Vec<f32> {
     let count = scales.len().min(base_sizes.len());
     let extras = (0..count)
@@ -328,6 +329,7 @@ fn fit_slot_extras(mut extras: Vec<f32>, available: f32) -> Vec<f32> {
     extras
 }
 
+#[cfg(test)]
 pub fn compute_safe_lift(scale: f32, max_scale: f32, icon_size: f32, headroom: f32) -> f32 {
     compute_safe_lift_with(MAX_LIFT_DIPS, scale, max_scale, icon_size, headroom)
 }
@@ -364,7 +366,6 @@ pub fn compute_preview_clearance(icon_size: f32, effective_max_scale: f32) -> f3
 
 #[derive(Clone, Copy, Debug)]
 pub struct ExpansionBudget {
-    pub available_dips: f32,
     pub fraction: f32,
     pub effective_max_scale: f32,
 }
@@ -388,29 +389,11 @@ pub fn capture_expansion_budget(
     let available = free_expansion(cross_extent_dips, used_dips, overflow_dips);
     let fraction = compute_expansion_fraction(cell_size, permitted, available);
     ExpansionBudget {
-        available_dips: available,
         fraction,
         effective_max_scale: compute_effective_max_scale(
             cell_size, icon_size, permitted, available,
         ),
     }
-}
-
-#[cfg(test)]
-/// True when the pointer's main-axis coordinate is inside the non-magnified rest span.
-pub fn is_axis_in_non_magnified_rest_span(
-    edge: DockEdge,
-    axis_position: f32,
-    viewport_start: f32,
-    viewport_end: f32,
-    rest_start: f32,
-    rest_end: f32,
-) -> bool {
-    if axis_position < viewport_start || axis_position > viewport_end {
-        return true;
-    }
-    let _ = edge;
-    axis_position < rest_start || axis_position > rest_end
 }
 
 /// `ApplicationIconProvider.UseHoverIcon`: only swap to the hover variant when
