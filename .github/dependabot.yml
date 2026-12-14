@@ -11,6 +11,9 @@ updates:
     groups:
       cargo-updates:
         patterns: ['*']
+    ignore:
+      # Hold windows-rs updates until GPUI/plainui and accesskit_windows migrate off 0.62.
+      - dependency-name: "windows*"
 
   - package-ecosystem: github-actions
     directory: /
