@@ -238,15 +238,16 @@ fn dragged_widget_lift_is_mode_independent_and_inward() {
         can_scroll_left: false,
         can_scroll_right: false,
     };
-    let drag = WidgetDragState {
-        from_index: 0,
-        origin_x: 100.0,
-        current_x: 140.0,
-        grab_offset_x: 0.0,
-        active: true,
-    };
+    // Displayed center 140 (pointer 140, grabbed at the center), fully lifted.
     let rect = (60.0, 20.0, 140.0, 60.0);
-    let lifted = dragged_widget_rect(DockAxis::Horizontal, DockEdge::Bottom, rect, drag, &sm);
+    let lifted = dragged_widget_rect(
+        DockAxis::Horizontal,
+        DockEdge::Bottom,
+        rect,
+        140.0,
+        1.0,
+        &sm,
+    );
     assert_eq!(
         lifted,
         (100.0, 20.0 - EDIT_LIFT_DIPS, 180.0, 60.0 - EDIT_LIFT_DIPS)
@@ -255,10 +256,30 @@ fn dragged_widget_lift_is_mode_independent_and_inward() {
         DockAxis::Vertical,
         DockEdge::Left,
         (20.0, 60.0, 60.0, 140.0),
-        drag,
+        140.0,
+        1.0,
         &sm,
     );
     assert_eq!(left.0, 20.0 + EDIT_LIFT_DIPS);
+    // The lift spring scales the elevation: half way, then resting.
+    let half = dragged_widget_rect(
+        DockAxis::Horizontal,
+        DockEdge::Bottom,
+        rect,
+        140.0,
+        0.5,
+        &sm,
+    );
+    assert_eq!(half.1, 20.0 - EDIT_LIFT_DIPS * 0.5);
+    let rest = dragged_widget_rect(
+        DockAxis::Horizontal,
+        DockEdge::Bottom,
+        rect,
+        100.0,
+        0.0,
+        &sm,
+    );
+    assert_eq!(rest, rect);
 }
 
 #[test]
@@ -308,7 +329,13 @@ fn mixed_drag_and_removal_survive_a_settings_round_trip() -> std::io::Result<()>
     settings.set_widget_enabled("clock", true);
     settings.set_widget_enabled("audio", true);
     let visible = ["widget:Audio", layout::TRAY_GROUP_TOKEN, "widget:Clock"].map(String::from);
-    let target = drag_reorder_target(&[(0.0, 60.0), (66.0, 44.0), (116.0, 80.0)], 5.0, 2, 6.0);
+    let target = drag_reorder_target_centers(
+        &[(0.0, 60.0), (66.0, 44.0), (116.0, 80.0)],
+        5.0,
+        2,
+        2,
+        REORDER_HYSTERESIS_RATIO,
+    );
     assert_eq!(target, 0);
     let order = layout::move_content_token(&[], &visible, &visible[2], target);
     save_widget_order(&mut settings, &order);

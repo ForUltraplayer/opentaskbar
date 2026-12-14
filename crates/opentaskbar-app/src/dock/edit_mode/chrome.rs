@@ -582,23 +582,25 @@ impl DockState {
         Ok(())
     }
 
-    /// Lift shadows under the app ghost and a dragged widget, in every mode.
+    /// Lift shadows under the app ghost and a lifted widget, in every mode.
+    /// Each rect comes with its lift (`0.0..=1.0`), which fades the shadow in
+    /// on grab and out as the item lands, on the compositor opacity only.
     pub(in crate::dock) fn sync_drag_shadows(
         &mut self,
-        ghost: Option<DipRect>,
-        widget: Option<DipRect>,
+        ghost: Option<(DipRect, f32)>,
+        widget: Option<(DipRect, f32)>,
     ) {
         let edge = effective_edge(&self.settings);
         let away = -layout::bounce_direction(edge) * 2.0;
         let axis = layout::axis_for_edge(edge);
-        let widget = widget.map(|rect| {
+        let widget = widget.map(|(rect, lift)| {
             let (l, r) = axis.main_span(rect);
             let (t, b) = axis.cross_span(rect);
-            axis.rect(l, t + away, r, b + away)
+            (axis.rect(l, t + away, r, b + away), lift)
         });
-        let ghost = ghost.map(|(l, _, r, b)| {
+        let ghost = ghost.map(|((l, _, r, b), lift)| {
             let w = r - l;
-            (l + w * 0.18, b - 4.0, r - w * 0.18, b + 4.0)
+            ((l + w * 0.18, b - 4.0, r - w * 0.18, b + 4.0), lift)
         });
         let alpha = if self.is_dark { 0.28 } else { 0.18 };
         let results = [
@@ -615,7 +617,7 @@ impl DockState {
 
     fn place_shadow(
         &mut self,
-        rect: Option<DipRect>,
+        rect: Option<(DipRect, f32)>,
         blur: f32,
         ghost: bool,
         alpha: f32,
@@ -626,7 +628,7 @@ impl DockState {
         } else {
             &mut self.edit.shadows.widget
         };
-        let Some((l, t, r, b)) = rect else {
+        let Some(((l, t, r, b), lift)) = rect else {
             if let Some(shadow) = slot {
                 shadow.node.hide();
             }
@@ -667,12 +669,13 @@ impl DockState {
             )?))?;
             shadow.key = key;
         }
+        // Sub-pixel like the item it sits under, so the two never drift apart.
         shadow.node.set_rect_and_opacity(
             1.0,
             1.0,
-            ((l - blur) * dpi).round(),
-            ((t - blur) * dpi).round(),
-            1.0,
+            (l - blur) * dpi,
+            (t - blur) * dpi,
+            lift.clamp(0.0, 1.0),
         );
         Ok(())
     }

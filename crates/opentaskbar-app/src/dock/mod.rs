@@ -144,6 +144,7 @@ use opentaskbar_core::wide;
 
 mod autohide;
 pub(crate) mod clipboard_history;
+mod drag_physics;
 mod edit_mode;
 mod effects;
 mod flyouts;
@@ -160,6 +161,7 @@ mod sync;
 mod visual;
 mod worker_queue;
 
+use self::drag_physics::{DragPhysics, DragPose, Landing, REORDER_HYSTERESIS_RATIO};
 pub use self::effects::*;
 pub use self::messages::*;
 pub use self::metrics::*;

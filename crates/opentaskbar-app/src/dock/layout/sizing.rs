@@ -182,6 +182,7 @@ pub fn step_spring_with(
 
 // The spring math itself lives in `opentaskbar_ui::motion`, shared with the
 // island cards and flyouts; the dock keeps its unit-specific tunings here.
+use opentaskbar_ui::motion::MotionPreset;
 pub use opentaskbar_ui::motion::{ScalarSpringParams, step_scalar_spring};
 
 /// Icon squish while a button is held down.
@@ -204,15 +205,10 @@ pub const SPRING_PRESS_RELEASE: ScalarSpringParams = ScalarSpringParams {
     vel_eps: 0.015,
 };
 
-/// Neighbour slide while items are reordered (DIPs).
-pub const SPRING_SLIDE: ScalarSpringParams = ScalarSpringParams {
-    omega: 26.0,
-    zeta: 1.0,
-    min_bound: -2000.0,
-    max_bound: 2000.0,
-    pos_eps: 0.04,
-    vel_eps: 0.2,
-};
+/// Neighbour slide while items are reordered, and the landing of a dropped
+/// item (DIPs). The shared `Fluid` tuning gives a swap a slight, organic
+/// settle; a retarget keeps the current velocity, so rapid swaps never jerk.
+pub const SPRING_SLIDE: ScalarSpringParams = MotionPreset::Fluid.spring(-2000.0, 2000.0, 0.04, 0.2);
 
 /// Auto-hide reveal progress.
 pub const SPRING_HIDE_REVEAL: ScalarSpringParams = ScalarSpringParams {

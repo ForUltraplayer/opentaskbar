@@ -12,6 +12,8 @@ impl DockState {
         // the VSync path, and no exiting slots waiting for a close animation that
         // will never be ticked. Snap EVERY animated channel to target in one pass.
         if !self.animations_effective() {
+            // Applies the last pointer move; every drag channel jumps.
+            self.step_drag_physics(0.0);
             let previous_count = self.slots.len();
             if self.content_order_drag.is_none() {
                 self.slots.retain(|slot| !slot.is_exiting());
@@ -124,6 +126,8 @@ impl DockState {
             let previous_count = self.slots.len();
             self.slots.retain(|slot| !slot.exit_finished(now));
             if self.slots.len() != previous_count {
+                // App indices shift: a landing ghost could hide the wrong slot.
+                self.landing = None;
                 self.rebuild_visual_tree();
                 self.sync_window_bounds();
                 self.update_hovered_index_from_mouse();
@@ -140,7 +144,9 @@ impl DockState {
         // Continuous inertial scrolling matching reference DockScrollViewer (`tau = 0.045s`).
         let scroll_k = 1.0 - (-dt / 0.045).exp();
         // Stationary drag must NOT keep `moving = true` when no transition is running.
-        let mut moving = edit_moving;
+        // The pointer of an item drag is applied here, once per frame, before
+        // the slide springs its reorder retargets step.
+        let mut moving = self.step_drag_physics(dt) || edit_moving;
 
         let scroll_metrics = self.live_scroll_metrics();
         let max_scroll = scroll_metrics.max_scroll;
@@ -592,6 +598,9 @@ impl DockState {
             .collect();
         self.scroll_target = self.scroll_offset;
         self.arm_edit_hold(source);
+        // A new grab ends any landing at once; the item starts where it shows.
+        self.landing = None;
+        let shown_center = cells[from].center() + self.content_item_slide_x(source);
         self.content_order_drag = Some(ContentOrderDrag {
             source,
             pointer_x,
@@ -602,6 +611,8 @@ impl DockState {
             from,
             target: from,
             preview: None,
+            physics: DragPhysics::new(shown_center),
+            centers: Vec::new(),
         });
     }
 
@@ -642,7 +653,10 @@ impl DockState {
         }
     }
 
-    fn content_slide_mut(&mut self, item: layout::ContentItem) -> Option<(&mut f32, &mut f32)> {
+    pub(crate) fn content_slide_mut(
+        &mut self,
+        item: layout::ContentItem,
+    ) -> Option<(&mut f32, &mut f32)> {
         match item {
             layout::ContentItem::App(index) => self
                 .slots
@@ -677,7 +691,13 @@ impl DockState {
         let center = drag.cells[drag.from].center()
             + (pointer_x - drag.pointer_x)
             + (self.scroll_offset - drag.scroll_offset);
-        let target = drag_reorder_target(&drag.spans, center, drag.target, DRAG_THRESHOLD_PX);
+        let target = drag_reorder_target_centers(
+            &drag.spans,
+            center,
+            drag.from,
+            drag.target,
+            REORDER_HYSTERESIS_RATIO,
+        );
         if target == drag.target {
             return;
         }
@@ -690,25 +710,43 @@ impl DockState {
             moved,
             insertion,
         );
-        let before = self.live_content_cells();
+        let animate = self.animations_effective();
+        let mut centers = self
+            .content_order_drag
+            .as_mut()
+            .map(|drag| std::mem::take(&mut drag.centers))
+            .unwrap_or_default();
+        if animate {
+            centers.clear();
+            centers.extend(
+                self.live_content_cells()
+                    .into_iter()
+                    .map(|cell| (cell.item, cell.center())),
+            );
+        }
         if let Some(drag) = self.content_order_drag.as_mut() {
             drag.target = target;
             drag.preview = Some(preview);
         }
-        if self.animations_effective() {
+        if animate {
+            // FLIP: each neighbour keeps its displayed place and velocity, and
+            // the slide spring carries it on to its new cell.
             for next in self.live_content_cells() {
                 if next.item != source
-                    && let Some(previous) =
-                        before.iter().find(|previous| previous.item == next.item)
+                    && let Some(&(_, previous)) =
+                        centers.iter().find(|(item, _)| *item == next.item)
                 {
-                    self.slide_content_item(next.item, previous.center() - next.center());
+                    self.slide_content_item(next.item, previous - next.center());
                 }
             }
+        }
+        if let Some(drag) = self.content_order_drag.as_mut() {
+            drag.centers = centers;
         }
         self.ensure_animation();
     }
 
-    pub(crate) fn finish_content_order_drag(&mut self, center: f32) {
+    pub(crate) fn finish_content_order_drag(&mut self) {
         let Some(drag) = self.content_order_drag.take() else {
             return;
         };
@@ -725,26 +763,38 @@ impl DockState {
             self.persist_pin_order();
         }
         self.hover_rest_sm = None;
-        // The ghost already owns the displayed position. Replace, rather
-        // than accumulate, any residual offset from a previous gesture.
-        if self.animations_effective()
-            && let Some(cell) = self
-                .live_content_cells()
-                .into_iter()
-                .find(|cell| cell.item == drag.source)
-            && let Some((offset, velocity)) = self.content_slide_mut(drag.source)
-        {
-            *offset = (center - cell.center()).clamp(-600.0, 600.0);
-            *velocity = 0.0;
-        }
+        // The dragged item already owns the displayed position: it lands from
+        // there into its new cell.
+        self.land_content_item(drag.source, drag.physics);
         self.sync_edit_reserve();
         self.ensure_animation();
     }
 
     pub(crate) fn cancel_content_order_drag(&mut self) {
+        // With motion on, every item glides from its previewed place back to
+        // its original cell instead of snapping there.
+        let flip = self.animations_effective()
+            && self
+                .content_order_drag
+                .as_ref()
+                .is_some_and(|drag| drag.preview.is_some());
+        let before = if flip {
+            self.live_content_cells()
+        } else {
+            Vec::new()
+        };
         if let Some(drag) = self.content_order_drag.take() {
             self.hover_rest_sm = None;
-            if drag.preview.is_some() {
+            if flip {
+                for next in self.live_content_cells() {
+                    if next.item != drag.source
+                        && let Some(previous) =
+                            before.iter().find(|previous| previous.item == next.item)
+                    {
+                        self.slide_content_item(next.item, previous.center() - next.center());
+                    }
+                }
+            } else if drag.preview.is_some() {
                 self.edit.tray_slide = 0.0;
                 self.edit.tray_velocity = 0.0;
                 for slot in &mut self.slots {
@@ -760,11 +810,24 @@ impl DockState {
                     widget.slide_vel_x = 0.0;
                 }
             }
+            if drag.physics.raised() {
+                self.land_content_item(drag.source, drag.physics);
+            }
+            if flip || self.landing.is_some() {
+                self.ensure_animation();
+            }
         }
         self.sync_edit_reserve();
     }
 
     pub(crate) fn update_drag(&mut self, mx: f32) {
+        self.track_drag_pointer(mx);
+        self.sync_app_drag_target();
+    }
+
+    /// Records the pointer of an app drag and activates it past the threshold.
+    /// Its reorder and merge targets follow on the next frame.
+    pub(crate) fn track_drag_pointer(&mut self, mx: f32) {
         let Some(mut drag) = self.drag else {
             return;
         };
@@ -783,7 +846,15 @@ impl DockState {
             // mid-reorder. (H2)
         }
         self.drag = Some(drag);
+    }
+
+    /// Merge-zone or reorder target of an active app drag at its last pointer.
+    pub(crate) fn sync_app_drag_target(&mut self) {
+        let Some(mut drag) = self.drag else {
+            return;
+        };
         if drag.active && !self.slots.is_empty() {
+            let mx = drag.current_x;
             let center_x = mx - drag.grab_offset_x;
             let mut spans = vec![(0.0, 0.0); self.slots.len()];
             for cell in self.live_content_cells() {
@@ -1010,15 +1081,9 @@ impl DockState {
             }
             // A short pass through a merge zone is still an ordinary reorder.
             self.update_content_order_drag(drag.current_x);
-            let ghost_center_x = drag.current_x - drag.grab_offset_x;
             self.drag = None;
-            if self.animations_effective()
-                && let Some(slot) = self.slots.get_mut(drag.idx)
-            {
-                slot.scale = 1.14;
-                slot.scale_velocity = 0.0;
-            }
-            self.finish_content_order_drag(ghost_center_x);
+            // The ghost stays up and lowers onto the slot (see `Landing`).
+            self.finish_content_order_drag();
             return true;
         }
         self.drag = None;
