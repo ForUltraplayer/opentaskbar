@@ -2755,10 +2755,11 @@ impl WidgetRuntime {
             // `StorageWidget` expanded drives flyout (DriveType.Fixed && IsReady).
             "storage" => {
                 let drives = self.poll_snapshot.fixed_drives();
-                let spec = Self::build_storage_spec(&drives);
+                let spec = Self::build_storage_spec(drives);
+                let first_drive = drives.first().map(|d| d.letter);
                 match show_primary!(spec) {
                     Some(1) => pins::launch("explorer.exe".to_owned()),
-                    Some(2) => pins::launch_disk_cleanup(drives.first().map(|d| d.letter)),
+                    Some(2) => pins::launch_disk_cleanup(first_drive),
                     _ => {}
                 }
             }
