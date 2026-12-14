@@ -403,6 +403,7 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
         // Last: its unit tests would truncate the files after it.
         include_str!("card_kit.rs"),
+        include_str!("motion.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     assert!(code.contains("open_widget_flyout_on_edge("));

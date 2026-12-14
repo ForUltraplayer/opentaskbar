@@ -42,9 +42,13 @@ use crate::design;
 use crate::dock::MediaAmbientVisuals;
 use crate::dock::dcomp::capsule_clip_inset_px;
 use crate::dock::dcomp::{
-    ChipChrome, DcompEngine, IslandChromeRender, SystemCardState, VisualNode, WidgetInteraction,
+    ChipChrome, DcompEngine, IslandChromeRender, PlateVisuals, PoseFrame, SystemCardState,
+    VisualNode, WidgetInteraction,
 };
 use crate::dock::dynamic_island::card_kit::system_card_height;
+use crate::dock::dynamic_island::motion::{
+    self, CardMotionState, CardPose, Driver, HeightStart, MotionProfile, TimerRequest,
+};
 use crate::dock::dynamic_island::{
     ATMOSPHERE_INTERVAL_MS, AtmosphereScene, COMPACT_HEIGHT_DIPS, CardBackdrop, ClockDetailInputs,
     ClockDrawerTarget, DetailInputs, DetailModel, DipRect, FIXED_WIDTH_DIPS,
@@ -208,6 +212,16 @@ struct CardVisuals {
     sky_clip: IDCompositionRectangleClip,
     header: VisualNode,
     details: VisualNode,
+    /// Hover/press plate over the body of redesigned cards.
+    plate: Option<PlateVisuals>,
+}
+
+/// A running height reveal of a redesigned card: the root follows
+/// `shift_per_dip · (target − height)` pixels so the dock-facing edge stays put.
+#[derive(Clone, Copy, Debug)]
+struct HeightMorph {
+    shift_per_dip: f32,
+    target: f32,
 }
 
 /// What the dismissal poll does with an Explorer press while the File Drop card is open.
@@ -318,6 +332,15 @@ struct IslandCardState<'a> {
     settings_changed: bool,
     exit: IslandCardExit,
     motion: Option<CardMotion>,
+    /// `Legacy` (Clock and every other card) keeps `motion`; `PrG` uses `card_motion`.
+    profile: MotionProfile,
+    card_motion: CardMotionState,
+    motion_clock: Instant,
+    motion_timer: Option<TimerRequest>,
+    /// The root pose was moved and still needs its settled static values.
+    pose_bound: bool,
+    height_morph: Option<HeightMorph>,
+    plate_target: Option<(Option<DipRect>, bool)>,
     done: bool,
 }
 
@@ -467,8 +490,24 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
         settings_changed: false,
         exit: IslandCardExit::Closed,
         motion: None,
+        profile: motion::motion_profile(widget_id),
+        card_motion: CardMotionState::new(false),
+        motion_clock: Instant::now(),
+        motion_timer: None,
+        pose_bound: false,
+        height_morph: None,
+        plate_target: None,
         done: false,
     });
+    if state.profile == MotionProfile::PrG {
+        state.card_motion.grow_only = true;
+        if let Some(dcomp) = state.dcomp.as_ref()
+            && let Ok(plate) = dcomp.create_plate(is_dark)
+        {
+            dcomp.add_child(&dcomp.root, &plate.node);
+            state.visuals.plate = Some(plate);
+        }
+    }
     let canonical = state.tag.clone();
     state.runtime.set_dock_card(Some(&canonical));
     state.render();
@@ -590,6 +629,7 @@ fn build_visual_tree(hwnd: usize) -> Option<(DcompEngine, CardVisuals)> {
             sky_clip,
             header,
             details,
+            plate: None,
         },
     ))
 }
@@ -765,11 +805,16 @@ impl IslandCardState<'_> {
             self.model = Some(model);
         }
         let initial = self.window_rect.is_none();
+        let old_y = self.window_rect.map(|rect| rect.1);
         self.position_window();
+        if let (Some(old_y), Some(new_y)) = (old_y, self.window_rect.map(|rect| rect.1)) {
+            self.start_height_morph(previous, old_y - new_y);
+        }
         self.render_chrome();
         self.sync_backdrop();
         self.render_header();
         self.render_body();
+        self.sync_plate();
         if !initial && let Some(dcomp) = self.dcomp.as_mut() {
             dcomp.commit_if_dirty();
         }
@@ -1078,23 +1123,22 @@ impl IslandCardState<'_> {
             return;
         };
         let (dpi, is_dark, glass) = (self.dpi, self.is_dark, self.glass_host_active());
+        // Redesigned cards paint no hover/press state: the plate shows it, so a
+        // pointer move never redraws the body.
+        let (hovered, pressed) = if self.plate_active() {
+            (None, None)
+        } else {
+            (self.hovered_action, self.pressed_action)
+        };
         let (key, surface, panel) = if let Some(body) = &self.system {
             let key = format!(
                 "system|{}|{:?}|{:?}|{:?}|{dpi}|{is_dark}|{:?}|{:?}",
-                self.widget_id,
-                body.card,
-                body.spec.actions,
-                body.layout,
-                self.hovered_action,
-                self.pressed_action,
+                self.widget_id, body.card, body.spec.actions, body.layout, hovered, pressed,
             );
             if key == self.detail_key {
                 return;
             }
-            let state = SystemCardState {
-                hovered: self.hovered_action,
-                pressed: self.pressed_action,
-            };
+            let state = SystemCardState { hovered, pressed };
             (
                 key,
                 dcomp.create_island_system_surface(
@@ -1113,8 +1157,8 @@ impl IslandCardState<'_> {
                 dpi,
                 is_dark,
                 glass,
-                self.hovered_action,
-                self.pressed_action,
+                hovered,
+                pressed,
                 self.clock_hovered_drawer_target,
             );
             if key == self.detail_key {
@@ -1122,15 +1166,7 @@ impl IslandCardState<'_> {
             }
             let shown = model.shown_spec();
             let label = loc::t("WidgetOpenDetails");
-            let render = model.render(
-                &shown,
-                &label,
-                dpi,
-                is_dark,
-                glass,
-                self.hovered_action,
-                self.pressed_action,
-            );
+            let render = model.render(&shown, &label, dpi, is_dark, glass, hovered, pressed);
             (
                 key,
                 dcomp.create_island_detail_surface(&render),
@@ -1178,7 +1214,7 @@ impl IslandCardState<'_> {
     }
 
     fn closing(&self) -> bool {
-        self.motion.is_some_and(|m| m.close_from.is_some())
+        self.motion.is_some_and(|m| m.close_from.is_some()) || self.card_motion.closing()
     }
 
     fn slide(&self) -> (f32, f32) {
@@ -1203,6 +1239,10 @@ impl IslandCardState<'_> {
 
     fn start_motion(&mut self, close_from: Option<f32>) {
         let closing = close_from.is_some();
+        if self.profile == MotionProfile::PrG {
+            self.start_card_pose(closing);
+            return;
+        }
         if !FLYOUT_ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
             self.done = closing;
             return;
@@ -1265,6 +1305,7 @@ impl IslandCardState<'_> {
             }
         }
         let from = self.motion.map_or(1.0, |m| m.sample(Instant::now()).0);
+        // A PrG close starts from the pose sampled inside `start_card_pose`.
         self.start_motion(Some(from));
         if let Some(dc) = self.dcomp.as_mut() {
             dc.commit_if_dirty();
@@ -1274,6 +1315,270 @@ impl IslandCardState<'_> {
     fn close_with(&mut self, exit: IslandCardExit) {
         self.exit = exit;
         self.done = true;
+    }
+
+    // ---- PrG motion (compositor curves, no repaint per frame) ---------------
+
+    fn plate_active(&self) -> bool {
+        self.profile == MotionProfile::PrG && self.visuals.plate.is_some()
+    }
+
+    /// Follows the app animation gate (`animations_effective()`, mirrored into
+    /// `FLYOUT_ANIMATIONS_ENABLED`); turning it off snaps every channel.
+    fn refresh_motion_gate(&mut self) {
+        let enabled = FLYOUT_ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+        if enabled != self.card_motion.enabled {
+            self.card_motion.set_enabled(enabled);
+        }
+    }
+
+    fn native_motion(&self) -> bool {
+        self.spatial_glass.is_none() && self.card_motion.driver == Driver::Native
+    }
+
+    fn pose_frame(&self) -> PoseFrame {
+        let (sx, sy) = slide_offset(self.edge, 1);
+        let (w, h) = self.size_px();
+        PoseFrame {
+            axis: (sx as f32 * self.dpi, sy as f32 * self.dpi),
+            anchor: (
+                w as f32 * 0.5 * (1.0 + sx as f32),
+                h as f32 * 0.5 * (1.0 + sy as f32),
+            ),
+            // The glass host composes elsewhere and takes no scale.
+            scale: self.spatial_glass.is_none(),
+        }
+    }
+
+    fn apply_card_pose(&mut self, pose: CardPose) {
+        let frame = self.pose_frame();
+        if let Some(glass) = self.spatial_glass.as_mut() {
+            glass.set_root_offset(frame.axis.0 * pose.slide, frame.axis.1 * pose.slide);
+            glass.set_opacity(pose.alpha);
+        }
+        if let Some(dcomp) = &self.dcomp {
+            dcomp.set_card_pose(pose, frame);
+        }
+    }
+
+    /// Open (spring glide, anchored scale, 140 ms fade) or close (130 ms ease-in from
+    /// the pose sampled now).
+    fn start_card_pose(&mut self, closing: bool) {
+        self.refresh_motion_gate();
+        if !self.card_motion.enabled {
+            self.done = closing;
+            return;
+        }
+        let now = Instant::now();
+        if closing {
+            self.finish_height_morph();
+        } else {
+            let driver = if self.spatial_glass.is_some() {
+                Driver::Stepped
+            } else {
+                Driver::Native
+            };
+            self.card_motion.set_driver(driver);
+            self.motion_clock = now;
+        }
+        if closing {
+            self.card_motion.start_close(now);
+        } else {
+            self.card_motion.start_open(now);
+        }
+        self.pose_bound = true;
+        let frame = self.pose_frame();
+        let native = self.native_motion()
+            && self
+                .dcomp
+                .as_ref()
+                .is_some_and(|dc| dc.animate_card_pose(&self.card_motion.pose_curves(now), frame));
+        if !native {
+            self.card_motion.set_driver(Driver::Stepped);
+            self.apply_card_pose(self.card_motion.pose(now));
+        }
+        self.sync_motion_timer(now);
+    }
+
+    /// Reveals a card that grew while open; never runs with the glass host, during
+    /// the open glide or while closing (the height then applies at once).
+    fn start_height_morph(&mut self, previous: f32, shift_px: i32) {
+        if self.profile != MotionProfile::PrG || self.closing() {
+            return;
+        }
+        let target = self.height_dips;
+        let delta = target - previous;
+        let now = Instant::now();
+        if delta <= 0.5 || !self.native_motion() || self.card_motion.opening(now) {
+            return;
+        }
+        self.refresh_motion_gate();
+        if self.card_motion.start_height(previous, target, now) != HeightStart::Started {
+            return;
+        }
+        let morph = HeightMorph {
+            shift_per_dip: shift_px as f32 / delta,
+            target,
+        };
+        let curve = self.card_motion.height_curve(now);
+        let (w, _) = self.size_px();
+        let radius_px = FLOATING_EXPANDED_RADIUS_DIPS * self.dpi;
+        let s = morph.shift_per_dip;
+        let bound = self.dcomp.as_ref().is_some_and(|dc| {
+            dc.animate_root_height(
+                &curve.affine(0.0, self.dpi),
+                &curve.affine(s * target, -s),
+                w as f32,
+                radius_px,
+            )
+        });
+        if bound {
+            self.height_morph = Some(morph);
+        } else {
+            self.card_motion.height.snap();
+            self.finish_height_morph();
+        }
+        self.sync_motion_timer(now);
+    }
+
+    fn finish_height_morph(&mut self) {
+        self.card_motion.height.snap();
+        if self.height_morph.take().is_some()
+            && let Some(dcomp) = &self.dcomp
+        {
+            let (w, _) = self.size_px();
+            dcomp.set_root_height_clip(None, w as f32, 0.0);
+        }
+    }
+
+    /// Glides the hover plate to the hovered control and sets its press wash.
+    fn sync_plate(&mut self) {
+        if !self.plate_active() {
+            return;
+        }
+        let rect = self
+            .hovered_action
+            .and_then(|i| self.layout()?.buttons.get(i).copied())
+            .filter(|r| r.2 - r.0 > 0.5 && r.3 - r.1 > 0.5);
+        let press = rect.is_some() && self.pressed_action == self.hovered_action;
+        if self.plate_target == Some((rect, press)) {
+            return;
+        }
+        self.plate_target = Some((rect, press));
+        self.refresh_motion_gate();
+        let now = Instant::now();
+        let plate = rect.map(|r| (r.0, r.1, r.2 - r.0, r.3 - r.1));
+        self.card_motion.set_plate(plate, now);
+        if plate.is_some() {
+            self.card_motion.set_press(press, now);
+        }
+        let curves = self.card_motion.plate_curves(now);
+        let native = self.native_motion()
+            && match (&self.visuals.plate, &self.dcomp) {
+                (Some(visuals), Some(dcomp)) => visuals.animate(dcomp, self.dpi, &curves),
+                _ => false,
+            };
+        if !native {
+            if self.card_motion.has_active_animations(now) {
+                self.card_motion.set_driver(Driver::Stepped);
+            }
+            self.apply_plate_frame(now);
+        }
+        self.sync_motion_timer(now);
+        if let Some(dcomp) = self.dcomp.as_mut() {
+            dcomp.commit_if_dirty();
+        }
+    }
+
+    fn apply_plate_frame(&self, now: Instant) {
+        if let Some(visuals) = &self.visuals.plate {
+            let (rect, alpha, press) = self.card_motion.plate_frame(now);
+            visuals.set_static(self.dpi, rect, alpha, press);
+        }
+    }
+
+    /// Keeps exactly the timer `card_motion` asks for: one-shot settle on the native
+    /// path, the frame interval when stepped, none once settled.
+    fn sync_motion_timer(&mut self, now: Instant) {
+        let request = self
+            .card_motion
+            .timer_request(now, flyout_anim_interval_ms());
+        let interval = match request {
+            TimerRequest::None => {
+                if self.motion_timer.take().is_some() {
+                    unsafe {
+                        KillTimer(self.hwnd, TIMER_MOTION);
+                    }
+                }
+                self.settle_card_motion();
+                return;
+            }
+            TimerRequest::OneShot(ms) | TimerRequest::Periodic(ms) => ms,
+        };
+        if matches!(request, TimerRequest::Periodic(_))
+            && matches!(self.motion_timer, Some(TimerRequest::Periodic(_)))
+        {
+            return;
+        }
+        if unsafe { SetTimer(self.hwnd, TIMER_MOTION, interval, None) } == 0 {
+            self.motion_timer = None;
+            self.card_motion.snap_all();
+            self.settle_card_motion();
+        } else {
+            self.motion_timer = Some(request);
+        }
+    }
+
+    /// Writes the settled static values once nothing moves.
+    fn settle_card_motion(&mut self) {
+        let now = Instant::now();
+        if self.card_motion.closing() {
+            self.done = true;
+            return;
+        }
+        if self.height_morph.is_some() && !self.card_motion.height.active {
+            self.finish_height_morph();
+        }
+        if std::mem::take(&mut self.pose_bound) {
+            self.apply_card_pose(CardPose {
+                slide: 0.0,
+                scale: 1.0,
+                alpha: 1.0,
+            });
+        }
+        self.apply_plate_frame(now);
+        if let Some(dcomp) = self.dcomp.as_mut() {
+            dcomp.commit_if_dirty();
+        }
+    }
+
+    /// `TIMER_MOTION` of a PrG card: one-shot settle, or one stepped frame.
+    fn step_card_motion(&mut self) {
+        let now = Instant::now();
+        let dt = now
+            .saturating_duration_since(self.motion_clock)
+            .as_secs_f32();
+        self.motion_clock = now;
+        if matches!(self.motion_timer, Some(TimerRequest::OneShot(_))) {
+            unsafe {
+                KillTimer(self.hwnd, TIMER_MOTION);
+            }
+            self.motion_timer = None;
+        }
+        let moving = self.card_motion.step(now, dt);
+        if self.card_motion.driver == Driver::Stepped {
+            if moving || self.card_motion.closing() {
+                self.apply_card_pose(self.card_motion.pose(now));
+            }
+            self.apply_plate_frame(now);
+            if let Some(dcomp) = self.dcomp.as_mut() {
+                dcomp.commit_if_dirty();
+            }
+        }
+        self.sync_motion_timer(now);
+        if !moving && self.spatial_glass.is_none() {
+            self.card_motion.set_driver(Driver::Native);
+        }
     }
 
     // ---- hit testing (popup-local DIPs) ------------------------------------
@@ -1442,11 +1747,18 @@ impl IslandCardState<'_> {
             || next_day != self.clock_hovered_day
             || next_drawer != self.clock_hovered_drawer_target
         {
+            let only_action = next_media_bar == self.hovered_media_bar
+                && next_day == self.clock_hovered_day
+                && next_drawer == self.clock_hovered_drawer_target;
             self.hovered_action = next_action;
             self.hovered_media_bar = next_media_bar;
             self.clock_hovered_day = next_day;
             self.clock_hovered_drawer_target = next_drawer;
-            self.render();
+            if only_action && self.plate_active() {
+                self.sync_plate();
+            } else {
+                self.render();
+            }
         }
     }
 
@@ -1463,11 +1775,18 @@ impl IslandCardState<'_> {
             || self.clock_hovered_day.is_some()
             || self.clock_hovered_drawer_target.is_some()
         {
+            let only_action = !self.hovered_media_bar
+                && self.clock_hovered_day.is_none()
+                && self.clock_hovered_drawer_target.is_none();
             self.hovered_action = None;
             self.hovered_media_bar = false;
             self.clock_hovered_day = None;
             self.clock_hovered_drawer_target = None;
-            self.render();
+            if only_action && self.plate_active() {
+                self.sync_plate();
+            } else {
+                self.render();
+            }
         }
     }
 
@@ -1478,7 +1797,12 @@ impl IslandCardState<'_> {
         }
         if let Some(action) = self.hit_action(mx, my) {
             self.pressed_action = Some(action);
-            self.render();
+            if self.plate_active() {
+                self.hovered_action = Some(action);
+                self.sync_plate();
+            } else {
+                self.render();
+            }
             return;
         }
         if let Some(target) = self.hit_clock_drawer(mx, my) {
@@ -2026,7 +2350,11 @@ unsafe extern "system" fn island_card_wnd_proc(
     // ensures a single live `&mut` on this thread.
     let state = unsafe { &mut *ptr };
     if msg == WM_TIMER && wparam == TIMER_MOTION {
-        state.step_motion();
+        if state.profile == MotionProfile::PrG {
+            state.step_card_motion();
+        } else {
+            state.step_motion();
+        }
         return 0;
     }
     if state.closing() && msg != WM_CLOSE {
