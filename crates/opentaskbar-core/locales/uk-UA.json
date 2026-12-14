@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "Цей репозиторій уже додано.",
     "GitHubActivityRepositoryLimit": "Можна додати до 20 репозиторіїв.",
     "GitHubActivityColumnEmpty": "Немає",
-    "GitHubActivityOpenItemTooltip": "Відкрити на GitHub"
+    "GitHubActivityOpenItemTooltip": "Відкрити на GitHub",
+    "GitHubIssuesUnknown": "Кількість завдань недоступна"
   }
 }

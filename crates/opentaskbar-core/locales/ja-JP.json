@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "このリポジトリは追加済みです。",
     "GitHubActivityRepositoryLimit": "リポジトリは最大20件まで追加できます。",
     "GitHubActivityColumnEmpty": "なし",
-    "GitHubActivityOpenItemTooltip": "GitHub で開く"
+    "GitHubActivityOpenItemTooltip": "GitHub で開く",
+    "GitHubIssuesUnknown": "Issue数を取得できません"
   }
 }

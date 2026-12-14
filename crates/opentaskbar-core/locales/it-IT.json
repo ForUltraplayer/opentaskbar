@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "Questo repository è già stato aggiunto.",
     "GitHubActivityRepositoryLimit": "Puoi aggiungere fino a 20 repository.",
     "GitHubActivityColumnEmpty": "Nessuno",
-    "GitHubActivityOpenItemTooltip": "Apri su GitHub"
+    "GitHubActivityOpenItemTooltip": "Apri su GitHub",
+    "GitHubIssuesUnknown": "Conteggio delle issue non disponibile"
   }
 }

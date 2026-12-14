@@ -29,6 +29,99 @@ pub(crate) fn format_youtube_channel_label(channel_id: &str) -> String {
     }
 }
 
+/// Builds the `githubactivity` Dynamic Island pill with both PR and Issue counts.
+/// Uses explicit [`IssueCount`] semantics: `Known(0)` always renders `"0"`, while
+/// `Unknown` falls back to `last_known_issues` if present or `"–"` (en-dash), never `"0"`.
+pub(crate) fn githubactivity_dev_pill_from_display(
+    display: &GitHubActivityDisplay,
+    last_known_issues: Option<u64>,
+) -> WidgetChipSpec {
+    let issue_count = display.issue_count();
+    let (primary, secondary) = match (display.open_pull_requests, issue_count) {
+        (Some(prs), IssueCount::Known(issues)) => (
+            format::compact_count(u64::from(prs)),
+            Some(format::compact_count(issues)),
+        ),
+        (Some(prs), IssueCount::Unknown) => {
+            let (issues_text, _) =
+                issue_count.display_text(last_known_issues, format::compact_count);
+            (format::compact_count(u64::from(prs)), Some(issues_text))
+        }
+        (None, IssueCount::Known(issues)) => ("–".to_owned(), Some(format::compact_count(issues))),
+        (None, IssueCount::Unknown) => {
+            if display.state_key == "GitHubActivityLoading" {
+                ("…".to_owned(), Some("…".to_owned()))
+            } else {
+                let (issues_text, _) =
+                    issue_count.display_text(last_known_issues, format::compact_count);
+                ("—".to_owned(), Some(issues_text))
+            }
+        }
+    };
+    WidgetChipSpec::IslandDevPill {
+        icon: IslandDevIcon::PullRequest,
+        primary,
+        secondary,
+        secondary_icon: Some(IslandDevIcon::Issue),
+        secondary_positive: false,
+        primary_mono: false,
+        progress: None,
+        heatmap_strip: None,
+    }
+}
+
+/// Builds the `githubactivity` Dock PR & Issues chip using explicit [`IssueCount`] semantics.
+/// Never fabricates `"0"` when `open_issues` is missing (`(Some, None)` -> `"–"` or last known muted).
+pub(crate) fn githubactivity_pr_issues_chip_from_display(
+    display: &GitHubActivityDisplay,
+    last_known_issues: Option<u64>,
+) -> WidgetChipSpec {
+    let issue_count = display.issue_count();
+    match (display.open_pull_requests, issue_count) {
+        (Some(prs), IssueCount::Known(issues)) => WidgetChipSpec::GitHubPrIssues {
+            prs: format::compact_count(u64::from(prs)),
+            issues: format::compact_count(issues),
+            available: true,
+            issues_muted: display.stale,
+        },
+        (Some(prs), IssueCount::Unknown) => {
+            let (issues, issues_muted) =
+                issue_count.display_text(last_known_issues, format::compact_count);
+            WidgetChipSpec::GitHubPrIssues {
+                prs: format::compact_count(u64::from(prs)),
+                issues,
+                available: true,
+                issues_muted,
+            }
+        }
+        (None, IssueCount::Known(issues)) => WidgetChipSpec::GitHubPrIssues {
+            prs: "–".to_owned(),
+            issues: format::compact_count(issues),
+            available: true,
+            issues_muted: display.stale,
+        },
+        (None, IssueCount::Unknown) => {
+            if display.state_key == "GitHubActivityLoading" {
+                WidgetChipSpec::GitHubPrIssues {
+                    prs: "…".to_owned(),
+                    issues: "…".to_owned(),
+                    available: false,
+                    issues_muted: true,
+                }
+            } else {
+                let (issues, _) =
+                    issue_count.display_text(last_known_issues, format::compact_count);
+                WidgetChipSpec::GitHubPrIssues {
+                    prs: "—".to_owned(),
+                    issues,
+                    available: false,
+                    issues_muted: true,
+                }
+            }
+        }
+    }
+}
+
 /// Horizontal span of the dock Media chip's seek bar, in chip-relative DIP.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MediaSeekBar {
@@ -217,6 +310,7 @@ impl WidgetRuntime {
             icon: IslandDevIcon::GitBranch,
             primary,
             secondary,
+            secondary_icon: None,
             secondary_positive: false,
             primary_mono: true,
             progress: None,
@@ -226,59 +320,12 @@ impl WidgetRuntime {
 
     fn githubactivity_dev_pill(&self, id: &str) -> WidgetChipSpec {
         let display = self.github_activity_display_for_id(id);
-        let primary = display
-            .open_pull_requests
-            .map(|count| format::compact_count(u64::from(count)))
-            .or_else(|| {
-                display
-                    .repository
-                    .as_deref()
-                    .and_then(|repo| repo.rsplit('/').next())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| "—".to_owned());
-        WidgetChipSpec::IslandDevPill {
-            icon: IslandDevIcon::PullRequest,
-            primary,
-            secondary: None,
-            secondary_positive: false,
-            primary_mono: false,
-            progress: None,
-            heatmap_strip: None,
-        }
+        githubactivity_dev_pill_from_display(&display, None)
     }
 
     fn githubactivity_pr_issues_chip(&self, id: &str) -> WidgetChipSpec {
         let display = self.github_activity_display_for_id(id);
-        match (display.open_pull_requests, display.open_issues) {
-            (Some(prs), Some(issues)) => WidgetChipSpec::GitHubPrIssues {
-                prs: format::compact_count(u64::from(prs)),
-                issues: format::compact_count(u64::from(issues)),
-                available: true,
-            },
-            (Some(prs), None) => WidgetChipSpec::GitHubPrIssues {
-                prs: format::compact_count(u64::from(prs)),
-                issues: "0".to_owned(),
-                available: true,
-            },
-            (None, Some(issues)) => WidgetChipSpec::GitHubPrIssues {
-                prs: "0".to_owned(),
-                issues: format::compact_count(u64::from(issues)),
-                available: true,
-            },
-            (None, None) => {
-                let placeholder = if display.state_key == "GitHubActivityLoading" {
-                    "…"
-                } else {
-                    "—"
-                };
-                WidgetChipSpec::GitHubPrIssues {
-                    prs: placeholder.to_owned(),
-                    issues: placeholder.to_owned(),
-                    available: false,
-                }
-            }
-        }
+        githubactivity_pr_issues_chip_from_display(&display, None)
     }
 
     /// Resolve instance-specific productivity pages before falling back to generic Dock chips.
@@ -316,6 +363,7 @@ impl WidgetRuntime {
                 icon,
                 primary: analytics.short.to_owned(),
                 secondary: Some(value_text),
+                secondary_icon: None,
                 secondary_positive: false,
                 primary_mono: false,
                 progress: None,
@@ -1514,8 +1562,7 @@ impl WidgetRuntime {
         }
         if opentaskbar_core::settings::parse_github_activity_instance_id(id).is_some() {
             let display = self.github_activity_display_for_id(id);
-            let (top, bottom) = github_activity_chip_text(&display);
-            return format!("{top} · {bottom}");
+            return github_activity_tooltip(&display);
         }
         if let Some(analytics) = telemetry::analytics_provider_meta(id) {
             let snap = self
@@ -1777,8 +1824,7 @@ impl WidgetRuntime {
             }
             "githubactivity" => {
                 let display = github_activity_display_from_shared(&self.github_activity);
-                let (top, bottom) = github_activity_chip_text(&display);
-                format!("{top} · {bottom}")
+                github_activity_tooltip(&display)
             }
             "email" => {
                 let display = email_activity_display_from_shared(&self.email_activity);

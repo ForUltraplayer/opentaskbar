@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "此儲存庫已新增。",
     "GitHubActivityRepositoryLimit": "最多可新增 20 個儲存庫。",
     "GitHubActivityColumnEmpty": "無",
-    "GitHubActivityOpenItemTooltip": "在 GitHub 上開啟"
+    "GitHubActivityOpenItemTooltip": "在 GitHub 上開啟",
+    "GitHubIssuesUnknown": "無法取得議題數量"
   }
 }

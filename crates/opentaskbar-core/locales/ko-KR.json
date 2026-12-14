@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "이미 추가된 저장소입니다.",
     "GitHubActivityRepositoryLimit": "저장소는 최대 20개까지 추가할 수 있습니다.",
     "GitHubActivityColumnEmpty": "없음",
-    "GitHubActivityOpenItemTooltip": "GitHub에서 열기"
+    "GitHubActivityOpenItemTooltip": "GitHub에서 열기",
+    "GitHubIssuesUnknown": "이슈 수를 불러올 수 없음"
   }
 }

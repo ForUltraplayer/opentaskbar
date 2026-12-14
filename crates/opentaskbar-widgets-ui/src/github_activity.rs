@@ -23,6 +23,12 @@ pub struct GitHubActivityDisplay {
 }
 
 impl GitHubActivityDisplay {
+    /// Explicit open-issue count so missing readings never fabricate `"0"`.
+    #[must_use]
+    pub fn issue_count(&self) -> IssueCount {
+        IssueCount::from_option(self.open_issues.map(u64::from))
+    }
+
     /// Returns the validated GitHub HTML URL for `(column, index)` (`0 = PRs, 1 = Issues, 2 = Reviews`).
     #[must_use]
     pub fn item_url(&self, column: usize, index: usize) -> Option<&str> {
@@ -112,6 +118,15 @@ pub fn github_activity_chip_text(display: &GitHubActivityDisplay) -> (String, St
         loc::t(display.state_key)
     };
     (top, bottom)
+}
+
+pub fn github_activity_tooltip(display: &GitHubActivityDisplay) -> String {
+    let (top, bottom) = github_activity_chip_text(display);
+    if display.open_pull_requests.is_some() && display.issue_count() == IssueCount::Unknown {
+        format!("{top} · {bottom} · {}", loc::t("GitHubIssuesUnknown"))
+    } else {
+        format!("{top} · {bottom}")
+    }
 }
 
 /// Instance index of a GitHub Activity chip id: plain `githubactivity` is 0,
@@ -428,5 +443,89 @@ mod tests {
             })
             .collect();
         assert_eq!(row_ids, vec![100, 101, 105, 110]);
+    }
+
+    #[test]
+    fn issue_count_semantics_never_fabricate_zero_and_show_zero_when_known() {
+        assert_eq!(
+            IssueCount::Known(0).display_text(None, format::compact_count),
+            ("0".to_owned(), false)
+        );
+        assert_eq!(
+            IssueCount::Unknown.display_text(None, format::compact_count),
+            ("–".to_owned(), true)
+        );
+        assert_eq!(
+            IssueCount::Unknown.display_text(Some(9), format::compact_count),
+            ("9".to_owned(), true)
+        );
+
+        let missing_issues = GitHubActivityDisplay {
+            repository: Some("alztrk/opentaskbar".to_owned()),
+            open_pull_requests: Some(4),
+            open_issues: None,
+            state_key: "GitHubActivityAvailable",
+            ..GitHubActivityDisplay::default()
+        };
+        assert!(matches!(
+            crate::chips::githubactivity_pr_issues_chip_from_display(&missing_issues, None),
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true,
+                issues_muted: true,
+            } if prs == "4" && issues == "–"
+        ));
+        assert!(matches!(
+            crate::chips::githubactivity_pr_issues_chip_from_display(&missing_issues, Some(12)),
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true,
+                issues_muted: true,
+            } if prs == "4" && issues == "12"
+        ));
+        assert!(matches!(
+            crate::chips::githubactivity_dev_pill_from_display(&missing_issues, None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                ref primary,
+                secondary: Some(ref issues),
+                secondary_icon: Some(IslandDevIcon::Issue),
+                ..
+            } if primary == "4" && issues == "–"
+        ));
+        assert!(
+            github_activity_tooltip(&missing_issues).contains(&loc::t("GitHubIssuesUnknown")),
+            "tooltip should explain when issue count is unavailable"
+        );
+
+        let zero_issues = GitHubActivityDisplay {
+            open_issues: Some(0),
+            ..missing_issues
+        };
+        assert!(matches!(
+            crate::chips::githubactivity_pr_issues_chip_from_display(&zero_issues, None),
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true,
+                issues_muted: false,
+            } if prs == "4" && issues == "0"
+        ));
+        assert!(matches!(
+            crate::chips::githubactivity_dev_pill_from_display(&zero_issues, None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                ref primary,
+                secondary: Some(ref issues),
+                secondary_icon: Some(IslandDevIcon::Issue),
+                ..
+            } if primary == "4" && issues == "0"
+        ));
+        assert!(
+            !github_activity_tooltip(&zero_issues).contains(&loc::t("GitHubIssuesUnknown")),
+            "tooltip must not flag zero known issues as unavailable"
+        );
     }
 }

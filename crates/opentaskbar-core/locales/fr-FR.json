@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "Ce dépôt est déjà ajouté.",
     "GitHubActivityRepositoryLimit": "Vous pouvez ajouter jusqu’à 20 dépôts.",
     "GitHubActivityColumnEmpty": "Aucun",
-    "GitHubActivityOpenItemTooltip": "Ouvrir sur GitHub"
+    "GitHubActivityOpenItemTooltip": "Ouvrir sur GitHub",
+    "GitHubIssuesUnknown": "Nombre d’issues indisponible"
   }
 }

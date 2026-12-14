@@ -437,6 +437,7 @@ fn preview_spec(
             prs,
             issues,
             available,
+            issues_muted,
         } if (!*available
             && opentaskbar_widgets_ui::canonical_widget_id(id) != "githubactivity")
             || (opentaskbar_widgets_ui::canonical_widget_id(id) == "githubactivity"
@@ -445,6 +446,7 @@ fn preview_spec(
                 )) =>
         {
             *available = true;
+            *issues_muted = false;
             "4".clone_into(prs);
             "7".clone_into(issues);
         }
@@ -1061,6 +1063,7 @@ mod tests {
                         ref prs,
                         ref issues,
                         available: true,
+                        issues_muted: false,
                     } if prs == "4" && issues == "7"
                 ),
                 "{id}"
@@ -1094,6 +1097,7 @@ mod tests {
                 ref prs,
                 ref issues,
                 available: true,
+                issues_muted: false,
             } if prs == "0" && issues == "0"
         ));
     }

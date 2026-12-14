@@ -140,6 +140,40 @@ pub enum IslandDevIcon {
     Dub,
 }
 
+/// Explicit open-issue count state so unavailable readings never fabricate `"0"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueCount {
+    /// Confirmed count from the provider (`0` is valid and always rendered).
+    Known(u64),
+    /// Count is unavailable; renders last known value (muted) or `"–"` (en-dash).
+    Unknown,
+}
+
+impl IssueCount {
+    /// Converts an optional raw count into an explicit [`IssueCount`].
+    #[must_use]
+    pub fn from_option(count: Option<u64>) -> Self {
+        count.map_or(Self::Unknown, Self::Known)
+    }
+
+    /// Resolves `(text, muted)` using the last known count when available, or `"–"`
+    /// when no reading has ever succeeded. Never fabricates `"0"`.
+    #[must_use]
+    pub fn display_text(
+        self,
+        last_known: Option<u64>,
+        format_count: impl Fn(u64) -> String,
+    ) -> (String, bool) {
+        match self {
+            Self::Known(count) => (format_count(count), false),
+            Self::Unknown => match last_known {
+                Some(count) => (format_count(count), true),
+                None => ("–".to_owned(), true),
+            },
+        }
+    }
+}
+
 /// Backdrop source captured with the foreground, so a channel switch cannot
 /// combine the previous video's colors with the new playback state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,6 +602,8 @@ pub enum WidgetChipSpec {
         prs: String,
         issues: String,
         available: bool,
+        /// True when the issue count is unknown or stale and should render muted.
+        issues_muted: bool,
     },
     /// GitHub Stars: `[Star icon] [1.2k / +14] [mini amber growth sparkline]`.
     GitHubStars {
@@ -599,6 +635,7 @@ pub enum WidgetChipSpec {
         icon: IslandDevIcon,
         primary: String,
         secondary: Option<String>,
+        secondary_icon: Option<IslandDevIcon>,
         secondary_positive: bool,
         primary_mono: bool,
         progress: Option<f32>,

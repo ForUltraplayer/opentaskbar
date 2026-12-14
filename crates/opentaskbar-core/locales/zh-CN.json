@@ -1845,6 +1845,7 @@
     "GitHubActivityRepositoryDuplicate": "此仓库已添加。",
     "GitHubActivityRepositoryLimit": "最多可添加 20 个仓库。",
     "GitHubActivityColumnEmpty": "无",
-    "GitHubActivityOpenItemTooltip": "在 GitHub 上打开"
+    "GitHubActivityOpenItemTooltip": "在 GitHub 上打开",
+    "GitHubIssuesUnknown": "无法获取议题数量"
   }
 }
