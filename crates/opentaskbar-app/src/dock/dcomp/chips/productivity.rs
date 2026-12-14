@@ -5,6 +5,7 @@
 use crate::dock::dcomp::*;
 use crate::dock::dynamic_island::IslandDetailLayout;
 use crate::widgets::island_productivity::{ProductivityChip, ProductivityDetail};
+use opentaskbar_core::i18n as loc;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 
 type Rect = (f32, f32, f32, f32);
@@ -91,6 +92,53 @@ impl Painter<'_> {
                 .FillRoundedRectangle(&rrect(r.0, r.1, r.2, r.3, radius), &brush);
         }
         Ok(())
+    }
+
+    /// One-DIP rounded outline.
+    unsafe fn ring(&self, r: Rect, radius: f32, rgb: Rgb, alpha: f32) -> Result<()> {
+        // SAFETY: see `brush`.
+        unsafe {
+            let brush = self.solid(rgb, alpha)?;
+            let rect = rrect(r.0 + 0.5, r.1 + 0.5, r.2 - 0.5, r.3 - 0.5, radius);
+            self.dc
+                .DrawRoundedRectangle(&raw const rect, &brush, 1.0, None);
+        }
+        Ok(())
+    }
+
+    /// Right-aligned header chip: whether the system may sleep, and until when not.
+    unsafe fn awake_status(&self, r: Rect, active: bool, ends: &str) -> Result<()> {
+        let mut label = format!(
+            "{}: {}",
+            loc::t("SleepComputer"),
+            loc::t(if active {
+                "AwakeSleepBlocked"
+            } else {
+                "AwakeSleepNormal"
+            })
+        );
+        if !ends.is_empty() {
+            label = format!("{label} \u{B7} {ends}");
+        }
+        let fmt = self.format(11.0, true, 0)?;
+        let width = (self.measure(&label, &fmt) + 16.0).min(r.2 - r.0);
+        let cy = (r.1 + r.3) * 0.5;
+        let chip = (r.2 - width, cy - 10.0, r.2, cy + 10.0);
+        let color = if active {
+            self.ink.accent
+        } else {
+            self.ink.secondary
+        };
+        // SAFETY: see `brush`.
+        unsafe {
+            self.fill(
+                chip,
+                8.0,
+                color_rgba(color.0, color.1, color.2, if active { 0.18 } else { 0.12 }),
+            )?;
+            let text = self.solid(color, 0.98)?;
+            self.text(&label, &fmt, chip, &text)
+        }
     }
 
     fn format(&self, size: f32, bold: bool, align: u8) -> Result<IDWriteTextFormat> {
@@ -693,7 +741,7 @@ impl DcompEngine {
                     keep_display_label,
                     keep_display,
                 } => {
-                    let [time, ends_rect, track, option] = [0, 1, 2, 3].map(|i| {
+                    let [time, status, track, option] = [0, 1, 2, 3].map(|i| {
                         layout
                             .rows
                             .get(i)
@@ -701,8 +749,12 @@ impl DcompEngine {
                             .map_or((0.0, 0.0, 0.0, 0.0), local)
                     });
                     let time_ink = if *active { &primary } else { &muted };
+                    if *active {
+                        let ring = (time.0 - 6.0, time.1, time.2, time.3);
+                        p.ring(ring, 10.0, p.ink.accent, 0.35)?;
+                    }
                     p.text(countdown, &p.format(32.0, true, 1)?, time, time_ink)?;
-                    p.text(ends, &p.format(12.0, false, 1)?, ends_rect, &muted)?;
+                    p.awake_status(status, *active, ends)?;
                     if let Some(&switch) = layout.buttons.first() {
                         p.switch(local(switch), *active, p.ink.accent)?;
                     }

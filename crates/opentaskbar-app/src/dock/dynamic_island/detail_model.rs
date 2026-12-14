@@ -61,6 +61,9 @@ pub(crate) struct DetailModel {
     pub(crate) open_full: bool,
     pub(crate) is_prayer: bool,
     pub(crate) layout: IslandDetailLayout,
+    /// Window height of a card measured from its content (empty states, compact quotes);
+    /// `None` for the cards sized by widget id.
+    pub(crate) measured_height: Option<f32>,
     /// Calendar note ids in drawer order, for the delete buttons.
     pub(crate) clock_note_ids: Vec<u64>,
 }
@@ -89,6 +92,11 @@ pub(crate) fn expanded_detail_height(
         Some("twitch" | "kick" | "social_youtube") => {
             island_live_expanded_height(width_dips, bottom_inset)
         }
+        Some("awake") => card_kit::fit_bottom_inset(
+            widgets::island_productivity::expanded_height("awake")
+                .unwrap_or_else(|| policy::island_height_dips(true)),
+            bottom_inset,
+        ),
         Some(id) => widgets::island_productivity::expanded_height(id)
             .unwrap_or_else(|| policy::island_height_dips(true)),
         None => policy::island_height_dips(true),
@@ -441,21 +449,6 @@ fn drop_repeated_status_rows(spec: &mut IslandDetailSpec) {
     });
 }
 
-/// Adds the spec's own actions below an empty productivity list (paused Clipboard History),
-/// after the buttons that belong to `ProductivityDetail::targets`.
-fn push_empty_list_actions(layout: &mut IslandDetailLayout, count: usize) {
-    const GAP: f32 = 8.0;
-    let (left, _, right, empty_bottom) = layout.headline;
-    let count = count.min(2);
-    let width = ((right - left - GAP * count.saturating_sub(1) as f32) / count.max(1) as f32)
-        .clamp(1.0, 180.0);
-    for index in 0..count {
-        let x = left + index as f32 * (width + GAP);
-        let top = empty_bottom + GAP;
-        layout.buttons.push((x, top, x + width, top + 30.0));
-    }
-}
-
 /// Collects the expanded detail card of `id` and picks its layout.
 pub(crate) fn build_detail_model(
     runtime: &mut WidgetRuntime,
@@ -493,8 +486,14 @@ fn build_model(
         None => (runtime.island_detail_spec(id, settings), None),
     };
     drop_repeated_status_rows(&mut spec);
-    spec.productivity = runtime.productivity_detail(id, settings, inputs.copied_clip);
-    let open_full = inputs.allow_open_full && spec.has_full_flyout && has_real_widget_flyout(id);
+    if spec.empty.is_none() {
+        spec.productivity = runtime.productivity_detail(id, settings, inputs.copied_clip);
+    }
+    // An empty card whose own action opens the flyout needs no second button for it.
+    let open_full = inputs.allow_open_full
+        && spec.has_full_flyout
+        && has_real_widget_flyout(id)
+        && !(spec.empty.is_some() && spec.actions.iter().any(|a| a.id == "open_flyout"));
     let bottom_inset = inputs.bottom_inset;
     let canonical_id = registry::canonical_widget_id(id);
     let is_media = canonical_id == "media";
@@ -518,7 +517,46 @@ fn build_model(
     } else {
         None
     };
-    let mut layout = if let Some(rows) = &quotes {
+    let measured = if let Some(empty) = &spec.empty {
+        let label = open_full.then(|| loc::t("WidgetOpenDetails"));
+        Some(card_kit::empty_state_layout(
+            &spec,
+            empty,
+            label.as_deref(),
+            width,
+            bottom_inset,
+        ))
+    } else if let Some(rows) = quotes
+        .as_ref()
+        .filter(|_| matches!(canonical_id, "crypto" | "currency"))
+    {
+        let converter = match spec.actions.as_slice() {
+            [amount, unit] if amount.id == "amount" && unit.id == "unit" => {
+                Some((amount.label.as_str(), unit.label.as_str()))
+            }
+            _ => None,
+        };
+        let row_height = if canonical_id == "crypto" {
+            card_kit::CRYPTO_ROW_H
+        } else {
+            card_kit::CURRENCY_ROW_H
+        };
+        Some(card_kit::quote_card_layout(
+            width,
+            bottom_inset,
+            rows.len(),
+            row_height,
+            converter,
+            open_full,
+            inputs.scroll_offset,
+        ))
+    } else {
+        None
+    };
+    let measured_height = measured.as_ref().map(|(_, height)| *height);
+    let layout = if let Some((layout, _)) = measured {
+        layout
+    } else if let Some(rows) = &quotes {
         island_quote_layout(
             width,
             height,
@@ -611,17 +649,6 @@ fn build_model(
             spec.actions.len().min(3) + usize::from(open_full),
         )
     };
-    if quotes.is_some()
-        && matches!(spec.actions.as_slice(), [amount, unit] if amount.id == "amount" && unit.id == "unit")
-    {
-        layout_converter_row(&mut layout);
-    }
-    if canonical_id == "clipboardhistory"
-        && !settings.clipboard_history_enabled()
-        && layout.buttons.is_empty()
-    {
-        push_empty_list_actions(&mut layout, spec.actions.len());
-    }
     DetailModel {
         spec,
         quotes,
@@ -634,6 +661,7 @@ fn build_model(
         open_full,
         is_prayer,
         layout,
+        measured_height,
         clock_note_ids,
     }
 }

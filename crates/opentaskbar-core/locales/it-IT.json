@@ -1564,6 +1564,7 @@
     "BatteryRemainingMinutes": "{0}% · {1} min",
     "BatterySaver": "Risparmio batteria",
     "BatteryUnavailable": "Batteria non disponibile",
+    "BatteryOnAcPower": "Alimentazione da rete",
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "Scheda: {0}",

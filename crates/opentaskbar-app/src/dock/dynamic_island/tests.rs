@@ -401,6 +401,9 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("strip.rs"),
         include_str!("../dynamic_island.rs"),
         include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
+        // Last: its unit tests would truncate the files after it.
+        include_str!("card_kit.rs"),
+        include_str!("motion.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     assert!(code.contains("open_widget_flyout_on_edge("));
@@ -991,6 +994,8 @@ fn system_detail_layout_handles_non_finite_dimensions() {
     let card = SystemCard::Day {
         percent: "59%".into(),
         hours: 14.0,
+        remaining: "10h left".into(),
+        metrics: [("70%".into(), "Week".into()), ("95%".into(), "Year".into())],
     };
     let layout = island_system_detail_layout(&card, f32::NAN, 34.0, 220.0, 8.0);
     let sys = layout.system.as_ref().unwrap();
@@ -2009,9 +2014,10 @@ fn pack56_dev_analytics_widgets_exclude_ai_quota_and_build_compact_and_expanded_
             "{id} should build an IslandDevPill in compact island mode"
         );
         let detail = runtime.island_detail_spec(id, &settings);
-        assert!(
+        assert_ne!(
             detail.dev.is_some(),
-            "{id} should build an IslandDevDetail in expanded island mode"
+            detail.empty.is_some(),
+            "{id} should build a developer body or the shared empty state"
         );
     }
 
@@ -2439,13 +2445,30 @@ mod productivity {
     }
 
     #[test]
+    fn clock_card_keeps_its_fixed_heights() {
+        for inset in [
+            island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+            DETAILS_BOTTOM_WITH_DOTS_DIPS,
+        ] {
+            let height =
+                |drawer| expanded_detail_height(Some("clock"), FIXED_WIDTH_DIPS, inset, drawer);
+            assert_eq!(height(false), CLOCK_EXPANDED_HEIGHT_DIPS);
+            assert_eq!(
+                height(true),
+                CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS
+            );
+        }
+        assert!(!card_kit::may_be_measured("clock"));
+    }
+
+    #[test]
     fn every_card_fits_its_island_and_lists_all_items() {
         for (id, detail) in details() {
-            let height = expanded_height(id).expect("productivity height");
             for inset in [
                 island_geo::DETAILS_PADDING_BOTTOM_DIPS,
                 DETAILS_BOTTOM_WITH_DOTS_DIPS,
             ] {
+                let height = expanded_detail_height(Some(id), FIXED_WIDTH_DIPS, inset, false);
                 let layout = island_productivity_layout(FIXED_WIDTH_DIPS, height, inset, &detail);
                 assert_eq!(layout.buttons.len(), detail.targets().len(), "{id}");
                 for rect in layout.rows.iter().chain(&layout.buttons) {
@@ -2479,7 +2502,7 @@ mod productivity {
     #[test]
     fn awake_pills_split_the_duration_track_evenly() {
         let (_, detail) = details().remove(3);
-        let layout = island_productivity_layout(FIXED_WIDTH_DIPS, 252.0, 12.0, &detail);
+        let layout = island_productivity_layout(FIXED_WIDTH_DIPS, 212.0, 12.0, &detail);
         let track = layout.rows[2];
         let pills = &layout.buttons[1..=AWAKE_ISLAND_PRESETS.len()];
         let width = pills[0].2 - pills[0].0;
@@ -2555,21 +2578,23 @@ fn signed_out_email_layout_survives_narrow_cards() {
 fn converter_result_stays_inside_the_card_at_every_width() {
     for width in [180.0, 200.0, 240.0, 284.0, 420.0, 760.0] {
         // Dock card: amount and unit only. Island card: plus the full-flyout button.
-        for buttons in [2, 3] {
-            let mut layout = island_quote_layout(width, 300.0, 16.0, 2, buttons, 0.0);
-            if buttons == 2 {
-                layout_converter_row(&mut layout);
-            }
+        for open_full in [false, true] {
+            let (layout, _) = card_kit::quote_card_layout(
+                width,
+                16.0,
+                2,
+                card_kit::CURRENCY_ROW_H,
+                Some(("1000", "USD")),
+                open_full,
+                0.0,
+            );
             let (viewport, _) = layout.quote_viewport.expect("quote viewport");
             let result = converter_result_rect(&layout).expect("room for the result");
-            assert!(result.2 - result.0 >= 24.0, "{width}/{buttons}: {result:?}");
+            assert!(result.2 - result.0 >= 24.0, "{width}: {result:?}");
             assert!(result.0 >= layout.buttons[1].2 && result.2 <= viewport.2);
             assert!(layout.buttons[0].2 < layout.buttons[1].0);
         }
     }
-    // Two half-width buttons leave no room: no rect rather than a negative one.
-    let plain = island_quote_layout(240.0, 300.0, 16.0, 2, 2, 0.0);
-    assert_eq!(converter_result_rect(&plain), None);
 }
 
 #[test]

@@ -1564,6 +1564,7 @@
     "BatteryRemainingMinutes": "{0}% · {1}分钟",
     "BatterySaver": "电池节省模式",
     "BatteryUnavailable": "电池不可用",
+    "BatteryOnAcPower": "交流电源",
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "适配器：{0}",

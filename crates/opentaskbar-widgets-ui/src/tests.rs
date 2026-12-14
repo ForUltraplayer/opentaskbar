@@ -1566,6 +1566,11 @@ fn island_detail_spec_covers_builtin_catalog_widgets_with_localized_titles() {
                 !spec.actions.is_empty(),
                 "pack7 detail actions must not be empty for {id}"
             );
+        } else if let Some(empty) = &spec.empty {
+            assert!(
+                !empty.message.is_empty(),
+                "empty state without text for {id}"
+            );
         } else {
             assert!(!spec.rows.is_empty(), "rows must not be empty for {id}");
         }
@@ -4069,4 +4074,30 @@ fn git_cards_state_their_status_once() {
         assert_eq!(dev.title, spec.title, "{id}");
         assert!(cells.iter().all(|cell| cell.value != dev.title), "{id}");
     }
+}
+
+#[test]
+fn countdown_preset_resets_the_timer_and_leaves_other_timers_alone() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    assert!(runtime.handle_island_detail_action("countdown", "toggle", &settings));
+    assert!(runtime.handle_island_detail_action("stopwatch", "toggle", &settings));
+    assert!(runtime.countdown_running);
+
+    assert!(runtime.handle_island_detail_action("countdown", "preset:5", &settings));
+    assert!(!runtime.countdown_running);
+    assert_eq!(runtime.countdown_total_secs, 300);
+    assert_eq!(runtime.countdown_remaining_secs, 300);
+    assert!(runtime.stopwatch_running);
+
+    assert!(!runtime.handle_island_detail_action("countdown", "preset:7", &settings));
+    assert!(!runtime.handle_island_detail_action("focus", "preset:5", &settings));
+    assert_eq!(runtime.countdown_total_secs, 300);
+}
+
+#[test]
+fn clock_detail_has_no_empty_state() {
+    let mut runtime = WidgetRuntime::default();
+    let spec = runtime.island_detail_spec("clock", &DockSettings::default());
+    assert!(spec.empty.is_none());
 }

@@ -1564,6 +1564,7 @@
     "BatteryRemainingMinutes": "{0}% · {1}분",
     "BatterySaver": "배터리 절약 모드",
     "BatteryUnavailable": "배터리를 사용할 수 없습니다",
+    "BatteryOnAcPower": "AC 전원",
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "어댑터: {0}",

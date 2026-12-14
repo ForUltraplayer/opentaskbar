@@ -98,14 +98,18 @@ impl Drop for DrawingLayer<'_> {
 
 use crate::design::d2d::d2d_rect as rect;
 
+mod card_motion;
+mod card_paint;
 mod chips;
 mod glass;
+mod ink;
 mod live_card;
 mod model;
 mod surfaces;
 mod system_paint;
 mod text;
 
+pub(crate) use self::card_motion::*;
 pub use self::chips::*;
 pub use self::glass::*;
 pub use self::model::*;

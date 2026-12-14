@@ -255,7 +255,7 @@ pub fn compact_width(chip: &ProductivityChip) -> f32 {
 pub fn expanded_height(id: &str) -> Option<f32> {
     match registry::canonical_widget_id(id) {
         "worldclock" => Some(200.0),
-        "awake" => Some(252.0),
+        "awake" => Some(212.0),
         "clipboardhistory" => Some(272.0),
         sticky_notes::WIDGET_ID => Some(284.0),
         _ => None,

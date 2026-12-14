@@ -180,6 +180,7 @@ impl DynamicIslandWindow {
             hovered_btn: None,
             hovered_media_bar: false,
             media_scrub_ratio: None,
+            measured_card: None,
             system_card: None,
             slider_drag: None,
             pressed_quick: None,
@@ -535,8 +536,11 @@ impl DynamicIslandWindow {
                 if self.island.expanded {
                     if let Some((_, _, card)) = self.active_system_card() {
                         let available = self.monitor.height() as f32 / self.dpi();
-                        return (MEDIA_EXPANDED_HEADER_DIPS + card.expanded_height())
+                        return card_kit::system_card_height(card, self.detail_bottom_inset())
                             .min(available.max(COMPACT_HEIGHT_DIPS));
+                    }
+                    if let Some(height) = self.measured_height() {
+                        return height;
                     }
                     expanded_detail_height(
                         self.current_widget_id(),
@@ -983,11 +987,18 @@ impl DynamicIslandWindow {
             .is_some_and(is_dev_analytics_widget)
     }
 
+    /// Measured height of the current page's card, when its content sizes it.
+    pub(crate) fn measured_height(&self) -> Option<f32> {
+        let (id, height) = self.measured_card.as_ref()?;
+        (self.current_widget_id() == Some(id.as_str())).then_some(*height)
+    }
+
     /// True while an expanded detail card (Media, Clock, Weather, Prayer, or Dev/Analytics)
     /// owns its own full header content and hides the compact header chip to avoid duplication.
     pub(crate) fn unified_detail_expanded(&self) -> bool {
         self.island.expanded
             && (self.is_media_page_active()
+                || self.measured_height().is_some()
                 || self.is_clock_page_active()
                 || self.is_weather_page_active()
                 || self.is_prayer_page_active()
@@ -1044,6 +1055,15 @@ impl DynamicIslandWindow {
             .current_widget_id()
             .filter(|_| self.island.expanded)
             .map(str::to_owned);
+        self.measured_card = id
+            .clone()
+            .filter(|id| card_kit::may_be_measured(id))
+            .and_then(|id| {
+                let mut runtime = self.runtime;
+                let inputs = self.detail_inputs(0.0);
+                let height = build_detail_model(runtime.get(), &id, &inputs).measured_height?;
+                Some((id, height))
+            });
         self.system_card = id.and_then(|id| {
             let (spec, card) = self
                 .runtime
@@ -1254,17 +1274,16 @@ impl DynamicIslandWindow {
         let dpi = self.dpi();
         let w_px = (self.capsule_width() * dpi).ceil().max(1.0);
         let h_px = (self.height_dips() * dpi).ceil().max(1.0);
-        let radius_px = self.corner_radius_dips() * dpi;
-        let top_radius_px = if self.top_flush() { 0.0 } else { radius_px };
+        let [left, top, right, bottom, top_radius_px, radius_px] = self.backdrop_clip(w_px, h_px);
         if let Some(ambient) = self.media_ambient.as_deref_mut() {
             ambient.sync_and_position_with_radii(
                 &self.dcomp,
                 palette,
                 mode,
-                0.0,
-                0.0,
-                w_px,
-                h_px,
+                left,
+                top,
+                right - left,
+                bottom - top,
                 top_radius_px,
                 radius_px,
             );
@@ -1278,6 +1297,25 @@ impl DynamicIslandWindow {
         } else {
             self.stop_atmosphere();
         }
+    }
+
+    /// `[left, top, right, bottom, top radius, bottom radius]` in pixels of the sky and
+    /// ambient clips: inside the capsule border, flush where a notch has none.
+    fn backdrop_clip(&self, w_px: f32, h_px: f32) -> [f32; 6] {
+        let dpi = self.dpi();
+        let inset = capsule_clip_inset_px(
+            self.settings.widget_border_thickness as f32,
+            dpi,
+            self.settings.dynamic_island_background,
+            self.glass_host_active(),
+        );
+        let radius = (self.corner_radius_dips() * dpi - inset).max(0.0);
+        let (top, top_radius) = if self.top_flush() {
+            (0.0, 0.0)
+        } else {
+            (inset, radius)
+        };
+        [inset, top, w_px - inset, h_px - inset, top_radius, radius]
     }
 
     pub(crate) fn stop_atmosphere(&mut self) {
@@ -1329,14 +1367,13 @@ impl DynamicIslandWindow {
         let h = self.height_dips();
         let w_px = (w * dpi).ceil().max(1.0);
         let h_px = (h * dpi).ceil().max(1.0);
-        let radius_px = self.corner_radius_dips() * dpi;
-        let top_radius_px = if self.top_flush() { 0.0 } else { radius_px };
+        let [left, top, right, bottom, top_radius_px, radius_px] = self.backdrop_clip(w_px, h_px);
         DcompEngine::update_rounded_clip_rect(
             &self.atmosphere_clip,
-            0.0,
-            0.0,
-            w_px,
-            h_px,
+            left,
+            top,
+            right,
+            bottom,
             top_radius_px,
             radius_px,
         );
@@ -1781,6 +1818,31 @@ impl DynamicIslandWindow {
         dirty
     }
 
+    /// Window geometry and interaction state the expanded card is built from.
+    fn detail_inputs(&self, height_dips: f32) -> DetailInputs<'_> {
+        DetailInputs {
+            settings: &self.settings,
+            is_dark: self.is_dark,
+            width_dips: self.width_dips,
+            height_dips,
+            header_height_dips: self.header_height_dips(),
+            bottom_inset: self.detail_bottom_inset(),
+            scroll_offset: self.detail_scroll_offset,
+            notch_stats: self.notch_stats_expanded(),
+            allow_open_full: true,
+            copied_clip: self.copied_clip.map(|(entry, _)| entry),
+            media_scrub_ratio: self.media_scrub_ratio,
+            hovered_media_bar: self.hovered_media_bar,
+            clock: ClockDetailInputs {
+                selected_day: self.clock_selected_day,
+                note_draft: &self.clock_note_draft,
+                note_input_focused: self.clock_note_input_focused,
+                hovered_day: self.clock_hovered_day,
+                hovered_drawer_target: self.clock_hovered_drawer_target,
+            },
+        }
+    }
+
     /// Expanded live detail card (rebuilt from `island_detail_spec` on every tick, cached
     /// by its content) or the "no widgets" hint.
     pub(crate) fn render_details(&mut self) -> bool {
@@ -1801,27 +1863,7 @@ impl DynamicIslandWindow {
                 self.copied_clip = None;
             }
             let glass_host_active = self.glass_host_active();
-            let inputs = DetailInputs {
-                settings: &self.settings,
-                is_dark: self.is_dark,
-                width_dips: self.width_dips,
-                height_dips: self.height_dips(),
-                header_height_dips: self.header_height_dips(),
-                bottom_inset: self.detail_bottom_inset(),
-                scroll_offset: self.detail_scroll_offset,
-                notch_stats: self.notch_stats_expanded(),
-                allow_open_full: true,
-                copied_clip: self.copied_clip.map(|(entry, _)| entry),
-                media_scrub_ratio: self.media_scrub_ratio,
-                hovered_media_bar: self.hovered_media_bar,
-                clock: ClockDetailInputs {
-                    selected_day: self.clock_selected_day,
-                    note_draft: &self.clock_note_draft,
-                    note_input_focused: self.clock_note_input_focused,
-                    hovered_day: self.clock_hovered_day,
-                    hovered_drawer_target: self.clock_hovered_drawer_target,
-                },
-            };
+            let inputs = self.detail_inputs(self.height_dips());
             let mut runtime = self.runtime;
             let model = build_detail_model(runtime.get(), &id, &inputs);
             if model.clock.is_some() {

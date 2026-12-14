@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
 
 impl DcompEngine {
@@ -825,6 +826,34 @@ impl DcompEngine {
     }
 }
 
+/// Capsule border width snapped to whole pixels (at least one), `0` for no border.
+fn border_px(width_dips: f32, dpi: f32) -> f32 {
+    if width_dips > 0.0 {
+        (width_dips.min(8.0) * dpi).round().max(1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Pixels the sky and ambient clips stay inside the capsule so its border remains on top;
+/// `0` when the chrome draws no border.
+pub(crate) fn capsule_clip_inset_px(
+    width_dips: f32,
+    dpi: f32,
+    background: SurfaceBackground,
+    glass_host_active: bool,
+) -> f32 {
+    let hidden = matches!(
+        background,
+        SurfaceBackground::None | SurfaceBackground::TrueBlack
+    ) || (glass_host_active && background == SurfaceBackground::Glass);
+    if hidden {
+        0.0
+    } else {
+        border_px(width_dips, dpi)
+    }
+}
+
 impl DcompEngine {
     /// Draws the Dynamic Island capsule (Notch: top-flush with rounded bottom corners,
     /// Floating: fully rounded pill), border, symmetric `‹`/`›` navigation, clickable page
@@ -851,9 +880,10 @@ impl DcompEngine {
 
         self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
             let prev = set_dpi_transform(dc, dpi);
-            let w = r.width_dips;
-            let h = r.height_dips;
-            let stroke = r.border_width_dips.clamp(0.0, 8.0);
+            // Edges and border on whole pixels, so fractional scales keep all four sides even.
+            let w = w_px as f32 / dpi;
+            let h = h_px as f32 / dpi;
+            let stroke = border_px(r.border_width_dips, dpi) / dpi;
             let radius = r.radius_dips.clamp(0.0, (h * 0.5).min(w * 0.5));
             let fill_rgb = if r.background == SurfaceBackground::TrueBlack {
                 (0_u8, 0_u8, 0_u8)
@@ -1377,11 +1407,13 @@ impl DcompEngine {
                     }
                 };
 
+            // Recolored per shape instead of allocating a brush for each one.
+            let scratch = dc.CreateSolidColorBrush(&color_rgba(0, 0, 0, 0.0), None)?;
             let draw_action_button =
                 |idx: usize, rc: D2D_RECT_F, label: &str, primary: bool| -> Result<()> {
                     let hovered = r.hovered_button == Some(idx);
                     let pressed = r.pressed_button == Some(idx);
-                    let (fill, text_brush) = if primary {
+                    let (fill, text_color) = if primary {
                         let alpha = if pressed {
                             0.78
                         } else if hovered {
@@ -1389,9 +1421,8 @@ impl DcompEngine {
                         } else {
                             0.90
                         };
-                        let white =
-                            dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
-                        (color_rgba(accent.0, accent.1, accent.2, alpha), white)
+                        let white = color_rgba(0xff, 0xff, 0xff, 0.98);
+                        (color_rgba(accent.0, accent.1, accent.2, alpha), Some(white))
                     } else {
                         let alpha = match (pressed, hovered, r.is_dark) {
                             (true, _, true) => 0.20,
@@ -1401,10 +1432,17 @@ impl DcompEngine {
                             (false, false, true) => 0.08,
                             (false, false, false) => 0.06,
                         };
-                        (color_rgba(ink.0, ink.1, ink.2, alpha), p_brush.clone())
+                        (color_rgba(ink.0, ink.1, ink.2, alpha), None)
                     };
-                    let fill_brush = dc.CreateSolidColorBrush(&fill, None)?;
-                    dc.FillRoundedRectangle(&rounded(rc, 8.0), &fill_brush);
+                    scratch.SetColor(&fill);
+                    dc.FillRoundedRectangle(&rounded(rc, 8.0), &scratch);
+                    let text_brush = match text_color {
+                        Some(color) => {
+                            scratch.SetColor(&color);
+                            &scratch
+                        }
+                        None => &p_brush,
+                    };
                     draw_text(
                         label,
                         &fmt_button,
@@ -1413,10 +1451,41 @@ impl DcompEngine {
                             right: rc.right - 6.0,
                             ..rc
                         },
-                        &text_brush,
+                        text_brush,
                     );
                     Ok(())
                 };
+
+            let compact_quotes = r
+                .quotes
+                .filter(|_| matches!(r.spec.widget_id.as_str(), "crypto" | "currency"));
+            if r.spec.empty.is_some() || compact_quotes.is_some() {
+                let paint = Ink::new(self, dc, (pl, pt), r.is_dark)?;
+                if let Some(empty) = &r.spec.empty {
+                    paint.empty_card(&r.spec.title, empty, layout)?;
+                } else if let Some(quotes) = compact_quotes {
+                    paint.compact_quote_card(r.spec, quotes, layout)?;
+                }
+                for (idx, rect) in layout.buttons.iter().enumerate() {
+                    match r.spec.actions.get(idx) {
+                        Some(action) if action.id == "unit" => {
+                            let label = format!("{} \u{25BE}", action.label);
+                            draw_action_button(idx, local(*rect), &label, false)?;
+                        }
+                        Some(action) => draw_action_button(
+                            idx,
+                            local(*rect),
+                            &action.label,
+                            action.primary,
+                        )?,
+                        None => {
+                            draw_action_button(idx, local(*rect), r.open_full_label, false)?;
+                        }
+                    }
+                }
+                dc.SetTransform(&prev);
+                return Ok(());
+            }
 
             if let Some(detail) = r.spec.productivity.as_ref() {
                 self.draw_productivity_detail(
@@ -3720,7 +3789,6 @@ impl DcompEngine {
                                 crypto_brand_path(&row.ticker),
                                 crypto_brand_color(&row.ticker),
                             ),
-                            "currency" => (None, None),
                             // The Dock's Markets card lists BTC and ETH, the Island's stocks.
                             _ => (
                                 stock_brand_path(&row.ticker)
@@ -3743,13 +3811,7 @@ impl DcompEngine {
                             };
                             draw_path_data_logo(&self.d2d_factory, dc, path, icon, color, 1.0)?;
                         } else {
-                            let mark = match row.ticker.split('/').next() {
-                                Some("USD") => "$",
-                                Some("GBP") => "£",
-                                Some("EUR") => "€",
-                                Some("GOLD") => "Au",
-                                _ => "⇄",
-                            };
+                            let mark = if row.ticker == "GOLD" { "Au" } else { "⇄" };
                             draw_text(mark, &ticker, icon, &s_brush);
                         }
                         let split = rc.left + (rc.right - rc.left) * 0.5;
@@ -3826,19 +3888,6 @@ impl DcompEngine {
                     let top = viewport.1 + (height - thumb) * (viewport.1 - first.1) / max_scroll;
                     let bounds = local((viewport.2 + 4.0, top, viewport.2 + 7.0, top + thumb));
                     dc.FillRoundedRectangle(&rounded(bounds, 1.5), &s_brush);
-                }
-                if r.spec.widget_id == "currency"
-                    && !r.spec.headline.is_empty()
-                    && let Some(result) =
-                        crate::dock::dynamic_island::converter_result_rect(layout)
-                {
-                    let fmt = self.fitted_text_format(
-                        &r.spec.headline,
-                        &[14.0, 12.0, 10.0],
-                        2,
-                        result.2 - result.0,
-                    )?;
-                    draw_text(&r.spec.headline, &fmt, local(result), &p_brush);
                 }
 } else             if let Some(dev) = r.spec.dev.as_ref() {
                 use crate::widgets::{IslandDevBadgeTone, IslandDevBody, IslandDevIcon};
@@ -4536,10 +4585,7 @@ impl DcompEngine {
                 );
                 draw_text(&r.spec.subtitle, &fmt_sub, local(layout.subtitle), &s_brush);
 
-                let track = dc.CreateSolidColorBrush(
-                    &color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.10 }),
-                    None,
-                )?;
+                let track = color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.10 });
                 for (row, rect) in r.spec.rows.iter().zip(layout.rows.iter()) {
                     let rc = local(*rect);
                     let text_bottom = if row.progress.is_some() {
@@ -4582,7 +4628,8 @@ impl DcompEngine {
                             right: rc.right,
                             bottom: rc.bottom - 1.0,
                         };
-                        dc.FillRoundedRectangle(&rounded(bar, 2.0), &track);
+                        scratch.SetColor(&track);
+                        dc.FillRoundedRectangle(&rounded(bar, 2.0), &scratch);
                         let fill_w = (bar.right - bar.left) * ratio;
                         if fill_w >= 1.0 {
                             let color = if ratio >= 0.9 {
@@ -4592,10 +4639,7 @@ impl DcompEngine {
                             } else {
                                 accent
                             };
-                            let fill = dc.CreateSolidColorBrush(
-                                &color_rgba(color.0, color.1, color.2, 0.95),
-                                None,
-                            )?;
+                            scratch.SetColor(&color_rgba(color.0, color.1, color.2, 0.95));
                             dc.FillRoundedRectangle(
                                 &rounded(
                                     D2D_RECT_F {
@@ -4604,7 +4648,7 @@ impl DcompEngine {
                                     },
                                     2.0,
                                 ),
-                                &fill,
+                                &scratch,
                             );
                         }
                     }
