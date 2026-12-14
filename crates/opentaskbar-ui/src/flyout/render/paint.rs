@@ -297,6 +297,16 @@ impl FlyoutState<'_> {
                             None
                         }
                     }
+                    FlyoutBlock::QuoteRow { pin_id, pinned, .. } => {
+                        let active = hovered_id.or(focused_id);
+                        (active == Some(*pin_id)).then(|| {
+                            loc::t(if *pinned {
+                                "CryptoPinnedToDock"
+                            } else {
+                                "CryptoPinToDock"
+                            })
+                        })
+                    }
                     _ => None,
                 });
                 if let Some(sub) = action_label.as_deref().or(spec.subtitle.as_deref()) {
@@ -3157,6 +3167,152 @@ impl FlyoutState<'_> {
                             );
                         }
                         y = app.bottom + s(3.0);
+                    }
+                    FlyoutBlock::QuoteRow {
+                        id,
+                        pin_id,
+                        monogram,
+                        color_rgb,
+                        name,
+                        ticker,
+                        price,
+                        change,
+                        change_positive,
+                        pinned,
+                        selected,
+                    } => {
+                        let [body, pin] = quote_row_targets(pad, pad + content_w, y, dpi);
+                        let row_hf = (body.bottom - y) as f32;
+                        let pin_active = hovered_id == Some(*pin_id) || focused_id == Some(*pin_id);
+                        let row_hovered =
+                            hovered_id == Some(*id) || focused_id == Some(*id) || pin_active;
+                        if *selected {
+                            d2d.fill_rrect(
+                                body.left as f32 - sf(4.0),
+                                yf + sf(1.0),
+                                pin.right as f32 + sf(4.0),
+                                body.bottom as f32 - sf(1.0),
+                                pill_r,
+                                d2d_rgba(pal.widget_accent, if is_dark { 0.16 } else { 0.12 }),
+                            );
+                        } else if row_hovered {
+                            d2d.fill_rrect(
+                                body.left as f32 - sf(4.0),
+                                yf + sf(1.0),
+                                pin.right as f32 + sf(4.0),
+                                body.bottom as f32 - sf(1.0),
+                                pill_r,
+                                hover_bg,
+                            );
+                        }
+
+                        // Deterministic clean-room monogram disk (no third-party brand logos).
+                        let rgb = (
+                            ((*color_rgb >> 16) & 0xFF) as u8,
+                            ((*color_rgb >> 8) & 0xFF) as u8,
+                            (*color_rgb & 0xFF) as u8,
+                        );
+                        let circle_r = sf(14.0);
+                        let cx = body.left as f32 + sf(16.0);
+                        let cy = yf + row_hf * 0.5;
+                        d2d.fill_circle(
+                            cx,
+                            cy,
+                            circle_r,
+                            d2d_rgba(rgb, if is_dark { 0.90 } else { 0.94 }),
+                        );
+                        d2d.draw_text(
+                            monogram,
+                            d2d_rect(cx - circle_r, cy - circle_r, cx + circle_r, cy + circle_r),
+                            sf(10.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Center,
+                            d2d_rgba((0xff, 0xff, 0xff), 1.0),
+                            false,
+                        );
+
+                        let text_left = body.left as f32 + sf(38.0);
+                        let price_w = sf(94.0);
+                        let name_right =
+                            (body.right as f32 - price_w - sf(8.0)).max(text_left + sf(36.0));
+                        d2d.draw_text(
+                            name,
+                            d2d_rect(text_left, yf + sf(4.0), name_right, yf + sf(23.0)),
+                            sf(12.5),
+                            if *selected {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_NORMAL
+                            },
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        d2d.draw_text(
+                            ticker,
+                            d2d_rect(text_left, yf + sf(22.0), name_right, yf + sf(39.0)),
+                            sf(10.5),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Left,
+                            muted_fg,
+                            false,
+                        );
+
+                        let num_left = name_right + sf(4.0);
+                        let num_right = body.right as f32 - sf(6.0);
+                        d2d.draw_text(
+                            price,
+                            d2d_rect(num_left, yf + sf(4.0), num_right, yf + sf(23.0)),
+                            sf(12.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Right,
+                            text_fg,
+                            false,
+                        );
+                        let change_col = match change_positive {
+                            Some(true) => d2d_rgba(pal.success, 1.0),
+                            Some(false) => d2d_rgba(pal.danger, 1.0),
+                            None => muted_fg,
+                        };
+                        d2d.draw_text(
+                            change,
+                            d2d_rect(num_left, yf + sf(22.0), num_right, yf + sf(39.0)),
+                            sf(10.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Right,
+                            change_col,
+                            false,
+                        );
+
+                        // Right-side pin button: always visible when pinned, otherwise revealed on hover.
+                        if *pinned || row_hovered {
+                            let inset = sf(7.0);
+                            if *pinned || pin_active {
+                                d2d.fill_rrect(
+                                    pin.left as f32,
+                                    yf + inset,
+                                    pin.right as f32,
+                                    pin.bottom as f32 - inset,
+                                    sf(7.0),
+                                    if *pinned { sel_fill } else { hover_bg },
+                                );
+                            }
+                            let pin_glyph = if *pinned { '\u{E840}' } else { '\u{E718}' };
+                            let pin_ink = if *pinned {
+                                sel_fg
+                            } else if pin_active {
+                                text_fg
+                            } else {
+                                muted_fg
+                            };
+                            d2d.draw_glyph(
+                                pin_glyph,
+                                d2d_rect(pin.left as f32, yf, pin.right as f32, pin.bottom as f32),
+                                sf(12.0),
+                                pin_ink,
+                            );
+                        }
+                        y = body.bottom;
                     }
                     FlyoutBlock::ButtonBar(buttons) => {
                         let h = s(BUTTON_BAR_HEIGHT_DIPS);

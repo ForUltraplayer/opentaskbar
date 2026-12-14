@@ -1186,11 +1186,29 @@ impl DockSettings {
             .collect()
     }
 
-    /// The Crypto symbol shown by a dock chip (`crypto` -> first watchlist entry, `crypto:<SYM>` -> `<SYM>`).
+    /// Returns the normalized pinned crypto ticker, or `None` when unset or invalid.
+    pub fn crypto_pinned_symbol(&self) -> Option<String> {
+        normalized_crypto_symbol(&self.crypto_pinned_symbol)
+    }
+
+    /// Pins a crypto ticker to the primary `crypto` dock chip without reordering `CryptoWatchlist`.
+    /// Passing an empty or invalid value clears the pin.
+    pub fn set_crypto_pinned(&mut self, symbol: impl AsRef<str>) {
+        self.crypto_pinned_symbol = normalized_crypto_symbol(symbol.as_ref()).unwrap_or_default();
+    }
+
+    /// The Crypto symbol shown by a dock chip (`crypto` -> pinned symbol if present in the
+    /// watchlist, otherwise the first watchlist entry; `crypto:<SYM>` -> `<SYM>`).
     pub fn crypto_symbol_for_widget(&self, id: &str) -> Option<String> {
         let id = id.trim();
         if id.eq_ignore_ascii_case("crypto") {
-            return self.crypto_watchlist().into_iter().next();
+            let watchlist = self.crypto_watchlist();
+            if let Some(pinned) = self.crypto_pinned_symbol()
+                && watchlist.iter().any(|item| item == &pinned)
+            {
+                return Some(pinned);
+            }
+            return watchlist.into_iter().next();
         }
         parse_crypto_instance_id(id)
     }

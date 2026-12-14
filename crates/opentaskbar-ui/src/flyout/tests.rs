@@ -1426,3 +1426,51 @@ fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
     assert_eq!(pair_targets[0].rect.right + 6, pair_targets[1].rect.left);
     assert!(pair_targets[1].rect.right <= FLYOUT_PAD_DIPS as i32 + content_w);
 }
+
+#[test]
+fn quote_row_targets_separate_body_and_pin_hit_rects() {
+    use super::layout::{QUOTE_ROW_HEIGHT_DIPS, quote_row_targets};
+
+    for dpi in [1.0_f32, 1.5_f32] {
+        let left = (16.0 * dpi).round() as i32;
+        let right = (328.0 * dpi).round() as i32;
+        let top = (20.0 * dpi).round() as i32;
+        let [body, pin] = quote_row_targets(left, right, top, dpi);
+        let expected_h = (QUOTE_ROW_HEIGHT_DIPS * dpi).round() as i32;
+        assert_eq!(body.bottom - body.top, expected_h);
+        assert_eq!(pin.bottom - pin.top, expected_h);
+        assert_eq!(body.left, left);
+        assert_eq!(pin.right, right);
+        assert_eq!(body.right, pin.left);
+        assert!(body.right > body.left);
+        assert!(pin.right > pin.left);
+    }
+
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 344.0,
+        blocks: vec![FlyoutBlock::QuoteRow {
+            id: 100,
+            pin_id: 200,
+            monogram: "BT".to_owned(),
+            color_rgb: 0x00C2_590A,
+            name: "Bitcoin".to_owned(),
+            ticker: "BTC/USD".to_owned(),
+            price: "$92,480".to_owned(),
+            change: "+2.31%".to_owned(),
+            change_positive: Some(true),
+            pinned: true,
+            selected: true,
+        }],
+    };
+    let (_, content_h, targets) = layout_flyout(&spec, 344, 1.0);
+    assert_eq!(content_h, 44);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].id, 100);
+    assert_eq!(targets[1].id, 200);
+    assert_eq!(targets[0].rect.right, targets[1].rect.left);
+    assert!(targets[0].rect.left < targets[0].rect.right);
+    assert!(targets[1].rect.left < targets[1].rect.right);
+}

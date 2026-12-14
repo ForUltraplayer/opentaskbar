@@ -242,6 +242,8 @@ fn hover_does_not_request_settings_reload() {
         true
     ));
     assert!(WidgetRuntime::flyout_settings_changed("stockmarket", true));
+    assert!(WidgetRuntime::flyout_settings_changed("crypto", true));
+    assert!(!WidgetRuntime::flyout_settings_changed("crypto", false));
     assert!(WidgetRuntime::flyout_settings_changed(
         "clipboardhistory",
         true
@@ -2432,7 +2434,7 @@ fn currency_click_opens_single_pair_flyout() {
 #[test]
 fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() {
     let runtime = WidgetRuntime::default();
-    let settings = DockSettings::default();
+    let mut settings = DockSettings::default();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time should follow the Unix epoch")
@@ -2495,15 +2497,69 @@ fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() 
     assert_eq!(rows[1].change.as_deref(), Some("+2.31%"));
 
     let flyout = WidgetRuntime::crypto_spec(&flyout_display, false);
+    assert_eq!(flyout.width_dips, 344.0);
     assert!(flyout.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::HistoryChart { points, .. } if points.len() == 24
     )));
-    // Each coin chip has its own single-coin flyout: BTC's flyout never lists ETH.
-    assert!(!flyout.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::StatRow { label, .. } if label == "ETH/USD"
-    )));
+    let quote_rows: Vec<_> = flyout
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::QuoteRow {
+                id,
+                pin_id,
+                monogram,
+                ticker,
+                pinned,
+                selected,
+                ..
+            } => Some((
+                *id,
+                *pin_id,
+                monogram.as_str(),
+                ticker.as_str(),
+                *pinned,
+                *selected,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        quote_rows,
+        vec![
+            (
+                CRYPTO_ROW_ID_BASE,
+                CRYPTO_PIN_ID_BASE,
+                "BT",
+                "BTC/USD",
+                true,
+                true
+            ),
+            (
+                CRYPTO_ROW_ID_BASE + 1,
+                CRYPTO_PIN_ID_BASE + 1,
+                "ET",
+                "ETH/USD",
+                false,
+                false
+            ),
+        ]
+    );
+    // Pinning ETH updates the primary `crypto` dock chip immediately from cache
+    // without reordering `CryptoWatchlist`.
+    settings.set_crypto_pinned("ETH");
+    assert_eq!(settings.crypto_watchlist(), ["BTC", "ETH"]);
+    assert!(matches!(
+        runtime.chip_spec("crypto", &settings, false),
+        WidgetChipSpec::Crypto {
+            symbol,
+            pair,
+            price: Some(price),
+            ..
+        } if symbol == "ETH" && pair == "ETH/USD" && price == "$3,210"
+    ));
+    settings.set_crypto_pinned("");
     // Separate chip & flyout for `crypto:ETH` shows ETH's own price and stats.
     assert!(matches!(
         runtime.chip_spec("crypto:ETH", &settings, false),
@@ -2523,6 +2579,21 @@ fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() 
         runtime.chip_spec("crypto", &settings, false),
         WidgetChipSpec::Crypto { stale: true, .. }
     ));
+}
+
+#[test]
+fn crypto_monogram_and_color_hash_are_deterministic_and_clean_room() {
+    assert_eq!(crypto_monogram("btc"), "BT");
+    assert_eq!(crypto_monogram("X"), "X");
+    assert_eq!(crypto_monogram("  sol "), "SO");
+    assert_eq!(crypto_monogram("   "), "?");
+
+    let btc_color = crypto_monogram_color_rgb("BTC");
+    assert_eq!(btc_color, crypto_monogram_color_rgb(" btc "));
+    assert!(CRYPTO_MONOGRAM_PALETTE.contains(&btc_color));
+    for ticker in ["BTC", "ETH", "SOL", "ADA", "DOGE", "AVAX", "LINK", "XRP"] {
+        assert!(CRYPTO_MONOGRAM_PALETTE.contains(&crypto_monogram_color_rgb(ticker)));
+    }
 }
 
 #[test]

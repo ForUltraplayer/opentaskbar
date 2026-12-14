@@ -5,7 +5,7 @@ pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_MOUSEHWHEEL: u32 = 0x020E;
 pub const DWMWCP_ROUND: u32 = 2;
 pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
-pub const MAX_FLYOUT_H_DIPS: f32 = 500.0;
+pub const MAX_FLYOUT_H_DIPS: f32 = 520.0;
 pub const FLYOUT_PAD_DIPS: f32 = 16.0;
 pub const TIMER_ANIM: usize = 1;
 pub const TIMER_DISMISS: usize = 2;
@@ -976,6 +976,21 @@ pub enum FlyoutBlock {
         pinned: bool,
         stop_id: Option<u32>,
         close_id: Option<u32>,
+    },
+    /// Clean-room quote row (44 DIP) with a deterministic monogram circle, coin/asset
+    /// name and ticker, right-aligned price and change, and a separate pin button.
+    QuoteRow {
+        id: u32,
+        pin_id: u32,
+        monogram: String,
+        color_rgb: u32,
+        name: String,
+        ticker: String,
+        price: String,
+        change: String,
+        change_positive: Option<bool>,
+        pinned: bool,
+        selected: bool,
     },
     /// Horizontal row of buttons, each with an optional leading icon.
     ButtonBar(Vec<FlyoutButton>),

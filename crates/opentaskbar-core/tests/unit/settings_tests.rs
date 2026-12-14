@@ -2382,6 +2382,71 @@ fn crypto_settings_validate_watchlist_quote_refresh_and_period() {
 }
 
 #[test]
+fn crypto_pinned_symbol_honors_watchlist_without_reordering_and_round_trips_schema() {
+    let mut settings = DockSettings::default();
+    settings.set_crypto_watchlist(vec!["BTC".to_owned(), "ETH".to_owned(), "SOL".to_owned()]);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("BTC")
+    );
+
+    settings.set_crypto_pinned(" sol ");
+    assert_eq!(settings.crypto_pinned_symbol().as_deref(), Some("SOL"));
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("SOL")
+    );
+    // Watchlist order must stay untouched so the snapshot cache remains valid.
+    assert_eq!(settings.crypto_watchlist(), ["BTC", "ETH", "SOL"]);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto:ETH").as_deref(),
+        Some("ETH")
+    );
+
+    // Serde round-trip via PascalCase `CryptoPinnedSymbol`.
+    let serialized = serde_json::to_string(&settings).expect("serialize crypto pin");
+    assert!(
+        serialized.contains("\"CryptoPinnedSymbol\":\"SOL\""),
+        "expected CryptoPinnedSymbol in JSON: {serialized}"
+    );
+    let round_tripped: DockSettings =
+        serde_json::from_str(&serialized).expect("deserialize crypto pin");
+    assert_eq!(round_tripped.crypto_pinned_symbol().as_deref(), Some("SOL"));
+    assert_eq!(
+        round_tripped.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("SOL")
+    );
+
+    // Schema normalization adopts snake_case variants onto `CryptoPinnedSymbol` and drops `extra`.
+    let legacy_json = normalize_legacy_json(r#"{"crypto_pinned_symbol":"eth"}"#);
+    let mut migrated: DockSettings =
+        serde_json::from_str(&legacy_json).expect("deserialize migrated crypto pin");
+    migrated.migrate_legacy();
+    assert_eq!(migrated.crypto_pinned_symbol().as_deref(), Some("ETH"));
+    assert!(!migrated.extra.contains_key("crypto_pinned_symbol"));
+
+    // Removing the pinned symbol from watchlist falls back to the first watchlist entry.
+    settings.set_crypto_watchlist(vec!["BTC".to_owned(), "ETH".to_owned()]);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("BTC")
+    );
+
+    // Clearing the pin also falls back to the first watchlist entry.
+    settings.set_crypto_pinned("ETH");
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("ETH")
+    );
+    settings.set_crypto_pinned("");
+    assert_eq!(settings.crypto_pinned_symbol(), None);
+    assert_eq!(
+        settings.crypto_symbol_for_widget("crypto").as_deref(),
+        Some("BTC")
+    );
+}
+
+#[test]
 fn stock_market_settings_normalize_values_and_track_credential_changes() {
     let mut settings = DockSettings::default();
     assert_eq!(settings.stock_market_symbol(), "MSFT");

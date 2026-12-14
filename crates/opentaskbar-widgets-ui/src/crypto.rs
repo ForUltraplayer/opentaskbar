@@ -6,12 +6,106 @@ use super::telemetry::{
     CryptoAssetSnapshot, CryptoAssetStatus, CryptoCache, CryptoMarketSnapshot, CryptoStatus,
 };
 
+/// Action ID for the Refresh button in the Crypto flyout.
+pub const CRYPTO_ACTION_REFRESH: u32 = 1;
+/// Base action ID for clicking a `QuoteRow` body in the Crypto flyout (`100..200`).
+pub const CRYPTO_ROW_ID_BASE: u32 = 100;
+/// Base action ID for clicking a `QuoteRow` pin button in the Crypto flyout (`200..`).
+pub const CRYPTO_PIN_ID_BASE: u32 = 200;
+
+/// Deterministic 12-color clean-room palette for crypto monogram disks.
+/// Every swatch is saturated and dark enough for crisp white monogram text in both light and dark themes.
+pub const CRYPTO_MONOGRAM_PALETTE: [u32; 12] = [
+    0x00C2_590A,
+    0x003B_5BDB,
+    0x000F_766E,
+    0x007C_3AED,
+    0x00B9_1C1C,
+    0x0003_69A1,
+    0x0015_803D,
+    0x00A2_1CAF,
+    0x00B4_5309,
+    0x0043_38CA,
+    0x000E_7490,
+    0x009F_1239,
+];
+
+/// Returns 1–2 uppercase alphanumeric initials for a clean-room coin monogram disk.
+#[must_use]
+pub fn crypto_monogram(ticker: &str) -> String {
+    let initials: String = ticker
+        .trim()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(2)
+        .map(|ch| ch.to_ascii_uppercase())
+        .collect();
+    if initials.is_empty() {
+        "?".to_owned()
+    } else {
+        initials
+    }
+}
+
+/// Maps a ticker to a deterministic RGB color from [`CRYPTO_MONOGRAM_PALETTE`] using FNV-1a.
+#[must_use]
+pub fn crypto_monogram_color_rgb(ticker: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in ticker.trim().bytes() {
+        hash ^= u32::from(byte.to_ascii_uppercase());
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    CRYPTO_MONOGRAM_PALETTE[(hash as usize) % CRYPTO_MONOGRAM_PALETTE.len()]
+}
+
+/// Human-readable asset name for common crypto tickers, falling back to the uppercase ticker.
+#[must_use]
+pub fn crypto_asset_name(symbol: &str) -> String {
+    let upper = symbol.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "BTC" => "Bitcoin".to_owned(),
+        "ETH" => "Ethereum".to_owned(),
+        "SOL" => "Solana".to_owned(),
+        "ADA" => "Cardano".to_owned(),
+        "DOGE" => "Dogecoin".to_owned(),
+        "XRP" => "XRP".to_owned(),
+        "DOT" => "Polkadot".to_owned(),
+        "AVAX" => "Avalanche".to_owned(),
+        "LINK" => "Chainlink".to_owned(),
+        "LTC" => "Litecoin".to_owned(),
+        "UNI" => "Uniswap".to_owned(),
+        "ATOM" => "Cosmos".to_owned(),
+        "MATIC" | "POL" => "Polygon".to_owned(),
+        "TRX" => "TRON".to_owned(),
+        "XLM" => "Stellar".to_owned(),
+        "BCH" => "Bitcoin Cash".to_owned(),
+        "NEAR" => "NEAR Protocol".to_owned(),
+        "APT" => "Aptos".to_owned(),
+        "SUI" => "Sui".to_owned(),
+        "ARB" => "Arbitrum".to_owned(),
+        "OP" => "Optimism".to_owned(),
+        "SHIB" => "Shiba Inu".to_owned(),
+        "USDT" => "Tether".to_owned(),
+        "USDC" => "USD Coin".to_owned(),
+        "BNB" => "BNB".to_owned(),
+        "TON" => "Toncoin".to_owned(),
+        "AAVE" => "Aave".to_owned(),
+        "ALGO" => "Algorand".to_owned(),
+        "FIL" => "Filecoin".to_owned(),
+        "HBAR" => "Hedera".to_owned(),
+        "ICP" => "Internet Computer".to_owned(),
+        "PEPE" => "Pepe".to_owned(),
+        _ => upper,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CryptoAssetDisplay {
     pub symbol: String,
     pub pair: String,
     pub price: Option<String>,
     pub change: Option<String>,
+    pub change_positive: Option<bool>,
     pub day_change: Option<String>,
     pub status_key: &'static str,
 }
@@ -19,6 +113,7 @@ pub struct CryptoAssetDisplay {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CryptoDisplay {
     pub symbol: String,
+    pub pinned_symbol: String,
     pub pair: String,
     pub price: Option<String>,
     pub high_price: Option<String>,
@@ -54,12 +149,21 @@ pub fn crypto_display_for_widget_from_shared(
     settings: &DockSettings,
     include_history: bool,
 ) -> CryptoDisplay {
+    let target = settings.crypto_symbol_for_widget(id);
+    crypto_display_for_symbol_from_shared(cache, target.as_deref(), settings, include_history)
+}
+
+pub fn crypto_display_for_symbol_from_shared(
+    cache: &Arc<Mutex<CryptoCache>>,
+    symbol: Option<&str>,
+    settings: &DockSettings,
+    include_history: bool,
+) -> CryptoDisplay {
     let guard = match cache.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let target = settings.crypto_symbol_for_widget(id);
-    build_crypto_display(&guard, settings, target.as_deref(), include_history)
+    build_crypto_display(&guard, settings, symbol, include_history)
 }
 
 fn build_crypto_display(
@@ -76,16 +180,18 @@ fn build_crypto_display(
             && snapshot.quote == quote
             && snapshot.period_hours == period_hours
     });
-    let symbol = target_symbol
-        .map(str::to_owned)
+    let pinned_symbol = settings
+        .crypto_symbol_for_widget("crypto")
         .or_else(|| selected_watchlist.first().cloned())
         .unwrap_or_else(|| "BTC".to_owned());
+    let symbol = target_symbol.map_or_else(|| pinned_symbol.clone(), str::to_owned);
     let pair = format!("{symbol}/{quote}");
     let primary =
         snapshot.and_then(|snapshot| snapshot.assets.iter().find(|asset| asset.symbol == symbol));
     let status_key = display_status_key(cache.status, primary);
     let mut display = CryptoDisplay {
         symbol,
+        pinned_symbol,
         pair,
         status_key,
         stale: cache.status == CryptoStatus::Stale,
@@ -100,6 +206,19 @@ fn build_crypto_display(
             quote.as_str(),
             include_history,
         );
+    } else {
+        display.watchlist = selected_watchlist
+            .iter()
+            .map(|item| CryptoAssetDisplay {
+                symbol: item.clone(),
+                pair: format!("{item}/{quote}"),
+                price: None,
+                change: None,
+                change_positive: None,
+                day_change: None,
+                status_key,
+            })
+            .collect();
     }
     display
 }
@@ -158,6 +277,7 @@ fn asset_display(asset: &CryptoAssetSnapshot, quote: &str) -> CryptoAssetDisplay
             .close_price
             .map(|price| format_quote_price(price, quote)),
         change: asset.change_percent.map(format_percent),
+        change_positive: asset.change_percent.map(|change| change >= 0.0),
         day_change: asset.day_change_percent.map(format_percent),
         status_key,
     }

@@ -1216,6 +1216,9 @@ pub struct DockSettings {
     /// Primary pinned ticker for the Markets widget (`"BTC"`, `"ETH"`, `"USDTRY"`, `"EURTRY"`, `"GOLD"`).
     #[serde(default = "default_markets_primary_symbol")]
     pub markets_primary_symbol: String,
+    /// Crypto ticker pinned to the primary `crypto` dock chip without reordering `CryptoWatchlist`.
+    #[serde(rename = "CryptoPinnedSymbol", default)]
+    pub crypto_pinned_symbol: String,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub stack_folders: Vec<String>,
     #[serde(deserialize_with = "deserialize_null_default")]
@@ -1470,6 +1473,7 @@ impl Default for DockSettings {
             social_instagram_handle: String::new(),
             social_x_handle: String::new(),
             markets_primary_symbol: default_markets_primary_symbol(),
+            crypto_pinned_symbol: String::new(),
             stack_folders: Vec::new(),
             app_groups: Vec::new(),
             profiles: Vec::new(),

@@ -2411,10 +2411,12 @@ impl WidgetRuntime {
                 });
             }
             "crypto" => {
+                let mut selected_symbol = settings.crypto_symbol_for_widget(background_id);
+                let mut settings_changed = false;
                 let init = Self::crypto_spec(
-                    &crypto_display_for_widget_from_shared(
+                    &crypto_display_for_symbol_from_shared(
                         &self.crypto,
-                        background_id,
+                        selected_symbol.as_deref(),
                         settings,
                         true,
                     ),
@@ -2422,7 +2424,7 @@ impl WidgetRuntime {
                 );
                 let cache = Arc::clone(&self.crypto);
                 show_live!("crypto", init, |event| match event {
-                    LiveEvent::Click(1) => {
+                    LiveEvent::Click(CRYPTO_ACTION_REFRESH) => {
                         telemetry::refresh_crypto(
                             &cache,
                             &settings.crypto_watchlist(),
@@ -2433,9 +2435,45 @@ impl WidgetRuntime {
                             crate::island_quotes::island_quote_enabled(settings, "crypto"),
                         );
                         LiveOutcome::Update(Self::crypto_spec(
-                            &crypto_display_for_widget_from_shared(
+                            &crypto_display_for_symbol_from_shared(
                                 &cache,
-                                background_id,
+                                selected_symbol.as_deref(),
+                                settings,
+                                true,
+                            ),
+                            is_dark,
+                        ))
+                    }
+                    LiveEvent::Click(action_id)
+                        if (CRYPTO_ROW_ID_BASE..CRYPTO_PIN_ID_BASE).contains(&action_id) =>
+                    {
+                        let idx = (action_id - CRYPTO_ROW_ID_BASE) as usize;
+                        if let Some(symbol) = settings.crypto_watchlist().get(idx).cloned() {
+                            selected_symbol = Some(symbol);
+                        }
+                        LiveOutcome::Update(Self::crypto_spec(
+                            &crypto_display_for_symbol_from_shared(
+                                &cache,
+                                selected_symbol.as_deref(),
+                                settings,
+                                true,
+                            ),
+                            is_dark,
+                        ))
+                    }
+                    LiveEvent::Click(action_id) if action_id >= CRYPTO_PIN_ID_BASE => {
+                        let idx = (action_id - CRYPTO_PIN_ID_BASE) as usize;
+                        if let Some(symbol) = settings.crypto_watchlist().get(idx).cloned() {
+                            if settings.crypto_pinned_symbol().as_deref() != Some(symbol.as_str()) {
+                                settings.set_crypto_pinned(&symbol);
+                                settings_changed = true;
+                            }
+                            selected_symbol = Some(symbol);
+                        }
+                        LiveOutcome::Update(Self::crypto_spec(
+                            &crypto_display_for_symbol_from_shared(
+                                &cache,
+                                selected_symbol.as_deref(),
                                 settings,
                                 true,
                             ),
@@ -2443,9 +2481,9 @@ impl WidgetRuntime {
                         ))
                     }
                     LiveEvent::Update => LiveOutcome::Update(Self::crypto_spec(
-                        &crypto_display_for_widget_from_shared(
+                        &crypto_display_for_symbol_from_shared(
                             &cache,
-                            background_id,
+                            selected_symbol.as_deref(),
                             settings,
                             true,
                         ),
@@ -2453,6 +2491,7 @@ impl WidgetRuntime {
                     )),
                     _ => LiveOutcome::Close,
                 });
+                return Self::flyout_settings_changed("crypto", settings_changed);
             }
             "stockmarket" => {
                 let symbol = settings

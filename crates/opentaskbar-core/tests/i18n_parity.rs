@@ -197,6 +197,9 @@ const C3_NEW_KEYS: &[&str] = &[
     "CryptoFailed",
     "CryptoStale",
     "CryptoAssetUnavailable",
+    "CryptoWatchlistTitle",
+    "CryptoPinToDock",
+    "CryptoPinnedToDock",
     // Stock Market widget and provider setup.
     "WidgetStockMarket",
     "StockMarketNotConfigured",

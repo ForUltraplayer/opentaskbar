@@ -521,6 +521,32 @@ pub fn app_row_targets(left: i32, right: i32, top: i32, dpi: f32) -> [RECT; 4] {
     app_row_targets_for(left, right, top, dpi, true, true)
 }
 
+/// Height (in DIPs) of a single `FlyoutBlock::QuoteRow`.
+pub const QUOTE_ROW_HEIGHT_DIPS: f32 = 44.0;
+
+/// Computes `[row_body, pin_button]` hit/paint rects for `FlyoutBlock::QuoteRow`.
+/// Strictly disjoint (`body.right == pin.left`) so clicking the row switches the
+/// hero view while clicking the pin button persists the dock pin independently.
+pub fn quote_row_targets(left: i32, right: i32, top: i32, dpi: f32) -> [RECT; 2] {
+    let pin_w = (30.0 * dpi).round() as i32;
+    let bottom = top + (QUOTE_ROW_HEIGHT_DIPS * dpi).round() as i32;
+    let pin_l = (right - pin_w).max(left);
+    [
+        RECT {
+            left,
+            top,
+            right: pin_l,
+            bottom,
+        },
+        RECT {
+            left: pin_l,
+            top,
+            right,
+            bottom,
+        },
+    ]
+}
+
 /// Shared geometry for `AudioSliderSection`: whether the header opens a device
 /// picker (`Output` = 1, `Input` = 3) and the exact `(slider_l, slider_r)` bounds
 /// used by both hit-testing and painting.
@@ -953,6 +979,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             (if subtitle.is_some() { s(42.0) } else { s(34.0) }) + s(4.0)
         }
         FlyoutBlock::AppRow { .. } => s(42.0) + s(3.0),
+        FlyoutBlock::QuoteRow { .. } => s(QUOTE_ROW_HEIGHT_DIPS),
         FlyoutBlock::ButtonBar(_) => s(BUTTON_BAR_HEIGHT_DIPS) + s(6.0),
         FlyoutBlock::TransportBar(_) => s(TRANSPORT_BAR_HEIGHT_DIPS),
         FlyoutBlock::SeekSlider { .. } => s(44.0),
@@ -1450,6 +1477,12 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 }
                 y += s(42.0) + s(3.0);
             }
+            FlyoutBlock::QuoteRow { id, pin_id, .. } => {
+                let [body, pin] = quote_row_targets(pad, pad + content_w, y, dpi);
+                targets.push(HitTarget::click(*id, body));
+                targets.push(HitTarget::click(*pin_id, pin));
+                y += s(QUOTE_ROW_HEIGHT_DIPS);
+            }
             FlyoutBlock::ButtonBar(buttons) => {
                 let h = s(BUTTON_BAR_HEIGHT_DIPS);
                 let gap = s(6.0);
@@ -1705,6 +1738,19 @@ mod height_parity_tests {
                 pinned: false,
                 stop_id: Some(12),
                 close_id: Some(13),
+            },
+            FlyoutBlock::QuoteRow {
+                id: 100,
+                pin_id: 200,
+                monogram: "BT".to_owned(),
+                color_rgb: 0x00C2_590A,
+                name: "Bitcoin".to_owned(),
+                ticker: "BTC/USD".to_owned(),
+                price: "$92,480".to_owned(),
+                change: "+2.31%".to_owned(),
+                change_positive: Some(true),
+                pinned: true,
+                selected: true,
             },
             // A non-trailing ButtonBar keeps its inter-block gap.
             FlyoutBlock::ButtonBar(vec![FlyoutButton::new(14, "ok".to_owned(), true)]),

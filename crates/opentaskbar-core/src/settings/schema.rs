@@ -308,12 +308,13 @@ pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "Se
 /// canonicalization drops any `extra` copy so it cannot round-trip.
 /// `AiUsageRingOverrides` is deliberately absent: it is an `extra`-only
 /// per-provider map and stays the authority for per-provider resolution.
-pub const TYPED_AUTHORITY_KEYS: [&str; 5] = [
+pub const TYPED_AUTHORITY_KEYS: [&str; 6] = [
     "WeatherUnit",
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
     "WorldclockCities",
+    "CryptoPinnedSymbol",
 ];
 
 /// `extra` string-list keys behind the multi-instance chips (one dock chip
@@ -517,6 +518,10 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             };
             Some(Value::String(canonical.to_owned()))
         }),
+        "CryptoPinnedSymbol" => value
+            .as_str()
+            .and_then(normalized_crypto_symbol)
+            .map(Value::String),
         _ => None,
     }
 }
@@ -1057,6 +1062,12 @@ impl DockSettings {
                 .map(str::to_owned)
                 .collect();
         }
+        if self.crypto_pinned_symbol.is_empty()
+            && let Some(value) = extra_variant_value(&self.extra, "CryptoPinnedSymbol")
+            && let Some(Value::String(symbol)) = typed_authority_value("CryptoPinnedSymbol", &value)
+        {
+            self.crypto_pinned_symbol = symbol;
+        }
         // Multi-instance finance lists under variant spellings (or as one
         // comma-separated string) adopt onto their canonical `extra` keys.
         migrate_instance_lists(&mut self.extra);
@@ -1343,6 +1354,7 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.normalize_prayer_fields();
     settings.normalize_analytics_fields();
     settings.normalize_markets_fields();
+    settings.normalize_crypto_fields();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);
