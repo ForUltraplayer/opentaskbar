@@ -223,20 +223,32 @@ pub use self::widget_cards::*;
 /// can be tested directly instead of by scanning this file's source text.
 fn settings_window_options(
     window_bounds: Option<WindowBounds>,
-    glass_enabled: bool,
+    transparent: bool,
 ) -> WindowOptions {
     settings_window_options_for(
         window_bounds,
         size(px(WIN_W), px(WIN_H)),
         loc::t("SettingsTitle"),
-        glass_enabled,
+        transparent,
     )
 }
 
-/// GPUI 0.3.0 clears an `Opaque` swapchain to solid white, so Glass mode runs
-/// `Transparent` (cleared to zero) for the `SpatialGlassHost` underneath to show through.
-pub(crate) fn settings_window_background(glass_enabled: bool) -> WindowBackgroundAppearance {
-    if glass_enabled {
+/// GPUI clears opaque swapchains to white, which shows through translucent canvases.
+fn needs_transparent_surface(
+    glass_enabled: bool,
+    background: SurfaceBackground,
+    opacity: f64,
+) -> bool {
+    let effective_bg = opentaskbar_design::theme::background_for_opacity(background, opacity);
+    glass_enabled
+        || (matches!(
+            effective_bg,
+            SurfaceBackground::Solid | SurfaceBackground::TrueBlack
+        ) && opentaskbar_design::theme::clamp_opacity(opacity) < 1.0)
+}
+
+pub(crate) fn settings_window_background(transparent: bool) -> WindowBackgroundAppearance {
+    if transparent {
         WindowBackgroundAppearance::Transparent
     } else {
         WindowBackgroundAppearance::Opaque
@@ -247,7 +259,7 @@ fn settings_window_options_for(
     window_bounds: Option<WindowBounds>,
     design_size: gpui::Size<gpui::Pixels>,
     title: String,
-    glass_enabled: bool,
+    transparent: bool,
 ) -> WindowOptions {
     // Fixed dialog: min == initial size. The initial size may have been clamped below
     // the design size to fit a small work area, so the minimum never exceeds it.
@@ -261,9 +273,7 @@ fn settings_window_options_for(
     WindowOptions {
         window_bounds,
         window_min_size: Some(min_size),
-        // Glass starts Transparent so the first frame never shows the white `Opaque`
-        // clear color; every other background stays Opaque.
-        window_background: settings_window_background(glass_enabled),
+        window_background: settings_window_background(transparent),
         // Resizing (edge/corner handle) stays off.
         is_resizable: false,
         titlebar: Some(TitlebarOptions {
@@ -298,7 +308,7 @@ pub fn run_settings_window() {
             opentaskbar_design::windows_palette::system_is_dark()
         }
     };
-    let initial_glass_enabled = SpatialGlassConfig::from_settings(
+    let initial_glass = SpatialGlassConfig::from_settings(
         &loaded,
         loaded.settings_background,
         loaded.settings_opacity,
@@ -306,6 +316,11 @@ pub fn run_settings_window() {
         false,
     )
     .enabled;
+    let initial_transparent = needs_transparent_surface(
+        initial_glass,
+        loaded.settings_background,
+        loaded.settings_opacity,
+    );
     opentaskbar_core::log::info("Settings: configuration loaded");
     let platform = match gpui_platform_windows::WindowsPlatform::new(false) {
         Ok(platform) => platform,
@@ -338,10 +353,8 @@ pub fn run_settings_window() {
                 Some(work) => Bounds::centered_at(work.center(), win_size),
                 None => Bounds::centered(None, win_size, cx),
             };
-            let window_options = settings_window_options(
-                Some(WindowBounds::Windowed(bounds)),
-                initial_glass_enabled,
-            );
+            let window_options =
+                settings_window_options(Some(WindowBounds::Windowed(bounds)), initial_transparent);
             let opened = cx.open_window(window_options, move |window, cx| {
                 let view = cx.new(|cx| {
                     SettingsView::new_with_recovery(

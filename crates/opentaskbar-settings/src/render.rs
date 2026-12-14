@@ -276,11 +276,7 @@ impl Render for SettingsView {
         let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
-        self.sync_settings_glass(window);
-        // Mirrors the window background that `sync_settings_glass` just applied.
-        let glass_enabled = self
-            .last_glass_hwnd_state
-            .is_some_and(|(_, enabled)| enabled);
+        let needs_transparent_surface = self.sync_settings_glass(window);
         self.sync_ai_identity_cache_for_page();
         let mut t = UiTheme::for_settings_background(
             is_dark,
@@ -1737,8 +1733,7 @@ impl Render for SettingsView {
                 root.child(email_consent_overlay.unwrap())
             })
             .child(FocusModalityObserver);
-        if glass_enabled {
-            // Transparent swapchain: the SpatialGlassHost shows through the rounded root.
+        if needs_transparent_surface {
             root.into_any_element()
         } else {
             // GPUI 0.3.0 clears Opaque swapchains to white; a full-bleed backing keeps

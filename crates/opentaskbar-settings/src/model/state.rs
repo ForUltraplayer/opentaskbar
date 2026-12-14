@@ -158,14 +158,19 @@ impl SettingsView {
             false,
         )
         .with_theme_tint(tint_rgb, rim_rgb);
-        window.set_background_appearance(crate::settings_window_background(glass_cfg.enabled));
+        let transparent = crate::needs_transparent_surface(
+            glass_cfg.enabled,
+            settings.settings_background,
+            settings.settings_opacity,
+        );
+        window.set_background_appearance(crate::settings_window_background(transparent));
         let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
         // Rounded Win11 chrome / no phantom NC skirt (after the backdrop margins are set),
         // the real app icon and the cross-process single-instance marker.
         window_chrome::apply_window_chrome(hwnd);
         window_chrome::apply_app_icon(hwnd);
         window_chrome::mark_settings_window(hwnd);
-        let initial_glass_hwnd_state = Some((is_dark, glass_cfg.enabled));
+        let initial_glass_hwnd_state = Some((is_dark, glass_cfg.enabled, transparent));
         let mut spatial_glass = if glass_cfg.enabled {
             SpatialGlassHost::attach(hwnd, false, glass_cfg)
         } else {

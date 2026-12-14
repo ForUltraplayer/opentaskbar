@@ -459,7 +459,7 @@ impl SettingsView {
 impl SettingsView {
     /// Synchronizes the Settings window's Clear Crystal optical glass host (`topmost = false`)
     /// underneath GPUI's premultiplied DComp swapchain strictly when `settings_background == Glass`.
-    pub(crate) fn sync_settings_glass(&mut self, window: &Window) {
+    pub(crate) fn sync_settings_glass(&mut self, window: &Window) -> bool {
         let is_dark = self.resolve_is_dark();
         // The theme tints the glass, but its edge stays neutral: an accent rim
         // draws a coloured line around the whole window.
@@ -472,10 +472,15 @@ impl SettingsView {
             false,
         )
         .with_theme_tint(tint_rgb, None);
-        let hwnd = if self.last_glass_hwnd_state != Some((is_dark, glass_cfg.enabled)) {
-            self.last_glass_hwnd_state = Some((is_dark, glass_cfg.enabled));
-            // GPUI 0.3.0 clears Opaque swapchains to white: Glass needs Transparent.
-            window.set_background_appearance(crate::settings_window_background(glass_cfg.enabled));
+        let transparent = crate::needs_transparent_surface(
+            glass_cfg.enabled,
+            self.settings.settings_background,
+            self.settings.settings_opacity,
+        );
+        let hwnd = if self.last_glass_hwnd_state != Some((is_dark, glass_cfg.enabled, transparent))
+        {
+            self.last_glass_hwnd_state = Some((is_dark, glass_cfg.enabled, transparent));
+            window.set_background_appearance(crate::settings_window_background(transparent));
             let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
             // `configure_host_backdrop_window` just reset the DWM frame margins: re-apply the
             // rounded chrome on top (idempotent; the NC subclass is installed only once).
@@ -508,6 +513,7 @@ impl SettingsView {
             self.spatial_glass = None;
             self.last_glass_sync = None;
         }
+        transparent
     }
 
     /// Synchronizes `ThemeManager` and the Clear Crystal glass tint, leaving the

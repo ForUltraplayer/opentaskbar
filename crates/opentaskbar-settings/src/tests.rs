@@ -215,17 +215,32 @@ fn widget_density_override_uses_canonical_pascal_case_keys() {
 }
 
 #[test]
+fn settings_surface_matches_canvas_opacity() {
+    use gpui::WindowBackgroundAppearance::{Opaque, Transparent};
+    use opentaskbar_core::settings::SurfaceBackground::{Glass, None, Solid, TrueBlack};
+    let settings = super::DockSettings::default();
+    for (background, opacity, expected) in [
+        (Glass, 0.72, Transparent),
+        (Glass, 1.0, Opaque),
+        (Solid, 1.0, Opaque),
+        (Solid, 0.75, Transparent),
+        (TrueBlack, 1.0, Opaque),
+        (TrueBlack, 0.75, Transparent),
+        (None, 0.75, Opaque),
+    ] {
+        let glass =
+            super::SpatialGlassConfig::from_settings(&settings, background, opacity, true, false);
+        let transparent = super::needs_transparent_surface(glass.enabled, background, opacity);
+        assert_eq!(
+            settings_window_background(transparent),
+            expected,
+            "{background:?} at {opacity}"
+        );
+    }
+}
+
+#[test]
 fn settings_window_is_transparent_and_fits_small_work_areas() {
-    // GPUI 0.3.0 clears Opaque swapchains to white, so Glass runs Transparent and
-    // every other background stays Opaque.
-    assert_eq!(
-        settings_window_background(true),
-        gpui::WindowBackgroundAppearance::Transparent
-    );
-    assert_eq!(
-        settings_window_background(false),
-        gpui::WindowBackgroundAppearance::Opaque
-    );
     assert_eq!(
         settings_window_options(None, true).window_background,
         gpui::WindowBackgroundAppearance::Transparent
