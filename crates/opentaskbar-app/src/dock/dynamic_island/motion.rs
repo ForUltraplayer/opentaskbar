@@ -6,20 +6,25 @@
 //! allocates; a data change still repaints at most once.
 //!
 //! The native path converts a spring into an 8-segment cubic Hermite curve
-//! ([`spring_curve`]) that the compositor plays on its own clock, so the UI
-//! thread only arms one settle timer. When the native path is unavailable (the
-//! glass host is active), the same channels are stepped on the CPU with
-//! [`step_scalar_spring`]. [`CardMotionState::timer_request`] is the single
-//! source of the timer each host arms, and it reports `None` once settled.
+//! ([`opentaskbar_ui::motion::spring_curve`]) that the compositor plays on its
+//! own clock, so the UI thread only arms one settle timer. When the native path
+//! is unavailable (the glass host is active), the same channels are stepped on
+//! the CPU with [`opentaskbar_ui::motion::step_scalar_spring`]. The spring math
+//! and channel are shared with the dock through `opentaskbar_ui::motion`.
+//! [`CardMotionState::timer_request`] is the single source of the timer each
+//! host arms, and it reports `None` once settled.
 //!
 //! The Clock card and every card not listed in [`motion_profile`] stay on the
 //! legacy path ([`MotionProfile::Legacy`]) with unchanged motion and pixels.
 
 use std::time::{Duration, Instant};
 
-use crate::dock::layout::{
-    SPRING_PRESS_DOWN, SPRING_PRESS_RELEASE, ScalarSpringParams, step_scalar_spring,
-};
+pub(crate) use opentaskbar_ui::motion::Curve;
+use opentaskbar_ui::motion::{CubicSeg, MotionChannel as SpringChannel};
+#[cfg(test)]
+use opentaskbar_ui::motion::{settle_secs, spring_curve, spring_offset_at, spring_segments};
+
+use crate::dock::layout::{SPRING_PRESS_DOWN, SPRING_PRESS_RELEASE, ScalarSpringParams};
 use crate::widgets::registry;
 
 /// Motion language of one card.
@@ -111,11 +116,6 @@ pub(crate) const BATTERY_FILL_MS: f32 = 320.0;
 pub(crate) const TOGGLES: usize = 2;
 pub(crate) const FILLS: usize = 2;
 
-/// Upper bound of a simulated settle; a valid spring settles far earlier.
-const MAX_SETTLE_SECS: f32 = 4.0;
-/// Simulation step of [`settle_secs`].
-const SETTLE_PROBE_DT: f32 = 1.0 / 480.0;
-
 fn ms(duration: Duration) -> f32 {
     duration.as_secs_f32() * 1000.0
 }
@@ -126,217 +126,6 @@ fn after(start: Instant, millis: f32) -> Instant {
 
 fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
-}
-
-/// Closed-form spring state `(offset, velocity)` `t` seconds after `(x0, v0)`,
-/// as an offset from the goal; the same solution as [`step_scalar_spring`].
-fn spring_offset_at(x0: f32, v0: f32, t: f32, params: ScalarSpringParams) -> (f32, f32) {
-    let omega = params.omega;
-    if params.zeta < 0.999 {
-        let zeta = params.zeta.max(0.05);
-        let sigma = zeta * omega;
-        let omega_d = omega * (1.0 - zeta * zeta).sqrt();
-        let decay = (-sigma * t).exp();
-        let (sin, cos) = (omega_d * t).sin_cos();
-        let c = (v0 + sigma * x0) / omega_d;
-        (
-            decay * (x0 * cos + c * sin),
-            decay * (v0 * cos - (omega_d * x0 + sigma * c) * sin),
-        )
-    } else {
-        let decay = (-omega * t).exp();
-        let b = v0 + omega * x0;
-        ((x0 + b * t) * decay, (v0 - omega * b * t) * decay)
-    }
-}
-
-fn params_valid(params: ScalarSpringParams) -> bool {
-    [params.omega, params.zeta, params.pos_eps, params.vel_eps]
-        .iter()
-        .all(|v| v.is_finite())
-        && params.omega > 0.0
-        && params.pos_eps >= 0.0
-        && params.vel_eps >= 0.0
-}
-
-/// Seconds until a spring from `(x0, v0)` toward `x1` is within its epsilons.
-#[must_use]
-pub(crate) fn settle_secs(x0: f32, v0: f32, x1: f32, params: ScalarSpringParams) -> f32 {
-    if ![x0, v0, x1].iter().all(|v| v.is_finite()) || !params_valid(params) {
-        return 0.0;
-    }
-    let (offset, vel) = (x0 - x1, v0);
-    if offset.abs() <= params.pos_eps && vel.abs() <= params.vel_eps {
-        return 0.0;
-    }
-    let mut t = 0.0;
-    while t < MAX_SETTLE_SECS {
-        t += SETTLE_PROBE_DT;
-        let (x, v) = spring_offset_at(offset, vel, t, params);
-        if x.abs() <= params.pos_eps && v.abs() <= params.vel_eps {
-            return t;
-        }
-    }
-    MAX_SETTLE_SECS
-}
-
-/// One `AddCubic(begin, c0, c1, c2, c3)` segment: `c0 + c1·u + c2·u² + c3·u³`,
-/// `u = t − begin` in seconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct CubicSeg {
-    pub begin: f32,
-    pub c0: f32,
-    pub c1: f32,
-    pub c2: f32,
-    pub c3: f32,
-}
-
-impl CubicSeg {
-    fn constant(begin: f32, value: f32) -> Self {
-        Self {
-            begin,
-            c0: value,
-            ..Self::default()
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn eval(&self, t: f32) -> f32 {
-        let u = t - self.begin;
-        self.c0 + u * (self.c1 + u * (self.c2 + u * self.c3))
-    }
-
-    /// `a + b·self`: a linear map of the curve, still exact.
-    #[must_use]
-    pub(crate) fn affine(self, a: f32, b: f32) -> Self {
-        Self {
-            begin: self.begin,
-            c0: a + b * self.c0,
-            c1: b * self.c1,
-            c2: b * self.c2,
-            c3: b * self.c3,
-        }
-    }
-}
-
-/// A fixed-size compositor curve: up to 8 cubic segments, then `End(end, value)`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Curve {
-    pub segs: [CubicSeg; 8],
-    pub len: usize,
-    pub end: f32,
-    pub value: f32,
-}
-
-impl Curve {
-    fn hold(value: f32) -> Self {
-        Self {
-            segs: [CubicSeg::constant(0.0, value); 8],
-            len: 1,
-            end: 0.0,
-            value,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn segments(&self) -> &[CubicSeg] {
-        &self.segs[..self.len.min(8)]
-    }
-
-    /// Value at `t` seconds, as the compositor plays it.
-    #[must_use]
-    pub(crate) fn sample(&self, t: f32) -> f32 {
-        if t >= self.end {
-            return self.value;
-        }
-        self.segments()
-            .iter()
-            .rev()
-            .find(|seg| t >= seg.begin)
-            .map_or(self.segs[0].c0, |seg| seg.eval(t))
-    }
-
-    #[must_use]
-    pub(crate) fn affine(mut self, a: f32, b: f32) -> Self {
-        for seg in &mut self.segs {
-            *seg = seg.affine(a, b);
-        }
-        self.value = a + b * self.value;
-        self
-    }
-
-    /// Shifts the curve `delay` seconds later, holding its first value before.
-    fn delayed(self, delay: f32) -> Self {
-        if delay <= 0.0 || self.len >= 8 {
-            return self;
-        }
-        let mut segs = [CubicSeg::default(); 8];
-        segs[0] = CubicSeg::constant(0.0, self.segs[0].c0);
-        for (i, seg) in self.segments().iter().enumerate() {
-            segs[i + 1] = CubicSeg {
-                begin: seg.begin + delay,
-                ..*seg
-            };
-        }
-        Self {
-            segs,
-            len: self.len + 1,
-            end: self.end + delay,
-            value: self.value,
-        }
-    }
-}
-
-/// The 8-segment Hermite curve of a spring from rest at `x0` to `x1`, settling
-/// at `t_settle`. Segment bounds `T·(i/8)^1.5` crowd the fast start.
-#[must_use]
-pub(crate) fn spring_segments(
-    x0: f32,
-    x1: f32,
-    params: ScalarSpringParams,
-    t_settle: f32,
-) -> [CubicSeg; 8] {
-    spring_curve(x0, 0.0, x1, params, t_settle).segs
-}
-
-/// [`spring_segments`] from a moving state `(x0, v0)`, with its end value.
-#[must_use]
-pub(crate) fn spring_curve(
-    x0: f32,
-    v0: f32,
-    x1: f32,
-    params: ScalarSpringParams,
-    t_settle: f32,
-) -> Curve {
-    if ![x0, v0, x1, t_settle].iter().all(|v| v.is_finite()) || t_settle <= 0.0 {
-        return Curve::hold(finite_or(x1, 0.0));
-    }
-    let bound = |i: usize| t_settle * (i as f32 / 8.0).powf(1.5);
-    let state = |t: f32| {
-        let (x, v) = spring_offset_at(x0 - x1, v0, t, params);
-        (x1 + x, v)
-    };
-    let mut segs = [CubicSeg::default(); 8];
-    for (i, seg) in segs.iter_mut().enumerate() {
-        let (ta, tb) = (bound(i), bound(i + 1));
-        let h = tb - ta;
-        let (pa, va) = state(ta);
-        let (pb, vb) = state(tb);
-        let slope = (pb - pa) / h;
-        *seg = CubicSeg {
-            begin: ta,
-            c0: pa,
-            c1: va,
-            c2: (3.0 * slope - 2.0 * va - vb) / h,
-            c3: (va + vb - 2.0 * slope) / (h * h),
-        };
-    }
-    Curve {
-        segs,
-        len: 8,
-        end: t_settle,
-        value: x1,
-    }
 }
 
 /// Easing of a timed channel.
@@ -356,124 +145,6 @@ impl Ease {
             Self::InQuad => t * t,
             Self::Linear => t,
         }
-    }
-}
-
-/// A spring channel (DIPs, scale or progress), stepped on the CPU or sampled
-/// in closed form while the compositor plays its curve.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SpringChannel {
-    pub value: f32,
-    pub vel: f32,
-    pub target: f32,
-    pub params: ScalarSpringParams,
-    pub active: bool,
-    /// Start of the current flight, for closed-form sampling.
-    origin: Option<(Instant, f32, f32)>,
-    settle: f32,
-}
-
-impl SpringChannel {
-    #[must_use]
-    pub(crate) fn new(value: f32, params: ScalarSpringParams) -> Self {
-        let value = finite_or(value, 0.0);
-        Self {
-            value,
-            vel: 0.0,
-            target: value,
-            params,
-            active: false,
-            origin: None,
-            settle: 0.0,
-        }
-    }
-
-    /// Retargets from the state at `now`; snaps when motion is off or the input is invalid.
-    pub(crate) fn set_target(&mut self, target: f32, now: Instant, enabled: bool) {
-        self.sample(now);
-        if !target.is_finite() || !params_valid(self.params) {
-            let rest = if target.is_finite() {
-                target
-            } else {
-                finite_or(self.value, 0.0)
-            };
-            self.target = rest;
-            self.snap();
-            return;
-        }
-        self.target = target.clamp(self.params.min_bound, self.params.max_bound);
-        if !enabled {
-            self.snap();
-            return;
-        }
-        self.settle = settle_secs(self.value, self.vel, self.target, self.params);
-        if self.settle <= 0.0 {
-            self.snap();
-            return;
-        }
-        self.origin = Some((now, self.value, self.vel));
-        self.active = true;
-    }
-
-    /// Jumps to a value without motion (e.g. the start of an open).
-    pub(crate) fn jump(&mut self, value: f32) {
-        self.target = finite_or(value, self.target);
-        self.snap();
-    }
-
-    pub(crate) fn snap(&mut self) {
-        self.value = finite_or(self.target, 0.0);
-        self.target = self.value;
-        self.vel = 0.0;
-        self.active = false;
-        self.origin = None;
-    }
-
-    /// CPU step: the existing closed-form spring. Returns `true` while moving.
-    pub(crate) fn step(&mut self, dt: f32) -> bool {
-        if !self.active {
-            return false;
-        }
-        self.origin = None;
-        self.active =
-            step_scalar_spring(&mut self.value, &mut self.vel, self.target, dt, self.params);
-        if !self.active || !self.value.is_finite() {
-            self.snap();
-        }
-        self.active
-    }
-
-    /// Updates `value` and `vel` from the closed form at `now` (native path).
-    pub(crate) fn sample(&mut self, now: Instant) {
-        let Some((start, x0, v0)) = self.origin.filter(|_| self.active) else {
-            return;
-        };
-        let t = now.saturating_duration_since(start).as_secs_f32();
-        if t >= self.settle {
-            self.snap();
-            return;
-        }
-        let (x, v) = spring_offset_at(x0 - self.target, v0, t, self.params);
-        self.value = (self.target + x).clamp(self.params.min_bound, self.params.max_bound);
-        self.vel = v;
-    }
-
-    /// When the current flight settles, if it is in flight.
-    #[must_use]
-    pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.origin
-            .filter(|_| self.active)
-            .map(|(start, _, _)| after(start, self.settle * 1000.0))
-    }
-
-    /// The compositor curve of the current flight, timed from `now`.
-    #[must_use]
-    pub(crate) fn curve(&self) -> Curve {
-        if !self.active {
-            return Curve::hold(self.value);
-        }
-        let settle = settle_secs(self.value, self.vel, self.target, self.params);
-        spring_curve(self.value, self.vel, self.target, self.params, settle)
     }
 }
 

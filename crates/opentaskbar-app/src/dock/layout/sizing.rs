@@ -180,22 +180,9 @@ pub fn step_spring_with(
 // General-purpose scalar spring (press, slide, auto-hide, indicators, hover).
 // ---------------------------------------------------------------------------
 
-/// Tuning of one [`step_scalar_spring`] animation channel.
-#[derive(Clone, Copy, Debug)]
-pub struct ScalarSpringParams {
-    /// Natural angular frequency in rad/s (e.g. 22.0..32.0).
-    pub omega: f32,
-    /// Damping ratio: below `0.999` is under-damped, otherwise critically damped.
-    pub zeta: f32,
-    /// Lowest value the spring may report.
-    pub min_bound: f32,
-    /// Highest value the spring may report.
-    pub max_bound: f32,
-    /// Strict finite settle position cutoff.
-    pub pos_eps: f32,
-    /// Strict finite settle velocity cutoff.
-    pub vel_eps: f32,
-}
+// The spring math itself lives in `opentaskbar_ui::motion`, shared with the
+// island cards and flyouts; the dock keeps its unit-specific tunings here.
+pub use opentaskbar_ui::motion::{ScalarSpringParams, step_scalar_spring};
 
 /// Icon squish while a button is held down.
 pub const SPRING_PRESS_DOWN: ScalarSpringParams = ScalarSpringParams {
@@ -276,113 +263,6 @@ pub const SPRING_TRAILING_HOVER: ScalarSpringParams = ScalarSpringParams {
     pos_eps: 0.002,
     vel_eps: 0.015,
 };
-
-/// Advances `(value, vel)` toward `target` over `dt`, returning `true` while still moving.
-/// Snaps to rest and returns `false` once within `(pos_eps, vel_eps)` or when
-/// the state, target, or tuning is invalid. Non-finite frame times use 16 ms.
-///
-/// The step is the exact closed-form solution, so it is frame-rate independent.
-/// Ratios of `0.999` and above use the critically damped form; lower ones are
-/// under-damped and floored at `0.05`. A target outside the bounds is clamped to
-/// them so the spring can still settle, and velocity pushing into a bound is
-/// dropped on contact. A NaN `target` holds the current finite value, or uses zero
-/// if the current value is also non-finite. Invalid bounds use the full finite
-/// `f32` range for the snap.
-pub fn step_scalar_spring(
-    value: &mut f32,
-    vel: &mut f32,
-    target: f32,
-    dt: f32,
-    params: ScalarSpringParams,
-) -> bool {
-    let dt = if dt.is_finite() {
-        dt.clamp(0.001, 0.05)
-    } else {
-        0.016
-    };
-    let valid_bounds = params.min_bound.is_finite()
-        && params.max_bound.is_finite()
-        && params.min_bound <= params.max_bound;
-    let (min_bound, max_bound) = if valid_bounds {
-        (params.min_bound, params.max_bound)
-    } else {
-        (f32::MIN, f32::MAX)
-    };
-    let bounded = |v: f32| v.clamp(min_bound, max_bound);
-
-    let inputs_finite = [
-        *value,
-        *vel,
-        target,
-        params.omega,
-        params.zeta,
-        params.pos_eps,
-        params.vel_eps,
-    ]
-    .iter()
-    .all(|v| v.is_finite());
-    if !valid_bounds
-        || !inputs_finite
-        || params.omega <= 0.0
-        || params.pos_eps < 0.0
-        || params.vel_eps < 0.0
-    {
-        let rest = if !target.is_nan() {
-            target
-        } else if value.is_finite() {
-            *value
-        } else {
-            0.0
-        };
-        *value = bounded(rest);
-        *vel = 0.0;
-        return false;
-    }
-
-    let goal = bounded(target);
-    let omega = params.omega;
-    let offset = *value - goal;
-    let velocity = *vel;
-    let (next_offset, next_velocity) = if params.zeta < 0.999 {
-        let zeta = params.zeta.max(0.05);
-        let sigma = zeta * omega;
-        let omega_d = omega * (1.0 - zeta * zeta).sqrt();
-        let decay = (-sigma * dt).exp();
-        let (sin, cos) = (omega_d * dt).sin_cos();
-        let c = (velocity + sigma * offset) / omega_d;
-        (
-            decay * (offset * cos + c * sin),
-            decay * (velocity * cos - (omega_d * offset + sigma * c) * sin),
-        )
-    } else {
-        // x(t) = (x0 + (v0 + omega*x0) t) e^(-omega t).
-        let decay = (-omega * dt).exp();
-        let b = velocity + omega * offset;
-        (
-            (offset + b * dt) * decay,
-            (velocity - omega * b * dt) * decay,
-        )
-    };
-
-    let raw = goal + next_offset;
-    // Extreme but finite inputs can still overflow the intermediate terms.
-    if !raw.is_finite() || !next_velocity.is_finite() {
-        *value = goal;
-        *vel = 0.0;
-        return false;
-    }
-    let next = bounded(raw);
-    let into_bound = (raw > next && next_velocity > 0.0) || (raw < next && next_velocity < 0.0);
-    *value = next;
-    *vel = if into_bound { 0.0 } else { next_velocity };
-
-    if (*value - goal).abs() <= params.pos_eps && vel.abs() <= params.vel_eps {
-        *value = goal;
-        *vel = 0.0;
-        return false;
-    }
-    true
-}
 
 // ---------------------------------------------------------------------------
 // Time-based icon hops (heights in DIPs, positive = away from the screen edge).
