@@ -243,6 +243,12 @@ impl DockSettings {
             .unwrap_or_else(default_markets_primary_symbol);
     }
 
+    /// Normalizes `crypto_pinned_symbol` to a canonical uppercase ticker (or empty when invalid).
+    pub fn normalize_crypto_fields(&mut self) {
+        self.crypto_pinned_symbol =
+            normalized_crypto_symbol(&self.crypto_pinned_symbol).unwrap_or_default();
+    }
+
     /// The validated Aladhan calculation method, or `None` while auto is selected.
     pub fn prayer_method_id(&self) -> Option<u8> {
         self.prayer_method.filter(|m| PRAYER_METHOD_IDS.contains(m))

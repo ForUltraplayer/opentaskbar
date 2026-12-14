@@ -259,18 +259,26 @@ impl WidgetRuntime {
         } else {
             pal.danger
         };
+        let hero_rgb = crypto_monogram_color_rgb(&display.symbol);
+        let hero_color = (
+            ((hero_rgb >> 16) & 0xFF) as u8,
+            ((hero_rgb >> 8) & 0xFF) as u8,
+            (hero_rgb & 0xFF) as u8,
+        );
+        let asset_name = crypto_asset_name(&display.symbol);
+        let hero_title = if asset_name == display.symbol {
+            display.pair.clone()
+        } else {
+            format!("{asset_name} · {}", display.pair)
+        };
         let subtitle = match &display.change {
             Some(change) => format!("{change} · {}", display.period_label),
             None => loc::t(display.status_key),
         };
         let hero = FlyoutBlock::HeroHeader {
             glyph: 0xe945,
-            glyph_color: if display.price.is_some() {
-                trend_color
-            } else {
-                pal.widget_accent
-            },
-            title: display.pair.clone(),
+            glyph_color: hero_color,
+            title: hero_title,
             subtitle: Some(subtitle),
             right_value: display.price.clone(),
         };
@@ -282,20 +290,27 @@ impl WidgetRuntime {
                 accent: trend_color,
             });
         }
-        let mut tiles = Vec::new();
-        if let Some(high) = &display.high_price {
-            tiles.push((loc::t("FinanceHigh"), high.clone()));
+        if !display.watchlist.is_empty() {
+            middle.push(FlyoutBlock::Separator);
+            middle.push(FlyoutBlock::Note(loc::t("CryptoWatchlistTitle")));
+            for (index, asset) in display.watchlist.iter().enumerate() {
+                middle.push(FlyoutBlock::QuoteRow {
+                    id: CRYPTO_ROW_ID_BASE + index as u32,
+                    pin_id: CRYPTO_PIN_ID_BASE + index as u32,
+                    monogram: crypto_monogram(&asset.symbol),
+                    color_rgb: crypto_monogram_color_rgb(&asset.symbol),
+                    name: crypto_asset_name(&asset.symbol),
+                    ticker: asset.pair.clone(),
+                    price: asset.price.clone().unwrap_or_else(|| "—".to_owned()),
+                    change: asset.change.clone().unwrap_or_else(|| "—".to_owned()),
+                    change_positive: asset.change_positive,
+                    pinned: asset.symbol == display.pinned_symbol,
+                    selected: asset.symbol == display.symbol,
+                });
+            }
         }
-        if let Some(low) = &display.low_price {
-            tiles.push((loc::t("FinanceLow"), low.clone()));
-        }
-        if let Some(change) = &display.change {
-            tiles.push((loc::t("CryptoChange"), change.clone()));
-        }
-        if let Some(as_of) = &display.as_of {
-            tiles.push((loc::t("CryptoAsOf"), as_of.clone()));
-        }
-        finance_flyout(hero, middle, tiles, 360.0)
+        middle.push(FlyoutBlock::Separator);
+        finance_flyout(hero, middle, Vec::new(), 344.0)
     }
 
     pub fn currency_spec(display: &CurrencyDisplay, is_dark: bool) -> FlyoutSpec {
@@ -1903,7 +1918,7 @@ impl WidgetRuntime {
         live_change
             && matches!(
                 id,
-                "media" | "stockmarket" | "awake" | "clipboardhistory" | "brightness"
+                "media" | "stockmarket" | "crypto" | "awake" | "clipboardhistory" | "brightness"
             )
     }
 }

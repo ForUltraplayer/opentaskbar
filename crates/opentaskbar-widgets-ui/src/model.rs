@@ -210,7 +210,7 @@ pub struct TooltipTextCache {
 
 pub fn tooltip_settings_key(settings: &DockSettings) -> String {
     format!(
-        "{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         settings.weather_city,
         weather_unit(settings),
         setting_str(settings, "WeatherUnit").unwrap_or_default(),
@@ -220,6 +220,7 @@ pub fn tooltip_settings_key(settings: &DockSettings) -> String {
         settings.youtube_channel_id,
         settings.markets_symbols().join(","),
         settings.crypto_watchlist().join(","),
+        settings.crypto_pinned_symbol,
         settings.stock_market_symbols().join(","),
     )
 }
