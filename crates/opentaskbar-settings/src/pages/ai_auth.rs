@@ -4,6 +4,87 @@
 use crate::components::setting_section;
 use crate::*;
 
+pub(crate) fn provider_button(
+    t: &UiTheme,
+    id: &str,
+    name: String,
+    active: bool,
+    anchor: Option<ScrollAnchor>,
+    icon: impl IntoElement,
+    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    use crate::plainui_theme::rgba_u32_to_hsla as paint;
+    use plainui::components::{Button, ButtonStyleOverride};
+    use plainui::style::Style;
+
+    let border = if active { t.accent } else { 0 };
+    let ring = if t.focus_visible {
+        t.focus_indicator
+    } else {
+        border
+    };
+    let hover = paint(if active {
+        t.accent_soft
+    } else {
+        t.surface_hover
+    });
+    Button::with_id(
+        SharedString::from(format!("account-provider-{id}")),
+        name.clone(),
+    )
+    .full_width(true)
+    .accessibility(plainui::accessibility::AccessibilityConfig::new().selected(Some(active)))
+    .style_override(ButtonStyleOverride {
+        background: Some(paint(if active { t.accent_soft } else { 0 })),
+        foreground: Some(paint(t.text_primary)),
+        border_color: Some(paint(border)),
+        hover_background: Some(hover),
+        active_background: Some(hover),
+    })
+    .style(
+        Style::new()
+            .h_auto()
+            .px(9.0)
+            .py(6.0)
+            .rounded(8.0)
+            .border_width(1.0),
+    )
+    .focus_style(
+        Style::new()
+            .border_width(1.0)
+            .border_color(paint(ring).into()),
+    )
+    .customize(move |row| {
+        row.flex_shrink_0()
+            .min_h(px(42.0))
+            .anchor_scroll(anchor.clone())
+    })
+    .content(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(9.0))
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(fonts::scaled_role_size(
+                        opentaskbar_design::tokens::TypeRole::Control,
+                    )))
+                    .font_weight(if active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::MEDIUM
+                    })
+                    .child(name),
+            ),
+    )
+    .on_click(click)
+    .into_any_element()
+}
+
 impl SettingsView {
     pub(crate) fn open_account_provider(&mut self, provider: &'static str, cx: &mut Context<Self>) {
         self.finish_stepper_edit(cx);
@@ -80,7 +161,6 @@ impl SettingsView {
             .find(|(_, id, _)| *id == self.selected_account_provider)
             .unwrap_or(&providers[1]);
         let is_dark = self.resolve_is_dark();
-        let hover = t.surface_hover;
         let choices = div().w_full().flex().flex_col().gap(px(4.0)).children(
             providers
                 .iter()
@@ -105,48 +185,19 @@ impl SettingsView {
                     } else {
                         provider_id
                     };
-                    let row = apply_focus_ring(
-                        div()
-                            .id(SharedString::from(format!("account-provider-{id}")))
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .w_full()
-                            .flex_shrink_0()
-                            .min_h(px(42.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(9.0))
-                            .px(px(9.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(rgba(if active { t.accent } else { 0 }))
-                            .bg(rgba(if active { t.accent_soft } else { 0 }))
-                            .when(!active, |row| row.hover(move |style| style.bg(rgba(hover)))),
+                    let row = provider_button(
                         t,
-                        FocusPolicy::FocusVisible,
-                    )
-                    .when(active && self.highlight_row.is_none(), |row| {
-                        row.anchor_scroll(self.scroll_anchor.clone())
-                    })
-                    .child(widget_card_icon(icon_id, &self.settings, t, is_dark))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(fonts::scaled_role_size(
-                                opentaskbar_design::tokens::TypeRole::Control,
-                            )))
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::MEDIUM
-                            })
-                            .child(name.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_account_provider(provider_id, cx);
-                    }));
+                        provider_id,
+                        name.clone(),
+                        active,
+                        self.scroll_anchor
+                            .clone()
+                            .filter(|_| active && self.highlight_row.is_none()),
+                        widget_card_icon(icon_id, &self.settings, t, is_dark),
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_account_provider(provider_id, cx);
+                        }),
+                    );
                     div().w_full().flex_shrink_0().children(header).child(row)
                 }),
         );

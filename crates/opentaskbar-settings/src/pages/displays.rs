@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use opentaskbar_core::settings::{DISPLAY_DOCK_SCALE_RANGE, DockEdge};
 use plainui::components::{
-    Button, ButtonSize, ButtonVariant as PlainButtonVariant, Orientation, Separator,
+    Button, ButtonSize, ButtonVariant as PlainButtonVariant, Card, Orientation, SegmentedControl,
+    Separator,
 };
 
 use crate::components::setting_section;
@@ -19,6 +20,147 @@ use opentaskbar_platform::monitors::{
     main_dock_monitor_index, monitor_matches_target, resolve_dock_monitors,
 };
 use opentaskbar_ui::layout::effective_edge;
+
+use crate::plainui_theme::rgba_u32_to_hsla as paint;
+use plainui::style::Style;
+
+pub(crate) fn display_tile(
+    frame: gpui::Stateful<gpui::Div>,
+    card: Card,
+    info: plainui::accessibility::AccessibilityInfo,
+    focus: FocusHandle,
+    index: usize,
+    count: usize,
+    select: impl Fn(usize, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    use plainui::semantic_actions::{ActionError, SemanticAction};
+    let select = Rc::new(select);
+    let click = select.clone();
+    let key = select.clone();
+    let frame = frame
+        .track_focus(&focus)
+        .tab_index(0)
+        .child(card)
+        .on_click(move |_, win, app| click(index, win, app))
+        .on_key_down(move |ev: &KeyDownEvent, win, app| {
+            let target = match ev.keystroke.key.as_str() {
+                "enter" | "space" => index,
+                "left" | "up" => (index + count - 1) % count,
+                "right" | "down" => (index + 1) % count,
+                _ => return,
+            };
+            key(target, win, app);
+            app.stop_propagation();
+        });
+    plainui::accessibility::wrap_accessible_with_actions(
+        frame.into_any_element(),
+        info,
+        Some(focus),
+        Rc::new(move |action, _, win, app| match action {
+            SemanticAction::Select | SemanticAction::Invoke => {
+                select(index, win, app);
+                Ok(())
+            }
+            _ => Err(ActionError::Unsupported),
+        }),
+    )
+}
+
+pub(crate) fn island_presets(
+    t: &UiTheme,
+    dark: bool,
+    ratio: f32,
+    enabled: bool,
+    focus: FocusHandle,
+    select: impl Fn(f32, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let presets = [(0.0_f32, "Left"), (0.5, "Center"), (1.0, "Right")];
+    if let Some(index) = presets
+        .iter()
+        .position(|(target, _)| (ratio - target).abs() < f32::EPSILON)
+    {
+        let mut theme = crate::plainui_theme::from_ui_theme(t, dark);
+        theme.tokens.spacing_unit = 3.0;
+        theme.tokens.radius_sm = CONTROL_RADIUS;
+        theme.tokens.radius_md = CONTROL_RADIUS + 2.0;
+        theme.tokens.typography.size_base = fonts::scaled_size(12.0);
+        theme.colors.surface = paint(t.accent);
+        theme.colors.foreground = paint(t.accent_fg);
+        let ring = if t.focus_visible {
+            t.focus_indicator
+        } else {
+            t.border
+        };
+        return presets
+            .iter()
+            .fold(SegmentedControl::new(index), |group, (_, label)| {
+                group.option(
+                    SharedString::from(format!("display-island-preset-{label}")),
+                    loc::t(label),
+                )
+            })
+            .theme(theme)
+            .style(Style::new().border_color(paint(t.border).into()))
+            .focus_style(
+                Style::new()
+                    .border_width(1.0)
+                    .border_color(paint(ring).into()),
+            )
+            .typeahead(false)
+            .accessible_label(loc::t("DynamicIslandHorizontalPosition"))
+            .focus_handle(focus)
+            .disabled(!enabled)
+            .on_change(move |index, win, app| select(presets[index].0, win, app))
+            .into_any_element();
+    }
+    // SegmentedControl requires a selection and ignores reselects. Dragged
+    // positions may have no match, or need a click to snap a near match exactly.
+    let select = Rc::new(select);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .p(px(3.0))
+        .rounded(px(CONTROL_RADIUS + 2.0))
+        .bg(rgba(t.surface_muted))
+        .border_1()
+        .border_color(rgba(t.border))
+        .children(presets.map(|(target, label)| {
+            let active = (ratio - target).abs() < 0.025;
+            let hover = paint(if active {
+                t.accent_hover
+            } else {
+                t.surface_hover
+            });
+            let select = select.clone();
+            Button::with_id(
+                SharedString::from(format!("display-island-preset-{label}")),
+                loc::t(label),
+            )
+            .style_override(plainui::components::ButtonStyleOverride {
+                background: Some(paint(if active { t.accent } else { 0 })),
+                foreground: Some(paint(if active {
+                    t.accent_fg
+                } else {
+                    t.text_secondary
+                })),
+                border_color: Some(paint(0)),
+                hover_background: Some(hover),
+                active_background: Some(hover),
+            })
+            .style(
+                Style::new()
+                    .h_auto()
+                    .px(9.0)
+                    .py(6.0)
+                    .font_size(fonts::scaled_size(12.0))
+                    .border_width(0.0),
+            )
+            .disabled(!enabled)
+            .on_click(move |_, win, app| select(target, win, app))
+        }))
+        .into_any_element()
+}
 
 const PREVIEW_MIN_CANVAS_H: f32 = 156.0;
 const PREVIEW_MAX_CANVAS_H: f32 = 280.0;
@@ -386,7 +528,7 @@ impl SettingsView {
             .bg(rgba(t.canvas_bg))
             .overflow_hidden();
 
-        let monitor_devices: Vec<String> = monitors
+        let monitor_devices: Rc<[String]> = monitors
             .iter()
             .map(|m| m.settings_id().to_owned())
             .collect();
@@ -411,76 +553,46 @@ impl SettingsView {
                 + (rect.width - capsule_w - ISLAND_TRACK_INSET * 2.0).max(0.0) * ratio;
 
             let device = mon.settings_id().to_owned();
-            let select_device = device.clone();
-            let prev_device = monitor_devices
-                .get(if rect.index == 0 {
-                    monitor_devices.len().saturating_sub(1)
-                } else {
-                    rect.index - 1
-                })
-                .cloned();
-            let next_device = monitor_devices
-                .get((rect.index + 1) % monitor_devices.len().max(1))
-                .cloned();
-            let key_device = device.clone();
-
-            let mut tile = apply_focus_ring(
+            let id = SharedString::from(format!("display-tile-{}", rect.index));
+            let focus = self.switch_focus_handle(&id.clone().into(), cx);
+            let frame = apply_focus_ring(
                 div()
-                    .id(SharedString::from(format!("display-tile-{}", rect.index)))
+                    .id(id)
                     .absolute()
                     .left(px(rect.x))
                     .top(px(rect.y))
                     .w(px(rect.width))
                     .h(px(rect.height))
                     .rounded(px(8.0))
-                    .bg(rgba(if is_selected {
-                        t.accent_soft
-                    } else {
-                        t.surface
-                    }))
                     .border_color(rgba(if is_selected { t.accent } else { t.border }))
                     .when(is_selected, gpui::Styled::border_2)
                     .when(!is_selected, gpui::Styled::border_1)
                     .overflow_hidden()
-                    .cursor_pointer()
-                    .tab_index(0),
+                    .cursor_pointer(),
                 t,
                 FocusPolicy::FocusVisible,
             )
             .hover({
                 let hover_border = if is_selected { t.accent } else { t.line_strong };
                 move |style| style.border_color(rgba(hover_border))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected_display = Some(select_device.clone());
-                cx.notify();
-            }))
-            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                match ev.keystroke.key.as_str() {
-                    "enter" | "space" => {
-                        this.selected_display = Some(key_device.clone());
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "left" | "up" => {
-                        if let Some(ref prev) = prev_device {
-                            this.selected_display = Some(prev.clone());
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
-                    }
-                    "right" | "down" => {
-                        if let Some(ref next) = next_device {
-                            this.selected_display = Some(next.clone());
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
-                    }
-                    _ => {}
-                }
-            }));
+            });
 
-            // Single coordinate-based Dynamic Island track along the top edge.
+            let mut tile = Card::new()
+                .padding_steps(0.0)
+                .style(
+                    Style::new()
+                        .size_full()
+                        .border_width(0.0)
+                        .rounded(7.0)
+                        .gap(0.0),
+                )
+                .background(paint(if is_selected {
+                    t.accent_soft
+                } else {
+                    t.surface
+                }));
+
+            // Slider maps the pointer directly to a value, losing the capsule grab offset.
             if show_island_capsule {
                 let track_bounds: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
                 let measure_bounds = track_bounds.clone();
@@ -806,7 +918,25 @@ impl SettingsView {
             }
 
             tile = tile.child(center);
-            canvas = canvas.child(tile);
+            let mut info = plainui::accessibility::AccessibilityInfo::for_role(
+                plainui::accessibility::SemanticRole::RadioButton,
+            );
+            info.name = Some(friendly.into());
+            info.selected = Some(is_selected);
+            let devices = monitor_devices.clone();
+            let select = cx.listener(move |this, index: &usize, _, cx| {
+                this.selected_display = Some(devices[*index].clone());
+                cx.notify();
+            });
+            canvas = canvas.child(display_tile(
+                frame,
+                tile,
+                info,
+                focus,
+                rect.index,
+                monitor_devices.len(),
+                move |index, win, app| select(&index, win, app),
+            ));
         }
 
         // Crisp theme-token bezel ring inset inside the chassis. The overlay
@@ -1215,61 +1345,23 @@ impl SettingsView {
             // Dynamic Island horizontal position presets + percentage readout + reset.
             let sel_ratio = effective_island_horizontal_ratio(&self.settings, sel);
             let pos_enabled = island_toggle_enabled && sel_island_active;
-            let segmented = div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .p(px(3.0))
-                .rounded(px(CONTROL_RADIUS + 2.0))
-                .bg(rgba(t.surface_muted))
-                .border_1()
-                .border_color(rgba(t.border))
-                .children(
-                    [(0.0_f32, "Left"), (0.5, "Center"), (1.0, "Right")]
-                        .into_iter()
-                        .map(|(target, label)| {
-                            let preset_device = sel_device.clone();
-                            let active = (sel_ratio - target).abs() < 0.025;
-                            let hover_bg = if active {
-                                t.accent_hover
-                            } else {
-                                t.surface_hover
-                            };
-                            let hover_fg = if active { t.accent_fg } else { t.text_primary };
-                            div()
-                                .id(SharedString::from(format!("display-island-preset-{label}")))
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(CONTROL_RADIUS))
-                                .text_size(px(fonts::scaled_size(12.0)))
-                                .font_weight(if active {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::MEDIUM
-                                })
-                                .bg(rgba(if active { t.accent } else { 0x0000_0000 }))
-                                .text_color(rgba(if active {
-                                    t.accent_fg
-                                } else {
-                                    t.text_secondary
-                                }))
-                                .when(pos_enabled, |btn| {
-                                    btn.cursor_pointer()
-                                        .hover(move |s| {
-                                            s.bg(rgba(hover_bg)).text_color(rgba(hover_fg))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.settings.set_dynamic_island_horizontal_ratio(
-                                                &preset_device,
-                                                &preset_device,
-                                                target,
-                                            );
-                                            this.auto_save(cx);
-                                        }))
-                                })
-                                .child(loc::t(label))
-                        }),
+            let preset_device = sel_device.clone();
+            let select = cx.listener(move |this, target: &f32, _, cx| {
+                this.settings.set_dynamic_island_horizontal_ratio(
+                    &preset_device,
+                    &preset_device,
+                    *target,
                 );
+                this.auto_save(cx);
+            });
+            let segmented = island_presets(
+                t,
+                self.resolve_is_dark(),
+                sel_ratio,
+                pos_enabled,
+                self.switch_focus_handle(&"display-island-presets".into(), cx),
+                move |target, window, app| select(&target, window, app),
+            );
 
             let reset_device = sel_device.clone();
             let reset_pos_entity = cx.entity().downgrade();

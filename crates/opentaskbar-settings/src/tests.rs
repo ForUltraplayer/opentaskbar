@@ -3079,3 +3079,189 @@ fn hotkey_clear_and_banner_action_activate_independently(cx: &mut gpui::TestAppC
         assert_eq!((controls.clears, controls.actions), (2, 1));
     });
 }
+
+#[gpui::test]
+fn island_presets_follow_arrows_and_ignore_input_when_disabled(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div};
+    struct Presets {
+        ratio: f32,
+        enabled: bool,
+        focus: gpui::FocusHandle,
+    }
+    impl gpui::Render for Presets {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let select = cx.listener(|this, ratio: &f32, _, cx| {
+                this.ratio = *ratio;
+                cx.notify();
+            });
+            div()
+                .size_full()
+                .child(crate::pages::displays::island_presets(
+                    &crate::components::UiTheme::new(false),
+                    false,
+                    self.ratio,
+                    self.enabled,
+                    self.focus.clone(),
+                    move |ratio, win, app| select(&ratio, win, app),
+                ))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle().tab_stop(true);
+        window.focus(&focus, cx);
+        Presets {
+            ratio: 0.0,
+            enabled: true,
+            focus,
+        }
+    });
+    cx.run_until_parked();
+    for (key, expected) in [("right", 0.5), ("right", 1.0), ("left", 0.5)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert!(cx.update(|_, app| (host.read(app).ratio - expected).abs() < f32::EPSILON));
+    }
+    cx.update(|_, app| {
+        host.update(app, |this, cx| {
+            this.ratio = 0.01;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_click(
+        gpui::point(gpui::px(12.0), gpui::px(12.0)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| host.read(app).ratio.abs() < f32::EPSILON));
+    cx.update(|_, app| {
+        host.update(app, |this, cx| {
+            this.ratio = 0.5;
+            this.enabled = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("left");
+    cx.simulate_click(
+        gpui::point(gpui::px(12.0), gpui::px(12.0)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| (host.read(app).ratio - 0.5).abs() < f32::EPSILON));
+}
+
+#[gpui::test]
+fn provider_and_widget_card_activate_once_per_press(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Controls {
+        focus: gpui::FocusHandle,
+        clicks: [Rc<Cell<usize>>; 2],
+    }
+    impl gpui::Render for Controls {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = crate::components::UiTheme::new(false);
+            let [row, tile] = self.clicks.clone();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(60.0))
+                        .child(crate::pages::ai_auth::provider_button(
+                            &t,
+                            "sample",
+                            "Sample".to_owned(),
+                            true,
+                            None,
+                            div(),
+                            move |_, _, _| row.set(row.get() + 1),
+                        )),
+                )
+                .child(crate::widget_cards::widget_card_button(
+                    &t,
+                    "sample-tile".into(),
+                    self.focus.clone(),
+                    t.border,
+                    None,
+                    "Sample".into(),
+                    plainui::components::Card::new().child(div().h(px(40.0))),
+                    move |_, _| tile.set(tile.get() + 1),
+                ))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, cx| Controls {
+        focus: cx.focus_handle().tab_stop(true),
+        clicks: Default::default(),
+    });
+    cx.run_until_parked();
+    for (index, y) in [10.0, 70.0].into_iter().enumerate() {
+        let clicks = cx.update(|_, app| host.read(app).clicks[index].clone());
+        cx.simulate_click(gpui::point(px(10.0), px(y)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), 1, "click {index}");
+        for (expected, key) in [(2, "enter"), (3, "space")] {
+            let keystroke = gpui::Keystroke {
+                key: key.into(),
+                ..Default::default()
+            };
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert_eq!(clicks.get(), expected, "control {index} on {key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn display_tile_arrows_wrap_and_activation_selects_focused_display(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div};
+    use plainui::accessibility::{AccessibilityInfo, SemanticRole};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Tile {
+        focus: gpui::FocusHandle,
+        selections: Rc<RefCell<Vec<usize>>>,
+    }
+    impl gpui::Render for Tile {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selections = self.selections.clone();
+            crate::pages::displays::display_tile(
+                div().id("monitor").size_full(),
+                plainui::components::Card::new(),
+                AccessibilityInfo::for_role(SemanticRole::RadioButton),
+                self.focus.clone(),
+                0,
+                3,
+                move |index, _, _| selections.borrow_mut().push(index),
+            )
+        }
+    }
+    let selections = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle().tab_stop(true);
+        window.focus(&focus, cx);
+        Tile {
+            focus,
+            selections: selections.clone(),
+        }
+    });
+    cx.run_until_parked();
+    for key in ["left", "right", "up", "down", "enter", "space"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    }
+    assert_eq!(*selections.borrow(), [2, 1, 2, 1, 0, 0]);
+}
