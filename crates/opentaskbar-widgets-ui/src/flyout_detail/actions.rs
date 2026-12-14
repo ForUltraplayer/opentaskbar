@@ -2462,6 +2462,15 @@ impl WidgetRuntime {
                         }
                         LiveOutcome::Close
                     }
+                    LiveEvent::Click(id @ 100..115) => {
+                        let display = github_activity_display_from_shared(&cache);
+                        if let Some(url) = display.item_url_for_flyout_id(id)
+                            && telemetry::is_safe_github_html_url(url)
+                        {
+                            pins::launch(url.to_owned());
+                        }
+                        LiveOutcome::Close
+                    }
                     LiveEvent::Click(2) => {
                         // Flyout refresh targets this chip's user only.
                         if let Some(username) = &instance_username {

@@ -1820,6 +1820,8 @@
     "GitHubActivityOpenRepository": "Abrir repositorio",
     "GitHubActivityReviewAlert": "{0} solicitudes de incorporación esperan tu revisión.",
     "GitHubActivityRepositoryDuplicate": "Este repositorio ya está añadido.",
-    "GitHubActivityRepositoryLimit": "Puedes añadir hasta 20 repositorios."
+    "GitHubActivityRepositoryLimit": "Puedes añadir hasta 20 repositorios.",
+    "GitHubActivityColumnEmpty": "Ninguno",
+    "GitHubActivityOpenItemTooltip": "Abrir en GitHub"
   }
 }

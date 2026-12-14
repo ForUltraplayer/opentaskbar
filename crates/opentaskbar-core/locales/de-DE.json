@@ -1820,6 +1820,8 @@
     "GitHubActivityOpenRepository": "Repository öffnen",
     "GitHubActivityReviewAlert": "Für {0} Pull Requests steht eine Review aus",
     "GitHubActivityRepositoryDuplicate": "Dieses Repository ist bereits hinzugefügt.",
-    "GitHubActivityRepositoryLimit": "Du kannst bis zu 20 Repositories hinzufügen."
+    "GitHubActivityRepositoryLimit": "Du kannst bis zu 20 Repositories hinzufügen.",
+    "GitHubActivityColumnEmpty": "Keine",
+    "GitHubActivityOpenItemTooltip": "Auf GitHub öffnen"
   }
 }

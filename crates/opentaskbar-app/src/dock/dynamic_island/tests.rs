@@ -2946,3 +2946,90 @@ fn per_monitor_dynamic_island_toggle_preserves_widget_placements_and_orders() {
         Some(false)
     );
 }
+
+#[test]
+fn github_three_column_layout_and_empty_column_geometry() {
+    use crate::widgets::IslandGitHubColumn;
+    use crate::widgets::telemetry::GitHubItemSummary;
+
+    let item = |n: u32| GitHubItemSummary {
+        number: n,
+        title: format!("Item {n}"),
+        html_url: format!("https://github.com/alztrk/opentaskbar/pull/{n}"),
+    };
+    let columns = vec![
+        IslandGitHubColumn {
+            label: "Pull requests".to_owned(),
+            count: 5,
+            items: (1..=5).map(item).collect(),
+        },
+        IslandGitHubColumn {
+            label: "Issues".to_owned(),
+            count: 0,
+            items: Vec::new(),
+        },
+        IslandGitHubColumn {
+            label: "Reviews".to_owned(),
+            count: 2,
+            items: vec![item(10), item(11)],
+        },
+    ];
+
+    let (layout, height) = island_github_columns_layout(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+        &columns,
+        "Refresh",
+        None,
+    );
+    assert!(
+        (228.0..=276.0).contains(&height),
+        "expected dynamic height in 228..=276 DIP, got {height}"
+    );
+    // buttons[0] = Refresh, followed by 5 + 0 + 2 = 7 clickable item rows.
+    assert_eq!(layout.buttons.len(), 8);
+    let refresh = layout.buttons[0];
+    assert!((refresh.3 - refresh.1 - GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).abs() < 0.01);
+    assert!(refresh.2 - refresh.0 >= 74.0 && refresh.2 - refresh.0 <= 168.0);
+
+    let geo = island_github_columns_geometry(layout.panel, refresh.1, &columns);
+    assert_eq!(geo.columns.len(), 3);
+    // Columns are equal width with 8 DIP gaps and sit above the footer button.
+    let w0 = geo.columns[0].box_rect.2 - geo.columns[0].box_rect.0;
+    let w1 = geo.columns[1].box_rect.2 - geo.columns[1].box_rect.0;
+    let w2 = geo.columns[2].box_rect.2 - geo.columns[2].box_rect.0;
+    assert!((w0 - w1).abs() < 0.5 && (w1 - w2).abs() < 0.5);
+    assert!(
+        (geo.columns[1].box_rect.0 - geo.columns[0].box_rect.2 - GITHUB_COLUMNS_GAP_DIPS).abs()
+            < 0.5
+    );
+    assert!(geo.columns[0].box_rect.3 <= refresh.1);
+    // Middle column is empty: 0 clickable item rects, valid empty label rect inside box.
+    assert_eq!(geo.columns[1].item_rects, Vec::new());
+    assert!(geo.columns[1].empty_rect.1 >= geo.columns[1].header_rect.3);
+    assert!(geo.columns[1].empty_rect.3 <= geo.columns[1].box_rect.3);
+    // Item hit rects in layout.buttons match column item rects verbatim.
+    assert_eq!(&layout.buttons[1..6], geo.columns[0].item_rects.as_slice());
+    assert_eq!(&layout.buttons[6..8], geo.columns[2].item_rects.as_slice());
+
+    // All-empty state stays compact at 228 DIP with 1 button (Refresh).
+    let empty_cols: Vec<IslandGitHubColumn> = columns
+        .iter()
+        .map(|c| IslandGitHubColumn {
+            label: c.label.clone(),
+            count: 0,
+            items: Vec::new(),
+        })
+        .collect();
+    let (empty_layout, empty_h) = island_github_columns_layout(
+        FIXED_WIDTH_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+        &empty_cols,
+        "Refresh",
+        None,
+    );
+    assert_eq!(empty_layout.buttons.len(), 1);
+    assert!((empty_h - 228.0).abs() < 0.5, "empty height: {empty_h}");
+}

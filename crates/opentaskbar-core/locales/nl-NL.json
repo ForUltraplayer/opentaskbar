@@ -1820,6 +1820,8 @@
     "GitHubActivityOpenRepository": "Repository openen",
     "GitHubActivityReviewAlert": "{0} pull requests wachten op je review.",
     "GitHubActivityRepositoryDuplicate": "Deze repository is al toegevoegd.",
-    "GitHubActivityRepositoryLimit": "Je kunt maximaal 20 repositories toevoegen."
+    "GitHubActivityRepositoryLimit": "Je kunt maximaal 20 repositories toevoegen.",
+    "GitHubActivityColumnEmpty": "Geen",
+    "GitHubActivityOpenItemTooltip": "Openen op GitHub"
   }
 }

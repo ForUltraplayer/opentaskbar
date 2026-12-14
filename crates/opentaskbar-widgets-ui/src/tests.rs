@@ -2190,6 +2190,9 @@ fn git_instance_chips_render_from_seeded_snapshots() {
             open_pull_requests: 7,
             open_issues: 2,
             reviews_requested: 1,
+            pull_requests: Vec::new(),
+            issues: Vec::new(),
+            reviews: Vec::new(),
             latest_workflow: None,
             retrieved_at_unix: 0,
         });

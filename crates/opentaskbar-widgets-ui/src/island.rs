@@ -1542,35 +1542,6 @@ impl WidgetRuntime {
                     rows,
                     refresh_or_setup(display.state_key == "GitHubActivityTokenMissing"),
                 );
-                let mut cells = Vec::new();
-                if let Some(count) = display.open_pull_requests {
-                    cells.push(IslandDevStatCell {
-                        value: count.to_string(),
-                        label: loc::t("GitHubActivityPullRequests"),
-                        accent_positive: false,
-                    });
-                }
-                if let Some(count) = display.open_issues {
-                    cells.push(IslandDevStatCell {
-                        value: count.to_string(),
-                        label: loc::t("GitHubActivityIssues"),
-                        accent_positive: false,
-                    });
-                }
-                if let Some(count) = display.reviews_requested {
-                    cells.push(IslandDevStatCell {
-                        value: count.to_string(),
-                        label: loc::t("GitHubActivityReviews"),
-                        accent_positive: false,
-                    });
-                }
-                if cells.is_empty() {
-                    cells.push(IslandDevStatCell {
-                        value: loc::t(display.state_key),
-                        label: loc::t("WidgetDetailState"),
-                        accent_positive: false,
-                    });
-                }
                 let workflow_meta = display
                     .latest_workflow
                     .as_ref()
@@ -1580,18 +1551,73 @@ impl WidgetRuntime {
                     .latest_workflow
                     .as_ref()
                     .is_some_and(|wf| wf.status_key == "GitHubActivityWorkflowPassed");
+                let body = if let (Some(pr_count), Some(issue_count), Some(review_count)) = (
+                    display.open_pull_requests,
+                    display.open_issues,
+                    display.reviews_requested,
+                ) {
+                    let columns = vec![
+                        IslandGitHubColumn {
+                            label: loc::t("GitHubActivityPullRequests"),
+                            count: pr_count,
+                            items: display
+                                .pull_requests
+                                .iter()
+                                .take(telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+                                .cloned()
+                                .collect(),
+                        },
+                        IslandGitHubColumn {
+                            label: loc::t("GitHubActivityIssues"),
+                            count: issue_count,
+                            items: display
+                                .issues
+                                .iter()
+                                .take(telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+                                .cloned()
+                                .collect(),
+                        },
+                        IslandGitHubColumn {
+                            label: loc::t("GitHubActivityReviews"),
+                            count: review_count,
+                            items: display
+                                .reviews
+                                .iter()
+                                .take(telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+                                .cloned()
+                                .collect(),
+                        },
+                    ];
+                    let item_tooltip = loc::t("GitHubActivityOpenItemTooltip");
+                    for (col_idx, column) in columns.iter().enumerate() {
+                        for item_idx in 0..column.items.len() {
+                            spec.actions.push(IslandDetailAction {
+                                id: format!("open_item:{col_idx}:{item_idx}"),
+                                label: item_tooltip.clone(),
+                                primary: false,
+                            });
+                        }
+                    }
+                    IslandDevBody::GitHubColumns { columns }
+                } else {
+                    IslandDevBody::StatGrid {
+                        columns: 1,
+                        boxed: false,
+                        cells: vec![IslandDevStatCell {
+                            value: loc::t(display.state_key),
+                            label: loc::t("WidgetDetailState"),
+                            accent_positive: false,
+                        }],
+                        progress: None,
+                        sparkline: None,
+                    }
+                };
                 spec.dev = Some(IslandDevDetail {
                     icon: IslandDevIcon::GitHub,
                     title: headline,
                     meta: workflow_meta,
                     meta_positive: workflow_ok,
-                    body: IslandDevBody::StatGrid {
-                        columns: cells.len().clamp(1, 3) as u8,
-                        boxed: false,
-                        cells,
-                        progress: None,
-                        sparkline: None,
-                    },
+                    body,
                 });
                 spec
             }
@@ -2849,6 +2875,27 @@ impl WidgetRuntime {
             }
             ("githubactivity", "refresh") => {
                 self.refresh_github_activity_instance(widget_id, settings, true);
+                true
+            }
+            ("githubactivity", act_id) if act_id.starts_with("open_item:") => {
+                let Some((col_str, idx_str)) = act_id
+                    .strip_prefix("open_item:")
+                    .and_then(|rest| rest.split_once(':'))
+                else {
+                    return false;
+                };
+                let (Ok(col), Ok(idx)) = (col_str.parse::<usize>(), idx_str.parse::<usize>())
+                else {
+                    return false;
+                };
+                let display = self.github_activity_display_for_id(widget_id);
+                let Some(url) = display.item_url(col, idx) else {
+                    return false;
+                };
+                if !telemetry::is_safe_github_html_url(url) {
+                    return false;
+                }
+                pins::launch(url.to_owned());
                 true
             }
             ("gitstatus", "refresh") => {

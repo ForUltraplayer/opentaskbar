@@ -1820,6 +1820,8 @@
     "GitHubActivityOpenRepository": "リポジトリを開く",
     "GitHubActivityReviewAlert": "レビュー待ちのプルリクエスト: {0} 件",
     "GitHubActivityRepositoryDuplicate": "このリポジトリは追加済みです。",
-    "GitHubActivityRepositoryLimit": "リポジトリは最大20件まで追加できます。"
+    "GitHubActivityRepositoryLimit": "リポジトリは最大20件まで追加できます。",
+    "GitHubActivityColumnEmpty": "なし",
+    "GitHubActivityOpenItemTooltip": "GitHub で開く"
   }
 }

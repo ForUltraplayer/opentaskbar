@@ -1820,6 +1820,8 @@
     "GitHubActivityOpenRepository": "打开仓库",
     "GitHubActivityReviewAlert": "有 {0} 个拉取请求等待你评审。",
     "GitHubActivityRepositoryDuplicate": "此仓库已添加。",
-    "GitHubActivityRepositoryLimit": "最多可添加 20 个仓库。"
+    "GitHubActivityRepositoryLimit": "最多可添加 20 个仓库。",
+    "GitHubActivityColumnEmpty": "无",
+    "GitHubActivityOpenItemTooltip": "在 GitHub 上打开"
   }
 }

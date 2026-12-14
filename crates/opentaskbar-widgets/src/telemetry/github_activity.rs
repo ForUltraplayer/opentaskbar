@@ -7,6 +7,10 @@ use crate::telemetry::*;
 
 pub const GITHUB_ACTIVITY_TOKEN_SECRET: &str = "dev_github_token";
 pub const LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET: &str = "github:activity-token";
+pub const GITHUB_MAX_ITEMS_PER_COLUMN: usize = 5;
+const GITHUB_MAX_ITEM_TITLE_CHARS: usize = 120;
+const GITHUB_HTML_URL_PREFIX: &str = "https://github.com/";
+const MAX_GITHUB_HTML_URL_BYTES: usize = 2048;
 const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_API_VERSION: &str = "2022-11-28";
 const MAX_GITHUB_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -32,14 +36,39 @@ pub struct GitHubWorkflowSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHubItemSummary {
+    pub number: u32,
+    pub title: String,
+    pub html_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubActivitySnapshot {
     pub repository: String,
     pub account_login: String,
     pub open_pull_requests: u32,
     pub open_issues: u32,
     pub reviews_requested: u32,
+    pub pull_requests: Vec<GitHubItemSummary>,
+    pub issues: Vec<GitHubItemSummary>,
+    pub reviews: Vec<GitHubItemSummary>,
     pub latest_workflow: Option<GitHubWorkflowSummary>,
     pub retrieved_at_unix: u64,
+}
+
+/// Validates a GitHub HTML URL before storing it or passing it to `pins::launch`.
+/// Only `https://github.com/...` URLs with a non-empty path and no control,
+/// whitespace, or backslash characters are accepted.
+#[must_use]
+pub fn is_safe_github_html_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix(GITHUB_HTML_URL_PREFIX) else {
+        return false;
+    };
+    if rest.is_empty() || url.len() > MAX_GITHUB_HTML_URL_BYTES {
+        return false;
+    }
+    !url.chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '\\')
 }
 
 #[derive(Clone, Debug)]
@@ -342,16 +371,22 @@ fn fetch_github_activity(
     let mut open_pull_requests = 0_u32;
     let mut open_issues = 0_u32;
     let mut reviews_requested = 0_u32;
+    let mut pull_requests = Vec::new();
+    let mut issues = Vec::new();
+    let mut reviews = Vec::new();
     for repository in &repositories {
-        open_pull_requests =
-            open_pull_requests.saturating_add(request_search_count(repository, "is:pr", &token)?);
-        open_issues =
-            open_issues.saturating_add(request_search_count(repository, "is:issue", &token)?);
-        reviews_requested = reviews_requested.saturating_add(request_search_count(
-            repository,
-            "is:pr+user-review-requested:@me",
-            &token,
-        )?);
+        let (pr_count, pr_items) = request_search_page(repository, "is:pr", &token)?;
+        open_pull_requests = open_pull_requests.saturating_add(pr_count);
+        extend_bounded(&mut pull_requests, pr_items, GITHUB_MAX_ITEMS_PER_COLUMN);
+
+        let (issue_count, issue_items) = request_search_page(repository, "is:issue", &token)?;
+        open_issues = open_issues.saturating_add(issue_count);
+        extend_bounded(&mut issues, issue_items, GITHUB_MAX_ITEMS_PER_COLUMN);
+
+        let (review_count, review_items) =
+            request_search_page(repository, "is:pr+user-review-requested:@me", &token)?;
+        reviews_requested = reviews_requested.saturating_add(review_count);
+        extend_bounded(&mut reviews, review_items, GITHUB_MAX_ITEMS_PER_COLUMN);
     }
     let repository = repositories
         .first()
@@ -372,6 +407,9 @@ fn fetch_github_activity(
         open_pull_requests,
         open_issues,
         reviews_requested,
+        pull_requests,
+        issues,
+        reviews,
         latest_workflow,
         retrieved_at_unix,
     })
@@ -394,9 +432,11 @@ fn fetch_github_activity_for_user(
     let Some(login) = opentaskbar_core::settings::normalized_github_username(username) else {
         return Err(GitHubFetchError::Unconfigured);
     };
-    let open_pull_requests = request_user_search_count(&login, "is:pr+author", &token)?;
-    let open_issues = request_user_search_count(&login, "is:issue+author", &token)?;
-    let reviews_requested = request_user_search_count(&login, "is:pr+reviewed-by", &token)?;
+    let (open_pull_requests, pull_requests) =
+        request_user_search_page(&login, "is:pr+author", &token)?;
+    let (open_issues, issues) = request_user_search_page(&login, "is:issue+author", &token)?;
+    let (reviews_requested, reviews) =
+        request_user_search_page(&login, "is:pr+reviewed-by", &token)?;
     let retrieved_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| GitHubFetchError::Failed)?
@@ -407,32 +447,115 @@ fn fetch_github_activity_for_user(
         open_pull_requests,
         open_issues,
         reviews_requested,
+        pull_requests,
+        issues,
+        reviews,
         latest_workflow: None,
         retrieved_at_unix,
     })
 }
 
-fn request_user_search_count(
+fn extend_bounded(target: &mut Vec<GitHubItemSummary>, items: Vec<GitHubItemSummary>, max: usize) {
+    let remaining = max.saturating_sub(target.len());
+    if remaining > 0 {
+        target.extend(items.into_iter().take(remaining));
+    }
+}
+
+fn request_user_search_page(
     login: &str,
     qualifier: &str,
     token: &str,
-) -> Result<u32, GitHubFetchError> {
+) -> Result<(u32, Vec<GitHubItemSummary>), GitHubFetchError> {
     // `qualifier` is one of the fixed `is:pr+author` / `is:issue+author` /
     // `is:pr+reviewed-by` spellings built by the caller above.
     let (kind, who) = qualifier.split_once('+').ok_or(GitHubFetchError::Failed)?;
-    let path = format!("/search/issues?q={who}:{login}+is:open+{kind}&per_page=1");
+    let path = format!(
+        "/search/issues?q={who}:{login}+is:open+{kind}&per_page={GITHUB_MAX_ITEMS_PER_COLUMN}"
+    );
     let value = request_github_json(&path, token)?;
-    parse_search_count(&value)
+    let count = parse_search_count(&value)?;
+    let items = parse_search_items(&value, GITHUB_MAX_ITEMS_PER_COLUMN);
+    Ok((count, items))
 }
 
-fn request_search_count(
+fn request_search_page(
     repository: &str,
     qualifiers: &str,
     token: &str,
-) -> Result<u32, GitHubFetchError> {
-    let path = format!("/search/issues?q=repo:{repository}+is:open+{qualifiers}&per_page=1");
+) -> Result<(u32, Vec<GitHubItemSummary>), GitHubFetchError> {
+    let path = format!(
+        "/search/issues?q=repo:{repository}+is:open+{qualifiers}&per_page={GITHUB_MAX_ITEMS_PER_COLUMN}"
+    );
     let value = request_github_json(&path, token)?;
-    parse_search_count(&value)
+    let count = parse_search_count(&value)?;
+    let items = parse_search_items(&value, GITHUB_MAX_ITEMS_PER_COLUMN);
+    Ok((count, items))
+}
+
+fn sanitize_item_title(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = 0usize;
+    let mut prev_space = false;
+    for ch in raw.trim().chars() {
+        if chars >= GITHUB_MAX_ITEM_TITLE_CHARS {
+            break;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                chars += 1;
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            chars += 1;
+            prev_space = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn parse_search_items(value: &Value, max_items: usize) -> Vec<GitHubItemSummary> {
+    let Some(items) = value.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut parsed = Vec::with_capacity(items.len().min(max_items));
+    for item in items {
+        if parsed.len() >= max_items {
+            break;
+        }
+        let Some(number) = item
+            .get("number")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            continue;
+        };
+        let Some(title) = item
+            .get("title")
+            .and_then(Value::as_str)
+            .and_then(sanitize_item_title)
+        else {
+            continue;
+        };
+        let Some(html_url) = item
+            .get("html_url")
+            .and_then(Value::as_str)
+            .filter(|url| is_safe_github_html_url(url))
+        else {
+            continue;
+        };
+        parsed.push(GitHubItemSummary {
+            number,
+            title,
+            html_url: html_url.to_owned(),
+        });
+    }
+    parsed
 }
 
 fn parse_search_count(value: &Value) -> Result<u32, GitHubFetchError> {
@@ -627,6 +750,9 @@ mod tests {
                 open_pull_requests: 1,
                 open_issues: 2,
                 reviews_requested: 0,
+                pull_requests: Vec::new(),
+                issues: Vec::new(),
+                reviews: Vec::new(),
                 latest_workflow: None,
                 retrieved_at_unix: 0,
             }),
@@ -637,5 +763,61 @@ mod tests {
         assert_eq!(guard.state, GitHubActivityState::Idle);
         assert!(!guard.loading);
         drop(guard);
+    }
+
+    #[test]
+    fn safe_github_html_url_accepts_only_https_github_paths() {
+        assert!(is_safe_github_html_url(
+            "https://github.com/alztrk/opentaskbar/pull/412"
+        ));
+        assert!(is_safe_github_html_url(
+            "https://github.com/alztrk/opentaskbar/issues/99"
+        ));
+        assert!(!is_safe_github_html_url("https://github.com/"));
+        assert!(!is_safe_github_html_url(
+            "http://github.com/owner/repo/pull/1"
+        ));
+        assert!(!is_safe_github_html_url(
+            "https://evil.example.com/github.com/owner/repo/pull/1"
+        ));
+        assert!(!is_safe_github_html_url(
+            "https://github.com/owner/repo/pull/1 --arg"
+        ));
+        assert!(!is_safe_github_html_url(
+            "https://github.com/owner/repo/pull/1\nhttps://evil.example"
+        ));
+        assert!(!is_safe_github_html_url(
+            "https://github.com/owner/repo\\pull\\1"
+        ));
+        assert!(!is_safe_github_html_url("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn parse_search_items_bounds_count_title_length_and_filters_unsafe_urls() {
+        let long_title = format!("  {}\n\t{}  ", "a".repeat(80), "b".repeat(80));
+        let payload = serde_json::json!({
+            "total_count": 7,
+            "incomplete_results": false,
+            "items": [
+                {"number": 101, "title": long_title, "html_url": "https://github.com/alztrk/opentaskbar/pull/101"},
+                {"number": 102, "title": "Bad host", "html_url": "https://evil.example/alztrk/opentaskbar/pull/102"},
+                {"number": 103, "title": "Whitespace url", "html_url": "https://github.com/alztrk/opentaskbar/pull/103 extra"},
+                {"number": 104, "title": "Valid two", "html_url": "https://github.com/alztrk/opentaskbar/pull/104"},
+                {"number": 105, "title": "Valid three", "html_url": "https://github.com/alztrk/opentaskbar/pull/105"},
+                {"number": 106, "title": "Valid four", "html_url": "https://github.com/alztrk/opentaskbar/pull/106"},
+                {"number": 107, "title": "Valid five", "html_url": "https://github.com/alztrk/opentaskbar/pull/107"},
+                {"number": 108, "title": "Valid six overflow", "html_url": "https://github.com/alztrk/opentaskbar/pull/108"}
+            ]
+        });
+        assert_eq!(parse_search_count(&payload), Ok(7));
+        let items = parse_search_items(&payload, GITHUB_MAX_ITEMS_PER_COLUMN);
+        assert_eq!(items.len(), GITHUB_MAX_ITEMS_PER_COLUMN);
+        assert_eq!(items[0].number, 101);
+        assert_eq!(items[0].title.chars().count(), GITHUB_MAX_ITEM_TITLE_CHARS);
+        assert!(!items[0].title.contains('\n'));
+        assert_eq!(
+            items.iter().map(|i| i.number).collect::<Vec<_>>(),
+            vec![101, 104, 105, 106, 107]
+        );
     }
 }

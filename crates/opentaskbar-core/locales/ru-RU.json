@@ -1820,6 +1820,8 @@
     "GitHubActivityOpenRepository": "Открыть репозиторий",
     "GitHubActivityReviewAlert": "Ожидают вашей проверки: {0} запросов на слияние.",
     "GitHubActivityRepositoryDuplicate": "Этот репозиторий уже добавлен.",
-    "GitHubActivityRepositoryLimit": "Можно добавить не более 20 репозиториев."
+    "GitHubActivityRepositoryLimit": "Можно добавить не более 20 репозиториев.",
+    "GitHubActivityColumnEmpty": "Нет",
+    "GitHubActivityOpenItemTooltip": "Открыть на GitHub"
   }
 }

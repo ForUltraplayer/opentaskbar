@@ -550,6 +550,22 @@ fn build_model(
             open_full,
             inputs.scroll_offset,
         ))
+    } else if let Some(crate::widgets::IslandDevBody::GitHubColumns { columns }) =
+        spec.dev.as_ref().map(|dev| &dev.body)
+    {
+        let refresh_label = spec
+            .actions
+            .first()
+            .map_or_else(|| loc::t("AiUsageRefresh"), |a| a.label.clone());
+        let open_label = open_full.then(|| loc::t("WidgetOpenDetails"));
+        Some(island_github_columns_layout(
+            width,
+            MEDIA_EXPANDED_HEADER_DIPS,
+            bottom_inset,
+            columns,
+            &refresh_label,
+            open_label.as_deref(),
+        ))
     } else {
         None
     };

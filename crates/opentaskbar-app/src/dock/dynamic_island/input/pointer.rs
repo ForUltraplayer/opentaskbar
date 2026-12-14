@@ -1034,7 +1034,11 @@ impl DynamicIslandWindow {
             registry::canonical_widget_id(&page_id),
             "email" | "todo" | "filedrop" | "keyboard" | "screenshot"
         );
-        let action_cap = if self.active_system_card().is_some() || is_pack7 {
+        let is_github_columns = matches!(
+            spec.dev.as_ref().map(|dev| &dev.body),
+            Some(widgets::IslandDevBody::GitHubColumns { .. })
+        );
+        let action_cap = if self.active_system_card().is_some() || is_pack7 || is_github_columns {
             spec.actions.len()
         } else {
             3

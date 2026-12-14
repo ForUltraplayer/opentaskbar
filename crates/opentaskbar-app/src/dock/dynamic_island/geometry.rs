@@ -1421,6 +1421,190 @@ pub fn dev_heatmap_month_labels(first_day: i64, cols: usize) -> Vec<(usize, u32)
         .collect()
 }
 
+pub const GITHUB_COLUMNS_ROW_HEIGHT_DIPS: f32 = 22.0;
+pub const GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS: f32 = 30.0;
+pub const GITHUB_COLUMNS_GAP_DIPS: f32 = 8.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IslandGitHubColumnRects {
+    pub box_rect: DipRect,
+    pub header_rect: DipRect,
+    pub empty_rect: DipRect,
+    pub item_rects: Vec<DipRect>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IslandGitHubColumnsGeometry {
+    pub columns: Vec<IslandGitHubColumnRects>,
+}
+
+/// Dynamic expanded height (`~228–276 DIP`) for the 3-column interactive GitHub card.
+#[must_use]
+pub fn island_github_columns_height(
+    columns: &[crate::widgets::IslandGitHubColumn],
+    bottom_inset: f32,
+) -> f32 {
+    let max_items = columns
+        .iter()
+        .map(|col| {
+            col.items
+                .len()
+                .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+        })
+        .max()
+        .unwrap_or(0);
+    let visible_rows = max_items.clamp(2, crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
+    let box_h = 34.0 + visible_rows as f32 * GITHUB_COLUMNS_ROW_HEIGHT_DIPS;
+    let panel_h = 38.0 + box_h + 10.0 + GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS + 10.0;
+    let top = (MEDIA_EXPANDED_HEADER_DIPS - 4.0).max(24.0);
+    (top + panel_h + bottom_inset.max(0.0)).max(228.0)
+}
+
+/// Shared 3-column box and clickable item-row geometry used by both layout hit-testing
+/// and D2D surface painting.
+#[must_use]
+pub fn island_github_columns_geometry(
+    panel: DipRect,
+    footer_top: f32,
+    columns: &[crate::widgets::IslandGitHubColumn],
+) -> IslandGitHubColumnsGeometry {
+    let inner_l = panel.0 + 14.0;
+    let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
+    let inner_t = panel.1 + 10.0;
+    let body_t = inner_t + 20.0 + 8.0;
+    let body_b = (footer_top - 10.0).max(body_t + 40.0);
+    let col_count = columns.len().clamp(1, 3);
+    let col_boxes = crate::dock::dynamic_island::card_kit::split(
+        (inner_l, body_t, inner_r, body_b),
+        col_count,
+        GITHUB_COLUMNS_GAP_DIPS,
+    );
+    let mut out = Vec::with_capacity(col_count);
+    for (col, &box_rect) in columns.iter().take(col_count).zip(&col_boxes) {
+        let pad_x = 8.0;
+        let pad_y = 6.0;
+        let cl = box_rect.0 + pad_x;
+        let cr = (box_rect.2 - pad_x).max(cl + 8.0);
+        let hdr_t = box_rect.1 + pad_y;
+        let hdr_b = (hdr_t + 18.0).min(box_rect.3 - pad_y).max(hdr_t);
+        let header_rect = (cl, hdr_t, cr, hdr_b);
+        let rows_t = hdr_b + 4.0;
+        let rows_b = (box_rect.3 - pad_y).max(rows_t);
+        let empty_rect = (
+            cl,
+            rows_t,
+            cr,
+            (rows_t + GITHUB_COLUMNS_ROW_HEIGHT_DIPS)
+                .min(rows_b)
+                .max(rows_t),
+        );
+        let item_count = col
+            .items
+            .len()
+            .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
+        let mut item_rects = Vec::with_capacity(item_count);
+        for i in 0..item_count {
+            let rt = rows_t + i as f32 * GITHUB_COLUMNS_ROW_HEIGHT_DIPS;
+            let rb = (rt + GITHUB_COLUMNS_ROW_HEIGHT_DIPS).min(rows_b).max(rt);
+            item_rects.push((
+                box_rect.0 + 4.0,
+                rt,
+                (box_rect.2 - 4.0).max(box_rect.0 + 12.0),
+                rb,
+            ));
+        }
+        out.push(IslandGitHubColumnRects {
+            box_rect,
+            header_rect,
+            empty_rect,
+            item_rects,
+        });
+    }
+    IslandGitHubColumnsGeometry { columns: out }
+}
+
+/// Full expanded layout for the 3-column interactive GitHub card.
+/// `layout.buttons[0]` is the proportional Refresh button (`30 DIP` tall), followed by
+/// every clickable item row in `(column, index)` order, and an optional Open Details button.
+#[must_use]
+pub fn island_github_columns_layout(
+    width_dips: f32,
+    header_h: f32,
+    bottom_inset: f32,
+    columns: &[crate::widgets::IslandGitHubColumn],
+    refresh_label: &str,
+    open_full_label: Option<&str>,
+) -> (IslandDetailLayout, f32) {
+    let width = if width_dips.is_finite() {
+        width_dips.max(80.0)
+    } else {
+        FIXED_WIDTH_DIPS
+    };
+    let total_h = island_github_columns_height(columns, bottom_inset);
+    let px = island_geo::DETAILS_PADDING_X_DIPS;
+    let top = (header_h - 4.0).max(24.0);
+    let bottom = (total_h - bottom_inset.max(0.0)).max(top + 40.0);
+    let panel = (px, top, (width - px).max(px + 40.0), bottom);
+
+    let inner_l = panel.0 + 14.0;
+    let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
+    let inner_t = panel.1 + 10.0;
+    let inner_b = (panel.3 - 10.0).max(inner_t + 40.0);
+    let inner_w = (inner_r - inner_l).max(40.0);
+
+    let btn_top = (inner_b - GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).max(inner_t + 40.0);
+    let refresh_w = (crate::dock::dynamic_island::card_kit::text_width(refresh_label, 12.0) + 26.0)
+        .clamp(74.0, 168.0)
+        .min(inner_w);
+    let refresh_rect = (
+        inner_l,
+        btn_top,
+        (inner_l + refresh_w).min(inner_r),
+        (btn_top + GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).min(inner_b),
+    );
+
+    let geo = island_github_columns_geometry(panel, btn_top, columns);
+    let item_count: usize = geo.columns.iter().map(|c| c.item_rects.len()).sum();
+    let mut buttons = Vec::with_capacity(1 + item_count + usize::from(open_full_label.is_some()));
+    buttons.push(refresh_rect);
+    for col in &geo.columns {
+        buttons.extend_from_slice(&col.item_rects);
+    }
+    if let Some(open_label) = open_full_label {
+        let open_x = refresh_rect.2 + GITHUB_COLUMNS_GAP_DIPS;
+        if open_x + 40.0 <= inner_r {
+            let open_w = (crate::dock::dynamic_island::card_kit::text_width(open_label, 12.0)
+                + 26.0)
+                .clamp(74.0, 168.0)
+                .min(inner_r - open_x);
+            buttons.push((
+                open_x,
+                btn_top,
+                (open_x + open_w).min(inner_r),
+                (btn_top + GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS).min(inner_b),
+            ));
+        }
+    }
+
+    let layout = IslandDetailLayout {
+        panel,
+        title: (inner_l, inner_t, inner_r, (inner_t + 20.0).min(inner_b)),
+        headline: (0.0, 0.0, 0.0, 0.0),
+        subtitle: (0.0, 0.0, 0.0, 0.0),
+        rows: Vec::new(),
+        buttons,
+        media: None,
+        clock: None,
+        weather: None,
+        notch_stats: None,
+        pack7: None,
+        live: None,
+        quote_viewport: None,
+        system: None,
+    };
+    (layout, total_h)
+}
+
 /// Clean 8/12/16px-grid layout for Developer & Analytics unified expanded cards.
 pub fn island_dev_detail_layout(
     width_dips: f32,
