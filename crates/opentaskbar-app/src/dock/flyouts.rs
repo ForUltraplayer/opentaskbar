@@ -104,6 +104,41 @@ impl WidgetVisual {
 }
 
 impl DockState {
+    /// Whether the glass hover light exists for this dock: the spatial glass
+    /// host must be attached with its pointer light turned on. Without it the
+    /// smoothing channels would spin for nothing, so every aim/step is gated.
+    pub(crate) fn glass_light_available(&self) -> bool {
+        self.spatial_glass
+            .as_ref()
+            .is_some_and(|glass| glass.pointer_light_enabled())
+    }
+
+    /// Aims the glass hover light at the pointer (window px). Called at most
+    /// once per coalesced `WM_MOUSEMOVE`; the follow spring does the gliding
+    /// on the next frame, so a 1-8 kHz mouse never commits more than that.
+    pub(crate) fn aim_glass_light(&mut self, x_px: f32, y_px: f32) {
+        if !self.glass_light_available() {
+            return;
+        }
+        self.glass_light
+            .aim(x_px, y_px, self.animations_effective());
+        self.ensure_animation();
+    }
+
+    /// The pointer left the dock: the light freezes in place and its intensity
+    /// fades out with the shared `Gentle` settle, then parks off-screen.
+    pub(crate) fn exit_glass_light(&mut self) {
+        if !self.glass_light_available() {
+            // No smoothing to run: park the light immediately as before.
+            if let Some(glass) = &mut self.spatial_glass {
+                glass.clear_pointer();
+            }
+            return;
+        }
+        self.glass_light.exit(self.animations_effective());
+        self.ensure_animation();
+    }
+
     pub(crate) fn update_visuals(&mut self) {
         let now = Instant::now();
         if self.sync_hover_effect(now) {
@@ -118,11 +153,18 @@ impl DockState {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry_at(now);
 
         // Auto-hide slide translation on root visual (zero child recalculation).
+        // While a native compositor flight plays, the root offsets/opacity are
+        // bound to its curves; a static write here would fight them, so only
+        // the CPU-side progress is kept fresh for hit testing and the settle.
+        if self.hide_native {
+            self.hide_motion.sample(now);
+        }
+        let native_hide_flight = self.hide_native && self.hide_motion.active;
         let edge = effective_edge(&self.settings);
         let vertical = layout::is_vertical(edge);
         let axis = layout::axis_for_edge(edge);
         let pill_thickness = if vertical { pill_w } else { pill_h };
-        let hide_shift_px = (self.hide_progress
+        let hide_shift_px = (self.hide_motion.value
             * hide_offset(edge, pill_thickness + VERTICAL_EDGE_GAP + 10.0)
             * dpi)
             .round();
@@ -137,10 +179,12 @@ impl DockState {
             burn_in_shift_px(&self.settings, self.burn_in_epoch.elapsed().as_secs() / 60);
         let hide_x_px = hide_x_px + (burn_dx as f32 * dpi).round();
         let hide_y_px = hide_y_px + (burn_dy as f32 * dpi).round();
-        self.dcomp.set_root_offset_x(hide_x_px);
-        self.dcomp.set_root_offset_y(hide_y_px);
-        let hide_opacity = (1.0 - self.hide_progress * 0.85).clamp(0.0, 1.0);
-        if (hide_opacity - self.hide_opacity_applied).abs() > f32::EPSILON {
+        if !native_hide_flight {
+            self.dcomp.set_root_offset_x(hide_x_px);
+            self.dcomp.set_root_offset_y(hide_y_px);
+        }
+        let hide_opacity = (1.0 - self.hide_motion.value * 0.85).clamp(0.0, 1.0);
+        if !native_hide_flight && (hide_opacity - self.hide_opacity_applied).abs() > f32::EPSILON {
             let target_alpha = (self.ambient_opacity * hide_opacity).clamp(0.0, 1.0);
             self.dcomp
                 .animate_root_opacity(target_alpha, target_alpha, 0.0);
@@ -183,6 +227,9 @@ impl DockState {
                 (hide_x_px, hide_y_px),
                 glass_animating,
             );
+            // The hover light only moves composition properties (offset +
+            // intensity); the sheen surface itself is never re-rasterized.
+            self.glass_light.apply(glass);
         }
         if self.settings.dock_shell_style == DockShellStyle::Bare {
             self.pill.hide();
@@ -1047,7 +1094,7 @@ impl DockState {
         let glass_chips = dcomp::ChipChrome::for_dock(&self.settings) == dcomp::ChipChrome::Glass;
         let animate_widget_hover = self.animations_effective();
         let os_animations = crate::platform::win32::client_area_animations_enabled();
-        let dock_visible = !self.is_suspended() && self.hide_progress < 0.98;
+        let dock_visible = !self.is_suspended() && self.hide_motion.value < 0.98;
         let media_palette = if !vertical && self.widget_visuals.iter().any(|wv| wv.id == "media") {
             self.widget_runtime.media_ambient_palette()
         } else {

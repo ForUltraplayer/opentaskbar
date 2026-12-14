@@ -226,6 +226,9 @@ const TIMER_CLOCK_SECOND: usize = 16;
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
 const TIMER_EDIT_HOLD: usize = 18;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
+/// One-shot settle of a native auto-hide flight: finalizes the slide at its
+/// target, re-applies the native HWND state and leaves 0 timers behind.
+const TIMER_MOTION_SETTLE: usize = 19;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =

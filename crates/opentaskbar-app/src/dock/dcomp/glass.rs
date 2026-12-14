@@ -1,8 +1,110 @@
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 use crate::dock::dcomp::*;
+use opentaskbar_ui::motion::{MotionChannel, MotionPreset, ScalarSpringParams};
 use windows::Win32::Graphics::DirectComposition::{
     DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, DCOMPOSITION_BORDER_MODE_HARD,
 };
+
+/// Off-screen rest position of the glass hover light (window px), matching the
+/// glass host's `clear_pointer` parking spot.
+const GLASS_LIGHT_PARKED_PX: f32 = -2000.0;
+
+/// Follow of the glass hover light: critically damped (ω=40, ζ=1) so the light
+/// glides under a 1-8 kHz pointer without jitter and settles in ~100 ms.
+pub(crate) const GLASS_LIGHT_FOLLOW: ScalarSpringParams = ScalarSpringParams {
+    omega: 40.0,
+    zeta: 1.0,
+    min_bound: -100_000.0,
+    max_bound: 100_000.0,
+    pos_eps: 0.05,
+    vel_eps: 1.0,
+};
+
+/// Intensity of the glass hover light: the shared `Gentle` settle fades it out
+/// softly after the pointer leaves instead of teleporting it away.
+pub(crate) const GLASS_LIGHT_FADE: ScalarSpringParams =
+    MotionPreset::Gentle.spring(0.0, 1.0, 0.002, 0.004);
+
+/// Motion state of the pointer-driven glass hover light (the glass host's 3D
+/// cursor edge light). The position channels are stepped once per frame
+/// (pointer-driven, so the compositor cannot predict them); the intensity
+/// channel is the `Gentle` hover-exit fade. A settled light reports no
+/// motion, which parks the frame producer — strict 0 FPS idle. Applying the
+/// state only moves the light's `Offset`/`Intensity` composition properties:
+/// the sheen itself is never re-rasterized per frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GlassHoverLight {
+    /// Smoothed light position in window px: `[x, y]`.
+    pos: [MotionChannel; 2],
+    /// Light intensity: `1.0` while the pointer hovers the dock, settling to
+    /// `0.0` after it leaves.
+    intensity: MotionChannel,
+}
+
+impl GlassHoverLight {
+    /// A dark light parked off-screen.
+    pub(crate) fn new() -> Self {
+        Self {
+            pos: [
+                MotionChannel::new(GLASS_LIGHT_PARKED_PX, GLASS_LIGHT_FOLLOW),
+                MotionChannel::new(GLASS_LIGHT_PARKED_PX, GLASS_LIGHT_FOLLOW),
+            ],
+            intensity: MotionChannel::new(0.0, GLASS_LIGHT_FADE),
+        }
+    }
+
+    /// Aims the light at the pointer (window px) and lights it up. With motion
+    /// off every channel jumps: the light sits exactly on the pointer.
+    pub(crate) fn aim(&mut self, x_px: f32, y_px: f32, enabled: bool) {
+        self.pos[0].aim(x_px, enabled);
+        self.pos[1].aim(y_px, enabled);
+        self.intensity.aim(1.0, enabled);
+    }
+
+    /// The pointer left the dock: the position freezes and the light fades out
+    /// with the `Gentle` settle. With motion off the light switches off at once.
+    pub(crate) fn exit(&mut self, enabled: bool) {
+        for channel in &mut self.pos {
+            channel.jump(channel.value);
+        }
+        self.intensity.aim(0.0, enabled);
+    }
+
+    /// With motion off every channel jumps to its target: the light follows
+    /// the pointer 1:1 and switches off the instant it leaves.
+    pub(crate) fn snap(&mut self) {
+        for channel in &mut self.pos {
+            channel.snap();
+        }
+        self.intensity.snap();
+    }
+
+    /// Steps every channel; `true` while the light still glides or fades.
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
+        let mut moving = false;
+        for channel in &mut self.pos {
+            moving |= channel.step(dt);
+        }
+        moving |= self.intensity.step(dt);
+        moving
+    }
+
+    /// `false` once the light is parked dark: it needs no frames (0 FPS idle).
+    pub(crate) fn in_motion(&self) -> bool {
+        self.pos[0].active || self.pos[1].active || self.intensity.active
+    }
+
+    /// Applies the smoothed state to the glass host: light `Offset` and
+    /// `Intensity` properties only, never a re-rasterized surface. Once the
+    /// exit fade reaches zero the light is parked off-screen for good.
+    pub(crate) fn apply(&self, glass: &mut crate::design::spatial_glass::SpatialGlassHost) {
+        glass.set_pointer(self.pos[0].value, self.pos[1].value);
+        glass.set_pointer_light_intensity(self.intensity.value);
+        if self.intensity.value <= 0.0 && !self.intensity.active {
+            glass.clear_pointer();
+        }
+    }
+}
 
 /// Contrast halo drawn behind a single-colour glyph icon, as its own surface
 /// on a visual behind the glyph visual. Sized and positioned exactly like the
@@ -845,5 +947,102 @@ mod tests {
         // Pictorial / mid-tone icons never get a halo on either pill.
         assert_eq!(glyph_halo(GlyphTone::None, true), None);
         assert_eq!(glyph_halo(GlyphTone::None, false), None);
+    }
+
+    #[test]
+    fn glass_light_tunings_match_the_spec() {
+        // Critically damped pointer follow: ω=40, ζ=1.
+        assert_eq!(
+            (GLASS_LIGHT_FOLLOW.omega, GLASS_LIGHT_FOLLOW.zeta),
+            (40.0, 1.0)
+        );
+        // Hover-exit intensity fade: the shared Gentle settle.
+        assert_eq!((GLASS_LIGHT_FADE.omega, GLASS_LIGHT_FADE.zeta), (16.0, 1.0));
+        assert_eq!(
+            MotionPreset::Gentle.omega_zeta(),
+            (GLASS_LIGHT_FADE.omega, GLASS_LIGHT_FADE.zeta)
+        );
+    }
+
+    #[test]
+    fn glass_light_smooths_high_rate_pointer_jitter() {
+        let mut light = GlassHoverLight::new();
+        light.aim(200.0, 50.0, true);
+        let dt = 1.0 / 240.0;
+        let mut frames = 0;
+        while light.step(dt) {
+            frames += 1;
+            assert!(frames < 2400, "the approach never settled");
+        }
+        assert!((light.pos[0].value - 200.0).abs() < 0.05);
+        assert_eq!(light.intensity.value, 1.0);
+
+        // An 8 kHz pointer's ±6 px noise around a steady position: the light
+        // must glide under it, never frame-chase the jitter.
+        let mut max_frame_step = 0.0_f32;
+        let mut prev = light.pos[0].value;
+        for step in 0..120 {
+            let jitter = if step % 2 == 0 { 6.0 } else { -6.0 };
+            light.aim(200.0 + jitter, 50.0, true);
+            light.step(dt);
+            max_frame_step = max_frame_step.max((light.pos[0].value - prev).abs());
+            prev = light.pos[0].value;
+        }
+        assert!(
+            max_frame_step < 2.0,
+            "pointer jitter leaked into the light: {max_frame_step}"
+        );
+        assert!(
+            (light.pos[0].value - 200.0).abs() < 6.0,
+            "the light stays on the pointer"
+        );
+    }
+
+    #[test]
+    fn glass_light_exit_fades_gently_to_zero_then_idles() {
+        let mut light = GlassHoverLight::new();
+        light.aim(200.0, 50.0, true);
+        let dt = 1.0 / 60.0;
+        let mut frames = 0;
+        while light.step(dt) {
+            frames += 1;
+            assert!(frames < 600, "hover never settled");
+        }
+        assert_eq!(light.intensity.value, 1.0);
+
+        light.exit(true);
+        assert_eq!(light.intensity.target, 0.0);
+        assert!(light.intensity.active, "the exit must fade, not snap");
+        let mut fade_frames = 0;
+        while light.step(dt) {
+            fade_frames += 1;
+            assert!(fade_frames < 600, "the Gentle fade never settled");
+        }
+        assert_eq!(light.intensity.value, 0.0);
+        assert!(
+            !light.in_motion(),
+            "a dark parked light must not request frames"
+        );
+        assert!(fade_frames > 3, "the fade must be smooth, not instant");
+        assert!(!light.step(dt), "a settled light requests no frames");
+    }
+
+    #[test]
+    fn glass_light_reduced_motion_jumps_and_never_steps() {
+        let mut light = GlassHoverLight::new();
+        light.aim(313.0, 99.0, false);
+        assert_eq!(
+            (
+                light.pos[0].value,
+                light.pos[1].value,
+                light.intensity.value
+            ),
+            (313.0, 99.0, 1.0)
+        );
+        assert!(!light.in_motion());
+        light.exit(false);
+        assert_eq!(light.intensity.value, 0.0);
+        assert!(!light.in_motion());
+        assert!(!light.step(1.0 / 60.0), "reduced motion must not step");
     }
 }

@@ -1607,7 +1607,7 @@ impl DockState {
     fn dock_overlay_anchor(&self, target_monitor: RECT) -> usize {
         if target_monitor == self.genie_monitor()
             && !self.target_hidden
-            && self.hide_progress <= 0.05
+            && self.hide_motion.value <= 0.05
         {
             self.hwnd
         } else {
@@ -1647,7 +1647,7 @@ impl DockState {
         let raw_y = dock_rect.1
             + ((local_y * self.dpi).round() + self.dcomp.root_y.get().unwrap_or(0.0)) as i32;
         let monitor = self.genie_monitor();
-        let auto_hidden = self.target_hidden || self.hide_progress > 0.05;
+        let auto_hidden = self.target_hidden || self.hide_motion.value > 0.05;
         resolve_genie_target_point(raw_x, raw_y, edge, dock_rect, monitor, auto_hidden)
             .map(|pt| (pt, edge))
     }

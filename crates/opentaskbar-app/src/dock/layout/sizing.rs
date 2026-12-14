@@ -210,25 +210,15 @@ pub const SPRING_PRESS_RELEASE: ScalarSpringParams = ScalarSpringParams {
 /// settle; a retarget keeps the current velocity, so rapid swaps never jerk.
 pub const SPRING_SLIDE: ScalarSpringParams = MotionPreset::Fluid.spring(-2000.0, 2000.0, 0.04, 0.2);
 
-/// Auto-hide reveal progress.
-pub const SPRING_HIDE_REVEAL: ScalarSpringParams = ScalarSpringParams {
-    omega: 22.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.0008,
-    vel_eps: 0.005,
-};
+/// Auto-hide reveal progress: the shared `Fluid` tuning, so the reveal glides
+/// out with the same settle as a neighbour swap or a card open.
+pub const SPRING_HIDE_REVEAL: ScalarSpringParams =
+    MotionPreset::Fluid.spring(0.0, 1.0, 0.0008, 0.005);
 
-/// Auto-hide tuck progress, slower than the reveal.
-pub const SPRING_HIDE_TUCK: ScalarSpringParams = ScalarSpringParams {
-    omega: 16.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.0008,
-    vel_eps: 0.005,
-};
+/// Auto-hide tuck progress, slower than the reveal: the shared `Gentle`
+/// tuning, the same soft settle the sheen and drop fades use.
+pub const SPRING_HIDE_TUCK: ScalarSpringParams =
+    MotionPreset::Gentle.spring(0.0, 1.0, 0.0008, 0.005);
 
 /// Running indicator appearing or disappearing.
 pub const SPRING_INDICATOR_PRESENCE: ScalarSpringParams = ScalarSpringParams {

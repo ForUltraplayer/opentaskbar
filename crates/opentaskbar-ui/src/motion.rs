@@ -462,7 +462,22 @@ impl MotionChannel {
     /// Retargets a native flight from the state at `now`; snaps when motion is
     /// off (reduced motion) or the input is invalid.
     pub fn set_target(&mut self, target: f32, now: Instant, enabled: bool) {
+        self.set_target_with(target, self.params, now, enabled);
+    }
+
+    /// [`MotionChannel::set_target`] with a new tuning: the current flight is
+    /// sampled with the OLD tuning first, so a mid-flight direction change
+    /// (a faster or slower preset taking over) keeps the exact position and
+    /// velocity the compositor is playing and never snaps.
+    pub fn set_target_with(
+        &mut self,
+        target: f32,
+        params: ScalarSpringParams,
+        now: Instant,
+        enabled: bool,
+    ) {
         self.sample(now);
+        self.params = params;
         if !target.is_finite() || !params_valid(self.params) {
             let rest = if target.is_finite() {
                 target
@@ -718,6 +733,41 @@ mod tests {
         channel.aim(-50.0, true);
         assert_eq!((channel.value, channel.vel), (value, vel));
         assert!(channel.active);
+    }
+
+    #[test]
+    fn retarget_with_new_tuning_keeps_the_playing_state() {
+        // A reveal flight (Fluid) interrupted mid-flight by a hide (Gentle):
+        // the sampled state must come from the OLD tuning, and the new flight
+        // must start exactly there with the new one.
+        let t0 = Instant::now();
+        let fluid = dips(MotionPreset::Fluid);
+        let gentle = dips(MotionPreset::Gentle);
+        let mut channel = MotionChannel::new(1.0, fluid);
+        channel.set_target(0.0, t0, true);
+        let mid = t0 + Duration::from_millis(60);
+        channel.sample(mid);
+        let (value, vel) = (channel.value, channel.vel);
+        assert!(value > 0.0 && value < 1.0 && vel < 0.0);
+
+        channel.set_target_with(1.0, gentle, mid, true);
+        assert!(
+            (channel.value - value).abs() < 1e-4 && (channel.vel - vel).abs() < 1e-4,
+            "retarget must not jump: {} {} -> {} {}",
+            value,
+            vel,
+            channel.value,
+            channel.vel
+        );
+        // The new curve also starts on the sampled state (c0 = position,
+        // c1 = velocity of the first segment), so the compositor never snaps.
+        let curve = channel.curve();
+        assert!((curve.segments()[0].c0 - value).abs() < 1e-4);
+        assert!((curve.segments()[0].c1 - vel).abs() < 1e-3);
+        assert_eq!(
+            (channel.params.omega, channel.params.zeta),
+            (gentle.omega, gentle.zeta)
+        );
     }
 
     #[test]

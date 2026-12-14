@@ -30,7 +30,12 @@ pub(crate) struct PoseFrame {
 
 impl DcompEngine {
     /// One compositor curve for `a + b·curve`; `None` when a call fails.
-    fn curve_animation(&self, curve: &Curve, a: f32, b: f32) -> Option<IDCompositionAnimation> {
+    pub(crate) fn curve_animation(
+        &self,
+        curve: &Curve,
+        a: f32,
+        b: f32,
+    ) -> Option<IDCompositionAnimation> {
         let curve = curve.affine(a, b);
         unsafe {
             let anim = self.dcomp_device.CreateAnimation().ok()?;
