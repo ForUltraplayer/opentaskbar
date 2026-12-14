@@ -1854,6 +1854,7 @@
     "GitHubActivityRepositoryDuplicate": "Bu depo zaten eklenmiş.",
     "GitHubActivityRepositoryLimit": "En fazla 20 depo ekleyebilirsin.",
     "GitHubActivityColumnEmpty": "Yok",
-    "GitHubActivityOpenItemTooltip": "GitHub’da aç"
+    "GitHubActivityOpenItemTooltip": "GitHub’da aç",
+    "GitHubIssuesUnknown": "Issue sayısı alınamadı"
   }
 }

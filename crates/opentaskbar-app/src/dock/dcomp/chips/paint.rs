@@ -1890,6 +1890,7 @@ impl DcompEngine {
             let draw_dev_pill = |icon: crate::widgets::IslandDevIcon,
                                  primary: &str,
                                  secondary: Option<&str>,
+                                 secondary_icon: Option<crate::widgets::IslandDevIcon>,
                                  secondary_positive: bool,
                                  primary_mono: bool,
                                  progress: Option<f32>,
@@ -1956,6 +1957,88 @@ impl DcompEngine {
                         &fmt_11_b_r,
                         rect(strip_right + 4.0, 0.0, right, height_dips),
                         &p_brush,
+                    );
+                } else if let (Some(sec_icon), Some(sec)) =
+                    (secondary_icon, secondary.filter(|s| !s.is_empty()))
+                {
+                    let compact = width_dips < 96.0;
+                    let pad_x = if compact { 6.0_f32 } else { 8.0_f32 };
+                    let right_x = (width_dips - pad_x).max(pad_x + 20.0);
+                    let icon_sz = if compact { 10.5_f32 } else { 12.0_f32 };
+                    let icon_gap = if compact { 2.5_f32 } else { 3.5_f32 };
+                    let sep_w = if compact { 8.0_f32 } else { 10.0_f32 };
+                    let text_budget =
+                        (right_x - pad_x - icon_sz * 2.0 - icon_gap * 2.0 - sep_w).max(16.0);
+                    let dual_fmt = if measure_text_w(primary, &fmt_12_b_l)
+                        + measure_text_w(sec, &fmt_12_b_l)
+                        <= text_budget
+                    {
+                        &fmt_12_b_l
+                    } else if measure_text_w(primary, &fmt_11_b_l)
+                        + measure_text_w(sec, &fmt_11_b_l)
+                        <= text_budget
+                    {
+                        &fmt_11_b_l
+                    } else {
+                        &fmt_10_b_l
+                    };
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        island_dev_icon_path(icon),
+                        rect(pad_x, cy - icon_sz * 0.5, pad_x + icon_sz, cy + icon_sz * 0.5),
+                        mark_col,
+                        0.95,
+                    );
+                    let pri_l = pad_x + icon_sz + icon_gap;
+                    let pri_w = measure_text_w(primary, dual_fmt)
+                        .min(text_budget * 0.55)
+                        .max(8.0);
+                    let pri_r = (pri_l + pri_w + 1.0)
+                        .min(right_x - icon_sz - icon_gap - sep_w - 8.0)
+                        .max(pri_l + 6.0);
+                    let pri_brush = if matches!(primary, "–" | "—" | "…") {
+                        &s_brush
+                    } else {
+                        &p_brush
+                    };
+                    draw_text(primary, dual_fmt, rect(pri_l, 0.0, pri_r, height_dips), pri_brush);
+                    draw_text(
+                        "·",
+                        &fmt_10_c,
+                        rect(pri_r, 0.0, pri_r + sep_w, height_dips),
+                        &s_brush,
+                    );
+                    let sec_icon_l = pri_r + sep_w;
+                    let sec_mark_col = if chrome == ChipChrome::Bare {
+                        pal.text_secondary
+                    } else {
+                        island_dev_brand_color(sec_icon, &pal)
+                    };
+                    let _ = design::brand_paths::draw_path_data_logo(
+                        &self.d2d_factory,
+                        dc,
+                        island_dev_icon_path(sec_icon),
+                        rect(
+                            sec_icon_l,
+                            cy - icon_sz * 0.5,
+                            sec_icon_l + icon_sz,
+                            cy + icon_sz * 0.5,
+                        ),
+                        sec_mark_col,
+                        0.95,
+                    );
+                    let sec_l = sec_icon_l + icon_sz + icon_gap;
+                    let sec_brush = if matches!(sec, "–" | "—" | "…") {
+                        &s_brush
+                    } else {
+                        &p_brush
+                    };
+                    draw_text(
+                        sec,
+                        dual_fmt,
+                        rect(sec_l, 0.0, right_x.max(sec_l + 6.0), height_dips),
+                        sec_brush,
                     );
                 } else {
                     let mark_sz = 15.0_f32;
@@ -4730,6 +4813,7 @@ impl DcompEngine {
                         icon,
                         short_name,
                         Some(value_text.as_str()),
+                        None,
                         trend_positive.unwrap_or(false),
                         false,
                         None,
@@ -4870,67 +4954,88 @@ impl DcompEngine {
                     prs,
                     issues,
                     available,
+                    issues_muted,
                 } => {
                     draw_card(border_rgb)?;
-                    let pad = 9.0_f32;
-                    let show_logo = github_pr_issues_show_logo(width_dips);
-                    let rx = if show_logo {
-                        let logo_sz = 14.0_f32;
+                    let layout = github_pr_issues_layout(width_dips);
+                    if let Some((lx0, lx1)) = layout.logo_x {
+                        let logo_sz = lx1 - lx0;
                         let _ = design::brand_paths::draw_brand_logo(
                             &self.d2d_factory,
                             dc,
                             "dev_github_notifications",
-                            rect(pad, cy - logo_sz * 0.5, pad + logo_sz, cy + logo_sz * 0.5),
+                            rect(lx0, cy - logo_sz * 0.5, lx1, cy + logo_sz * 0.5),
                             pal.text_primary,
                             if *available { 0.96 } else { 0.65 },
                         );
-                        pad + logo_sz + 7.0
-                    } else {
-                        pad
-                    };
+                    }
                     let pr_col = if *available {
                         if is_dark { (0x3f, 0xb9, 0x50) } else { (0x1a, 0x7f, 0x37) }
                     } else {
                         pal.text_secondary
                     };
-                    let issue_col = if *available {
+                    let issue_active = *available && !*issues_muted;
+                    let issue_col = if issue_active {
                         if is_dark { (0x58, 0xa6, 0xff) } else { (0x09, 0x69, 0xda) }
                     } else {
                         pal.text_secondary
                     };
-                    let right = (width_dips - pad).max(rx + 40.0);
-                    let div_x = rx + (right - rx) * 0.5;
-                    let icon_sz = 11.5_f32;
-                    let text_brush = if *available { &p_brush } else { &s_brush };
+                    let pr_brush = if *available { &p_brush } else { &s_brush };
+                    let issue_brush = if issue_active { &p_brush } else { &s_brush };
+                    let pick_count_fmt = |text: &str, avail_w: f32| {
+                        if measure_text_w(text, &fmt_12_b_l) <= avail_w {
+                            &fmt_12_b_l
+                        } else if measure_text_w(text, &fmt_11_b_l) <= avail_w {
+                            &fmt_11_b_l
+                        } else {
+                            &fmt_10_b_l
+                        }
+                    };
+                    let icon_sz = layout.pr_icon_x.1 - layout.pr_icon_x.0;
                     let _ = design::brand_paths::draw_path_data_logo(
                         &self.d2d_factory,
                         dc,
                         design::brand_paths::GITHUB_PR_PATH,
-                        rect(rx, cy - icon_sz * 0.5, rx + icon_sz, cy + icon_sz * 0.5),
+                        rect(
+                            layout.pr_icon_x.0,
+                            cy - icon_sz * 0.5,
+                            layout.pr_icon_x.1,
+                            cy + icon_sz * 0.5,
+                        ),
                         pr_col,
                         0.98,
                     );
+                    let pr_fmt =
+                        pick_count_fmt(prs, (layout.pr_text_x.1 - layout.pr_text_x.0).max(1.0));
                     draw_text(
                         prs,
-                        &fmt_12_b_l,
-                        rect(rx + icon_sz + 3.5, 0.0, (div_x - 4.0).max(rx + icon_sz + 8.0), height_dips),
-                        text_brush,
+                        pr_fmt,
+                        rect(layout.pr_text_x.0, 0.0, layout.pr_text_x.1, height_dips),
+                        pr_brush,
                     );
-                    draw_vdiv(div_x, (height_dips - 16.0).max(12.0));
-                    let ix = div_x + 5.5;
+                    draw_vdiv(layout.div_x, (height_dips - 16.0).max(12.0));
                     let _ = design::brand_paths::draw_path_data_logo(
                         &self.d2d_factory,
                         dc,
                         design::brand_paths::GITHUB_ISSUE_PATH,
-                        rect(ix, cy - icon_sz * 0.5, ix + icon_sz, cy + icon_sz * 0.5),
+                        rect(
+                            layout.issue_icon_x.0,
+                            cy - icon_sz * 0.5,
+                            layout.issue_icon_x.1,
+                            cy + icon_sz * 0.5,
+                        ),
                         issue_col,
                         0.98,
                     );
+                    let issue_fmt = pick_count_fmt(
+                        issues,
+                        (layout.issue_text_x.1 - layout.issue_text_x.0).max(1.0),
+                    );
                     draw_text(
                         issues,
-                        &fmt_12_b_l,
-                        rect(ix + icon_sz + 3.5, 0.0, right.max(ix + icon_sz + 8.0), height_dips),
-                        text_brush,
+                        issue_fmt,
+                        rect(layout.issue_text_x.0, 0.0, layout.issue_text_x.1, height_dips),
+                        issue_brush,
                     );
                 }
                 WidgetChipSpec::GitHubStars {
@@ -5136,6 +5241,7 @@ impl DcompEngine {
                     icon,
                     primary,
                     secondary,
+                    secondary_icon,
                     secondary_positive,
                     primary_mono,
                     progress,
@@ -5145,6 +5251,7 @@ impl DcompEngine {
                         *icon,
                         primary,
                         secondary.as_deref(),
+                        *secondary_icon,
                         *secondary_positive,
                         *primary_mono,
                         *progress,
@@ -5610,6 +5717,36 @@ mod vertical_icon_tests {
             );
         }
     }
+
+    #[test]
+    fn github_pr_issues_layout_keeps_icons_divider_and_counts_inside_bounds() {
+        for width in [88.0_f32, 104.0, 148.0] {
+            let layout = github_pr_issues_layout(width);
+            if let Some((lx0, lx1)) = layout.logo_x {
+                assert!(lx0 >= 0.0 && lx1 > lx0);
+                assert!(lx1 < layout.pr_icon_x.0);
+            }
+            assert!(layout.pr_icon_x.0 >= 0.0);
+            assert!(layout.pr_icon_x.1 > layout.pr_icon_x.0);
+            assert!(layout.pr_icon_x.1 < layout.pr_text_x.0);
+            assert!(layout.pr_text_x.1 < layout.div_x);
+            assert!(layout.div_x < layout.issue_icon_x.0);
+            assert!(layout.issue_icon_x.1 > layout.issue_icon_x.0);
+            assert!(layout.issue_icon_x.1 < layout.issue_text_x.0);
+            assert!(layout.issue_text_x.1 <= width);
+            // Both count cells must stay wide enough for 4-character values like `1.2k` at 10 pt.
+            assert!(
+                layout.pr_text_x.1 - layout.pr_text_x.0 >= 21.0,
+                "pr text rect too narrow at {width} DIP: {:?}",
+                layout.pr_text_x
+            );
+            assert!(
+                layout.issue_text_x.1 - layout.issue_text_x.0 >= 21.0,
+                "issue text rect too narrow at {width} DIP: {:?}",
+                layout.issue_text_x
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5654,4 +5791,47 @@ fn stacked_heatmap_layout(
 
 fn github_pr_issues_show_logo(width_dips: f32) -> bool {
     width_dips >= 126.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)] // every field is a horizontal span
+struct GitHubPrIssuesLayout {
+    logo_x: Option<(f32, f32)>,
+    pr_icon_x: (f32, f32),
+    pr_text_x: (f32, f32),
+    div_x: f32,
+    issue_icon_x: (f32, f32),
+    issue_text_x: (f32, f32),
+}
+
+fn github_pr_issues_layout(width_dips: f32) -> GitHubPrIssuesLayout {
+    let compact = width_dips < 96.0;
+    let pad = if compact { 6.0_f32 } else { 8.0_f32 };
+    let icon_sz = if compact { 10.5_f32 } else { 11.5_f32 };
+    let icon_gap = if compact { 2.5_f32 } else { 3.0_f32 };
+    let div_pad_l = if compact { 3.0_f32 } else { 3.5_f32 };
+    let div_pad_r = if compact { 3.5_f32 } else { 4.5_f32 };
+    let (logo_x, rx) = if github_pr_issues_show_logo(width_dips) {
+        let logo_sz = 14.0_f32;
+        (Some((pad, pad + logo_sz)), pad + logo_sz + 6.0)
+    } else {
+        (None, pad)
+    };
+    let right = (width_dips - pad).max(rx + 40.0);
+    let div_x = rx + (right - rx) * 0.5;
+    let pr_icon_x = (rx, rx + icon_sz);
+    let pr_text_l = pr_icon_x.1 + icon_gap;
+    let pr_text_r = (div_x - div_pad_l).max(pr_text_l + 1.0);
+    let ix = div_x + div_pad_r;
+    let issue_icon_x = (ix, ix + icon_sz);
+    let issue_text_l = issue_icon_x.1 + icon_gap;
+    let issue_text_r = right.max(issue_text_l + 1.0);
+    GitHubPrIssuesLayout {
+        logo_x,
+        pr_icon_x,
+        pr_text_x: (pr_text_l, pr_text_r),
+        div_x,
+        issue_icon_x,
+        issue_text_x: (issue_text_l, issue_text_r),
+    }
 }

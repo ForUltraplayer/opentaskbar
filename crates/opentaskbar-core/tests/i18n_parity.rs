@@ -299,6 +299,7 @@ const C3_NEW_KEYS: &[&str] = &[
     "GitHubActivityReviewAlertsDescription",
     "GitHubActivityOpenRepository",
     "GitHubActivityReviewAlert",
+    "GitHubIssuesUnknown",
     // Developer analytics widgets (Plausible, DataFast, Dub).
     "WidgetCategoryDeveloper",
     "WidgetDevPlausible",

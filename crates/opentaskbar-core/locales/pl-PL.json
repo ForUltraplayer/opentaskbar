@@ -1854,6 +1854,7 @@
     "GitHubActivityRepositoryDuplicate": "To repozytorium jest już dodane.",
     "GitHubActivityRepositoryLimit": "Możesz dodać maksymalnie 20 repozytoriów.",
     "GitHubActivityColumnEmpty": "Brak",
-    "GitHubActivityOpenItemTooltip": "Otwórz w GitHub"
+    "GitHubActivityOpenItemTooltip": "Otwórz w GitHub",
+    "GitHubIssuesUnknown": "Liczba zgłoszeń niedostępna"
   }
 }

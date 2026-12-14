@@ -2346,7 +2346,8 @@ fn git_instance_chips_render_from_seeded_snapshots() {
             WidgetChipSpec::GitHubPrIssues {
                 ref prs,
                 ref issues,
-                available: true
+                available: true,
+                issues_muted: false,
             } if prs == "7" && issues == "2"
         ),
         "expected GitHubPrIssues for githubactivity:1, got {spec:?}"
@@ -2378,8 +2379,21 @@ fn git_instance_chips_render_from_seeded_snapshots() {
         WidgetChipSpec::GitHubPrIssues {
             ref prs,
             ref issues,
-            available: true
+            available: true,
+            issues_muted: false,
         } if prs == "0" && issues == "0"
+    ));
+
+    let zero_pill = runtime.island_chip_spec("githubactivity", &settings, true);
+    assert!(matches!(
+        zero_pill,
+        WidgetChipSpec::IslandDevPill {
+            icon: IslandDevIcon::PullRequest,
+            ref primary,
+            secondary: Some(ref issues),
+            secondary_icon: Some(IslandDevIcon::Issue),
+            ..
+        } if primary == "0" && issues == "0"
     ));
 
     // Flyout specs are built from the same per-instance snapshot.

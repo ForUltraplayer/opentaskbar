@@ -79,7 +79,7 @@ pub struct IslandStatsDetail {
     pub process_status_message: Option<String>,
 }
 
-pub use opentaskbar_ui::chip_spec::IslandDevIcon;
+pub use opentaskbar_ui::chip_spec::{IslandDevIcon, IssueCount};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandDevBadgeTone {

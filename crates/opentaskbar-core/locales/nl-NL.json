@@ -1854,6 +1854,7 @@
     "GitHubActivityRepositoryDuplicate": "Deze repository is al toegevoegd.",
     "GitHubActivityRepositoryLimit": "Je kunt maximaal 20 repositories toevoegen.",
     "GitHubActivityColumnEmpty": "Geen",
-    "GitHubActivityOpenItemTooltip": "Openen op GitHub"
+    "GitHubActivityOpenItemTooltip": "Openen op GitHub",
+    "GitHubIssuesUnknown": "Aantal issues niet beschikbaar"
   }
 }

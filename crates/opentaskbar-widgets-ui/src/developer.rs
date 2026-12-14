@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{
     DockSettings, FlyoutBlock, FlyoutSpec, IslandDevBadgeTone, IslandDevBody, IslandDevDetail,
-    IslandDevIcon, IslandDevListItem, IslandDevStatCell, Rgb, WidgetChipSpec, WidgetIcon, design,
-    format, loc,
+    IslandDevIcon, IslandDevListItem, IslandDevStatCell, IssueCount, Rgb, WidgetChipSpec,
+    WidgetIcon, design, format, loc,
     telemetry::{
         self, DeveloperData as Data, DeveloperError as Error, DeveloperWidget as Widget,
         HEATMAP_DOCK_DAYS,
@@ -596,10 +596,13 @@ fn pr_issues_chip_from_data(data: Option<&Data>, error: Option<Error>) -> Widget
         ..
     }) = data
     {
+        let (issues, issues_muted) =
+            IssueCount::Known(*open_issues).display_text(None, format::compact_count);
         WidgetChipSpec::GitHubPrIssues {
             prs: format::compact_count(*open_prs),
-            issues: format::compact_count(*open_issues),
+            issues,
             available: true,
+            issues_muted,
         }
     } else {
         let placeholder = if error.is_none() { "…" } else { "—" };
@@ -607,6 +610,7 @@ fn pr_issues_chip_from_data(data: Option<&Data>, error: Option<Error>) -> Widget
             prs: placeholder.to_owned(),
             issues: placeholder.to_owned(),
             available: false,
+            issues_muted: true,
         }
     }
 }
@@ -1261,16 +1265,23 @@ pub fn island_chip_from_data(
     };
     match widget {
         Widget::GitHubNotifications => {
-            let primary = match data {
-                Some(Data::GitHubNotifications { open_prs, .. }) => {
-                    format::compact_count(*open_prs)
+            let (primary, secondary) = match data {
+                Some(Data::GitHubNotifications {
+                    open_prs,
+                    open_issues,
+                    ..
+                }) => {
+                    let (issues_text, _) =
+                        IssueCount::Known(*open_issues).display_text(None, format::compact_count);
+                    (format::compact_count(*open_prs), Some(issues_text))
                 }
-                _ => placeholder(),
+                _ => (placeholder(), Some(placeholder())),
             };
             WidgetChipSpec::IslandDevPill {
                 icon: IslandDevIcon::PullRequest,
                 primary,
-                secondary: None,
+                secondary,
+                secondary_icon: Some(IslandDevIcon::Issue),
                 secondary_positive: false,
                 primary_mono: false,
                 progress: None,
@@ -1291,6 +1302,7 @@ pub fn island_chip_from_data(
                 icon: IslandDevIcon::GitHub,
                 primary,
                 secondary: None,
+                secondary_icon: None,
                 secondary_positive: false,
                 primary_mono: false,
                 progress: None,
@@ -1322,6 +1334,7 @@ pub fn island_chip_from_data(
                 icon: IslandDevIcon::Star,
                 primary,
                 secondary,
+                secondary_icon: None,
                 secondary_positive,
                 primary_mono: false,
                 progress: None,
@@ -1347,6 +1360,7 @@ pub fn island_chip_from_data(
                 icon: IslandDevIcon::Linear,
                 primary: "Linear".to_owned(),
                 secondary,
+                secondary_icon: None,
                 secondary_positive: false,
                 primary_mono: false,
                 progress,
@@ -1370,6 +1384,7 @@ pub fn island_chip_from_data(
                 icon: IslandDevIcon::Supabase,
                 primary: "Supabase".to_owned(),
                 secondary,
+                secondary_icon: None,
                 secondary_positive,
                 primary_mono: false,
                 progress: None,
@@ -1391,6 +1406,7 @@ pub fn island_chip_from_data(
                 icon: IslandDevIcon::Resend,
                 primary: "Resend".to_owned(),
                 secondary,
+                secondary_icon: None,
                 secondary_positive: false,
                 primary_mono: false,
                 progress: None,
@@ -1406,6 +1422,7 @@ pub fn island_chip_from_data(
                 icon: IslandDevIcon::LeetCode,
                 primary: "LeetCode".to_owned(),
                 secondary,
+                secondary_icon: None,
                 secondary_positive: false,
                 primary_mono: false,
                 progress: None,
@@ -2214,9 +2231,10 @@ mod tests {
             WidgetChipSpec::IslandDevPill {
                 icon: IslandDevIcon::PullRequest,
                 ref primary,
-                secondary: None,
+                secondary: Some(ref issues),
+                secondary_icon: Some(IslandDevIcon::Issue),
                 ..
-            } if primary == "7"
+            } if primary == "7" && issues == "3"
         ));
         let pr_detail =
             island_dev_detail_from_data(Widget::GitHubNotifications, Some(&gh_pr), None);
@@ -2383,8 +2401,12 @@ mod tests {
         };
         assert!(matches!(
             pr_issues_chip_from_data(Some(&quiet), None),
-            WidgetChipSpec::GitHubPrIssues { ref prs, ref issues, available: true }
-                if prs == "0" && issues == "0"
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true,
+                issues_muted: false,
+            } if prs == "0" && issues == "0"
         ));
         let busy = Data::GitHubNotifications {
             login: "octocat".to_owned(),
@@ -2395,13 +2417,31 @@ mod tests {
         };
         assert!(matches!(
             pr_issues_chip_from_data(Some(&busy), None),
-            WidgetChipSpec::GitHubPrIssues { ref prs, ref issues, available: true }
-                if prs == "7" && issues == "0"
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: true,
+                issues_muted: false,
+            } if prs == "7" && issues == "0"
+        ));
+        assert!(matches!(
+            island_chip_from_data(Widget::GitHubNotifications, Some(&busy), None),
+            WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                ref primary,
+                secondary: Some(ref issues),
+                secondary_icon: Some(IslandDevIcon::Issue),
+                ..
+            } if primary == "7" && issues == "0"
         ));
         assert!(matches!(
             pr_issues_chip_from_data(None, Some(Error::Unconfigured)),
-            WidgetChipSpec::GitHubPrIssues { ref prs, ref issues, available: false }
-                if prs == "—" && issues == "—"
+            WidgetChipSpec::GitHubPrIssues {
+                ref prs,
+                ref issues,
+                available: false,
+                issues_muted: true,
+            } if prs == "—" && issues == "—"
         ));
     }
 }
