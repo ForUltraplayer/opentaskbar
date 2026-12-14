@@ -1839,6 +1839,50 @@ impl SettingsView {
         rows
     }
 
+    /// Shared header + per-item rows for the add/remove list editors (extra
+    /// currency pairs, weather cities, world-clock watchlist, GitHub entries):
+    /// callers build the header controls (add button/input/dropdown) and each
+    /// row's controls; caps and validation stay with the callers.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn list_editor_rows<T>(
+        &self,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+        header_id: Option<&'static str>,
+        header_glyph: Option<&'static str>,
+        header_title: String,
+        header_description: Option<SharedString>,
+        header_controls: AnyElement,
+        header_layout: SettingRowLayout,
+        items: &[T],
+        row_glyph: Option<&'static str>,
+        row_label: impl Fn(&T, usize) -> (String, Option<SharedString>),
+        make_row_controls: impl Fn(&mut Context<Self>, &T, usize) -> AnyElement,
+    ) -> Vec<AnyElement> {
+        let mut rows = vec![self.setting_row(
+            header_id,
+            t,
+            header_glyph,
+            header_title,
+            header_description,
+            header_controls,
+            header_layout,
+        )];
+        for (index, item) in items.iter().enumerate() {
+            let (title, description) = row_label(item, index);
+            rows.push(self.setting_row(
+                None,
+                t,
+                row_glyph,
+                title,
+                description,
+                make_row_controls(cx, item, index),
+                SettingRowLayout::Inline,
+            ));
+        }
+        rows
+    }
+
     /// Additional currency pairs: one row per pair (base, quote, remove) and an Add button.
     /// Each pair becomes its own `currency:<BASE>-<QUOTE>` chip on the dock.
     fn render_currency_extra_pairs(
@@ -1871,91 +1915,104 @@ impl SettingsView {
                     this.auto_save(cx);
                 }
             }),
-        );
-        let mut rows = vec![self.setting_row(
-            None,
+        )
+        .into_any_element();
+        let currencies = currencies.to_vec();
+        self.list_editor_rows(
             t,
+            cx,
+            None,
             Some("\u{E710}"),
             loc::t("CurrencyExtraPairs"),
             None,
             add_btn,
             SettingRowLayout::Inline,
-        )];
-        let code_options = |except: &str| {
-            currencies
-                .iter()
-                .enumerate()
-                .filter(|(_, code)| code.as_str() != except)
-                .map(|(index, code)| (code.clone(), index))
-                .collect::<Vec<_>>()
-        };
-        let code_index = |code: &str| currencies.iter().position(|known| known == code);
-        for (row, (base, quote)) in pairs.iter().enumerate() {
-            let base_codes = currencies.to_vec();
-            let quote_codes = currencies.to_vec();
-            let controls = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(self.enum_dropdown(
-                    format!("currency-extra-base-{row}"),
-                    t,
-                    code_options(quote),
-                    code_index(base).unwrap_or(0),
-                    move |this, index, cx| {
-                        if let Some(code) = base_codes.get(index) {
-                            let mut pairs = this.settings.currency_extra_pairs();
-                            if let Some(pair) = pairs.get_mut(row) {
-                                pair.0.clone_from(code);
-                                this.settings.set_currency_extra_pairs(&pairs);
-                                this.auto_save(cx);
+            &pairs,
+            Some("\u{E8C7}"),
+            |_, row| {
+                (
+                    loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]),
+                    None,
+                )
+            },
+            |cx, pair, row| {
+                let (base, quote) = pair;
+                let options_for = |except: &str| {
+                    currencies
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, code)| code.as_str() != except)
+                        .map(|(index, code)| (code.clone(), index))
+                        .collect::<Vec<_>>()
+                };
+                let index_of = |code: &str| {
+                    currencies
+                        .iter()
+                        .position(|known| known == code)
+                        .unwrap_or(0)
+                };
+                let dropdown = |kind: &str,
+                                selected: &str,
+                                except: &str,
+                                apply: fn(&mut (String, String), &String),
+                                cx: &mut Context<Self>| {
+                    let codes = currencies.clone();
+                    self.enum_dropdown(
+                        format!("currency-extra-{kind}-{row}"),
+                        t,
+                        options_for(except),
+                        index_of(selected),
+                        move |this, index, cx| {
+                            if let Some(code) = codes.get(index) {
+                                let mut pairs = this.settings.currency_extra_pairs();
+                                if let Some(pair) = pairs.get_mut(row) {
+                                    apply(pair, code);
+                                    this.settings.set_currency_extra_pairs(&pairs);
+                                    this.auto_save(cx);
+                                }
                             }
-                        }
-                    },
-                    cx,
-                ))
-                .child(self.enum_dropdown(
-                    format!("currency-extra-quote-{row}"),
-                    t,
-                    code_options(base),
-                    code_index(quote).unwrap_or(0),
-                    move |this, index, cx| {
-                        if let Some(code) = quote_codes.get(index) {
-                            let mut pairs = this.settings.currency_extra_pairs();
-                            if let Some(pair) = pairs.get_mut(row) {
-                                pair.1.clone_from(code);
-                                this.settings.set_currency_extra_pairs(&pairs);
-                                this.auto_save(cx);
-                            }
-                        }
-                    },
-                    cx,
-                ))
-                .child(button(
-                    SharedString::from(format!("btn-currency-remove-pair-{row}")),
-                    t,
-                    loc::t("WidgetRemove"),
-                    ButtonVariant::Secondary,
-                    cx.listener(move |this, _, _, cx| {
-                        let mut pairs = this.settings.currency_extra_pairs();
-                        if row < pairs.len() {
-                            pairs.remove(row);
-                            this.settings.set_currency_extra_pairs(&pairs);
-                            this.auto_save(cx);
-                        }
-                    }),
-                ));
-            rows.push(self.setting_row(
-                None,
-                t,
-                Some("\u{E8C7}"),
-                loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]),
-                None,
-                controls,
-                SettingRowLayout::Inline,
-            ));
-        }
-        rows
+                        },
+                        cx,
+                    )
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(dropdown(
+                        "base",
+                        base,
+                        quote,
+                        |pair, code| pair.0.clone_from(code),
+                        cx,
+                    ))
+                    .child(dropdown(
+                        "quote",
+                        quote,
+                        base,
+                        |pair, code| pair.1.clone_from(code),
+                        cx,
+                    ))
+                    .child(
+                        button(
+                            SharedString::from(format!("btn-currency-remove-pair-{row}")),
+                            t,
+                            loc::t("WidgetRemove"),
+                            ButtonVariant::Secondary,
+                            cx.listener(move |this, _, _, cx| {
+                                let mut pairs = this.settings.currency_extra_pairs();
+                                if row < pairs.len() {
+                                    pairs.remove(row);
+                                    this.settings.set_currency_extra_pairs(&pairs);
+                                    this.auto_save(cx);
+                                }
+                            }),
+                        )
+                        .into_any_element(),
+                    )
+                    .into_any_element()
+            },
+        )
     }
 
     /// Additional weather cities: one text row per extra city (each its own
@@ -2008,23 +2065,20 @@ impl SettingsView {
                     }
                 }),
             ));
-        let mut rows = vec![self.setting_row(
-            None,
+        self.list_editor_rows(
             t,
+            cx,
+            None,
             Some("\u{E710}"),
             loc::t("WeatherExtraCities"),
             None,
-            controls,
+            controls.into_any_element(),
             SettingRowLayout::Inline,
-        )];
-        for (idx, city) in extras.iter().enumerate() {
-            let city_val = city.clone();
-            rows.push(self.setting_row(
-                None,
-                t,
-                Some("\u{E823}"),
-                city.clone(),
-                None,
+            &extras,
+            Some("\u{E823}"),
+            |city, _| (city.clone(), None),
+            |cx, city, idx| {
+                let city_val = city.clone();
                 button(
                     SharedString::from(format!("btn-weather-remove-city-{idx}")),
                     t,
@@ -2036,11 +2090,10 @@ impl SettingsView {
                         this.settings.set_weather_extra_cities(&cities);
                         this.auto_save(cx);
                     }),
-                ),
-                SettingRowLayout::Inline,
-            ));
-        }
-        rows
+                )
+                .into_any_element()
+            },
+        )
     }
 
     fn render_worldclock_watchlist(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2097,56 +2150,54 @@ impl SettingsView {
                 }
             })
             .collect();
-        let mut rows = vec![self.setting_row(
-            Some("WorldClockWatchlist"),
-            t,
-            Some("\u{E774}"),
-            loc::t("WorldClockWatchlist"),
-            None,
-            self.make_dropdown_labeled(
+        let can_remove = tracked.len() > 1;
+        let dropdown = self
+            .make_dropdown_labeled(
                 "worldclock-cities",
                 SharedString::from(summary),
                 t,
                 options,
                 cx,
-            ),
+            )
+            .into_any_element();
+        self.list_editor_rows(
+            t,
+            cx,
+            Some("WorldClockWatchlist"),
+            Some("\u{E774}"),
+            loc::t("WorldClockWatchlist"),
+            None,
+            dropdown,
             SettingRowLayout::Inline,
-        )];
-        let can_remove = tracked.len() > 1;
-        for (idx, city) in tracked.iter().enumerate() {
-            let city_id = city.id;
-            let remove_btn = button_with_state(
-                SharedString::from(format!("btn-worldclock-remove-{idx}")),
-                t,
-                loc::t("WidgetRemove"),
-                ButtonVariant::Secondary,
-                can_remove,
-                cx.listener(move |this, _, _, cx| {
-                    let mut list: Vec<String> =
-                        widgets::telemetry::tracked_world_cities(&this.settings)
-                            .into_iter()
-                            .map(|c| c.id.to_owned())
-                            .collect();
-                    if list.len() > 1
-                        && let Some(pos) = list.iter().position(|id| id == city_id)
-                    {
-                        list.remove(pos);
-                        this.settings.worldclock_cities = list;
-                        this.auto_save(cx);
-                    }
-                }),
-            );
-            rows.push(self.setting_row(
-                None,
-                t,
-                Some("\u{E823}"),
-                format!("{} · {}", city.code, city.name),
-                None,
-                remove_btn,
-                SettingRowLayout::Inline,
-            ));
-        }
-        rows
+            &tracked,
+            Some("\u{E823}"),
+            |city, _| (format!("{} · {}", city.code, city.name), None),
+            |cx, city, idx| {
+                let city_id = city.id;
+                button_with_state(
+                    SharedString::from(format!("btn-worldclock-remove-{idx}")),
+                    t,
+                    loc::t("WidgetRemove"),
+                    ButtonVariant::Secondary,
+                    can_remove,
+                    cx.listener(move |this, _, _, cx| {
+                        let mut list: Vec<String> =
+                            widgets::telemetry::tracked_world_cities(&this.settings)
+                                .into_iter()
+                                .map(|c| c.id.to_owned())
+                                .collect();
+                        if list.len() > 1
+                            && let Some(pos) = list.iter().position(|id| id == city_id)
+                        {
+                            list.remove(pos);
+                            this.settings.worldclock_cities = list;
+                            this.auto_save(cx);
+                        }
+                    }),
+                )
+                .into_any_element()
+            },
+        )
     }
 }
 

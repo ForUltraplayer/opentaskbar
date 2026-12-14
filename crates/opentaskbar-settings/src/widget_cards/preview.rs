@@ -27,17 +27,17 @@ fn preview_width_for_spec(
     settings: &opentaskbar_core::settings::DockSettings,
     density: f32,
 ) -> f32 {
-    use opentaskbar_core::settings::{WidgetDensityMode, resolve_widget_density};
+    use opentaskbar_core::settings::resolve_widget_density;
 
-    if let Some(width) = spec.live_pill_width_with(|text, size, max| {
-        Some(
-            opentaskbar_ui::menu::estimate_text_width_dips(
-                text,
-                opentaskbar_design::fonts::scaled_size(size),
-            )
-            .min(max),
+    let measure = |text: &str, size| {
+        opentaskbar_ui::menu::estimate_text_width_dips(
+            text,
+            opentaskbar_design::fonts::scaled_size(size),
         )
-    }) {
+    };
+    if let Some(width) =
+        spec.live_pill_width_with(|text, size, max| Some(measure(text, size).min(max)))
+    {
         return (width * density).max(160.0);
     }
     let base = match spec {
@@ -48,12 +48,6 @@ fn preview_width_for_spec(
             weekday,
             ..
         } => {
-            let measure = |text: &str, size| {
-                opentaskbar_ui::menu::estimate_text_width_dips(
-                    text,
-                    opentaskbar_design::fonts::scaled_size(size),
-                )
-            };
             let time_width = measure(time, 14.0);
             let min_width = if date.is_empty() {
                 40.0 + time_width
@@ -80,12 +74,6 @@ fn preview_width_for_spec(
         } => {
             let compact =
                 resolve_widget_density(settings, "calendar") == WidgetDensityMode::Compact;
-            let measure = |text, size| {
-                opentaskbar_ui::menu::estimate_text_width_dips(
-                    text,
-                    opentaskbar_design::fonts::scaled_size(size),
-                )
-            };
             widgets::calendar_width_dips(compact)
                 .max(62.0 + measure(primary, 11.0).max(measure(secondary, 10.0)))
         }
@@ -123,21 +111,18 @@ fn preview_width_for_spec(
         }
         _ => return default_width,
     };
-    let semantic_compact = match spec {
-        WidgetChipSpec::Weather { .. } => {
-            resolve_widget_density(settings, "weather") == WidgetDensityMode::Compact
-        }
-        WidgetChipSpec::Prayer { .. } => {
-            resolve_widget_density(settings, "prayer") == WidgetDensityMode::Compact
-        }
-        WidgetChipSpec::NetSpeed { .. } => {
-            resolve_widget_density(settings, "netspeed") == WidgetDensityMode::Compact
-        }
-        WidgetChipSpec::Storage { .. } => {
-            resolve_widget_density(settings, "storage") == WidgetDensityMode::Compact
-        }
-        _ => false,
+    // Widgets with a dedicated semantic compact base width already return it
+    // from the arms above; skip the density multiplier for them (mirrors
+    // `widget_width_dips_for_density` in the runtime).
+    let semantic_id = match spec {
+        WidgetChipSpec::Weather { .. } => Some("weather"),
+        WidgetChipSpec::Prayer { .. } => Some("prayer"),
+        WidgetChipSpec::NetSpeed { .. } => Some("netspeed"),
+        WidgetChipSpec::Storage { .. } => Some("storage"),
+        _ => None,
     };
+    let semantic_compact = semantic_id
+        .is_some_and(|id| resolve_widget_density(settings, id) == WidgetDensityMode::Compact);
     let effective_density = if semantic_compact && density < 1.0 {
         1.0
     } else {
@@ -149,6 +134,7 @@ fn preview_width_for_spec(
     })
 }
 
+#[cfg(test)]
 fn git_status_preview_needs_fixture(display: &opentaskbar_widgets_ui::GitStatusDisplay) -> bool {
     display.changed_files.is_none()
 }
@@ -446,7 +432,13 @@ fn preview_spec(
             prs,
             issues,
             available,
-        } if !*available && opentaskbar_widgets_ui::canonical_widget_id(id) != "githubactivity" => {
+        } if (!*available
+            && opentaskbar_widgets_ui::canonical_widget_id(id) != "githubactivity")
+            || (opentaskbar_widgets_ui::canonical_widget_id(id) == "githubactivity"
+                && github_activity_preview_needs_fixture(
+                    &runtime.github_activity_display_for_id(id),
+                )) =>
+        {
             *available = true;
             "4".clone_into(prs);
             "7".clone_into(issues);
@@ -790,29 +782,6 @@ fn preview_spec(
             *has_meeting_link = true;
         }
         _ => {}
-    }
-    if id == "gitstatus"
-        && git_status_preview_needs_fixture(
-            &opentaskbar_widgets_ui::git_status_display_from_shared(&runtime.git_status),
-        )
-        && let WidgetChipSpec::IslandDevPill {
-            primary, secondary, ..
-        } = &mut spec
-    {
-        "main".clone_into(primary);
-        *secondary = Some(loc::t_fmt("GitStatusChangedFiles", &["3"]));
-    }
-    if opentaskbar_widgets_ui::canonical_widget_id(id) == "githubactivity"
-        && github_activity_preview_needs_fixture(&runtime.github_activity_display_for_id(id))
-        && let WidgetChipSpec::GitHubPrIssues {
-            prs,
-            issues,
-            available,
-        } = &mut spec
-    {
-        *available = true;
-        "4".clone_into(prs);
-        "7".clone_into(issues);
     }
     (spec, ChipPaintData::Live)
 }

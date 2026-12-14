@@ -1444,6 +1444,21 @@ fn every_search_entry_maps_to_real_target_row() {
             }
         }
     }
+    // `list_editor_rows` delegates its header row to `setting_row`; the header
+    // id is its third argument (`Some("RowId")` or `None`).
+    for (offset, _) in settings_src.match_indices("self.list_editor_rows(") {
+        let after = &settings_src[offset + "self.list_editor_rows(".len()..];
+        if let Some(arg) = after.split(',').nth(2)
+            && let Some(id) = arg
+                .trim()
+                .strip_prefix("Some(")
+                .map(str::trim)
+                .and_then(|s| s.strip_prefix('"'))
+                .and_then(|s| s.split('"').next())
+        {
+            rendered_targets.insert(id.to_owned());
+        }
+    }
     // Animation rows bind through `animation_slider(("RowId", "slider-id"), ...)`
     // tuples and the `EVENT_CARDS` table, so their ids never appear as a
     // literal first argument of `setting_row`.

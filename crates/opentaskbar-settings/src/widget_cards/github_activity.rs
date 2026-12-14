@@ -1,6 +1,102 @@
 use crate::*;
 
 impl SettingsView {
+    /// Modal "add one entry" button shared by the GitHub repository and extra
+    /// username lists: prompt, normalize, duplicate/cap checks, then save.
+    /// Both lists report through `github_activity_repository_status`.
+    #[allow(clippy::too_many_arguments)]
+    fn github_activity_add_button(
+        &self,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        label_key: &'static str,
+        title_key: &'static str,
+        hint_key: &'static str,
+        normalize: fn(&str) -> Option<String>,
+        invalid_key: &'static str,
+        get: fn(&DockSettings) -> Vec<String>,
+        set: fn(&mut DockSettings, Vec<String>),
+        at_cap: impl Fn(usize) -> bool + 'static,
+    ) -> AnyElement {
+        // The click listener is `Fn` (invoked per click) while the modal
+        // callback is `FnOnce`, so the cap predicate travels by `Rc`.
+        let at_cap = std::rc::Rc::new(at_cap);
+        button_with_state(
+            id,
+            t,
+            loc::t(label_key),
+            ButtonVariant::Secondary,
+            self.settings_unreadable.is_none(),
+            cx.listener(move |this, _, window, cx| {
+                let title = loc::t(title_key);
+                let hint = loc::t(hint_key);
+                let is_dark = this.is_dark();
+                let owner = Self::window_hwnd(window);
+                let at_cap = at_cap.clone();
+                run_modal_then(
+                    cx,
+                    move || prompt::ask_name(owner, is_dark, &title, &hint, ""),
+                    move |this, entered, cx| {
+                        let Some(entered) = entered else { return };
+                        let Some(entry) = normalize(&entered) else {
+                            this.github_activity_repository_status = Some(loc::t(invalid_key));
+                            cx.notify();
+                            return;
+                        };
+                        let mut entries = get(&this.settings);
+                        if entries
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&entry))
+                        {
+                            this.github_activity_repository_status =
+                                Some(loc::t("GitHubActivityRepositoryDuplicate"));
+                            cx.notify();
+                            return;
+                        }
+                        if at_cap(entries.len()) {
+                            this.github_activity_repository_status =
+                                Some(loc::t("GitHubActivityRepositoryLimit"));
+                            cx.notify();
+                            return;
+                        }
+                        entries.push(entry);
+                        set(&mut this.settings, entries);
+                        this.github_activity_repository_status = None;
+                        this.auto_save(cx);
+                    },
+                );
+            }),
+        )
+        .into_any_element()
+    }
+
+    /// Danger-subtle clear button removing one GitHub list entry (case-insensitive).
+    fn github_activity_remove_button(
+        &self,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+        id: String,
+        item: String,
+        get: fn(&DockSettings) -> Vec<String>,
+        set: fn(&mut DockSettings, Vec<String>),
+    ) -> AnyElement {
+        button(
+            SharedString::from(id),
+            t,
+            loc::t("AiUsageApiKeyClear"),
+            ButtonVariant::DangerSubtle,
+            cx.listener(move |this, _, _, cx| {
+                let mut entries = get(&this.settings);
+                entries.retain(|value| !value.eq_ignore_ascii_case(&item));
+                set(&mut this.settings, entries);
+                this.github_activity_repository_status = None;
+                this.auto_save(cx);
+            }),
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_github_activity_token_row(
         &self,
         t: &UiTheme,
@@ -224,99 +320,52 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let repositories = self.settings.github_activity_repositories();
-        let settings_writable = self.settings_unreadable.is_none();
         let mut rows = vec![self.render_github_activity_token_row(t, window, cx)];
-        let add_button = button_with_state(
-            "github-account-add-repository",
+        let add_button = self.github_activity_add_button(
             t,
-            loc::t("GitHubActivityChooseRepository"),
-            ButtonVariant::Secondary,
-            settings_writable,
-            cx.listener(|this, _, window, cx| {
-                let title = loc::t("GitHubActivityRepository");
-                let hint = loc::t("GitHubActivityRepositoryDescription");
-                let is_dark = this.is_dark();
-                let owner = Self::window_hwnd(window);
-                run_modal_then(
-                    cx,
-                    move || prompt::ask_name(owner, is_dark, &title, &hint, ""),
-                    |this, entered, cx| {
-                        let Some(entered) = entered else { return };
-                        let Some(repository) = settings::normalized_github_repository(&entered)
-                        else {
-                            this.github_activity_repository_status =
-                                Some(loc::t("GitHubActivityInvalidRepository"));
-                            cx.notify();
-                            return;
-                        };
-                        let mut repositories = this.settings.github_activity_repositories();
-                        if repositories
-                            .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(&repository))
-                        {
-                            this.github_activity_repository_status =
-                                Some(loc::t("GitHubActivityRepositoryDuplicate"));
-                            cx.notify();
-                            return;
-                        }
-                        if repositories.len() >= settings::MAX_GITHUB_ACTIVITY_REPOSITORIES {
-                            this.github_activity_repository_status =
-                                Some(loc::t("GitHubActivityRepositoryLimit"));
-                            cx.notify();
-                            return;
-                        }
-                        repositories.push(repository);
-                        this.settings.set_github_activity_repositories(repositories);
-                        this.github_activity_repository_status = None;
-                        this.auto_save(cx);
-                    },
-                );
-            }),
+            cx,
+            "github-account-add-repository",
+            "GitHubActivityChooseRepository",
+            "GitHubActivityRepository",
+            "GitHubActivityRepositoryDescription",
+            settings::normalized_github_repository,
+            "GitHubActivityInvalidRepository",
+            DockSettings::github_activity_repositories,
+            DockSettings::set_github_activity_repositories,
+            |len| len >= settings::MAX_GITHUB_ACTIVITY_REPOSITORIES,
         );
         let description = self
             .github_activity_repository_status
             .clone()
             .unwrap_or_else(|| loc::t("GitHubActivityRepositoryDescription"));
-        rows.push(
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E8B7}"),
-                loc::t("GitHubActivityRepository"),
-                Some(description.into()),
-                add_button,
-                SettingRowLayout::Stack,
-            )
-            .into_any_element(),
-        );
-        for repository in repositories {
-            let remove_repository = repository.clone();
-            let button = button(
-                SharedString::from(format!("github-account-remove-repository-{repository}")),
-                t,
-                loc::t("AiUsageApiKeyClear"),
-                ButtonVariant::DangerSubtle,
-                cx.listener(move |this, _, _, cx| {
-                    let mut repositories = this.settings.github_activity_repositories();
-                    repositories.retain(|value| !value.eq_ignore_ascii_case(&remove_repository));
-                    this.settings.set_github_activity_repositories(repositories);
-                    this.github_activity_repository_status = None;
-                    this.auto_save(cx);
-                }),
-            );
-            rows.push(
-                self.setting_row(
-                    None,
-                    t,
-                    None,
+        rows.extend(self.list_editor_rows(
+            t,
+            cx,
+            None,
+            Some("\u{E8B7}"),
+            loc::t("GitHubActivityRepository"),
+            Some(description.into()),
+            add_button,
+            SettingRowLayout::Stack,
+            &repositories,
+            None,
+            |repository, _| {
+                (
                     loc::t("GitHubActivityRepository"),
-                    Some(repository.into()),
-                    button,
-                    SettingRowLayout::Inline,
+                    Some(repository.clone().into()),
                 )
-                .into_any_element(),
-            );
-        }
+            },
+            |cx, repository, _| {
+                self.github_activity_remove_button(
+                    t,
+                    cx,
+                    format!("github-account-remove-repository-{repository}"),
+                    repository.clone(),
+                    DockSettings::github_activity_repositories,
+                    DockSettings::set_github_activity_repositories,
+                )
+            },
+        ));
         rows
     }
 
@@ -378,97 +427,52 @@ impl SettingsView {
 
         // Additional usernames, each with its own dock chip (`githubactivity:<n>`).
         // The setter validates GitHub logins, dedupes and caps the total at 4.
-        let settings_writable = self.settings_unreadable.is_none();
-        let add_username_button = button_with_state(
-            "github-activity-add-username",
+        let usernames = self.settings.github_activity_extra_usernames();
+        let add_username_button = self.github_activity_add_button(
             t,
-            loc::t("GitHubActivityAccount"),
-            ButtonVariant::Secondary,
-            settings_writable,
-            cx.listener(|this, _, window, cx| {
-                let title = loc::t("GitHubActivityAccount");
-                let hint = loc::t("GitHubActivityExtraAccountDescription");
-                let is_dark = this.is_dark();
-                let owner = Self::window_hwnd(window);
-                run_modal_then(
-                    cx,
-                    move || prompt::ask_name(owner, is_dark, &title, &hint, ""),
-                    |this, entered, cx| {
-                        let Some(entered) = entered else { return };
-                        let Some(username) = settings::normalized_github_username(&entered) else {
-                            this.github_activity_repository_status =
-                                Some(loc::t("GitHubActivityInvalidUsername"));
-                            cx.notify();
-                            return;
-                        };
-                        let mut usernames = this.settings.github_activity_extra_usernames();
-                        if usernames
-                            .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(&username))
-                        {
-                            this.github_activity_repository_status =
-                                Some(loc::t("GitHubActivityRepositoryDuplicate"));
-                            cx.notify();
-                            return;
-                        }
-                        if usernames.len() + 1 >= settings::MAX_GITHUB_ACTIVITY_INSTANCES {
-                            this.github_activity_repository_status =
-                                Some(loc::t("GitHubActivityRepositoryLimit"));
-                            cx.notify();
-                            return;
-                        }
-                        usernames.push(username);
-                        this.settings.set_github_activity_extra_usernames(usernames);
-                        this.github_activity_repository_status = None;
-                        this.auto_save(cx);
-                    },
-                );
-            }),
+            cx,
+            "github-activity-add-username",
+            "GitHubActivityAccount",
+            "GitHubActivityAccount",
+            "GitHubActivityExtraAccountDescription",
+            settings::normalized_github_username,
+            "GitHubActivityInvalidUsername",
+            DockSettings::github_activity_extra_usernames,
+            DockSettings::set_github_activity_extra_usernames,
+            |len| len + 1 >= settings::MAX_GITHUB_ACTIVITY_INSTANCES,
         );
         let username_description = self
             .github_activity_repository_status
             .clone()
             .unwrap_or_else(|| loc::t("GitHubActivityExtraAccountDescription"));
-        rows.push(
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E8D7}"),
-                loc::t("GitHubActivityAccount"),
-                Some(username_description.into()),
-                add_username_button,
-                SettingRowLayout::Stack,
-            )
-            .into_any_element(),
-        );
-        for username in self.settings.github_activity_extra_usernames() {
-            let remove_username = username.clone();
-            let remove_button = button(
-                SharedString::from(format!("github-activity-remove-username-{username}")),
-                t,
-                loc::t("AiUsageApiKeyClear"),
-                ButtonVariant::DangerSubtle,
-                cx.listener(move |this, _, _, cx| {
-                    let mut usernames = this.settings.github_activity_extra_usernames();
-                    usernames.retain(|value| !value.eq_ignore_ascii_case(&remove_username));
-                    this.settings.set_github_activity_extra_usernames(usernames);
-                    this.github_activity_repository_status = None;
-                    this.auto_save(cx);
-                }),
-            );
-            rows.push(
-                self.setting_row(
-                    None,
-                    t,
-                    None,
+        rows.extend(self.list_editor_rows(
+            t,
+            cx,
+            None,
+            Some("\u{E8D7}"),
+            loc::t("GitHubActivityAccount"),
+            Some(username_description.into()),
+            add_username_button,
+            SettingRowLayout::Stack,
+            &usernames,
+            None,
+            |username, _| {
+                (
                     loc::t("GitHubActivityAccount"),
                     Some(format!("@{username}").into()),
-                    remove_button,
-                    SettingRowLayout::Inline,
                 )
-                .into_any_element(),
-            );
-        }
+            },
+            |cx, username, _| {
+                self.github_activity_remove_button(
+                    t,
+                    cx,
+                    format!("github-activity-remove-username-{username}"),
+                    username.clone(),
+                    DockSettings::github_activity_extra_usernames,
+                    DockSettings::set_github_activity_extra_usernames,
+                )
+            },
+        ));
         rows
     }
 }

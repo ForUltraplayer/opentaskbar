@@ -1886,6 +1886,17 @@ fn rendered_row_ids() -> std::collections::HashSet<String> {
             ids.insert(id);
         }
     }
+    // `list_editor_rows` delegates its header row to `setting_row`; the
+    // header id is its third argument (`Some("RowId")` or `None`).
+    for (offset, _) in src.match_indices("list_editor_rows(") {
+        let after = &src[offset + "list_editor_rows(".len()..];
+        if let Some(arg) = after.split(',').nth(2)
+            && let Some(arg) = arg.trim_start().strip_prefix("Some(")
+            && let Some(id) = first_quoted(arg)
+        {
+            ids.insert(id);
+        }
+    }
     for (marker, arg_index) in [("surface_row(", 3usize), ("surface_opacity_row(", 2usize)] {
         for (offset, _) in src.match_indices(marker) {
             let after = &src[offset + marker.len()..];
