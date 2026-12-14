@@ -1776,7 +1776,11 @@ fn analytics_widget_ids_and_plausible_site_id_round_trip_and_normalize() {
 #[test]
 fn email_settings_normalize_client_id_and_clamp_refresh_interval() {
     let mut settings = DockSettings::default();
-    assert_eq!(settings.email_client_id(), "");
+    let default_id = option_env!("OPENTASKBAR_MS_CLIENT_ID")
+        .and_then(normalized_microsoft_client_id)
+        .unwrap_or_default();
+    assert_eq!(settings.email_client_id(), default_id);
+    assert_eq!(settings.custom_email_client_id(), None);
     assert_eq!(settings.email_refresh_minutes(), 5);
     assert_eq!(settings.email_credential_revision(), 0);
 
@@ -1798,13 +1802,18 @@ fn email_settings_normalize_client_id_and_clamp_refresh_interval() {
     settings.mark_email_credentials_changed();
     assert_eq!(settings.email_credential_revision(), 1);
     settings.clear_email_client_id();
-    assert_eq!(settings.email_client_id(), "");
+    assert_eq!(settings.custom_email_client_id(), None);
+    assert_eq!(settings.email_client_id(), default_id);
 }
 
 #[test]
 fn google_email_client_id_normalizes_and_migrates_variants() {
     let mut settings = DockSettings::default();
-    assert_eq!(settings.google_email_client_id(), "");
+    let default_id = option_env!("OPENTASKBAR_GOOGLE_CLIENT_ID")
+        .and_then(normalized_google_client_id)
+        .unwrap_or_default();
+    assert_eq!(settings.google_email_client_id(), default_id);
+    assert_eq!(settings.custom_google_email_client_id(), None);
     settings.set_google_email_client_id(" 123-abc.apps.googleusercontent.com ".to_owned());
     assert_eq!(
         settings.google_email_client_id(),
@@ -1817,7 +1826,8 @@ fn google_email_client_id_normalizes_and_migrates_variants() {
         "123-abc.apps.googleusercontent.com"
     );
     settings.clear_google_email_client_id();
-    assert_eq!(settings.google_email_client_id(), "");
+    assert_eq!(settings.custom_google_email_client_id(), None);
+    assert_eq!(settings.google_email_client_id(), default_id);
 
     // Legacy variant spellings in raw JSON adopt onto the canonical key.
     let normalized =

@@ -919,6 +919,7 @@ pub struct SettingsView {
     pub email_credentials_present: bool,
     pub email_client_id_changed: bool,
     pub email_status: Option<String>,
+    pub email_advanced_open: bool,
     pub email_connecting: bool,
     pub email_consent_open: bool,
     pub email_connect_focus: FocusHandle,

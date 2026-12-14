@@ -371,6 +371,7 @@ impl SettingsView {
             email_credentials_present,
             email_client_id_changed,
             email_status,
+            email_advanced_open: false,
             email_connecting: false,
             email_consent_open: false,
             email_connect_focus: cx.focus_handle(),
