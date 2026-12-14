@@ -163,6 +163,19 @@ pub struct IslandDetailSpec {
     /// Dedicated card of the productivity widgets (World Clock, notes, clips, Keep Awake).
     pub productivity: Option<super::island_productivity::ProductivityDetail>,
     pub dev: Option<IslandDevDetail>,
+    /// Setup, paused or unsupported state drawn instead of the card's own body.
+    pub empty: Option<IslandEmptyState>,
+}
+
+/// The one message of a card with nothing to show; its buttons are the spec's `actions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandEmptyState {
+    pub glyph: &'static str,
+    pub message: String,
+    /// Secondary line, empty when there is nothing to add.
+    pub caption: String,
+    /// Right-aligned header detail, such as the period or the display name.
+    pub meta: String,
 }
 
 pub struct AudioDetailCache {

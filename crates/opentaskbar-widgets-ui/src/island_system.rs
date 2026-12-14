@@ -151,11 +151,32 @@ pub enum SystemCard {
     Quick(QuickCard),
     Timer {
         clock: String,
+        /// Status, progress and presets; only the countdown has them.
+        countdown: Option<CountdownCard>,
     },
     Day {
         percent: String,
         hours: f32,
+        /// Hours left today, shown beside the title.
+        remaining: String,
+        /// Week and year progress as `(value, label)`.
+        metrics: [(String, String); 2],
     },
+}
+
+/// Countdown durations offered on the card, in minutes (the flyout's set).
+pub const COUNTDOWN_PRESETS: [u32; 4] = [5, 10, 15, 30];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CountdownCard {
+    pub running: bool,
+    pub status: String,
+    /// The configured duration.
+    pub total: String,
+    /// Share of the duration still left.
+    pub ratio: f32,
+    /// Index into [`COUNTDOWN_PRESETS`] of the configured duration.
+    pub selected: Option<usize>,
 }
 
 impl SystemCard {
@@ -438,6 +459,24 @@ impl WidgetRuntime {
         ]
     }
 
+    fn countdown_card(&self) -> CountdownCard {
+        let total = self.countdown_total_secs;
+        let running = self.countdown_running;
+        CountdownCard {
+            running,
+            status: loc::t(if running {
+                "WidgetDetailRunning"
+            } else {
+                "WidgetDetailPaused"
+            }),
+            total: format_mm_secs(total),
+            ratio: (self.countdown_remaining_secs as f32 / total.max(1) as f32).clamp(0.0, 1.0),
+            selected: COUNTDOWN_PRESETS
+                .iter()
+                .position(|&minutes| u64::from(minutes) * 60 == total),
+        }
+    }
+
     /// Expanded island card and its actions (in button order) for a System &
     /// Controls widget, or `None` for every other widget.
     pub fn island_system_detail(
@@ -546,6 +585,7 @@ impl WidgetRuntime {
                 (
                     SystemCard::Timer {
                         clock: format_mm_secs(self.focus.snapshot().remaining_secs),
+                        countdown: None,
                     },
                     self.timer_actions(id),
                 )
@@ -553,21 +593,44 @@ impl WidgetRuntime {
             "stopwatch" => (
                 SystemCard::Timer {
                     clock: format_mm_ss_cs(self.stopwatch_secs, self.stopwatch_cs),
+                    countdown: None,
                 },
                 self.timer_actions(id),
             ),
-            "countdown" => (
-                SystemCard::Timer {
-                    clock: format_mm_secs(self.countdown_remaining_secs),
-                },
-                self.timer_actions(id),
-            ),
+            "countdown" => {
+                let card = self.countdown_card();
+                let mut actions = self.timer_actions(id);
+                actions.extend(COUNTDOWN_PRESETS.iter().enumerate().map(|(i, minutes)| {
+                    Self::island_detail_action(
+                        format!("preset:{minutes}"),
+                        loc::t_fmt("CountdownMinutesShort", &[&minutes.to_string()]),
+                        card.selected == Some(i),
+                    )
+                }));
+                (
+                    SystemCard::Timer {
+                        clock: format_mm_secs(self.countdown_remaining_secs),
+                        countdown: Some(card),
+                    },
+                    actions,
+                )
+            }
             _ => {
-                let (day, _, _, _) = day_progress_metrics();
+                let detail = telemetry::day_progress_detail();
+                let metric =
+                    |ratio: f32, key: &str| (day_progress_percent_text(ratio), loc::t(key));
                 (
                     SystemCard::Day {
-                        percent: day_progress_percent_text(day),
-                        hours: day_hours(day),
+                        percent: day_progress_percent_text(detail.day_ratio),
+                        hours: day_hours(detail.day_ratio),
+                        remaining: loc::t_fmt(
+                            "DayProgressRemaining",
+                            &[&detail.remaining_hours.to_string()],
+                        ),
+                        metrics: [
+                            metric(detail.week_ratio, "DayProgressWeek"),
+                            metric(detail.year_ratio, "DayProgressYear"),
+                        ],
                     },
                     Vec::new(),
                 )
@@ -585,6 +648,7 @@ impl WidgetRuntime {
             live: None,
             productivity: None,
             dev: None,
+            empty: None,
         };
         Some((spec, card))
     }

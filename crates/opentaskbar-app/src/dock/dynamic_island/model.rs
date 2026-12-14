@@ -416,6 +416,8 @@ pub struct DynamicIslandWindow {
     pub(crate) media_scrub_ratio: Option<f32>,
     /// Expanded System & Controls card of the current widget: `(widget id, spec, card)`,
     /// rebuilt at the start of every render so the capsule height follows its content.
+    /// Measured height of the expanded page named by the id (see `may_be_measured`).
+    pub(crate) measured_card: Option<(String, f32)>,
     pub(crate) system_card: Option<(
         String,
         crate::widgets::IslandDetailSpec,

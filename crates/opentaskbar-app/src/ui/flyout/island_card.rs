@@ -40,9 +40,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::design;
 use crate::dock::MediaAmbientVisuals;
+use crate::dock::dcomp::capsule_clip_inset_px;
 use crate::dock::dcomp::{
     ChipChrome, DcompEngine, IslandChromeRender, SystemCardState, VisualNode, WidgetInteraction,
 };
+use crate::dock::dynamic_island::card_kit::system_card_height;
 use crate::dock::dynamic_island::{
     ATMOSPHERE_INTERVAL_MS, AtmosphereScene, COMPACT_HEIGHT_DIPS, CardBackdrop, ClockDetailInputs,
     ClockDrawerTarget, DetailInputs, DetailModel, DipRect, FIXED_WIDTH_DIPS,
@@ -646,7 +648,12 @@ impl IslandCardState<'_> {
     }
 
     fn own_header(&self) -> bool {
-        self.system.is_some() || detail_draws_own_header(&self.widget_id)
+        self.system.is_some()
+            || detail_draws_own_header(&self.widget_id)
+            || self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.spec.empty.is_some())
     }
 
     fn header_height_dips(&self) -> f32 {
@@ -670,6 +677,15 @@ impl IslandCardState<'_> {
             .is_some_and(design::spatial_glass::SpatialGlassHost::is_enabled)
     }
 
+    fn clip_inset_px(&self) -> f32 {
+        capsule_clip_inset_px(
+            self.settings.widget_border_thickness as f32,
+            self.dpi,
+            self.settings.dynamic_island_background,
+            self.glass_host_active(),
+        )
+    }
+
     fn available_height_dips(&self) -> f32 {
         ((self.screen.bottom - self.screen.top - 2 * self.margin_px).max(1) as f32) / self.dpi
     }
@@ -688,7 +704,7 @@ impl IslandCardState<'_> {
         let id = self.widget_id.clone();
         let system = self.runtime.island_system_detail(&id, self.settings);
         let height = if let Some((_, card)) = &system {
-            (MEDIA_EXPANDED_HEADER_DIPS + card.expanded_height())
+            system_card_height(card, Self::bottom_inset())
                 .min(self.available_height_dips().max(COMPACT_HEIGHT_DIPS))
         } else {
             let natural = expanded_detail_height(
@@ -699,7 +715,7 @@ impl IslandCardState<'_> {
             );
             fitted_card_height(&id, natural, self.available_height_dips())
         };
-        self.height_dips = height;
+        let previous = std::mem::replace(&mut self.height_dips, height);
         if let Some((spec, card)) = system {
             let layout = island_system_detail_layout(
                 &card,
@@ -737,6 +753,15 @@ impl IslandCardState<'_> {
             };
             let model = build_dock_detail_model(self.runtime, &id, &inputs);
             self.scroll_offset = model.clamp_scroll(self.scroll_offset);
+            if let Some(measured) = model.measured_height {
+                let fitted = measured.min(self.available_height_dips().max(COMPACT_HEIGHT_DIPS));
+                // An open card only grows: a data tick must not make it jump shorter.
+                self.height_dips = if self.window_rect.is_some() {
+                    fitted.max(previous)
+                } else {
+                    fitted
+                };
+            }
             self.model = Some(model);
         }
         let initial = self.window_rect.is_none();
@@ -765,12 +790,20 @@ impl IslandCardState<'_> {
             os_animations,
         );
         let (w, h) = self.size_px();
-        let radius_px = FLOATING_EXPANDED_RADIUS_DIPS * self.dpi;
+        let inset = self.clip_inset_px();
+        let radius_px = (FLOATING_EXPANDED_RADIUS_DIPS * self.dpi - inset).max(0.0);
         if let (Some(dcomp), Some(ambient)) =
             (self.dcomp.as_ref(), self.visuals.ambient.as_deref_mut())
         {
             ambient.sync_and_position(
-                dcomp, palette, mode, 0.0, 0.0, w as f32, h as f32, radius_px,
+                dcomp,
+                palette,
+                mode,
+                inset,
+                inset,
+                w as f32 - inset * 2.0,
+                h as f32 - inset * 2.0,
+                radius_px,
             );
         }
         match scene {
@@ -814,13 +847,14 @@ impl IslandCardState<'_> {
         let Some(dcomp) = self.dcomp.as_ref() else {
             return;
         };
-        let radius_px = FLOATING_EXPANDED_RADIUS_DIPS * self.dpi;
+        let inset = self.clip_inset_px();
+        let radius_px = (FLOATING_EXPANDED_RADIUS_DIPS * self.dpi - inset).max(0.0);
         DcompEngine::update_rounded_clip_rect(
             &self.visuals.sky_clip,
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
+            inset,
+            inset,
+            w as f32 - inset,
+            h as f32 - inset,
             radius_px,
             radius_px,
         );

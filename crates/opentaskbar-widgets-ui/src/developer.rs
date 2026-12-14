@@ -1718,6 +1718,13 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
             None,
         ));
     }
+    // No data at all: the status is the whole card.
+    let empty = data.is_none().then(|| super::IslandEmptyState {
+        glyph: "\u{E943}",
+        message: status(error, false),
+        caption: String::new(),
+        meta: String::new(),
+    });
     super::IslandDetailSpec {
         widget_id: widget.id().to_owned(),
         title: widget_name(widget.id()),
@@ -1730,7 +1737,8 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
         stats: None,
         live: None,
         productivity: None,
-        dev: Some(dev),
+        dev: empty.is_none().then_some(dev),
+        empty,
         rows,
         actions: if error == Some(Error::Unconfigured) {
             vec![super::WidgetRuntime::island_detail_action(

@@ -645,6 +645,7 @@ impl WidgetRuntime {
             live: None,
             productivity: None,
             dev: None,
+            empty: None,
         }
     }
 
@@ -846,6 +847,17 @@ impl WidgetRuntime {
             },
         };
 
+        // Without a count there is nothing to chart: the status is the whole card.
+        let empty = snap
+            .primary_count
+            .is_none()
+            .then(|| crate::IslandEmptyState {
+                glyph: "\u{E9D2}",
+                message: rows.first().map_or_else(String::new, |r| r.value.clone()),
+                caption: String::new(),
+                meta: period,
+            });
+
         IslandDetailSpec {
             widget_id: analytics.id.to_owned(),
             title: widget_name(analytics.id),
@@ -857,7 +869,8 @@ impl WidgetRuntime {
             stats: None,
             live: None,
             productivity: None,
-            dev: Some(dev),
+            dev: empty.is_none().then_some(dev),
+            empty,
         }
     }
 
@@ -1149,6 +1162,7 @@ impl WidgetRuntime {
             live: None,
             productivity: None,
             dev: None,
+            empty: None,
         };
 
         if canonical == "calendar" {
@@ -1916,17 +1930,26 @@ impl WidgetRuntime {
                         )
                     },
                 );
-                make_spec(
-                    summary.0.clone(),
-                    summary.1.clone(),
-                    vec![row(loc::t("WidgetDetailStatus"), summary.1, None)],
-                    if settings.clipboard_history_enabled() {
-                        vec![act("open_settings", loc::t("Settings"), false)]
-                    } else {
-                        // Collection needs the consent question, which the full flyout asks.
-                        vec![act("open_flyout", loc::t("ClipboardEnableHistory"), true)]
-                    },
-                )
+                let enabled = settings.clipboard_history_enabled();
+                IslandDetailSpec {
+                    empty: (!enabled).then(|| crate::IslandEmptyState {
+                        glyph: "\u{E8C8}",
+                        message: loc::t("DetailClipboardPaused"),
+                        caption: String::new(),
+                        meta: String::new(),
+                    }),
+                    ..make_spec(
+                        summary.0.clone(),
+                        summary.1.clone(),
+                        vec![row(loc::t("WidgetDetailStatus"), summary.1, None)],
+                        if enabled {
+                            vec![act("open_settings", loc::t("Settings"), false)]
+                        } else {
+                            // Collection needs the consent question, which the full flyout asks.
+                            vec![act("open_flyout", loc::t("ClipboardEnableHistory"), true)]
+                        },
+                    )
+                }
             }
             "stats" => {
                 let (_, used_gib, total_gib) = telemetry::sample_ram_info();
@@ -2033,16 +2056,31 @@ impl WidgetRuntime {
                         None,
                     ));
                 }
-                make_spec(
-                    if b.has_battery {
-                        format_percent(b.percent)
-                    } else {
-                        loc::t("BatteryUnavailable")
-                    },
-                    status,
-                    rows,
-                    vec![act("power_settings", loc::t("BatterySaver"), false)],
-                )
+                if b.has_battery {
+                    make_spec(
+                        format_percent(b.percent),
+                        status,
+                        rows,
+                        vec![act("power_settings", loc::t("BatterySaver"), false)],
+                    )
+                } else {
+                    // A desktop has no battery to save: state the power source once.
+                    let message = loc::t("BatteryOnAcPower");
+                    IslandDetailSpec {
+                        empty: Some(crate::IslandEmptyState {
+                            glyph: "\u{E945}",
+                            message: message.clone(),
+                            caption: status.clone(),
+                            meta: "AC".to_owned(),
+                        }),
+                        ..make_spec(
+                            message,
+                            status,
+                            rows,
+                            vec![act("power_settings", loc::t("Settings"), false)],
+                        )
+                    }
+                }
             }
             "bluetoothbattery" => {
                 let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
@@ -2258,6 +2296,31 @@ impl WidgetRuntime {
                         },
                         None,
                     ));
+                }
+                // No adjustable display: no step buttons, only a new probe.
+                if supported_count == 0 && (snap.initialized || !snap.loading) {
+                    let message = loc::t(if snap.monitors.is_empty() {
+                        "BrightnessNoMonitors"
+                    } else {
+                        "BrightnessDdcUnavailable"
+                    });
+                    return IslandDetailSpec {
+                        empty: Some(crate::IslandEmptyState {
+                            glyph: "\u{E706}",
+                            message,
+                            caption: String::new(),
+                            meta: snap
+                                .monitors
+                                .first()
+                                .map_or_else(String::new, |m| m.name.clone()),
+                        }),
+                        ..make_spec(
+                            headline,
+                            subtitle,
+                            rows,
+                            vec![act("refresh", loc::t("AiUsageRefresh"), true)],
+                        )
+                    };
                 }
                 let third_action = if supported_count >= 2 {
                     act("toggle_link", loc::t("BrightnessLinkAll"), unison)
@@ -2934,6 +2997,20 @@ impl WidgetRuntime {
                     self.countdown_remaining_secs = self.countdown_total_secs;
                 }
                 self.countdown_running = !self.countdown_running;
+                true
+            }
+            ("countdown", preset) if preset.starts_with("preset:") => {
+                let Some(minutes) = preset["preset:".len()..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|m| crate::island_system::COUNTDOWN_PRESETS.contains(m))
+                else {
+                    return false;
+                };
+                // A preset only sets up the next run; starting it stays a separate press.
+                self.countdown_running = false;
+                self.countdown_total_secs = u64::from(minutes) * 60;
+                self.countdown_remaining_secs = self.countdown_total_secs;
                 true
             }
             ("countdown", "add_1m") => {

@@ -103,6 +103,7 @@ impl WidgetRuntime {
             live: None,
             productivity: None,
             dev: None,
+            empty: None,
         };
         (spec, rows)
     }
@@ -228,6 +229,7 @@ impl WidgetRuntime {
                 live: None,
                 productivity: None,
                 dev: None,
+                empty: None,
             },
             rows,
         ))

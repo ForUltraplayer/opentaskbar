@@ -2,6 +2,7 @@
 // Direct2D drawing is FFI; every call runs inside `DcompEngine::draw_surface`.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
+use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
 use crate::dock::dynamic_island::{IslandDetailLayout, quick_pill_layout};
 use crate::ui::flyout::FlyoutIcon;
@@ -9,363 +10,11 @@ use crate::widgets::IslandDetailSpec;
 use crate::widgets::island_system::{
     ProcessList, SystemCard, SystemPill, SystemSlider, WirelessRow, glyph, speaker_glyph,
 };
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-};
-use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 
 type Rect = (f32, f32, f32, f32);
 
 const PILL_PAD: f32 = 10.0;
 const PILL_SPARK_W: f32 = 44.0;
-
-/// Drawing helpers over one surface draw; every rect is offset by `origin`.
-struct Ink<'a> {
-    engine: &'a DcompEngine,
-    dc: &'a ID2D1DeviceContext,
-    origin: (f32, f32),
-    pal: design::Palette,
-    is_dark: bool,
-}
-
-impl Ink<'_> {
-    fn d2d(&self, r: Rect) -> D2D_RECT_F {
-        D2D_RECT_F {
-            left: r.0 - self.origin.0,
-            top: r.1 - self.origin.1,
-            right: r.2 - self.origin.0,
-            bottom: r.3 - self.origin.1,
-        }
-    }
-
-    fn point(&self, x: f32, y: f32) -> Vector2 {
-        Vector2 {
-            X: x - self.origin.0,
-            Y: y - self.origin.1,
-        }
-    }
-
-    /// Text and line ink for neutral fills (`ink` at `alpha`).
-    fn neutral(&self) -> Rgb {
-        if self.is_dark {
-            (0xff, 0xff, 0xff)
-        } else {
-            (0x00, 0x00, 0x00)
-        }
-    }
-
-    unsafe fn brush(&self, color: Rgb, alpha: f32) -> Result<ID2D1SolidColorBrush> {
-        unsafe {
-            self.dc
-                .CreateSolidColorBrush(&color_rgba(color.0, color.1, color.2, alpha), None)
-        }
-    }
-
-    unsafe fn fill(&self, r: Rect, radius: f32, color: Rgb, alpha: f32) -> Result<()> {
-        if r.2 - r.0 <= 0.0 || r.3 - r.1 <= 0.0 {
-            return Ok(());
-        }
-        unsafe {
-            let brush = self.brush(color, alpha)?;
-            self.dc.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: self.d2d(r),
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                &brush,
-            );
-        }
-        Ok(())
-    }
-
-    unsafe fn outline(&self, r: Rect, radius: f32, color: Rgb, alpha: f32) -> Result<()> {
-        unsafe {
-            let brush = self.brush(color, alpha)?;
-            self.dc.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: self.d2d((r.0 + 0.5, r.1 + 0.5, r.2 - 0.5, r.3 - 0.5)),
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                &brush,
-                1.0,
-                None,
-            );
-        }
-        Ok(())
-    }
-
-    unsafe fn vline(&self, x: f32, top: f32, bottom: f32, color: Rgb, alpha: f32) -> Result<()> {
-        unsafe {
-            let brush = self.brush(color, alpha)?;
-            self.dc
-                .DrawLine(self.point(x, top), self.point(x, bottom), &brush, 1.0, None);
-        }
-        Ok(())
-    }
-
-    fn format(&self, size: f32, bold: bool, align: u8) -> Result<IDWriteTextFormat> {
-        self.engine
-            .cached_text_format(design::fonts::scaled_size(size), bold, align)
-    }
-
-    /// Advance width of `text`, used to lay out left-aligned pill content.
-    fn measure(&self, text: &str, size: f32, bold: bool) -> f32 {
-        measure_text(self.engine, text, size, bold)
-    }
-
-    /// Single-line text with tabular numerals; `align` is 0 center, 1 leading, 2 trailing.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn text(
-        &self,
-        text: &str,
-        size: f32,
-        bold: bool,
-        align: u8,
-        r: Rect,
-        color: Rgb,
-        alpha: f32,
-    ) -> Result<()> {
-        if text.is_empty() || r.2 - r.0 < 1.0 {
-            return Ok(());
-        }
-        let fmt = self.format(size, bold, align)?;
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        unsafe {
-            let layout = self.engine.dwrite_factory.CreateTextLayout(
-                &wide,
-                &fmt,
-                r.2 - r.0,
-                (r.3 - r.1).max(1.0),
-            )?;
-            let _ = layout.SetTypography(
-                &self.engine.tnum_typo,
-                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
-                    startPosition: 0,
-                    length: wide.len() as u32,
-                },
-            );
-            let brush = self.brush(color, alpha)?;
-            self.dc.DrawTextLayout(
-                self.point(r.0, r.1),
-                &layout,
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-        }
-        Ok(())
-    }
-
-    unsafe fn glyph(&self, glyph: &str, r: Rect, size: f32, color: Rgb, alpha: f32) -> Result<()> {
-        unsafe { draw_fluent_str_d2d(self.engine, self.dc, glyph, self.d2d(r), size, color, alpha) }
-    }
-
-    /// Smoothed line chart of `values` (`0..=1`) with a translucent area under it.
-    unsafe fn sparkline(&self, r: Rect, values: &[f32], color: Rgb, area_alpha: f32) -> Result<()> {
-        if values.len() < 2 || r.2 - r.0 < 4.0 || r.3 - r.1 < 4.0 {
-            return Ok(());
-        }
-        let step = (r.2 - r.0) / (values.len() - 1) as f32;
-        let points: Vec<Vector2> = values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let y = r.3 - 1.0 - v.clamp(0.0, 1.0) * (r.3 - r.1 - 2.0);
-                self.point(r.0 + i as f32 * step, y)
-            })
-            .collect();
-        let build = |closed: bool| -> Result<ID2D1PathGeometry> {
-            unsafe {
-                let path = self.engine.d2d_factory.CreatePathGeometry()?;
-                let sink = path.Open()?;
-                sink.BeginFigure(
-                    points[0],
-                    if closed {
-                        D2D1_FIGURE_BEGIN_FILLED
-                    } else {
-                        D2D1_FIGURE_BEGIN_HOLLOW
-                    },
-                );
-                for pair in points.windows(2) {
-                    let mid = (pair[0].X + pair[1].X) * 0.5;
-                    sink.AddBezier(
-                        &windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
-                            point1: Vector2 {
-                                X: mid,
-                                Y: pair[0].Y,
-                            },
-                            point2: Vector2 {
-                                X: mid,
-                                Y: pair[1].Y,
-                            },
-                            point3: pair[1],
-                        },
-                    );
-                }
-                if closed {
-                    let bottom = r.3 - self.origin.1;
-                    let last = points[points.len() - 1];
-                    sink.AddLine(Vector2 {
-                        X: last.X,
-                        Y: bottom,
-                    });
-                    sink.AddLine(Vector2 {
-                        X: points[0].X,
-                        Y: bottom,
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                } else {
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                }
-                sink.Close()?;
-                Ok(path.into())
-            }
-        };
-        unsafe {
-            if area_alpha > 0.0 {
-                let area = build(true)?;
-                self.dc
-                    .FillGeometry(&area, &self.brush(color, area_alpha)?, None);
-            }
-            let line = build(false)?;
-            self.dc.DrawGeometry(
-                &line,
-                &self.brush(color, 0.95)?,
-                1.5,
-                Some(&self.engine.round_stroke),
-            );
-        }
-        Ok(())
-    }
-
-    unsafe fn icon(&self, icon: &FlyoutIcon, r: Rect) -> Result<bool> {
-        let Some(pitch) = bgra_upload_pitch(icon.width, icon.height, icon.bgra.len()) else {
-            return Ok(false);
-        };
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            ..Default::default()
-        };
-        unsafe {
-            let bitmap = self.dc.CreateBitmap(
-                D2D_SIZE_U {
-                    width: icon.width,
-                    height: icon.height,
-                },
-                Some(icon.bgra.as_ptr().cast()),
-                pitch,
-                &raw const props,
-            )?;
-            self.dc.DrawBitmap(
-                &bitmap,
-                Some(&self.d2d(r)),
-                1.0,
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                None,
-                None,
-            );
-        }
-        Ok(true)
-    }
-
-    /// Battery capsule with a terminal nub; a bolt sits inside while charging.
-    unsafe fn battery(&self, r: Rect, percent: u32, charging: bool) -> Result<()> {
-        let pal = &self.pal;
-        let edge = if charging {
-            pal.success
-        } else {
-            pal.text_secondary
-        };
-        let body = (r.0, r.1, r.2 - 3.0, r.3);
-        let h = r.3 - r.1;
-        unsafe {
-            self.outline(body, 4.0, edge, 0.9)?;
-            self.fill(
-                (body.2 + 1.0, r.1 + h * 0.32, r.2, r.3 - h * 0.32),
-                1.0,
-                edge,
-                0.9,
-            )?;
-            let inner = (body.0 + 2.0, body.1 + 2.0, body.2 - 2.0, body.3 - 2.0);
-            let fill_w = (inner.2 - inner.0) * (percent.min(100) as f32 / 100.0);
-            let fill = if charging {
-                pal.success
-            } else if percent <= 20 {
-                pal.danger
-            } else {
-                pal.text_primary
-            };
-            self.fill(
-                (inner.0, inner.1, inner.0 + fill_w, inner.3),
-                2.0,
-                fill,
-                if charging { 0.95 } else { 0.72 },
-            )?;
-            if charging {
-                self.glyph("\u{E945}", body, (h - 2.0).max(8.0), pal.surface, 1.0)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Thin value bar: track plus fill.
-    unsafe fn bar(&self, r: Rect, ratio: f32, color: Rgb) -> Result<()> {
-        let radius = (r.3 - r.1) * 0.5;
-        unsafe {
-            self.fill(
-                r,
-                radius,
-                self.neutral(),
-                if self.is_dark { 0.14 } else { 0.10 },
-            )?;
-            let fill_w = (r.2 - r.0) * ratio.clamp(0.0, 1.0);
-            if fill_w >= 1.0 {
-                self.fill(
-                    (r.0, r.1, r.0 + fill_w.max(radius * 2.0), r.3),
-                    radius,
-                    color,
-                    0.95,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Button chrome: hover/pressed lift a soft fill; `on` uses the selected fill.
-    unsafe fn button(
-        &self,
-        r: Rect,
-        radius: f32,
-        on: bool,
-        hovered: bool,
-        pressed: bool,
-    ) -> Result<()> {
-        let pal = &self.pal;
-        unsafe {
-            if on {
-                let alpha = if pressed { 0.78 } else { 1.0 };
-                self.fill(r, radius, pal.selected_fill, alpha)?;
-            } else {
-                let base = if self.is_dark { 0.07 } else { 0.05 };
-                let lift = if pressed {
-                    0.10
-                } else if hovered {
-                    0.05
-                } else {
-                    0.0
-                };
-                self.fill(r, radius, self.neutral(), base + lift)?;
-            }
-        }
-        Ok(())
-    }
-}
 
 fn card_glyph(card: &SystemCard, widget_id: &str) -> &'static str {
     match card {
@@ -411,13 +60,7 @@ impl DcompEngine {
         };
         self.draw_surface(w_px, h_px, |dc, _, _| unsafe {
             let prev = set_dpi_transform(dc, dpi);
-            let ink = Ink {
-                engine: self,
-                dc,
-                origin: (pl, pt),
-                pal,
-                is_dark,
-            };
+            let ink = Ink::new(self, dc, (pl, pt), is_dark)?;
             let fg = pal.text_primary;
             let muted = pal.text_secondary;
             let accent = pal.widget_accent;
@@ -757,13 +400,41 @@ impl DcompEngine {
                         paint_pill_slider(&ink, slider.track, ratio, glyph_s)?;
                     }
                 }
-                SystemCard::Timer { clock } => {
+                SystemCard::Timer { clock, countdown } => {
                     if let Some(&value) = sys.values.first() {
-                        ink.text(clock, 34.0, true, 1, value, fg, 0.98)?;
+                        let size = if countdown.is_some() { 40.0 } else { 34.0 };
+                        ink.text(clock, size, true, 1, value, fg, 0.98)?;
+                        if let Some(countdown) = countdown {
+                            let total = format!("/ {}", countdown.total);
+                            ink.text(&total, 13.0, false, 2, value, muted, 0.95)?;
+                        }
+                    }
+                    if let Some(countdown) = countdown {
+                        let chip_w = ink.measure(&countdown.status, 11.0, true) + 16.0;
+                        let chip = (title.2 - chip_w, title.1, title.2, title.3);
+                        let (chip_color, chip_fill) = if countdown.running {
+                            (accent, 0.18)
+                        } else {
+                            (muted, 0.12)
+                        };
+                        ink.fill(chip, 8.0, chip_color, chip_fill)?;
+                        ink.text(&countdown.status, 11.0, true, 0, chip, chip_color, 0.98)?;
+                        if let Some(bar) = sys.timeline {
+                            ink.bar(bar, countdown.ratio, accent)?;
+                        }
                     }
                     for (i, (action, &rect)) in spec.actions.iter().zip(&layout.buttons).enumerate()
                     {
-                        if action.primary {
+                        if action.id.starts_with("preset:") {
+                            // `primary` marks the configured duration.
+                            if action.primary {
+                                ink.fill(rect, 8.0, accent, 0.18)?;
+                                ink.text(&action.label, 12.0, true, 0, rect, accent, 0.98)?;
+                            } else {
+                                ink.button(rect, 8.0, false, hovered(i), pressed(i))?;
+                                ink.text(&action.label, 12.0, false, 0, rect, fg, 0.92)?;
+                            }
+                        } else if action.primary {
                             let alpha = if pressed(i) {
                                 0.78
                             } else if hovered(i) {
@@ -780,9 +451,29 @@ impl DcompEngine {
                         }
                     }
                 }
-                SystemCard::Day { percent, hours } => {
+                SystemCard::Day {
+                    percent,
+                    hours,
+                    remaining,
+                    metrics,
+                } => {
+                    ink.text(remaining, 12.0, false, 2, title, muted, 0.95)?;
                     if let Some(&value) = sys.values.first() {
                         ink.text(percent, 34.0, true, 1, value, fg, 0.98)?;
+                    }
+                    for ((value, label), &cell) in metrics.iter().zip(&sys.tiles) {
+                        ink.fill(cell, 8.0, ink.neutral(), soft)?;
+                        let (l, t, r, b) = (cell.0 + 10.0, cell.1, cell.2 - 10.0, cell.3);
+                        ink.text(value, 15.0, true, 1, (l, t + 4.0, r, t + 26.0), fg, 0.98)?;
+                        ink.text(
+                            label,
+                            11.0,
+                            false,
+                            1,
+                            (l, t + 26.0, r, b - 4.0),
+                            muted,
+                            0.95,
+                        )?;
                     }
                     if let Some(line) = sys.timeline {
                         let gap = 3.0;
@@ -822,15 +513,8 @@ impl DcompEngine {
         height_dips: f32,
         is_dark: bool,
     ) -> Result<()> {
-        let pal = design::active_palette(is_dark);
         let flex = (width_dips - self.system_pill_width(pill)).max(0.0);
-        let ink = Ink {
-            engine: self,
-            dc,
-            origin: (0.0, 0.0),
-            pal,
-            is_dark,
-        };
+        let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
         // SAFETY: caller guarantees `dc` is live between BeginDraw and EndDraw.
         unsafe { paint_pill(&ink, pill, width_dips, height_dips, flex) }
     }
@@ -844,19 +528,12 @@ impl DcompEngine {
         dpi: f32,
         is_dark: bool,
     ) -> Result<IDCompositionSurface> {
-        let pal = design::active_palette(is_dark);
         let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
         let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
         let flex = (width_dips - self.system_pill_width(pill)).max(0.0);
         self.draw_surface(w_px, h_px, |dc, _, _| unsafe {
             let prev = set_dpi_transform(dc, dpi);
-            let ink = Ink {
-                engine: self,
-                dc,
-                origin: (0.0, 0.0),
-                pal,
-                is_dark,
-            };
+            let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
             paint_pill(&ink, pill, width_dips, height_dips, flex)?;
             dc.SetTransform(&raw const prev);
             Ok(())
@@ -872,7 +549,7 @@ impl DcompEngine {
 }
 
 /// Advance width of single-line `text` in the island UI font.
-fn measure_text(engine: &DcompEngine, text: &str, size: f32, bold: bool) -> f32 {
+pub(super) fn measure_text(engine: &DcompEngine, text: &str, size: f32, bold: bool) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
@@ -1252,14 +929,14 @@ unsafe fn paint_thumb_slider(ink: &Ink<'_>, track: Rect, ratio: f32, color: Rgb)
     unsafe {
         ink.bar((track.0, cy - 2.5, track.2, cy + 2.5), 0.0, color)?;
         ink.fill((track.0, cy - 2.5, thumb_x, cy + 2.5), 2.5, color, 0.95)?;
-        let brush = ink.brush(color, 1.0)?;
+        let brush = ink.brush(color, 1.0);
         ink.dc.FillEllipse(
             &D2D1_ELLIPSE {
                 point: ink.point(thumb_x, cy),
                 radiusX: radius,
                 radiusY: radius,
             },
-            &brush,
+            brush,
         );
     }
     Ok(())

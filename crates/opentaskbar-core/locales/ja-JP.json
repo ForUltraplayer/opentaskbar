@@ -1564,6 +1564,7 @@
     "BatteryRemainingMinutes": "{0}% · {1}分",
     "BatterySaver": "バッテリー節約モード",
     "BatteryUnavailable": "バッテリーを使用できません",
+    "BatteryOnAcPower": "AC 電源",
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "アダプター: {0}",

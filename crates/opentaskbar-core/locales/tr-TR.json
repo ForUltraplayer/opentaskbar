@@ -1564,6 +1564,7 @@
     "BatteryRemainingMinutes": "%{0} · {1} dk",
     "BatterySaver": "Batarya tasarrufu",
     "BatteryUnavailable": "Batarya mevcut değil",
+    "BatteryOnAcPower": "Prize bağlı",
     "GpuCelsius": "GPU °C",
     "GpuFahrenheit": "GPU °F",
     "NetworkAdapterLabel": "Bağdaştırıcı: {0}",

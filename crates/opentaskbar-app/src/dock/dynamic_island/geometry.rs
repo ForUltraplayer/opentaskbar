@@ -6,6 +6,7 @@
     clippy::duration_suboptimal_units,
     clippy::fn_params_excessive_bools
 )]
+use crate::dock::dynamic_island::card_kit::{CHIP_H, CardStack, chip_bar, metric_row};
 use crate::dock::dynamic_island::*;
 use crate::widgets::island_productivity::{ProductivityChip, ProductivityDetail};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -1019,15 +1020,6 @@ pub fn island_quote_layout(
     let mid = (x + end) * 0.5;
     layout.title = (x, top + 8.0, mid, top + 32.0);
     layout.subtitle = (mid, top + 8.0, end, top + 32.0);
-    // Currency places its editable amount and base together above the full-flyout action.
-    if buttons == 3 {
-        let last = layout.buttons[2];
-        let y = last.1 - 40.0;
-        let span = end - x;
-        layout.buttons[0] = (x, y, x + span * 0.24, y + 32.0);
-        layout.buttons[1] = (x + span * 0.24 + 8.0, y, x + span * 0.48, y + 32.0);
-        layout.buttons[2] = (x, last.1, end, last.3);
-    }
     let top = top + 40.0;
     let bottom = layout
         .buttons
@@ -1045,20 +1037,6 @@ pub fn island_quote_layout(
         .collect();
     layout.quote_viewport = Some(((x, top, end, bottom), max_scroll));
     layout
-}
-
-/// Currency converter row of a card without the full-flyout button: the amount and unit
-/// buttons keep 24 % of the row each, so the result beside them always has room.
-pub(crate) fn layout_converter_row(layout: &mut IslandDetailLayout) {
-    let Some(((x, _, end, _), _)) = layout.quote_viewport else {
-        return;
-    };
-    let [amount, unit] = layout.buttons.as_mut_slice() else {
-        return;
-    };
-    let span = end - x;
-    (amount.0, amount.2) = (x, x + span * 0.24);
-    (unit.0, unit.2) = (x + span * 0.24 + 8.0, x + span * 0.48);
 }
 
 /// Where the converted amount is drawn: right of the last button on the amount row,
@@ -1128,10 +1106,17 @@ pub fn island_productivity_layout(
             (rows.clone(), rows)
         }
         ProductivityDetail::Awake { presets, .. } => {
-            let time = (left, body_top, right - 52.0, body_top + 36.0);
-            let ends = (left, time.3 + 4.0, right - 52.0, time.3 + 20.0);
-            let track = (left, ends.3 + 12.0, right, ends.3 + 48.0);
-            let option = (left, track.3 + 12.0, right, track.3 + 52.0);
+            // The status chip takes the header's meta slot.
+            let status = (mid, header.0, right, header.1);
+            let mut stack = CardStack {
+                l: left,
+                r: right,
+                y: header.1,
+            };
+            let row = stack.gap(4.0).row(40.0);
+            let time = (row.0, row.1, right - 52.0, row.3);
+            let track = stack.gap(10.0).row(32.0);
+            let option = stack.gap(20.0).row(28.0);
             let switch_y = (time.1 + time.3) * 0.5;
             let mut buttons = vec![(right - 40.0, switch_y - 12.0, right, switch_y + 12.0)];
             let count = presets.len().max(1) as f32;
@@ -1141,7 +1126,7 @@ pub fn island_productivity_layout(
                 buttons.push((x, track.1 + 2.0, x + pill_w, track.3 - 2.0));
             }
             buttons.push(option);
-            (vec![time, ends, track, option], buttons)
+            (vec![time, status, track, option], buttons)
         }
     };
     IslandDetailLayout {
@@ -2591,7 +2576,7 @@ pub(crate) fn island_system_detail_layout(
     total_h: f32,
     bottom_inset: f32,
 ) -> IslandDetailLayout {
-    use crate::widgets::island_system::{ProcessList, SystemCard, SystemSlider};
+    use crate::widgets::island_system::{COUNTDOWN_PRESETS, ProcessList, SystemCard, SystemSlider};
     let width = if width_dips.is_finite() {
         width_dips.max(120.0)
     } else {
@@ -2700,17 +2685,39 @@ pub(crate) fn island_system_detail_layout(
             }
             push_slider(SystemSlider::Opacity);
         }
-        SystemCard::Timer { .. } => {
-            system.values.push((l, y, r, y + 48.0));
-            let t = y + 62.0;
+        SystemCard::Timer { countdown, .. } => {
             let button_w = ((w - 8.0) * 0.5).min(128.0);
-            buttons.push((l, t, l + button_w, t + 36.0));
-            buttons.push((l + button_w + 8.0, t, l + button_w * 2.0 + 8.0, t + 36.0));
+            let pair = |t: f32, buttons: &mut Vec<DipRect>| {
+                buttons.push((l, t, l + button_w, t + 36.0));
+                buttons.push((l + button_w + 8.0, t, l + button_w * 2.0 + 8.0, t + 36.0));
+            };
+            if countdown.is_some() {
+                let mut stack = CardStack {
+                    l,
+                    r,
+                    y: system.title.3,
+                };
+                system.values.push(stack.gap(8.0).row(44.0));
+                system.timeline = Some(stack.gap(10.0).row(6.0));
+                let chips = stack.gap(12.0).row(CHIP_H);
+                pair(stack.gap(10.0).row(36.0).1, &mut buttons);
+                // Action order: start/pause, reset, then the presets.
+                buttons.extend(chip_bar(chips, COUNTDOWN_PRESETS.len()));
+            } else {
+                system.values.push((l, y, r, y + 48.0));
+                pair(y + 62.0, &mut buttons);
+            }
         }
         SystemCard::Day { .. } => {
-            system.values.push((l, y, r, y + 48.0));
-            system.timeline = Some((l, y + 58.0, r, y + 82.0));
-            system.timeline_labels = Some((l, y + 86.0, r, y + 102.0));
+            let mut stack = CardStack {
+                l,
+                r,
+                y: system.title.3,
+            };
+            system.values.push(stack.gap(8.0).row(42.0));
+            system.timeline = Some(stack.gap(8.0).row(24.0));
+            system.timeline_labels = Some(stack.gap(4.0).row(14.0));
+            system.tiles = metric_row(stack.gap(12.0).row(46.0), 2);
         }
     }
     IslandDetailLayout {
