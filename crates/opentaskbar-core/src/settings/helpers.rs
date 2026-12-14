@@ -2341,7 +2341,24 @@ pub fn normalized_stock_symbol(value: &str) -> Option<String> {
 }
 
 pub fn normalized_github_repository(value: &str) -> Option<String> {
-    let repository = value.trim();
+    let value = value.trim();
+    let path = [
+        "https://github.com/",
+        "http://github.com/",
+        "https://www.github.com/",
+        "http://www.github.com/",
+        "github.com/",
+        "www.github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        let (head, tail) = value.split_at_checked(prefix.len())?;
+        head.eq_ignore_ascii_case(prefix).then_some(tail)
+    })
+    .unwrap_or(value);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let repository = path.strip_suffix(".git").unwrap_or(path);
     let (owner, name) = repository.split_once('/')?;
     let valid_segment = |segment: &str, max_len: usize| {
         !segment.is_empty()

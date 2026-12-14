@@ -613,8 +613,9 @@ unsafe extern "system" fn menu_wnd_proc(
                 if !session_ptr.is_null() {
                     // Snapshot pane data before touching the session: `open_submenu_from` /
                     // `close_submenus_from` borrow panes via `session`.
-                    let pane = unsafe { pane_ptr.as_ref() }
-                        .expect("menu pane pointer must be valid in its own wndproc");
+                    let Some(pane) = (unsafe { pane_ptr.as_ref() }) else {
+                        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                    };
                     let pane_depth = pane.depth;
                     let sub_items: Option<Vec<MenuEntry>> = match next {
                         Some(idx) => match pane.entries.get(idx) {

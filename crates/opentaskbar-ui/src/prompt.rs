@@ -35,13 +35,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    ES_AUTOHSCROLL, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, IsDialogMessageW, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST,
-    MB_YESNO, MessageBoxW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_PAINT, WM_SETFONT, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    ES_AUTOHSCROLL, GWL_EXSTYLE, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW, MB_DEFBUTTON2, MB_ICONQUESTION,
+    MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_PAINT, WM_SETFONT, WS_CAPTION, WS_CHILD,
+    WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::win32;
@@ -260,7 +260,7 @@ unsafe extern "system" fn prompt_wnd_proc(
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        WM_CLOSE => {
+        WM_CLOSE | WM_DESTROY => {
             state.result = None;
             state.done.set(true);
             0
@@ -428,6 +428,10 @@ impl PromptLayout {
     }
 }
 
+fn prompt_ex_style(owner_style: Option<u32>) -> WINDOW_EX_STYLE {
+    WS_EX_DLGMODALFRAME | (owner_style.unwrap_or(WS_EX_TOPMOST) & WS_EX_TOPMOST)
+}
+
 /// Shows a compact, DPI-aware themed modal text input dialog and returns the trimmed non-empty
 /// text entered by the user, or `None` if cancelled or empty.
 pub fn ask_name(
@@ -479,7 +483,11 @@ pub fn ask_name(
     let mut layout = PromptLayout::compute(dpi, font_px, label_w, save_w, cancel_w, 0);
 
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    let ex_style = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
+    let owner_style = (owner_hwnd != 0).then(|| {
+        // SAFETY: this only queries window metadata. A failed query yields zero.
+        unsafe { GetWindowLongPtrW(owner_hwnd as HWND, GWL_EXSTYLE) as u32 }
+    });
+    let ex_style = prompt_ex_style(owner_style);
     let (mut win_w, mut win_h) = window_size_for_client(
         layout.client_w,
         layout.client_h,

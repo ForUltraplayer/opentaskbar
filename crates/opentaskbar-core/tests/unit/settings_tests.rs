@@ -2456,6 +2456,65 @@ fn git_status_settings_normalize_refresh_and_keep_local_repository_path() {
 }
 
 #[test]
+fn repository_input_accepts_clone_addresses_and_preserves_case() {
+    for prefix in [
+        "",
+        "https://github.com/",
+        "HTTP://GITHUB.COM/",
+        "github.com/",
+        "Www.GitHub.com/",
+        "https://www.github.com/",
+        "git@GitHub.com:",
+    ] {
+        for suffix in ["", "/", ".git", ".git/"] {
+            let input = format!(" {prefix}Owner/Repo_1.2{suffix} ");
+            assert_eq!(
+                normalized_github_repository(&input).as_deref(),
+                Some("Owner/Repo_1.2"),
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
+fn repository_input_rejects_invalid_paths_and_hosts() {
+    for input in [
+        "",
+        "owner",
+        "/repo",
+        "owner/",
+        "owner/.git",
+        "../repo",
+        "owner/..",
+        "owner/repo+filter",
+        "owner/repo//",
+        "owner/repo/issues",
+        "owner/repo?x",
+        "owner/repo#x",
+        "https://example.org/owner/repo",
+        "github.com.example.org/owner/repo",
+        "git@example.org:owner/repo",
+        "https://github.com/owner/repo/pulls",
+        "github.com/owner/repo.git?x",
+        "github.com/owner",
+        "https://github.com//owner/repo",
+        "https://github.com/owner/repo#readme",
+        "a/b c",
+        "a/b%20c",
+    ] {
+        assert_eq!(normalized_github_repository(input), None, "{input}");
+    }
+    let max = format!("{}/{}", "a".repeat(39), "b".repeat(100));
+    assert_eq!(
+        normalized_github_repository(&format!("https://github.com/{max}.git/")),
+        Some(max.clone())
+    );
+    assert_eq!(normalized_github_repository(&format!("a{max}")), None);
+    assert_eq!(normalized_github_repository(&format!("{max}b")), None);
+}
+
+#[test]
 fn github_activity_settings_validate_repository_and_track_credentials() {
     let mut settings = DockSettings::default();
     assert_eq!(settings.github_activity_repository(), "");

@@ -11,15 +11,9 @@ use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
 
-/// Resolved binding for one mosaic member icon: `(cache key, glyph surface,
-/// halo backdrop surface, has real icon, surface generation)`.
-type MemberIconBinding = (
-    String,
-    Option<IDCompositionSurface>,
-    Option<IDCompositionSurface>,
-    bool,
-    u64,
-);
+pub(super) fn mosaic_binding_changed(bound: (&str, bool, u64), current: (&str, bool, u64)) -> bool {
+    bound != current
+}
 
 fn position_shell_bubble(
     node: &VisualNode,
@@ -422,9 +416,13 @@ impl DockState {
         let active_drag = self.drag.filter(|d| d.active);
         let content = self.content_cells(&sm, pill_top, pill_h, now, false);
         let slot_count = self.slots.len().min(self.slot_visuals.len());
-        let mut app_centers = vec![sm.apps_start_x; slot_count];
-        let mut stack_rects = vec![(0.0, 0.0, 0.0, 0.0); self.stack_visuals.len()];
-        let mut widget_rects = Vec::with_capacity(self.widget_visuals.len());
+        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        scratch.reset(slot_count, sm.apps_start_x, self.stack_visuals.len());
+        let FrameScratch {
+            app_centers,
+            stack_rects,
+            widget_rects,
+        } = &mut scratch;
         for cell in &content {
             match cell.item {
                 layout::ContentItem::App(index) if index < slot_count => {
@@ -589,44 +587,7 @@ impl DockState {
                 let (ix, iy) = (pri_cx - pri_w * 0.5, pri_cy - pri_h * 0.5);
                 let icon_px = icon_cache::ICON_PX as f32;
 
-                // Mosaic cells (fractions of the slot icon rect) plus, for
-                // members 2-4, their bound surfaces resolved up front so the
-                // visual mutation below needs no `&mut self` interleaving.
-                let mosaic_cells = if in_mosaic {
-                    group_mosaic_cells(mosaic_count)
-                } else {
-                    Vec::new()
-                };
-                let mut member_bindings: Vec<MemberIconBinding> = Vec::new();
-                if in_mosaic {
-                    let members: Vec<(String, String)> = self.slots[idx]
-                        .group_members
-                        .iter()
-                        .skip(1)
-                        .take(3)
-                        .map(|member| {
-                            (
-                                group_member_icon_key(member)
-                                    .map(Cow::into_owned)
-                                    .unwrap_or_default(),
-                                member.label.clone(),
-                            )
-                        })
-                        .collect();
-                    for (key, label) in members {
-                        let loaded = self.icon_surfaces.get(&key);
-                        let has_icon = loaded.is_some();
-                        let generation = loaded.map_or(0, |entry| entry.generation);
-                        let (mut surf, backdrop) = match loaded {
-                            Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
-                            None => (None, None),
-                        };
-                        if surf.is_none() {
-                            surf = self.fallback_surface_for(&label);
-                        }
-                        member_bindings.push((key, surf, backdrop, has_icon, generation));
-                    }
-                }
+                let mosaic_cells = group_mosaic_cells(mosaic_count);
                 let cell_rect = |cell: MosaicCell| {
                     let cw = pri_w * cell.size;
                     let ch = pri_h * cell.size;
@@ -655,26 +616,54 @@ impl DockState {
                 };
 
                 if in_mosaic {
-                    // Member 2 rides the existing secondary group.
-                    if let Some(binding) = member_bindings.first() {
+                    // Member 2 uses the secondary visual, members 3 and 4 use dedicated cells.
+                    for member_idx in 1..mosaic_count {
+                        let member = &self.slots[idx].group_members[member_idx];
+                        let key = group_member_icon_key(member).unwrap_or_default();
+                        let loaded = self.icon_surfaces.get(key.as_ref());
+                        let has_icon = loaded.is_some();
+                        let generation = loaded.map_or(0, |entry| entry.generation);
+                        let sv = &self.slot_visuals[idx];
+                        let bound = if member_idx == 1 {
+                            (
+                                sv.bound_secondary_source.as_str(),
+                                sv.bound_secondary_has_icon,
+                                sv.bound_secondary_surface_gen,
+                            )
+                        } else if let Some(cell) = sv.mosaic_cells.get(member_idx - 2) {
+                            (
+                                cell.bound_source.as_str(),
+                                cell.bound_has_icon,
+                                cell.bound_surface_gen,
+                            )
+                        } else {
+                            continue;
+                        };
+                        if !mosaic_binding_changed(bound, (&key, has_icon, generation)) {
+                            continue;
+                        }
+                        let key = key.into_owned();
+                        let (surface, backdrop) = if let Some(entry) = loaded {
+                            (Some(entry.surface.clone()), entry.backdrop.clone())
+                        } else {
+                            let label = member.label.clone();
+                            (self.fallback_surface_for(&label), None)
+                        };
                         let sv = &mut self.slot_visuals[idx];
-                        if sv.bound_secondary_source != binding.0
-                            || sv.bound_secondary_has_icon != binding.3
-                            || sv.bound_secondary_surface_gen != binding.4
-                        {
-                            if let (Some(glyph), Some(backdrop_node)) =
-                                (&sv.secondary_glyph, &sv.secondary_backdrop)
-                            {
-                                Self::bind_icon_group(
-                                    glyph,
-                                    backdrop_node,
-                                    binding.1.as_ref(),
-                                    binding.2.as_ref(),
-                                );
-                            }
-                            sv.bound_secondary_source.clone_from(&binding.0);
-                            sv.bound_secondary_has_icon = binding.3;
-                            sv.bound_secondary_surface_gen = binding.4;
+                        let (glyph, halo) = if member_idx == 1 {
+                            sv.bound_secondary_source = key;
+                            sv.bound_secondary_has_icon = has_icon;
+                            sv.bound_secondary_surface_gen = generation;
+                            (&sv.secondary_glyph, &sv.secondary_backdrop)
+                        } else {
+                            let cell = &mut sv.mosaic_cells[member_idx - 2];
+                            cell.bound_source = key;
+                            cell.bound_has_icon = has_icon;
+                            cell.bound_surface_gen = generation;
+                            (&cell.glyph, &cell.backdrop)
+                        };
+                        if let (Some(glyph), Some(halo)) = (glyph, halo) {
+                            Self::bind_icon_group(glyph, halo, surface.as_ref(), backdrop.as_ref());
                         }
                     }
                     if let (Some(cell), Some(sec_node)) = (
@@ -683,32 +672,6 @@ impl DockState {
                     ) {
                         let rect = cell_rect(*cell);
                         place_cell(sec_node, rect);
-                    }
-                    // Members 3 and 4 ride the dedicated mosaic cells.
-                    for (cell_i, binding) in member_bindings.iter().enumerate().skip(1) {
-                        let Some(cell_vis) =
-                            self.slot_visuals[idx].mosaic_cells.get_mut(cell_i - 1)
-                        else {
-                            continue;
-                        };
-                        if cell_vis.bound_source != binding.0
-                            || cell_vis.bound_has_icon != binding.3
-                            || cell_vis.bound_surface_gen != binding.4
-                        {
-                            if let (Some(glyph), Some(backdrop_node)) =
-                                (&cell_vis.glyph, &cell_vis.backdrop)
-                            {
-                                Self::bind_icon_group(
-                                    glyph,
-                                    backdrop_node,
-                                    binding.1.as_ref(),
-                                    binding.2.as_ref(),
-                                );
-                            }
-                            cell_vis.bound_source.clone_from(&binding.0);
-                            cell_vis.bound_has_icon = binding.3;
-                            cell_vis.bound_surface_gen = binding.4;
-                        }
                     }
                     for (cell_i, cell_vis) in self.slot_visuals[idx].mosaic_cells.iter().enumerate()
                     {
@@ -1031,7 +994,7 @@ impl DockState {
             }
         }
 
-        self.update_stack_visuals(&stack_rects, pill_rect, icon_size);
+        self.update_stack_visuals(stack_rects, pill_rect, icon_size);
         if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
             && let Some(visual) = self.stack_visuals.get(sdrag.from_index)
         {
@@ -1063,7 +1026,7 @@ impl DockState {
         });
         let media_chip_radius_px = dcomp::preview_chip_radius(widget_h) * dpi;
         let mut lifted_widget = None;
-        for (orig_idx, rect) in widget_rects {
+        for (orig_idx, rect) in widget_rects.drain(..) {
             let wv = &mut self.widget_visuals[orig_idx];
             let (main_start, main_end) = axis.main_span(rect);
             let (cross_start, cross_end) = axis.cross_span(rect);
@@ -1638,6 +1601,7 @@ impl DockState {
             self.tooltip_node.hide();
         }
 
+        self.frame_scratch = scratch;
         self.dcomp.commit_if_dirty();
         self.sync_input_region();
     }

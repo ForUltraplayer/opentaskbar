@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 use crate::dock::dynamic_island::*;
+use crate::dock::{hiword_i16, loword_i16};
 
 impl DynamicIslandWindow {
     pub(crate) fn move_widget_order(&mut self, wid: &str, offset: i32) {

@@ -1347,7 +1347,9 @@ impl WidgetRuntime {
                 checked: now,
             });
         }
-        &self.tooltip_text.as_ref().unwrap().text
+        self.tooltip_text
+            .as_ref()
+            .map_or("", |cache| cache.text.as_str())
     }
 
     /// Names of the devices the BluetoothBattery chip shows, in tile order.

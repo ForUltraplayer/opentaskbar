@@ -831,7 +831,25 @@ pub(crate) struct KeyboardFocusSurface {
     pub(crate) surface: IDCompositionSurface,
 }
 
+#[derive(Default)]
+pub(crate) struct FrameScratch {
+    pub(crate) app_centers: Vec<f32>,
+    pub(crate) stack_rects: Vec<DipRect>,
+    pub(crate) widget_rects: Vec<(usize, DipRect)>,
+}
+
+impl FrameScratch {
+    pub(crate) fn reset(&mut self, slots: usize, start: f32, stacks: usize) {
+        self.app_centers.clear();
+        self.app_centers.resize(slots, start);
+        self.stack_rects.clear();
+        self.stack_rects.resize(stacks, DipRect::default());
+        self.widget_rects.clear();
+    }
+}
+
 pub struct DockState {
+    pub(crate) frame_scratch: FrameScratch,
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
     pub(crate) all_monitors: Vec<MonitorInfo>,
@@ -1581,6 +1599,7 @@ impl DockState {
             bin_full_surf_px,
             bin_is_full,
             widget_visuals: Vec::new(),
+            frame_scratch: FrameScratch::default(),
             stack_visuals: Vec::new(),
             folder_snapshots: FolderSnapshotCache::default(),
             pending_folder_snapshots: Arc::new(Mutex::new(Vec::new())),

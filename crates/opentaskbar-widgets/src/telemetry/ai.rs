@@ -703,6 +703,19 @@ pub fn read_dpapi_secret_for_widget(name: &str, slug: &str) -> Option<String> {
     read_dpapi_secret(&scoped)
 }
 
+fn secret_parent(path: &std::path::Path) -> &std::path::Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."))
+}
+
+#[test]
+fn relative_secret_paths_use_the_current_directory() {
+    use std::path::Path;
+    assert_eq!(secret_parent(Path::new("key.txt")), Path::new("."));
+    assert_eq!(secret_parent(Path::new("keys/key.txt")), Path::new("keys"));
+}
+
 /// Encrypts and stores a secret using the same per-user DPAPI format as the reference app.
 pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
     let Some(path) = secret_file_path(secret_key) else {
@@ -750,8 +763,7 @@ pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
     unsafe {
         LocalFree(out_blob.pbData.cast());
     }
-    if std::fs::create_dir_all(path.parent().expect("secret file has a parent directory")).is_err()
-    {
+    if std::fs::create_dir_all(secret_parent(&path)).is_err() {
         return false;
     }
     let tmp = guid_tmp_path(&path);

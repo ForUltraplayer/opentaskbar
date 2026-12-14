@@ -57,3 +57,13 @@ fn confirm_only_accepts_explicit_yes() {
     assert!(!confirm_answer(2)); // IDCANCEL (Escape)
     assert!(!confirm_answer(0)); // creation failure
 }
+
+#[test]
+fn prompt_inherits_only_the_owner_topmost_flag() {
+    use super::{WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, prompt_ex_style};
+    let top = WS_EX_DLGMODALFRAME | WS_EX_TOPMOST;
+    assert_eq!(prompt_ex_style(None), top);
+    assert_eq!(prompt_ex_style(Some(0)), WS_EX_DLGMODALFRAME);
+    assert_eq!(prompt_ex_style(Some(0x100)), WS_EX_DLGMODALFRAME);
+    assert_eq!(prompt_ex_style(Some(0x100 | WS_EX_TOPMOST)), top);
+}

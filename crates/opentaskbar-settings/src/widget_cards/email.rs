@@ -28,7 +28,7 @@ impl SettingsView {
         }
     }
 
-    fn edit_email_client_id(&mut self, cx: &mut Context<Self>) {
+    fn edit_email_client_id(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.settings_unreadable.is_some() {
             return;
         }
@@ -36,9 +36,10 @@ impl SettingsView {
         let title = loc::t("EmailClientId");
         let hint = loc::t("EmailClientIdDescription");
         let is_dark = self.is_dark();
+        let owner = Self::window_hwnd(window);
         run_modal_then(
             cx,
-            move || prompt::ask_name(0, is_dark, &title, &hint, &current),
+            move || prompt::ask_name(owner, is_dark, &title, &hint, &current),
             move |this, entered, cx| {
                 let Some(entered) = entered else {
                     return;
@@ -69,7 +70,7 @@ impl SettingsView {
         );
     }
 
-    fn edit_google_email_client_id(&mut self, cx: &mut Context<Self>) {
+    fn edit_google_email_client_id(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.settings_unreadable.is_some() {
             return;
         }
@@ -77,9 +78,10 @@ impl SettingsView {
         let title = loc::t("GoogleEmailClientId");
         let hint = loc::t("GoogleEmailClientIdDescription");
         let is_dark = self.is_dark();
+        let owner = Self::window_hwnd(window);
         run_modal_then(
             cx,
-            move || prompt::ask_name(0, is_dark, &title, &hint, &current),
+            move || prompt::ask_name(owner, is_dark, &title, &hint, &current),
             move |this, entered, cx| {
                 let Some(entered) = entered else {
                     return;
@@ -116,7 +118,7 @@ impl SettingsView {
         }
         let client_id = self.settings.google_email_client_id();
         let Some(client_id) = settings::normalized_google_client_id(&client_id) else {
-            self.edit_google_email_client_id(cx);
+            self.edit_google_email_client_id(window, cx);
             return;
         };
         self.email_connect_focus.focus(window);
@@ -162,7 +164,7 @@ impl SettingsView {
         }
         let client_id = self.settings.email_client_id();
         if settings::normalized_microsoft_client_id(&client_id).is_none() {
-            self.edit_email_client_id(cx);
+            self.edit_email_client_id(window, cx);
             return;
         }
         self.email_consent_open = true;
@@ -254,7 +256,7 @@ impl SettingsView {
             loc::t("EmailConfigureClientId"),
             ButtonVariant::Secondary,
             writable,
-            cx.listener(|this, _, _, cx| this.edit_email_client_id(cx)),
+            cx.listener(|this, _, window, cx| this.edit_email_client_id(window, cx)),
         );
         let google_client_id = self.settings.google_email_client_id();
         let google_client_id_description = if google_client_id.is_empty() {
@@ -268,7 +270,7 @@ impl SettingsView {
             loc::t("EmailConfigureClientId"),
             ButtonVariant::Secondary,
             writable,
-            cx.listener(|this, _, _, cx| this.edit_google_email_client_id(cx)),
+            cx.listener(|this, _, window, cx| this.edit_google_email_client_id(window, cx)),
         );
         let gmail_connect_button = button_with_state(
             "gmail-account-connect",

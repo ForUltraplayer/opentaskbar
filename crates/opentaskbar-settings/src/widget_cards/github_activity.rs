@@ -212,7 +212,7 @@ impl SettingsView {
             loc::t("GitHubActivityAccount"),
             Some(description.into()),
             key_controls,
-            SettingRowLayout::Inline,
+            SettingRowLayout::Stack,
         )
         .into_any_element()
     }
@@ -232,13 +232,14 @@ impl SettingsView {
             loc::t("GitHubActivityChooseRepository"),
             ButtonVariant::Secondary,
             settings_writable,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 let title = loc::t("GitHubActivityRepository");
                 let hint = loc::t("GitHubActivityRepositoryDescription");
                 let is_dark = this.is_dark();
+                let owner = Self::window_hwnd(window);
                 run_modal_then(
                     cx,
-                    move || prompt::ask_name(0, is_dark, &title, &hint, ""),
+                    move || prompt::ask_name(owner, is_dark, &title, &hint, ""),
                     |this, entered, cx| {
                         let Some(entered) = entered else { return };
                         let Some(repository) = settings::normalized_github_repository(&entered)
@@ -284,7 +285,7 @@ impl SettingsView {
                 loc::t("GitHubActivityRepository"),
                 Some(description.into()),
                 add_button,
-                SettingRowLayout::Inline,
+                SettingRowLayout::Stack,
             )
             .into_any_element(),
         );
@@ -384,13 +385,14 @@ impl SettingsView {
             loc::t("GitHubActivityAccount"),
             ButtonVariant::Secondary,
             settings_writable,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 let title = loc::t("GitHubActivityAccount");
                 let hint = loc::t("GitHubActivityExtraAccountDescription");
                 let is_dark = this.is_dark();
+                let owner = Self::window_hwnd(window);
                 run_modal_then(
                     cx,
-                    move || prompt::ask_name(0, is_dark, &title, &hint, ""),
+                    move || prompt::ask_name(owner, is_dark, &title, &hint, ""),
                     |this, entered, cx| {
                         let Some(entered) = entered else { return };
                         let Some(username) = settings::normalized_github_username(&entered) else {
@@ -435,7 +437,7 @@ impl SettingsView {
                 loc::t("GitHubActivityAccount"),
                 Some(username_description.into()),
                 add_username_button,
-                SettingRowLayout::Inline,
+                SettingRowLayout::Stack,
             )
             .into_any_element(),
         );

@@ -82,9 +82,10 @@ impl DockState {
         let cleared_keyboard_nav = self.clear_keyboard_navigation(true);
         self.pointer_over_content = self.hit_test_dips(mx, my);
         if cleared_keyboard_nav {
-            self.update_visuals();
+            self.update_visuals(); // Also synchronizes the input region.
+        } else {
+            self.sync_input_region();
         }
-        self.sync_input_region();
         if !self.tracking_mouse {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,

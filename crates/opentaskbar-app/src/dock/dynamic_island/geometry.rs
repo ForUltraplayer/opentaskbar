@@ -202,14 +202,6 @@ pub const DEFAULT_WIDGET_ORDER: &[&str] = &DEFAULT_WIDGET_ORDER_ARRAY;
 
 use opentaskbar_core::wide;
 
-pub fn loword_i16(v: isize) -> f32 {
-    (v as u32 & 0xffff) as i16 as f32
-}
-
-pub fn hiword_i16(v: isize) -> f32 {
-    ((v as u32 >> 16) & 0xffff) as i16 as f32
-}
-
 /// Island-local rectangle in DIPs: `(left, top, right, bottom)`.
 pub type DipRect = (f32, f32, f32, f32);
 
