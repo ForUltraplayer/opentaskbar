@@ -64,12 +64,14 @@ pub(super) struct Visuals {
     badge_layer: VisualNode,
     badge_clip: IDCompositionRectangleClip,
     badge: IDCompositionSurface,
+    grip: IDCompositionSurface,
     done: VisualNode,
     done_sep: VisualNode,
 }
 
 pub(super) struct Item {
     badge: VisualNode,
+    grip: VisualNode,
     pub(super) hit: Option<(ContentItem, DipRect)>,
     pub(super) badge_hit: Option<(&'static str, Badge)>,
 }
@@ -116,6 +118,37 @@ fn badge_surface(
                 ),
                 &ink,
             );
+        }
+        Ok(())
+    })
+}
+
+/// 6-dot drag grip (`⋮⋮`) shown on movable items in edit mode.
+fn grip_surface(
+    engine: &DcompEngine,
+    dpi: f32,
+    palette: &design::Palette,
+) -> Result<IDCompositionSurface> {
+    let w = (8.0 * dpi).ceil() as u32;
+    let h = (14.0 * dpi).ceil() as u32;
+    engine.draw_surface(w, h, |dc, fw, fh| {
+        let (r, g, b) = palette.text_secondary;
+        let dot_r = (0.9 * dpi).max(1.0);
+        let cols = [fw * 0.30, fw * 0.70];
+        let rows = [fh * 0.20, fh * 0.50, fh * 0.80];
+        // SAFETY: draw_surface owns the active context and the brush is local.
+        unsafe {
+            let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 1.0), None)?;
+            for &cx in &cols {
+                for &cy in &rows {
+                    let dot = D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: cy },
+                        radiusX: dot_r,
+                        radiusY: dot_r,
+                    };
+                    dc.FillEllipse(&raw const dot, &brush);
+                }
+            }
         }
         Ok(())
     })
@@ -336,6 +369,7 @@ impl DockState {
             badge_layer,
             badge_clip,
             badge: badge_surface(&self.dcomp, self.dpi, &palette)?,
+            grip: grip_surface(&self.dcomp, self.dpi, &palette)?,
             done,
             done_sep,
         });
@@ -517,8 +551,12 @@ impl DockState {
                 let badge = self.dcomp.create_node()?;
                 badge.try_set_content(Some(&v.badge))?;
                 v.badge_layer.add_child(&badge);
+                let grip = self.dcomp.create_node()?;
+                grip.try_set_content(Some(&v.grip))?;
+                v.badge_layer.add_child(&grip);
                 v.items.push(Item {
                     badge,
+                    grip,
                     hit: None,
                     badge_hit: None,
                 });
@@ -527,6 +565,32 @@ impl DockState {
             item.hit = Some((cell.item, rect));
             if hovered == Some(cell.item) {
                 hover_rect = Some(rect);
+            }
+            // Show the 6-dot drag grip on movable items (widgets, apps, stacks).
+            let show_grip = source != Some(cell.item)
+                && matches!(
+                    cell.item,
+                    ContentItem::Widget(_) | ContentItem::App(_) | ContentItem::Stack(_)
+                );
+            if show_grip {
+                let (m0, _) = axis.main_span(rect);
+                let (c0, c1) = axis.cross_span(rect);
+                let grip_main = if matches!(cell.item, ContentItem::Widget(_)) {
+                    m0 + 2.0
+                } else {
+                    m0
+                };
+                let grip_cross = (c0 + c1) * 0.5 - 7.0;
+                let (gx, gy) = axis.point(grip_main, grip_cross);
+                let grip_alpha = p * if hovered == Some(cell.item) {
+                    0.90
+                } else {
+                    0.42
+                };
+                item.grip
+                    .set_rect_and_opacity(1.0, 1.0, px(gx), px(gy), grip_alpha);
+            } else {
+                item.grip.hide();
             }
             let Some(id) = id.filter(|_| source != Some(cell.item)) else {
                 continue;
@@ -551,6 +615,9 @@ impl DockState {
         for item in &v.items {
             if item.badge_hit.is_none() {
                 item.badge.hide();
+            }
+            if item.hit.is_none() {
+                item.grip.hide();
             }
         }
         let corner = HOVER_RADIUS * layout::small_dock_factor(b - t);
