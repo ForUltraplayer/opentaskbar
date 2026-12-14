@@ -1,6 +1,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones)]
+use crate::components::setting_section;
 use crate::*;
 
 use crate::pages::themes::ThemeCardSpec;
@@ -628,7 +629,7 @@ impl SettingsView {
                     .child(preset_grid)
                     .into_any_element(),
             );
-            out.push(section_card(t, loc::t("SectionTheme"), glass_rows).into_any_element());
+            out.push(setting_section(loc::t("SectionTheme"), glass_rows));
         }
 
         // ---------------------------------------------------------------------
@@ -1189,54 +1190,50 @@ impl SettingsView {
             );
 
             // Shell button icon colors
-            out.push(
-                section_card(
-                    t,
-                    loc::t("SectionShellButtonColors"),
-                    vec![
-                        self.setting_row(
-                            Some("StartButtonColor"),
+            out.push(setting_section(
+                loc::t("SectionShellButtonColors"),
+                vec![
+                    self.setting_row(
+                        Some("StartButtonColor"),
+                        t,
+                        None,
+                        loc::t("StartButtonColor"),
+                        None,
+                        self.shell_color_control(
                             t,
-                            None,
-                            loc::t("StartButtonColor"),
-                            None,
-                            self.shell_color_control(
-                                t,
-                                cx,
-                                opentaskbar_ui::chip_spec::ShellButton::Start,
-                            ),
-                            SettingRowLayout::Inline,
+                            cx,
+                            opentaskbar_ui::chip_spec::ShellButton::Start,
                         ),
-                        self.setting_row(
-                            Some("SearchButtonColor"),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("SearchButtonColor"),
+                        t,
+                        None,
+                        loc::t("SearchButtonColor"),
+                        None,
+                        self.shell_color_control(
                             t,
-                            None,
-                            loc::t("SearchButtonColor"),
-                            None,
-                            self.shell_color_control(
-                                t,
-                                cx,
-                                opentaskbar_ui::chip_spec::ShellButton::Search,
-                            ),
-                            SettingRowLayout::Inline,
+                            cx,
+                            opentaskbar_ui::chip_spec::ShellButton::Search,
                         ),
-                        self.setting_row(
-                            Some("TaskViewButtonColor"),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("TaskViewButtonColor"),
+                        t,
+                        None,
+                        loc::t("TaskViewButtonColor"),
+                        None,
+                        self.shell_color_control(
                             t,
-                            None,
-                            loc::t("TaskViewButtonColor"),
-                            None,
-                            self.shell_color_control(
-                                t,
-                                cx,
-                                opentaskbar_ui::chip_spec::ShellButton::TaskView,
-                            ),
-                            SettingRowLayout::Inline,
+                            cx,
+                            opentaskbar_ui::chip_spec::ShellButton::TaskView,
                         ),
-                    ],
-                )
-                .into_any_element(),
-            );
+                        SettingRowLayout::Inline,
+                    ),
+                ],
+            ));
         }
 
         // ---------------------------------------------------------------------
@@ -1309,64 +1306,59 @@ impl SettingsView {
                 .collect();
             let shift_minutes = self.settings.burn_in_shift_minutes.clamp(5, 120);
 
-            out.push(
-                section_card(
-                    t,
-                    loc::t("ThemeSectionTypography"),
-                    vec![
-                        self.setting_row(
-                            Some("UiFontFamily"),
+            out.push(setting_section(
+                loc::t("ThemeSectionTypography"),
+                vec![
+                    self.setting_row(
+                        Some("UiFontFamily"),
+                        t,
+                        None,
+                        loc::t("UiFontFamily"),
+                        None,
+                        self.make_searchable_dropdown(
+                            "ui-font-family",
                             t,
-                            None,
-                            loc::t("UiFontFamily"),
-                            None,
-                            self.make_searchable_dropdown(
-                                "ui-font-family",
-                                t,
-                                &self.font_picker_focus,
-                                &font_options,
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
+                            &self.font_picker_focus,
+                            &font_options,
+                            cx,
                         ),
-                        self.setting_row(
-                            Some("UiFontSize"),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("UiFontSize"),
+                        t,
+                        None,
+                        loc::t("UiFontSize"),
+                        None,
+                        self.setting_slider(
+                            "ui-font-size",
                             t,
-                            None,
-                            loc::t("UiFontSize"),
-                            None,
-                            self.setting_slider(
-                                "ui-font-size",
-                                t,
-                                (self.settings.ui_font_size - 9.0) / 15.0,
-                                16,
-                                loc::t_fmt(
-                                    "PixelsValue",
-                                    &[&(self.settings.ui_font_size.round() as i32).to_string()],
-                                ),
-                                |this, i, _, cx| {
-                                    let next = (9.0 + i as f32).clamp(9.0, 24.0);
-                                    if (this.settings.ui_font_size - next).abs() > 0.01 {
-                                        this.settings.ui_font_size = next;
-                                        fonts::apply_settings(&this.settings);
-                                        this.auto_save(cx);
-                                    }
-                                },
-                                cx,
+                            (self.settings.ui_font_size - 9.0) / 15.0,
+                            16,
+                            loc::t_fmt(
+                                "PixelsValue",
+                                &[&(self.settings.ui_font_size.round() as i32).to_string()],
                             ),
-                            SettingRowLayout::Inline,
+                            |this, i, _, cx| {
+                                let next = (9.0 + i as f32).clamp(9.0, 24.0);
+                                if (this.settings.ui_font_size - next).abs() > 0.01 {
+                                    this.settings.ui_font_size = next;
+                                    fonts::apply_settings(&this.settings);
+                                    this.auto_save(cx);
+                                }
+                            },
+                            cx,
                         ),
-                    ],
-                )
-                .into_any_element(),
-            );
+                        SettingRowLayout::Inline,
+                    ),
+                ],
+            ));
 
             out.push(
                 self.highlight_target(
                     "SurfaceTrueBlack",
                     t,
-                    section_card(
-                        t,
+                    div().w_full().flex().flex_col().child(setting_section(
                         loc::t("SectionDisplayCare"),
                         vec![
                             self.setting_row(
@@ -1523,7 +1515,7 @@ impl SettingsView {
                                 SettingRowLayout::Inline,
                             ),
                         ],
-                    ),
+                    )),
                 )
                 .into_any_element(),
             );

@@ -2,6 +2,10 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::*;
+use plainui::components::{EmptyState, Typography};
+use plainui::semantic::SemanticColor;
+use plainui::style::Style;
+use plainui::tokens::{TextSize, Weight};
 
 impl SettingsView {
     /// Catalog built from the live settings so conditionally rendered rows
@@ -118,17 +122,18 @@ impl SettingsView {
         let matches = settings_search::search(&catalog, query);
         if matches.is_empty() {
             return vec![
-                div()
-                    .w_full()
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .bg(rgba(t.surface))
-                    .px(px(18.0))
-                    .py(px(22.0))
-                    .text_size(px(fonts::scaled_size(13.0)))
-                    .text_color(rgba(t.text_secondary))
-                    .child(loc::t("SettingsSearchEmpty"))
+                EmptyState::new()
+                    .description(loc::t("SettingsSearchEmpty"))
+                    .style(
+                        Style::new()
+                            .w_percent(1.0)
+                            .rounded(12.0)
+                            .border_width(t.border_width)
+                            .border_semantic(SemanticColor::Border)
+                            .bg_semantic(SemanticColor::Surface)
+                            .px(18.0)
+                            .py(22.0),
+                    )
                     .into_any_element(),
             ];
         }
@@ -140,10 +145,10 @@ impl SettingsView {
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(13.0)))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(loc::t("SettingsSearchResults")),
+                    Typography::new(loc::t("SettingsSearchResults"))
+                        .size(TextSize::Base)
+                        .weight(Weight::SemiBold)
+                        .color(SemanticColor::Foreground),
                 )
                 .child(badge(t, matches.len().to_string(), true))
                 .into_any_element(),
@@ -151,54 +156,90 @@ impl SettingsView {
 
         let hover_bg = t.surface_hover;
         let hover_border = t.line_strong;
-        for (index, entry) in matches.into_iter().enumerate() {
+        for entry in matches {
             let target = entry.clone();
+            let key_target = entry.clone();
             let title = entry.title.clone();
             let location = loc::t_fmt(
                 "SettingsSearchResultLocation",
                 &[&entry.page.title(), &entry.section],
             );
+            // The tab stop is the catalog entry, not its rank in this result list.
+            // An index id would keep focus on the same slot after the query changes
+            // and Enter would open a different row. The handle is cached by that id.
+            let result_id =
+                SharedString::from(format!("search-result-{:?}-{}", entry.page, entry.row_id));
+            let focus = self.switch_focus_handle(&gpui::ElementId::from(result_id.clone()), cx);
+            let focus_key = focus.clone();
             blocks.push(
-                div()
-                    .id(SharedString::from(format!("search-result-{index}")))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(14.0))
-                    .py(px(11.0))
-                    .rounded(px(10.0))
-                    .bg(rgba(t.surface))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgba(hover_bg)).border_color(rgba(hover_border)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_search_result(target.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_size(px(fonts::scaled_size(13.0)))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgba(t.text_primary))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fonts::scaled_size(11.0)))
-                                    .text_color(rgba(t.text_secondary))
-                                    .child(location),
-                            ),
-                    )
-                    .child(icon_glyph("\u{E76B}", 12.0, t.text_secondary))
-                    .into_any_element(),
+                apply_focus_ring(
+                    div()
+                        .id(result_id)
+                        .track_focus(&focus)
+                        .tab_index(0)
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .rounded(px(10.0))
+                        .bg(rgba(t.surface))
+                        .border_1()
+                        .border_color(rgba(t.border))
+                        .cursor_pointer(),
+                    t,
+                    FocusPolicy::FocusVisible,
+                )
+                .hover(move |style| style.bg(rgba(hover_bg)).border_color(rgba(hover_border)))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    // Enter is handled below. GPUI also turns that key into a click on
+                    // key-up; accepting both would open the result twice.
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        return;
+                    }
+                    this.open_search_result(target.clone(), cx);
+                }))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    if !focus_key.is_focused(window) || this.search_focus.is_focused(window) {
+                        return;
+                    }
+                    if this
+                        .ime_marked
+                        .as_ref()
+                        .is_some_and(|(field, _)| matches!(field, ActiveTextField::Search))
+                    {
+                        return;
+                    }
+                    let stroke = &ev.keystroke;
+                    if ev.is_held
+                        || ev.prefer_character_input
+                        || stroke.is_ime_in_progress()
+                        || stroke.modifiers.modified()
+                        || stroke.key.as_str() != "enter"
+                    {
+                        return;
+                    }
+                    this.open_search_result(key_target.clone(), cx);
+                    cx.stop_propagation();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            Typography::new(title)
+                                .size(TextSize::Base)
+                                .weight(Weight::Medium)
+                                .color(SemanticColor::Foreground),
+                        )
+                        .child(Typography::caption(location)),
+                )
+                .child(icon_glyph("\u{E76B}", 12.0, t.text_secondary))
+                .into_any_element(),
             );
         }
         blocks

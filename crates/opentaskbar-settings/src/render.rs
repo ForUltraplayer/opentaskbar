@@ -348,6 +348,67 @@ impl EntityInputHandler for SettingsView {
     }
 }
 
+fn sidebar_back_item(
+    id: &'static str,
+    t: &UiTheme,
+    icon_rail: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let hover = t.surface_hover;
+    apply_focus_ring(
+        div()
+            .id(id)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(42.0))
+            .gap(px(10.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgba(hover))),
+        t,
+        FocusPolicy::FocusVisible,
+    )
+    .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
+    .when(!icon_rail, |row| {
+        row.child(
+            div()
+                .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgba(t.text_primary))
+                .child(loc::t("Settings")),
+        )
+    })
+    .on_click(on_click)
+    .into_any_element()
+}
+
+fn sidebar_section_heading(
+    t: &UiTheme,
+    label: impl Into<SharedString>,
+    top_pad: f32,
+    bottom_pad: f32,
+) -> AnyElement {
+    div()
+        .pt(px(top_pad))
+        .pb(px(bottom_pad))
+        .px(px(12.0))
+        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+        .line_height(px(fonts::scaled_role_line_height(TypeRole::Compact)))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgba(t.text_secondary))
+        .child(label.into())
+        .into_any_element()
+}
+
+fn theme_pack_sidebar_counts(specs: &[crate::pages::themes::ThemeCardSpec]) -> (usize, usize) {
+    let built_in = specs.iter().filter(|spec| spec.is_built_in).count();
+    (built_in, specs.len() - built_in)
+}
+
 fn page_motion(generation: u64, reduced: bool) -> Option<u32> {
     let ms = settings_transition_ms(reduced);
     (generation > 0 && ms > 0).then_some(ms)
@@ -380,6 +441,9 @@ impl Render for SettingsView {
                 settings_page_slide_direction(self.last_rendered_page, self.page);
             self.sidebar_scroll_handle
                 .set_offset(gpui::point(px(0.0), px(0.0)));
+            if self.page == SettingsPage::Themes {
+                self.theme_packs_cache = None;
+            }
             self.last_rendered_page = self.page;
             self.page_transition_generation = self.page_transition_generation.wrapping_add(1);
         }
@@ -517,56 +581,29 @@ impl Render for SettingsView {
                 text_primary: t.accent,
                 ..t
             };
-            items.push(
-                apply_focus_ring(
-                    div()
-                        .id("gallery-back")
-                        .tab_index(0)
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .h(px(42.0))
-                        .gap(px(10.0))
-                        .px(px(10.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgba(t.surface_hover))),
-                    &t,
-                    FocusPolicy::FocusVisible,
-                )
-                .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
-                .when(!icon_rail, |row| {
-                    row.child(
-                        div()
-                            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(loc::t("Settings")),
-                    )
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
+            items.push(sidebar_back_item(
+                "gallery-back",
+                &t,
+                icon_rail,
+                cx.listener(|this, _, _, cx| {
                     this.clear_search();
                     this.page = SettingsPage::Dock;
                     this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
                     cx.notify();
-                }))
-                .into_any_element(),
-            );
+                }),
+            ));
             for (index, category) in ["All", "Active"]
                 .into_iter()
                 .chain(widgets::WIDGET_CATEGORIES.iter().copied())
                 .enumerate()
             {
                 if index == 2 && !icon_rail {
-                    items.push(
-                        div()
-                            .pt(px(20.0))
-                            .pb(px(6.0))
-                            .px(px(12.0))
-                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(loc::t("WidgetCategories"))
-                            .into_any_element(),
-                    );
+                    items.push(sidebar_section_heading(
+                        &t,
+                        loc::t("WidgetCategories"),
+                        20.0,
+                        6.0,
+                    ));
                 }
                 let glyph = match category {
                     "All" => "\u{E80A}",
@@ -623,57 +660,29 @@ impl Render for SettingsView {
             .into_any_element();
             (items, vec![general, make_nav(SettingsPage::AiAccounts, cx)])
         } else if theme_gallery {
-            let all_packs = theme_packs::discover(&Self::themes_root());
-            let built_in_count = all_packs
-                .iter()
-                .filter(|pack| theme_packs::is_built_in(&pack.id))
-                .count()
-                + 1;
-            let custom_count = all_packs
-                .iter()
-                .filter(|pack| !theme_packs::is_built_in(&pack.id))
-                .count();
+            let (built_in_count, custom_count) = self
+                .theme_packs_cache
+                .as_ref()
+                .map(|(_, specs)| theme_pack_sidebar_counts(specs))
+                .unwrap_or((0, 0));
             let rail = UiTheme {
                 surface_muted: t.accent_soft,
                 text_primary: t.accent,
                 ..t
             };
             let mut items = Vec::new();
-            items.push(
-                apply_focus_ring(
-                    div()
-                        .id("theme-gallery-back")
-                        .tab_index(0)
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .h(px(42.0))
-                        .gap(px(10.0))
-                        .px(px(10.0))
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgba(t.surface_hover))),
-                    &t,
-                    FocusPolicy::FocusVisible,
-                )
-                .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
-                .when(!icon_rail, |row| {
-                    row.child(
-                        div()
-                            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(loc::t("Settings")),
-                    )
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
+            items.push(sidebar_back_item(
+                "theme-gallery-back",
+                &t,
+                icon_rail,
+                cx.listener(|this, _, _, cx| {
                     this.clear_search();
                     this.theme_studio_open = false;
                     this.page = SettingsPage::Dock;
                     this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
                     cx.notify();
-                }))
-                .into_any_element(),
-            );
+                }),
+            ));
             let make_theme_nav = |id: &'static str,
                                   glyph: &'static str,
                                   label: String,
@@ -711,16 +720,7 @@ impl Render for SettingsView {
                 cx,
             ));
             if !icon_rail {
-                items.push(
-                    div()
-                        .pt(px(16.0))
-                        .pb(px(4.0))
-                        .px(px(12.0))
-                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                        .text_color(rgba(t.text_secondary))
-                        .child(loc::t("ThemePack"))
-                        .into_any_element(),
-                );
+                items.push(sidebar_section_heading(&t, loc::t("ThemePack"), 16.0, 4.0));
             }
             items.push(make_theme_nav(
                 "nav-theme-builtin",
@@ -739,16 +739,7 @@ impl Render for SettingsView {
                 cx,
             ));
             if !icon_rail {
-                items.push(
-                    div()
-                        .pt(px(16.0))
-                        .pb(px(4.0))
-                        .px(px(12.0))
-                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                        .text_color(rgba(t.text_secondary))
-                        .child(loc::t("Settings"))
-                        .into_any_element(),
-                );
+                items.push(sidebar_section_heading(&t, loc::t("Settings"), 16.0, 4.0));
             }
             items.push(make_theme_nav(
                 "nav-theme-glass",

@@ -1,4 +1,60 @@
+use opentaskbar_design::tokens::TypeRole;
+use plainui::components::{
+    Button, ButtonSize as PlainButtonSize, ButtonStyleOverride,
+    ButtonVariant as PlainButtonVariant, Typography,
+};
+use plainui::semantic::SemanticColor;
+use plainui::style::{Style, StyleColor};
+use plainui::tokens::Weight;
+
+use crate::plainui_theme::rgba_u32_to_hsla;
 use crate::*;
+
+fn email_consent_button_height() -> f32 {
+    fonts::control_min_height(48.0, TypeRole::Caption.spec().size_dip, 15.0)
+}
+
+fn email_consent_button_border_color(t: &UiTheme, focused: bool) -> u32 {
+    if focused { t.focus_indicator } else { t.border }
+}
+
+fn email_consent_action_button(
+    id: impl Into<gpui::ElementId>,
+    t: &UiTheme,
+    label: impl Into<SharedString>,
+    focus_handle: FocusHandle,
+    focused: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let height = email_consent_button_height();
+    let border_color = email_consent_button_border_color(t, focused);
+    let focus_indicator = t.focus_indicator;
+    Button::with_id(id, label)
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .full_width(true)
+        .focus_handle(focus_handle)
+        .style_override(ButtonStyleOverride {
+            border_color: Some(rgba_u32_to_hsla(border_color)),
+            hover_background: Some(rgba_u32_to_hsla(t.surface_hover)),
+            ..ButtonStyleOverride::default()
+        })
+        .style(
+            Style::new()
+                .h(height)
+                .min_h(height)
+                .px(12.0)
+                .py(14.0)
+                .rounded(10.0)
+                .font_size(fonts::scaled_role_size(TypeRole::Caption))
+                .border_width(if focused { 2.0 } else { t.border_width }),
+        )
+        .focus(move |s| {
+            s.border_width(2.0)
+                .border_color(StyleColor::Custom(rgba_u32_to_hsla(focus_indicator)))
+        })
+        .on_click(on_click)
+}
 
 impl SettingsView {
     fn refresh_email_account_summary(&mut self) {
@@ -250,61 +306,73 @@ impl SettingsView {
         } else {
             loc::t("EmailClientIdConfigured")
         };
-        let client_id_button = button_with_state(
+        let client_id_button = Button::with_id(
             "email-client-id-configure",
-            t,
             loc::t("EmailConfigureClientId"),
-            ButtonVariant::Secondary,
-            writable,
-            cx.listener(|this, _, window, cx| this.edit_email_client_id(window, cx)),
-        );
+        )
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .disabled(!writable)
+        .style_override(crate::plainui_theme::secondary_button_override(t))
+        .on_click(cx.listener(|this, _, window, cx| this.edit_email_client_id(window, cx)));
         let google_client_id = self.settings.google_email_client_id();
         let google_client_id_description = if google_client_id.is_empty() {
             loc::t("GoogleEmailClientIdDescription")
         } else {
             loc::t("EmailClientIdConfigured")
         };
-        let google_client_id_button = button_with_state(
+        let google_client_id_button = Button::with_id(
             "google-email-client-id-configure",
-            t,
             loc::t("EmailConfigureClientId"),
-            ButtonVariant::Secondary,
-            writable,
-            cx.listener(|this, _, window, cx| this.edit_google_email_client_id(window, cx)),
-        );
-        let gmail_connect_button = button_with_state(
+        )
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .disabled(!writable)
+        .style_override(crate::plainui_theme::secondary_button_override(t))
+        .on_click(cx.listener(|this, _, window, cx| this.edit_google_email_client_id(window, cx)));
+        let gmail_connect_button = Button::with_id(
             "gmail-account-connect",
-            t,
             if self.email_connecting {
                 loc::t("EmailConnecting")
             } else {
                 loc::t("EmailConnectGmail")
             },
-            ButtonVariant::Secondary,
-            writable && !self.email_connecting,
-            cx.listener(|this, _, window, cx| this.connect_gmail_account_flow(window, cx)),
-        );
-        let connect_button = button_with_focus(
+        )
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .disabled(!writable || self.email_connecting)
+        .style_override(crate::plainui_theme::secondary_button_override(t))
+        .on_click(cx.listener(|this, _, window, cx| this.connect_gmail_account_flow(window, cx)));
+        let connect_enabled = writable && !self.email_connecting && !self.email_client_id_changed;
+        let connect_button = Button::with_id(
             "email-account-connect",
-            t,
             if self.email_connecting {
                 loc::t("EmailConnecting")
             } else {
                 loc::t("EmailConnect")
             },
-            ButtonVariant::Primary,
-            writable && !self.email_connecting && !self.email_client_id_changed,
-            self.email_connect_focus.clone(),
-            cx.listener(|this, _, window, cx| this.begin_email_connection(window, cx)),
-        );
-        let disconnect_button = button_with_state(
-            "email-account-disconnect",
-            t,
-            loc::t("EmailDisconnect"),
-            ButtonVariant::Secondary,
-            writable && self.email_credentials_present && !self.email_connecting,
-            cx.listener(|this, _, _, cx| this.disconnect_email_accounts(cx)),
-        );
+        )
+        .variant(PlainButtonVariant::Solid)
+        .size(PlainButtonSize::Md)
+        .disabled(!connect_enabled)
+        .focus_handle(self.email_connect_focus.clone())
+        // PlainUI keeps a disabled button with an explicit focus handle in the
+        // tab order; drop it so Tab skips the inactive Connect button.
+        .customize(move |element| {
+            if connect_enabled {
+                element
+            } else {
+                element.tab_stop(false)
+            }
+        })
+        .on_click(cx.listener(|this, _, window, cx| this.begin_email_connection(window, cx)));
+        let disconnect_button =
+            Button::with_id("email-account-disconnect", loc::t("EmailDisconnect"))
+                .variant(PlainButtonVariant::Secondary)
+                .size(PlainButtonSize::Md)
+                .disabled(!(writable && self.email_credentials_present && !self.email_connecting))
+                .style_override(crate::plainui_theme::secondary_button_override(t))
+                .on_click(cx.listener(|this, _, _, cx| this.disconnect_email_accounts(cx)));
         let account_controls = div()
             .flex()
             .flex_wrap()
@@ -443,6 +511,10 @@ impl SettingsView {
         if !self.email_consent_open {
             return None;
         }
+        // Keep the modal shell owned by SettingsView rather than PlainUI's
+        // `AlertDialog` (`AnchoredLayer`): PlainUI 33bd15b captures Escape/Tab on the
+        // window with a 150 ms exit fade and does not expose per-button `FocusHandle`s
+        // for `email_consent_cancel_focus` / `email_consent_continue_focus`.
         let modal = div()
             .id("email-consent-dialog")
             .w(px(360.0))
@@ -474,21 +546,27 @@ impl SettingsView {
                         t.text_primary,
                     ))
                     .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(14.0)))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(t.text_primary))
-                            .child("Outlook"),
+                        Typography::new("Outlook")
+                            .weight(Weight::Medium)
+                            .color(SemanticColor::Foreground)
+                            .style(
+                                Style::new()
+                                    .font_size(fonts::scaled_role_size(TypeRole::Body))
+                                    .line_height(fonts::scaled_role_line_height(TypeRole::Body)),
+                            ),
                     ),
             );
         let modal = modal.child(
-            div()
-                .text_size(px(fonts::scaled_size(16.0)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgba(t.text_primary))
-                .flex_shrink_0()
-                .mt(px(10.0))
-                .child(loc::t("EmailConsentTitle")),
+            div().flex_shrink_0().mt(px(10.0)).child(
+                Typography::title(loc::t("EmailConsentTitle"))
+                    .weight(Weight::SemiBold)
+                    .color(SemanticColor::Foreground)
+                    .style(
+                        Style::new()
+                            .font_size(fonts::scaled_role_size(TypeRole::SectionTitle))
+                            .line_height(fonts::scaled_role_line_height(TypeRole::SectionTitle)),
+                    ),
+            ),
         );
         let modal = modal.child(
             div()
@@ -505,16 +583,20 @@ impl SettingsView {
                 .flex_col()
                 .gap(px(14.0))
                 .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .text_color(rgba(t.text_primary))
-                        .child(loc::t("EmailConsentBody")),
+                    Typography::new(loc::t("EmailConsentBody"))
+                        .color(SemanticColor::Foreground)
+                        .style(
+                            Style::new()
+                                .font_size(fonts::scaled_role_size(TypeRole::Caption))
+                                .line_height(fonts::scaled_role_line_height(TypeRole::Caption)),
+                        ),
                 )
                 .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .text_color(rgba(t.text_secondary))
-                        .child(loc::t("EmailPreviewsUnavailableDescription")),
+                    Typography::caption(loc::t("EmailPreviewsUnavailableDescription")).style(
+                        Style::new()
+                            .font_size(fonts::scaled_role_size(TypeRole::Caption))
+                            .line_height(fonts::scaled_role_line_height(TypeRole::Caption)),
+                    ),
                 ),
         );
         let cancel_focused = self.email_consent_cancel_focus.is_focused(window);
@@ -524,11 +606,10 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(dialog_button(
+            .child(email_consent_action_button(
                 "email-consent-cancel",
                 t,
                 loc::t("Cancel"),
-                ButtonVariant::Secondary,
                 self.email_consent_cancel_focus.clone(),
                 cancel_focused,
                 cx.listener(|this, _, window, cx| {
@@ -537,11 +618,10 @@ impl SettingsView {
                     cx.notify();
                 }),
             ))
-            .child(dialog_button(
+            .child(email_consent_action_button(
                 "email-consent-continue",
                 t,
                 loc::t("EmailConsentContinue"),
-                ButtonVariant::Secondary,
                 self.email_consent_continue_focus.clone(),
                 continue_focused,
                 cx.listener(|this, _, window, cx| this.connect_email_account(window, cx)),
@@ -564,5 +644,24 @@ impl SettingsView {
                 .child(modal)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_consent_button_tracks_focus_border_and_dialog_min_height() {
+        let theme = UiTheme::new(true);
+        assert_eq!(
+            email_consent_button_border_color(&theme, true),
+            theme.focus_indicator
+        );
+        assert_eq!(
+            email_consent_button_border_color(&theme, false),
+            theme.border
+        );
+        assert!(email_consent_button_height() >= 48.0);
     }
 }

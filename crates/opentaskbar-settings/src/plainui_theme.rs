@@ -288,6 +288,9 @@ mod tests {
         );
         assert_eq!(light.tokens.control_md, CONTROL_HEIGHT);
         assert_eq!(light.tokens.radius_md, CONTROL_RADIUS);
+        // Settings section cards render with `Radius::Lg`; lock the 10 DIP
+        // corner the legacy section card used.
+        assert_eq!(light.tokens.radius_lg, 10.0);
         assert_eq!(light.tokens.border_thin, light_ui.border_width);
         assert_eq!(light.tokens.opacity_disabled, DISABLED_OPACITY);
         assert_eq!(

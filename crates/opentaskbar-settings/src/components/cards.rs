@@ -12,43 +12,6 @@ pub(crate) fn setting_section(title: impl Into<SharedString>, rows: Vec<AnyEleme
         .into_any_element()
 }
 
-/// iOS grouped inset section header + rounded container card with hairline dividers.
-pub fn section_card(theme: &UiTheme, title: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
-    let mut card = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .rounded(px(PANEL_RADIUS))
-        .bg(rgba(theme.surface))
-        .border(px(theme.border_width))
-        .border_color(rgba(theme.border));
-
-    let count = rows.len();
-    for (idx, row) in rows.into_iter().enumerate() {
-        card = card.child(row);
-        if idx + 1 < count {
-            card = card.child(div().h(px(1.0)).mx(px(ROW_INSET)).bg(rgba(theme.separator)));
-        }
-    }
-
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(spacing::LG))
-        .child(
-            div()
-                .px(px(spacing::SM))
-                .text_size(px(fonts::scaled_role_size(
-                    opentaskbar_design::tokens::TypeRole::SectionHeader,
-                )))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgba(theme.text_secondary))
-                .child(title.into()),
-        )
-        .child(card)
-}
-
 /// Where a setting row's control sits: beside the title ([`Inline`]) or in its own
 /// full-width sub-row below it ([`Stack`], for wide action bars).
 ///

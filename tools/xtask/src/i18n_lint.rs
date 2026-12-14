@@ -25,7 +25,6 @@ const TEXT_ARGS: &[(&str, &[usize])] = &[
     ("live_slider", &[4]),
     ("stepper", &[3]),
     ("sidebar_nav_item", &[3]),
-    ("section_card", &[1]),
     ("setting_section", &[0]),
     ("setting_row", &[2]),
     ("setting_row_desc", &[2, 3]),
@@ -901,6 +900,7 @@ let e = loc::language().to_ascii_lowercase();"#;
     fn catches_action_error_literals_and_fallback_wrapper_keys() {
         let source = r#"
             tray::show_action_error(hwnd, "Could not pin the app.");
+            setting_section("SectionDockPosition", rows);
             setting_row_stack(t, None, "Title", "Description", el);
             MenuEntry::item(1, MenuIcon::None, "Open");
             MenuEntry::destructive(2, MenuIcon::None, "Terminate");
@@ -915,6 +915,7 @@ let e = loc::language().to_ascii_lowercase();"#;
         assert_eq!(calls.len(), 1);
         assert!(is_bare_literal(calls[0].1[1].as_str()));
         for (name, idx) in [
+            ("setting_section", 0usize),
             ("setting_row_stack", 2usize),
             ("setting_row_stack", 3),
             ("MenuEntry::item", 2),

@@ -1,5 +1,9 @@
 #![allow(clippy::assigning_clones, clippy::map_unwrap_or)]
 use crate::components::*;
+use plainui::components::Typography;
+use plainui::semantic::SemanticColor;
+use plainui::style::{Style, StyleOverflow};
+use plainui::tokens::{TextSize, Weight};
 
 /// Case- and accent-insensitive fold used by the searchable pickers.
 ///
@@ -201,12 +205,11 @@ pub fn searchable_dropdown(
         trigger_left = trigger_left.child(icon_glyph(glyph, 12.0, theme.text_secondary));
     }
     trigger_left = trigger_left.child(
-        div()
-            .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(rgba(theme.text_primary))
-            .overflow_hidden()
-            .child(current_label),
+        Typography::new(current_label)
+            .size(TextSize::Base)
+            .weight(Weight::Medium)
+            .color(SemanticColor::Foreground)
+            .style(Style::new().overflow(StyleOverflow::Hidden)),
     );
 
     let toggle_mouse = on_toggle.clone();
@@ -353,22 +356,17 @@ pub fn searchable_dropdown(
                 }
             };
 
-        let input_value = if state.query.is_empty() {
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
-                .text_color(rgba(theme.text_secondary))
-                .child(placeholder)
+        let input_text = if state.query.is_empty() {
+            Typography::new(placeholder)
+                .size(TextSize::Base)
+                .color(SemanticColor::MutedForeground)
         } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
-                .text_color(rgba(theme.text_primary))
-                .child(state.query.clone())
+            Typography::new(state.query.clone())
+                .size(TextSize::Base)
+                .color(SemanticColor::Foreground)
+                .style(Style::new().overflow(StyleOverflow::Hidden))
         };
+        let input_value = div().flex_1().min_w_0().overflow_hidden().child(input_text);
 
         let menu_base = div()
             .relative()
@@ -442,13 +440,10 @@ pub fn searchable_dropdown(
 
         if filtered.is_empty() {
             menu_list = menu_list.child(
-                div()
-                    .w_full()
-                    .px(px(9.0))
-                    .py(px(8.0))
-                    .text_size(px(fonts::scaled_size(12.0)))
-                    .text_color(rgba(theme.text_secondary))
-                    .child(no_results_message()),
+                Typography::new(no_results_message())
+                    .size(TextSize::Sm)
+                    .color(SemanticColor::MutedForeground)
+                    .style(Style::new().w_percent(1.0).px(9.0).py(8.0)),
             );
         }
 

@@ -5,6 +5,46 @@ use crate::*;
 
 use crate::pages::themes::ThemeCardSpec;
 
+/// Mirrors PlainUI `IconButton`'s accessibility contract (Button role,
+/// localized accessible name, UIA `Invoke` running the same click handler)
+/// for the 26 px theme-card tool buttons. PlainUI's square icon button
+/// geometry is token-locked (24/28/32 px), so the custom 26 px focusable
+/// div keeps its size, id, hover styling and focus ring, and only gains the
+/// accessibility registration.
+fn accessible_tool_button(
+    el: gpui::Stateful<gpui::Div>,
+    name: String,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let click = std::rc::Rc::new(on_click);
+    let invoke = std::rc::Rc::clone(&click);
+    let el = el.on_click(move |event, window, cx| click(event, window, cx));
+    let handler: plainui::semantic_actions::SemanticActionHandler =
+        std::rc::Rc::new(move |action, bounds, window, cx| match action {
+            plainui::semantic_actions::SemanticAction::Invoke => {
+                invoke(
+                    &gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+                        button: gpui::KeyboardButton::Enter,
+                        bounds,
+                    }),
+                    window,
+                    cx,
+                );
+                Ok(())
+            }
+            _ => Err(plainui::semantic_actions::ActionError::Unsupported),
+        });
+    plainui::accessibility::wrap_accessible_with_actions(
+        el.into_any_element(),
+        plainui::accessibility::AccessibilityInfo::for_role(
+            plainui::accessibility::SemanticRole::Button,
+        )
+        .name(name),
+        None,
+        handler,
+    )
+}
+
 impl SettingsView {
     pub(crate) fn snapshot_theme_for_undo(&mut self) {
         if self.theme_prev_snapshot.is_none() {
@@ -111,7 +151,7 @@ impl SettingsView {
         if let Some(pack_id) = id {
             let dup_id = pack_id.clone();
             let dup_title = title.clone();
-            tools = tools.child(
+            tools = tools.child(accessible_tool_button(
                 apply_focus_ring(
                     div()
                         .id(SharedString::from(format!("theme-dup-{pack_id}")))
@@ -126,8 +166,9 @@ impl SettingsView {
                     t,
                     FocusPolicy::FocusVisible,
                 )
-                .child(icon_glyph("\u{E8C8}", 12.0, t.text_secondary))
-                .on_click(cx.listener(move |this, _, win, cx| {
+                .child(icon_glyph("\u{E8C8}", 12.0, t.text_secondary)),
+                loc::t("ThemePackDuplicate"),
+                cx.listener(move |this, _, win, cx| {
                     this.open_dropdown = None;
                     let clone_name = loc::t_fmt("ThemeNewEditableName", &[&dup_title]);
                     match theme_packs::create_theme_named(&clone_name, None, Some(&dup_id)) {
@@ -148,8 +189,8 @@ impl SettingsView {
                             cx.notify();
                         }
                     }
-                })),
-            );
+                }),
+            ));
 
             if !is_built_in {
                 let exp_id = pack_id.clone();
@@ -159,7 +200,7 @@ impl SettingsView {
                 let del_title = title.clone();
 
                 tools = tools
-                    .child(
+                    .child(accessible_tool_button(
                         apply_focus_ring(
                             div()
                                 .id(SharedString::from(format!("theme-exp-{pack_id}")))
@@ -174,13 +215,18 @@ impl SettingsView {
                             t,
                             FocusPolicy::FocusVisible,
                         )
-                        .child(icon_glyph("\u{EDE1}", 12.0, t.text_secondary))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .child(icon_glyph(
+                            "\u{EDE1}",
+                            12.0,
+                            t.text_secondary,
+                        )),
+                        loc::t("ThemePackExport"),
+                        cx.listener(move |this, _, _, cx| {
                             this.open_dropdown = None;
                             this.export_theme(&exp_id, cx);
-                        })),
-                    )
-                    .child(
+                        }),
+                    ))
+                    .child(accessible_tool_button(
                         apply_focus_ring(
                             div()
                                 .id(SharedString::from(format!("theme-edit-{pack_id}")))
@@ -195,8 +241,13 @@ impl SettingsView {
                             t,
                             FocusPolicy::FocusVisible,
                         )
-                        .child(icon_glyph("\u{E70F}", 12.0, t.text_secondary))
-                        .on_click(cx.listener(move |this, _, win, cx| {
+                        .child(icon_glyph(
+                            "\u{E70F}",
+                            12.0,
+                            t.text_secondary,
+                        )),
+                        loc::t("Edit"),
+                        cx.listener(move |this, _, win, cx| {
                             this.open_dropdown = None;
                             this.settings.theme_pack = edit_id.clone();
                             this.custom_theme_name = edit_title.clone();
@@ -204,9 +255,9 @@ impl SettingsView {
                             this.custom_theme_name_selection = len..len;
                             this.apply_theme_change(Some(win), cx);
                             this.open_theme_studio(false, win, cx);
-                        })),
-                    )
-                    .child(
+                        }),
+                    ))
+                    .child(accessible_tool_button(
                         apply_focus_ring(
                             div()
                                 .id(SharedString::from(format!("theme-del-{pack_id}")))
@@ -221,8 +272,9 @@ impl SettingsView {
                             t,
                             FocusPolicy::FocusVisible,
                         )
-                        .child(icon_glyph("\u{E74D}", 12.0, t.destructive))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .child(icon_glyph("\u{E74D}", 12.0, t.destructive)),
+                        loc::t("ThemePackDelete"),
+                        cx.listener(move |this, _, _, cx| {
                             this.open_dropdown = None;
                             let title_text = loc::t("ThemePackDeleteConfirmTitle");
                             let message =
@@ -238,8 +290,8 @@ impl SettingsView {
                                 },
                             );
                             cx.notify();
-                        })),
-                    );
+                        }),
+                    ));
             }
         }
 

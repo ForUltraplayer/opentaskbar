@@ -1,8 +1,8 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones)]
+use crate::components::hold_stepper;
 use crate::components::{FocusPolicy, apply_focus_ring};
-use crate::components::{hold_stepper, live_slider};
 use crate::*;
 use opentaskbar_ui::text_input::{TextInput, blinking_caret};
 
@@ -267,10 +267,18 @@ impl SettingsView {
     }
 
     /// Continuous-value control (ratios, percentages, fine-grained sizes): pages
-    /// use this gate — never `live_slider` directly — and handlers mark edits
+    /// use this gate — never a raw slider directly — and handlers mark edits
     /// dirty through `auto_save`/`live_save` instead of writing to disk.
     ///
-    /// Stepped slider that forwards each step index directly to a `&mut Self` handler.
+    /// Stepped PlainUI slider that forwards each step index directly to a
+    /// `&mut Self` handler. The index range `[0, steps)` maps onto
+    /// `min = 0`, `max = steps - 1` with `step = 1`, so PlainUI's step
+    /// snapping matches the old ratio-to-index rounding, its pointer capture
+    /// keeps a drag tracking outside the track, and its keyboard contract
+    /// (left/down decrease, right/up increase, Home/End jump, PageUp/PageDown
+    /// step by page) covers the previous arrows/Home/End handling. The
+    /// cached focus handle keeps every slider a stable Tab stop like the
+    /// switches; the slider is controlled, so no idle redraws occur.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn setting_slider<F>(
         &self,
@@ -287,14 +295,51 @@ impl SettingsView {
     {
         let entity = cx.entity().downgrade();
         let on_step = std::rc::Rc::new(on_step);
-        live_slider(id, t, ratio, steps, label, move |i| {
-            let entity = entity.clone();
-            let on_step = on_step.clone();
-            std::rc::Rc::new(move |win, app| {
+        let max_idx = steps.max(2) - 1;
+        let max = max_idx as f32;
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // Distinct map key so a slider never collides with a switch of the
+        // same row id in the shared focus-handle cache.
+        let focus = self.switch_focus_handle(
+            &gpui::ElementId::from(SharedString::from(format!("{id}-slider"))),
+            cx,
+        );
+        let slider = plainui::components::Slider::new(id, 0.0, max, clamped * max)
+            .step(1.0)
+            .focus_handle(focus)
+            .on_change(move |value, win, app| {
+                let index = value.round().clamp(0.0, max) as usize;
                 let on_step = on_step.clone();
-                let _ = entity.update(app, move |this, cx| on_step(this, i, win, cx));
-            })
-        })
+                let _ = entity.update(app, move |this, cx| on_step(this, index, win, cx));
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .flex_shrink_0()
+            // 132 DIP track, as the retired hand-rolled track drew.
+            .child(div().w(px(132.0)).child(slider))
+            .child(
+                div()
+                    .w(px(144.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .text_size(px(opentaskbar_design::fonts::scaled_size(
+                        opentaskbar_design::tokens::TypeRole::Control
+                            .spec()
+                            .size_dip,
+                    )))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgba(t.text_primary))
+                    .child(label.into()),
+            )
     }
 
     /// Bounded integer stepper for whole-number steps (indices, exact pixel
@@ -987,5 +1032,10 @@ mod switch_keyboard_tests {
         // Re-renders reuse the cached handle, so focus stays on the switch.
         assert_eq!(cached_focus(cx, &view), switch_focus);
         assert!(cx.update(|window, _| switch_focus.is_focused(window)));
+
+        // SettingsView parks a waker from this test's scheduler in the
+        // process-wide window-change signal; drop it while the scheduler is
+        // alive so a later test's reset cannot wake a dead executor.
+        crate::window_chrome::reset_window_change_signal();
     }
 }

@@ -3,6 +3,34 @@
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::components::DisabledReasons;
 use crate::*;
+use plainui::components::{
+    Button, ButtonSize as PlainButtonSize, ButtonVariant as PlainButtonVariant,
+};
+
+fn list_remove_button(
+    id: impl Into<gpui::ElementId>,
+    t: &UiTheme,
+    row_context: &str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let remove_label = loc::t("WidgetRemove");
+    let accessible_name = format!("{remove_label}: {row_context}");
+    Button::with_id(id, remove_label)
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .disabled(!enabled)
+        .style_override(crate::plainui_theme::secondary_button_override(t))
+        .accessible_label(accessible_name)
+        // Match the legacy disabled look so the last world clock row reads as
+        // inactive instead of a normal secondary button.
+        .disabled_style(|style| {
+            style
+                .opacity(crate::components::DISABLED_OPACITY)
+                .cursor(gpui::CursorStyle::Arrow)
+        })
+        .on_click(on_click)
+}
 
 impl SettingsView {
     /// Widget placement control used by the central Widgets page.
@@ -1891,6 +1919,8 @@ impl SettingsView {
         };
         let code_index = |code: &str| currencies.iter().position(|known| known == code);
         for (row, (base, quote)) in pairs.iter().enumerate() {
+            let pair_label = loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]);
+            let remove_context = format!("{pair_label} ({base}/{quote})");
             let base_codes = currencies.to_vec();
             let quote_codes = currencies.to_vec();
             let controls = div()
@@ -1931,11 +1961,11 @@ impl SettingsView {
                     },
                     cx,
                 ))
-                .child(button(
+                .child(list_remove_button(
                     SharedString::from(format!("btn-currency-remove-pair-{row}")),
                     t,
-                    loc::t("WidgetRemove"),
-                    ButtonVariant::Secondary,
+                    &remove_context,
+                    true,
                     cx.listener(move |this, _, _, cx| {
                         let mut pairs = this.settings.currency_extra_pairs();
                         if row < pairs.len() {
@@ -1949,7 +1979,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E8C7}"),
-                loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]),
+                pair_label,
                 None,
                 controls,
                 SettingRowLayout::Inline,
@@ -2025,11 +2055,11 @@ impl SettingsView {
                 Some("\u{E823}"),
                 city.clone(),
                 None,
-                button(
+                list_remove_button(
                     SharedString::from(format!("btn-weather-remove-city-{idx}")),
                     t,
-                    loc::t("WidgetRemove"),
-                    ButtonVariant::Secondary,
+                    city,
+                    true,
                     cx.listener(move |this, _, _, cx| {
                         let mut cities = this.settings.weather_extra_cities();
                         cities.retain(|c| !c.eq_ignore_ascii_case(&city_val));
@@ -2115,11 +2145,11 @@ impl SettingsView {
         let can_remove = tracked.len() > 1;
         for (idx, city) in tracked.iter().enumerate() {
             let city_id = city.id;
-            let remove_btn = button_with_state(
+            let city_label = format!("{} · {}", city.code, city.name);
+            let remove_btn = list_remove_button(
                 SharedString::from(format!("btn-worldclock-remove-{idx}")),
                 t,
-                loc::t("WidgetRemove"),
-                ButtonVariant::Secondary,
+                &city_label,
                 can_remove,
                 cx.listener(move |this, _, _, cx| {
                     let mut list: Vec<String> =
@@ -2140,7 +2170,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E823}"),
-                format!("{} · {}", city.code, city.name),
+                city_label,
                 None,
                 remove_btn,
                 SettingRowLayout::Inline,

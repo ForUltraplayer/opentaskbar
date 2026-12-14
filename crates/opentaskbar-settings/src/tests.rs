@@ -2254,3 +2254,468 @@ fn floating_save_bar_occlude_blocks_inert_capture_only_when_visible(cx: &mut gpu
         "hidden save bar pill must not occlude underlying controls"
     );
 }
+
+#[gpui::test]
+fn settings_button_helper_fires_clicks_only_when_enabled(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, Window, div, point, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::components::{ButtonVariant, UiTheme, button_with_state};
+
+    struct ButtonStateHarness {
+        theme: UiTheme,
+        enabled_clicks: Rc<Cell<usize>>,
+        disabled_clicks: Rc<Cell<usize>>,
+    }
+
+    impl gpui::Render for ButtonStateHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = self.theme;
+            let enabled_clicks = self.enabled_clicks.clone();
+            let disabled_clicks = self.disabled_clicks.clone();
+            let enabled = button_with_state(
+                "btn-state-enabled",
+                &theme,
+                "Save settings",
+                ButtonVariant::Primary,
+                true,
+                move |_, _, _| enabled_clicks.set(enabled_clicks.get() + 1),
+            );
+            let disabled = button_with_state(
+                "btn-state-disabled",
+                &theme,
+                "Save settings",
+                ButtonVariant::Secondary,
+                false,
+                move |_, _, _| disabled_clicks.set(disabled_clicks.get() + 1),
+            );
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("enabled-slot")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(240.0))
+                        .h(px(32.0))
+                        .child(enabled),
+                )
+                .child(
+                    div()
+                        .id("disabled-slot")
+                        .absolute()
+                        .left_0()
+                        .top(px(40.0))
+                        .w(px(240.0))
+                        .h(px(32.0))
+                        .child(disabled),
+                )
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, _| ButtonStateHarness {
+        theme: UiTheme::new(false),
+        enabled_clicks: Rc::new(Cell::new(0)),
+        disabled_clicks: Rc::new(Cell::new(0)),
+    });
+    cx.run_until_parked();
+
+    cx.simulate_click(point(px(60.0), px(16.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).enabled_clicks.get()),
+        1,
+        "production enabled button helper must fire its on_click handler"
+    );
+
+    cx.simulate_click(point(px(60.0), px(56.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).disabled_clicks.get()),
+        0,
+        "production disabled button helper must swallow clicks without firing on_click"
+    );
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).enabled_clicks.get()),
+        1,
+        "clicking the disabled button must not leak onto the enabled one"
+    );
+}
+
+#[gpui::test]
+fn settings_button_with_focus_activates_on_enter_and_space_keyboard_clicks(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::components::{ButtonVariant, UiTheme, button_with_focus};
+
+    struct ButtonFocusHarness {
+        theme: UiTheme,
+        enabled_handle: gpui::FocusHandle,
+        enabled_clicks: Rc<Cell<usize>>,
+        disabled_handle: gpui::FocusHandle,
+        disabled_clicks: Rc<Cell<usize>>,
+    }
+
+    impl gpui::Render for ButtonFocusHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = self.theme;
+            let enabled_clicks = self.enabled_clicks.clone();
+            let disabled_clicks = self.disabled_clicks.clone();
+            let enabled = button_with_focus(
+                "btn-focus-enabled",
+                &theme,
+                "Apply",
+                ButtonVariant::Primary,
+                true,
+                self.enabled_handle.clone(),
+                move |_, _, _| enabled_clicks.set(enabled_clicks.get() + 1),
+            );
+            let disabled = button_with_focus(
+                "btn-focus-disabled",
+                &theme,
+                "Apply",
+                ButtonVariant::Secondary,
+                false,
+                self.disabled_handle.clone(),
+                move |_, _, _| disabled_clicks.set(disabled_clicks.get() + 1),
+            );
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("focus-enabled-slot")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(240.0))
+                        .h(px(32.0))
+                        .child(enabled),
+                )
+                .child(
+                    div()
+                        .id("focus-disabled-slot")
+                        .absolute()
+                        .left_0()
+                        .top(px(40.0))
+                        .w(px(240.0))
+                        .h(px(32.0))
+                        .child(disabled),
+                )
+        }
+    }
+
+    // GPUI turns Enter/Space into a click on key release, and
+    // `simulate_keystrokes` only sends key down, so send the full press.
+    fn press_activation_key(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke {
+            key: key.into(),
+            ..Default::default()
+        };
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, cx| ButtonFocusHarness {
+        theme: UiTheme::new(false),
+        enabled_handle: cx.focus_handle(),
+        enabled_clicks: Rc::new(Cell::new(0)),
+        disabled_handle: cx.focus_handle(),
+        disabled_clicks: Rc::new(Cell::new(0)),
+    });
+    cx.run_until_parked();
+
+    let enabled_handle = cx.update(|_, app| harness.read(app).enabled_handle.clone());
+    cx.update(|window, cx| window.focus(&enabled_handle, cx));
+    cx.run_until_parked();
+
+    press_activation_key(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).enabled_clicks.get()),
+        1,
+        "focused production button must activate on Enter"
+    );
+
+    press_activation_key(cx, "space");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).enabled_clicks.get()),
+        2,
+        "focused production button must activate on Space"
+    );
+
+    let disabled_handle = cx.update(|_, app| harness.read(app).disabled_handle.clone());
+    cx.update(|window, cx| window.focus(&disabled_handle, cx));
+    cx.run_until_parked();
+
+    press_activation_key(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| harness.read(app).disabled_clicks.get()),
+        0,
+        "disabled production button must not activate from keyboard focus"
+    );
+}
+
+#[gpui::test]
+fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{Context, FocusHandle, Window, div};
+
+    use crate::components::{
+        DropdownOption, SearchableDropdownHandlers, SearchableDropdownState, UiTheme,
+        searchable_dropdown,
+    };
+
+    let counters: Vec<_> = (0..4).map(|_| Rc::new(Cell::new(0usize))).collect();
+    let options: Vec<DropdownOption> = [
+        ("Istanbul", 0),
+        ("Ankara", 1),
+        ("Izmir", 2),
+        ("Istanbul Airport", 3),
+    ]
+    .into_iter()
+    .map(|(label, index)| {
+        let counter = counters[index].clone();
+        DropdownOption {
+            label: label.into(),
+            flag_path: None,
+            glyph: None,
+            selected: index == 0,
+            on_select: Rc::new(move |_, _| counter.set(counter.get() + 1)),
+        }
+    })
+    .collect();
+
+    let mut state = SearchableDropdownState::new();
+    state.set_query("istanbul".to_string());
+    let filtered = state.filtered_indices(&options);
+    assert_eq!(filtered, vec![0, 3], "query must match both Istanbul rows");
+
+    // Arrow navigation moves inside the *filtered* list and clamps at both ends.
+    state.move_active(5, filtered.len());
+    assert_eq!(state.active, 1);
+    state.move_active(-9, filtered.len());
+    assert_eq!(state.active, 0);
+
+    // Highlight the second filtered row before handing the state to the harness.
+    state.move_active(1, filtered.len());
+
+    struct DropdownEnterHarness {
+        theme: UiTheme,
+        state: SearchableDropdownState,
+        focus: FocusHandle,
+        options: Vec<DropdownOption>,
+    }
+
+    impl gpui::Render for DropdownEnterHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity = cx.entity();
+            let handlers = SearchableDropdownHandlers {
+                on_toggle: Rc::new(|_, _| {}),
+                on_key_down: Rc::new(|_, _, _| {}),
+                on_close: Rc::new(|_, _| {}),
+                active: Rc::new(move |app: &mut gpui::App| entity.read(app).state.active),
+            };
+            div().size_full().child(searchable_dropdown(
+                "test-ddl-enter",
+                &self.theme,
+                true,
+                &self.state,
+                &self.focus,
+                &self.options,
+                "Search",
+                "No results",
+                handlers,
+            ))
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, cx| DropdownEnterHarness {
+        theme: UiTheme::new(false),
+        state,
+        focus: cx.focus_handle(),
+        options: options.clone(),
+    });
+    cx.run_until_parked();
+
+    // Real event path: focus the search input, press Enter, and the component
+    // must fire only the highlighted filtered option's on_select.
+    let focus = cx.update(|_, app| harness.read(app).focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let highlighted = 3; // filtered[active] with active == 1
+    assert_eq!(
+        counters[highlighted].get(),
+        1,
+        "Enter must fire the highlighted filtered option's on_select"
+    );
+    assert_eq!(
+        counters.iter().map(|c| c.get()).sum::<usize>(),
+        1,
+        "Enter selection must fire exactly one option handler"
+    );
+
+    // A fresh query resets the highlight to the first filtered row.
+    harness.update(cx, |this, cx| {
+        this.state.set_query("ankara".to_string());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let this = harness.read(app);
+        assert_eq!(this.state.active, 0);
+        assert_eq!(
+            this.state.filtered_indices(&this.options),
+            vec![1],
+            "a fresh query must re-filter to only the matching rows"
+        );
+    });
+}
+
+/// Regression for the plainui `Slider` keyboard path: `setting_slider` wraps the
+/// step callback in an `Rc` that the `on_change` closure reuses, so a key held
+/// across frames (or several arrow presses) must invoke `on_step` once per
+/// step without moving out of the captured callback (E0507).
+#[gpui::test]
+fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{Entity, FocusHandle, div, px};
+
+    use crate::SettingsView;
+    use crate::components::UiTheme;
+
+    const SLIDER_ID: &str = "test-slider-kb";
+
+    struct SliderHost {
+        view: Entity<SettingsView>,
+        focus: FocusHandle,
+        steps: Rc<RefCell<Vec<usize>>>,
+        ratio: Rc<std::cell::Cell<f32>>,
+    }
+
+    impl gpui::Render for SliderHost {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let steps = self.steps.clone();
+            let ratio = self.ratio.clone();
+            let slider = self.view.update(cx, |view, cx| {
+                let t = UiTheme::for_settings_background(
+                    false,
+                    view.settings.settings_background,
+                    view.settings.settings_opacity,
+                );
+                let steps = steps.clone();
+                // The slider is controlled: like a real setting, the handler
+                // stores the new value so the next render starts from it.
+                let current = ratio.get();
+                let ratio = ratio.clone();
+                view.setting_slider(
+                    SLIDER_ID,
+                    &t,
+                    current,
+                    4,
+                    "Opacity",
+                    move |_, index, _, cx| {
+                        steps.borrow_mut().push(index);
+                        ratio.set(index as f32 / 3.0);
+                        cx.notify();
+                    },
+                    cx,
+                )
+            });
+            div().size_full().track_focus(&self.focus).child(slider)
+        }
+    }
+
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            SettingsView::new_with_recovery(
+                DockSettings::default(),
+                None,
+                gpui::size(px(960.0), px(720.0)),
+                window,
+                cx,
+            )
+        });
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        SliderHost {
+            view,
+            focus,
+            steps: steps.clone(),
+            ratio: Rc::new(std::cell::Cell::new(0.0)),
+        }
+    });
+    cx.run_until_parked();
+
+    // The cached focus handle keeps the slider a stable, direct focus target.
+    let slider_focus = cx.update(|_, app| {
+        let view = host.read(app).view.read(app);
+        view.switch_focus.borrow()
+            [&gpui::ElementId::from(gpui::SharedString::from(format!("{SLIDER_ID}-slider")))]
+            .clone()
+    });
+    cx.update(|window, cx| window.focus(&slider_focus, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, _| slider_focus.is_focused(window)),
+        "the slider must be focusable"
+    );
+
+    // Three distinct arrow presses must fire on_step three times, once per step,
+    // walking the clamped step indices — the exact path the E0507 fix protects.
+    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(
+        *steps.borrow(),
+        vec![1, 2, 3],
+        "each arrow keypress must step the slider exactly once"
+    );
+
+    // Holding a key past the last step keeps firing without panicking or
+    // regressing the captured callback; the index clamps at max (steps - 1).
+    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(
+        *steps.borrow(),
+        vec![1, 2, 3, 3, 3],
+        "repeated presses past the end clamp at the last step and keep firing"
+    );
+
+    // Drop the window-change waker while this test's scheduler is alive.
+    crate::window_chrome::reset_window_change_signal();
+}
