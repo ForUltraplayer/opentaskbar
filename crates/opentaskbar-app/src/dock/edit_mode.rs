@@ -814,20 +814,21 @@ fn removal_gap_for(r: Removal, size: f32, spacing: f32, before: f32, widgets: us
     r.gap(size, spacing + lead)
 }
 
-/// A dragged widget follows the pointer 1:1 and lifts inward, in every mode.
+/// A lifted widget centered on its displayed main-axis `center` and raised
+/// inward by `lift` (`0.0` resting to `1.0` fully lifted), in every mode.
 pub(super) fn dragged_widget_rect(
     axis: DockAxis,
     edge: DockEdge,
     rect: DipRect,
-    drag: WidgetDragState,
+    center: f32,
+    lift: f32,
     sm: &ScrollMetrics,
 ) -> DipRect {
     let (l, r) = axis.main_span(rect);
     let (t, b) = axis.cross_span(rect);
     let width = r - l;
-    let start = (drag.current_x - drag.grab_offset_x - width * 0.5)
-        .clamp(sm.vp_left, (sm.vp_right - width).max(sm.vp_left));
-    let lift = EDIT_LIFT_DIPS * layout::bounce_direction(edge);
+    let start = (center - width * 0.5).clamp(sm.vp_left, (sm.vp_right - width).max(sm.vp_left));
+    let lift = EDIT_LIFT_DIPS * lift * layout::bounce_direction(edge);
     axis.rect(start, t + lift, start + width, b + lift)
 }
 

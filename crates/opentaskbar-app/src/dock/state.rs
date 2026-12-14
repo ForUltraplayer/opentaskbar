@@ -600,6 +600,10 @@ pub(crate) struct ContentOrderDrag {
     pub(crate) from: usize,
     pub(crate) target: usize,
     pub(crate) preview: Option<Vec<String>>,
+    /// Follow and lift springs of the dragged item, shared by every drag kind.
+    pub(crate) physics: DragPhysics,
+    /// Reused `(item, center)` buffer of the FLIP pass on each swap.
+    pub(crate) centers: Vec<(layout::ContentItem, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1060,6 +1064,10 @@ pub struct DockState {
     pub(crate) media_scrub: Option<MediaScrubState>,
     pub(crate) stack_drag: Option<StackDragState>,
     pub(crate) content_order_drag: Option<ContentOrderDrag>,
+    /// A dropped or cancelled item lowering into its cell.
+    pub(crate) landing: Option<Landing>,
+    /// An item drag moved since the last frame applied its pointer.
+    pub(crate) drag_pointer_dirty: bool,
     pub(crate) resize_drag: Option<ResizeDragState>,
     /// Stable layout token of the current keyboard focus target.
     pub(crate) keyboard_focus: Option<String>,
@@ -1689,6 +1697,8 @@ impl DockState {
             media_scrub: None,
             stack_drag: None,
             content_order_drag: None,
+            landing: None,
+            drag_pointer_dirty: false,
             resize_drag: None,
             keyboard_focus: None,
             keyboard_hovered_app: None,

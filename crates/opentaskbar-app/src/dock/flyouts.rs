@@ -10,6 +10,7 @@ use crate::design::spatial_glass::GlassRect;
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
+use opentaskbar_ui::motion::snap_if_rest;
 
 pub(super) fn mosaic_binding_changed(bound: (&str, bool, u64), current: (&str, bool, u64)) -> bool {
     bound != current
@@ -437,6 +438,13 @@ impl DockState {
             indicator_dimensions(self.settings.active_indicator_style);
         let dot_surf_w_px = (indicator_max * dpi).ceil();
         let dot_surf_h_px = (indicator_height * dpi).ceil();
+        // An app slot that lands after a drop stays hidden behind its ghost.
+        let landing_app = match self.landing_item() {
+            Some((layout::ContentItem::App(index), _)) => Some(index),
+            _ => None,
+        };
+        // `(slot, main center, icon bottom, icon size)` the ghost lowers onto.
+        let mut ghost_anchor = None;
         for (idx, &slot_center) in app_centers.iter().enumerate() {
             let dragging_this = active_drag.is_some_and(|d| d.idx == idx);
             let press_factor = self.slots[idx].press_scale;
@@ -523,7 +531,13 @@ impl DockState {
             }
 
             let layout_frac = self.slots[idx].layout_fraction(now);
-            if dragging_this {
+            if dragging_this || landing_app == Some(idx) {
+                ghost_anchor = Some((
+                    idx,
+                    slot_center + slide_x,
+                    icon_base_bottom - lift * layout_frac,
+                    dim,
+                ));
                 if let Some(sec) = &self.slot_visuals[idx].secondary_icon {
                     sec.hide();
                 }
@@ -995,8 +1009,34 @@ impl DockState {
         }
 
         self.update_stack_visuals(stack_rects, pill_rect, icon_size);
-        if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
-            && let Some(visual) = self.stack_visuals.get(sdrag.from_index)
+        // The folder stack whose ghost is up: dragged, or landing onto its
+        // sliding cell after a drop.
+        let stack_ghost = if let Some(sdrag) = self.stack_drag.filter(|d| d.active) {
+            Some((
+                sdrag.from_index,
+                self.drag_pose(
+                    layout::ContentItem::Stack(sdrag.from_index),
+                    sdrag.current_x,
+                    sdrag.grab_offset_x,
+                ),
+            ))
+        } else if let Some((layout::ContentItem::Stack(index), pose)) = self.landing_item()
+            && let Some(&rect) = stack_rects.get(index)
+        {
+            let (start, end) = axis.main_span(rect);
+            let slide = self.content_item_slide_x(layout::ContentItem::Stack(index));
+            Some((
+                index,
+                DragPose {
+                    center: (start + end) * 0.5 + slide,
+                    ..pose
+                },
+            ))
+        } else {
+            None
+        };
+        if let Some((index, _)) = stack_ghost
+            && let Some(visual) = self.stack_visuals.get(index)
         {
             visual.bg.hide();
             visual.icon.hide();
@@ -1025,6 +1065,23 @@ impl DockState {
             )
         });
         let media_chip_radius_px = dcomp::preview_chip_radius(widget_h) * dpi;
+        // The lifted widget: dragged (its pose follows the pointer) or landing
+        // (its pose is centered on its sliding cell).
+        let lifted_pose = if let Some(wdrag) = active_widget_drag {
+            Some((
+                wdrag.from_index,
+                self.drag_pose(
+                    layout::ContentItem::Widget(wdrag.from_index),
+                    wdrag.current_x,
+                    wdrag.grab_offset_x,
+                ),
+                true,
+            ))
+        } else if let Some((layout::ContentItem::Widget(index), pose)) = self.landing_item() {
+            Some((index, pose, false))
+        } else {
+            None
+        };
         let mut lifted_widget = None;
         for (orig_idx, rect) in widget_rects.drain(..) {
             let wv = &mut self.widget_visuals[orig_idx];
@@ -1039,6 +1096,14 @@ impl DockState {
             let (wx, widget_top, right, bottom) = rect;
             let widget_width = right - wx;
             let widget_height = bottom - widget_top;
+            // Sub-pixel while the slide spring moves, pixel-snapped at rest.
+            let (slide_vel_x, slide_vel_y) = if vertical {
+                (0.0, wv.slide_vel_x)
+            } else {
+                (wv.slide_vel_x, 0.0)
+            };
+            let wx_px = snap_if_rest(wx * dpi, slide_vel_x);
+            let widget_top_px = snap_if_rest(widget_top * dpi, slide_vel_y);
             if let Some((scale, opacity)) = self.edit.removal_pose(wv.id) {
                 wv.glass_hover = None;
                 wv.bg.hide();
@@ -1058,20 +1123,38 @@ impl DockState {
                     (y * dpi).round(),
                     opacity,
                 );
-            } else if let Some(wdrag) = active_widget_drag
-                && orig_idx == wdrag.from_index
+            } else if let Some((_, pose, follows_pointer)) =
+                lifted_pose.filter(|(index, _, _)| *index == orig_idx)
             {
                 wv.glass_hover = None;
                 wv.bg.hide();
+                let pose = if follows_pointer {
+                    pose
+                } else {
+                    DragPose {
+                        center: (main_start + main_end) * 0.5 + wv.slide_x,
+                        center_vel: wv.slide_vel_x,
+                        ..pose
+                    }
+                };
                 let drag_rect = edit_mode::dragged_widget_rect(
                     axis,
                     effective_edge(&self.settings),
                     rect,
-                    wdrag,
+                    pose.center,
+                    pose.lift,
                     &sm,
                 );
-                lifted_widget = Some(drag_rect);
+                lifted_widget = Some((drag_rect, pose.lift));
                 let (drag_x, drag_y, drag_right, drag_bottom) = drag_rect;
+                // Sub-pixel while the follow and lift springs move.
+                let (vel_x, vel_y) = if vertical {
+                    (pose.lift_vel, pose.center_vel)
+                } else {
+                    (pose.center_vel, pose.lift_vel)
+                };
+                let drag_x_px = snap_if_rest(drag_x * dpi, vel_x);
+                let drag_y_px = snap_if_rest(drag_y * dpi, vel_y);
                 if let Some(ambient) = wv.media_ambient.as_deref_mut()
                     && let Some(mode) = media_ambient_mode
                 {
@@ -1079,24 +1162,23 @@ impl DockState {
                         &self.dcomp,
                         media_palette,
                         mode,
-                        (drag_x * dpi).round(),
-                        (drag_y * dpi).round(),
+                        drag_x_px,
+                        drag_y_px,
                         ((drag_right - drag_x) * dpi).round(),
                         ((drag_bottom - drag_y) * dpi).round(),
                         media_chip_radius_px,
                     );
                 }
                 wv.set_chip_opacity(1.0);
-                wv.node
-                    .set_transform(1.0, 1.0, (drag_x * dpi).round(), (drag_y * dpi).round());
+                wv.node.set_transform(1.0, 1.0, drag_x_px, drag_y_px);
             } else {
                 if glass_chips {
                     let hovered = self.hovered_widget == Some(wv.id);
                     wv.position_glass_hover(
                         &self.dcomp,
                         GlassRect {
-                            x_px: (wx * dpi).round(),
-                            y_px: (widget_top * dpi).round(),
+                            x_px: wx_px,
+                            y_px: widget_top_px,
                             w_px: (widget_width * dpi).round(),
                             h_px: (widget_height * dpi).round(),
                             radius_px: dcomp::GLASS_CHIP_RADIUS_DIPS.min(widget_h * 0.5) * dpi,
@@ -1118,8 +1200,8 @@ impl DockState {
                         &self.dcomp,
                         media_palette,
                         mode,
-                        (wx * dpi).round(),
-                        (widget_top * dpi).round(),
+                        wx_px,
+                        widget_top_px,
                         (widget_width * dpi).round(),
                         (widget_height * dpi).round(),
                         media_chip_radius_px,
@@ -1137,8 +1219,7 @@ impl DockState {
                     }
                 }
                 wv.set_chip_opacity(1.0);
-                wv.node
-                    .set_transform(1.0, 1.0, (wx * dpi).round(), (widget_top * dpi).round());
+                wv.node.set_transform(1.0, 1.0, wx_px, widget_top_px);
             }
         }
 
@@ -1172,8 +1253,26 @@ impl DockState {
                     tray_main_center - base * 0.5,
                     tray_cross_center - base * 0.5,
                 );
-                let box_x_px = (box_x * dpi).round();
-                let box_y_px = (box_y * dpi).round();
+                let (tray_main_vel, tray_cross_vel) =
+                    if let Some(tdrag) = self.tray_drag.filter(|d| d.active) {
+                        let pose = self.drag_pose(
+                            layout::ContentItem::Tray,
+                            tdrag.current_x,
+                            tdrag.grab_offset_x,
+                        );
+                        (pose.center_vel, pose.lift_vel)
+                    } else if let Some(pose) = self.landing_pose(layout::ContentItem::Tray) {
+                        (self.edit.tray_velocity, pose.lift_vel)
+                    } else {
+                        (self.edit.tray_velocity, 0.0)
+                    };
+                let (tray_vel_x, tray_vel_y) = if vertical {
+                    (tray_cross_vel, tray_main_vel)
+                } else {
+                    (tray_main_vel, tray_cross_vel)
+                };
+                let box_x_px = snap_if_rest(box_x * dpi, tray_vel_x);
+                let box_y_px = snap_if_rest(box_y * dpi, tray_vel_y);
                 let scale = self.tray_hover_scale * self.tray_press_scale;
                 let tray_press_dip = (1.0 - self.tray_press_scale) * 10.0 * dpi;
                 let tray_cross_shift_px = if vertical {
@@ -1332,10 +1431,36 @@ impl DockState {
             self.scroll_next_node.hide();
         }
 
-        // 5. Floating cursor-tracking drag ghost.
+        // 5. Floating drag ghost. It follows the pointer while dragged, then
+        // lowers onto its slot's sliding cell after a drop or a cancel; the
+        // lift spring grows it from the resting icon to the raised size.
         let mut ghost_rect = None;
-        if let Some(drag) = active_drag
-            && let Some(slot) = self.slots.get(drag.idx)
+        let app_ghost = if let Some(drag) = active_drag {
+            Some((
+                drag.idx,
+                self.drag_pose(
+                    layout::ContentItem::App(drag.idx),
+                    drag.current_x,
+                    drag.grab_offset_x,
+                ),
+                ghost_anchor.filter(|(idx, ..)| *idx == drag.idx),
+            ))
+        } else if let Some((idx, main, ..)) = ghost_anchor
+            && let Some(pose) = self.landing_pose(layout::ContentItem::App(idx))
+        {
+            Some((
+                idx,
+                DragPose {
+                    center: main,
+                    ..pose
+                },
+                ghost_anchor,
+            ))
+        } else {
+            None
+        };
+        if let Some((ghost_idx, pose, anchor)) = app_ghost
+            && let Some(slot) = self.slots.get(ghost_idx)
         {
             let source = slot_icon_key(slot).map(Cow::into_owned).unwrap_or_default();
             let label = slot.label.clone();
@@ -1356,23 +1481,43 @@ impl DockState {
                 self.drag_ghost.set_content(surf.as_ref());
                 self.drag_ghost_source = Some((source, surface_gen));
             }
-            let ghost_dim = base * 1.14;
+            let ghost_lift = pose.lift.clamp(0.0, 1.0);
+            let raised_dim = base * 1.14;
+            let raised_bottom = win_h - VERTICAL_EDGE_GAP - 20.0;
+            // Without a resting slot to lower onto, the ghost stays raised.
+            let (rest_bottom, rest_dim) = anchor
+                .map_or((raised_bottom, raised_dim), |(_, _, bottom, dim)| {
+                    (bottom, dim)
+                });
+            let ghost_dim = rest_dim + (raised_dim - rest_dim) * ghost_lift;
             let (gx, gy) = if vertical {
-                let main = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
+                let main = (pose.center - ghost_dim * 0.5)
                     .clamp(sm.vp_left, (sm.vp_right - ghost_dim).max(sm.vp_left));
                 axis.point(main, pill_cross_center - ghost_dim * 0.5)
             } else {
-                let x = (drag.current_x - drag.grab_offset_x - ghost_dim * 0.5)
-                    .clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
-                (x, win_h - VERTICAL_EDGE_GAP - 20.0 - ghost_dim)
+                let x =
+                    (pose.center - ghost_dim * 0.5).clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
+                let bottom = rest_bottom + (raised_bottom - rest_bottom) * ghost_lift;
+                (x, bottom - ghost_dim)
             };
             let s = (ghost_dim * dpi) / icon_cache::ICON_PX as f32;
             self.drag_ghost.set_transform(s, s, gx * dpi, gy * dpi);
-            ghost_rect = Some((gx, gy, gx + ghost_dim, gy + ghost_dim));
-        } else if let Some(sdrag) = self.stack_drag.filter(|d| d.active)
+            // The shadow keeps the raised footprint, so its surface is never
+            // re-rasterized while the ghost grows; only its opacity follows the lift.
+            let (cx, bottom) = (gx + ghost_dim * 0.5, gy + ghost_dim);
+            ghost_rect = Some((
+                (
+                    cx - raised_dim * 0.5,
+                    bottom - raised_dim,
+                    cx + raised_dim * 0.5,
+                    bottom,
+                ),
+                ghost_lift,
+            ));
+        } else if let Some((stack_idx, pose)) = stack_ghost
             && let Some((source, label)) = self
                 .stack_visuals
-                .get(sdrag.from_index)
+                .get(stack_idx)
                 .map(|visual| (visual.path.clone(), visual.label.clone()))
         {
             let surface_gen = self
@@ -1393,8 +1538,9 @@ impl DockState {
                 self.drag_ghost.set_content(surf.as_ref());
                 self.drag_ghost_source = Some((source, surface_gen));
             }
-            let dim = icon_size * 1.12;
-            let drag_cx = (sdrag.current_x - sdrag.grab_offset_x).clamp(
+            let ghost_lift = pose.lift.clamp(0.0, 1.0);
+            let dim = icon_size * (1.0 + 0.12 * ghost_lift);
+            let drag_cx = pose.center.clamp(
                 sm.vp_left + dim * 0.5,
                 (sm.vp_right - dim * 0.5).max(sm.vp_left),
             );
@@ -1411,7 +1557,8 @@ impl DockState {
                     s,
                     s,
                     (drag_cx - dim * glyph_scale * 0.5) * dpi,
-                    (icon_base_bottom - dim - 4.0 + dim * (1.0 - glyph_scale) * 0.5) * dpi,
+                    (icon_base_bottom - dim - 4.0 * ghost_lift + dim * (1.0 - glyph_scale) * 0.5)
+                        * dpi,
                 );
             }
         } else {

@@ -1163,24 +1163,31 @@ impl DockState {
         let (pill_left, _, pill_w, _) = self.live_pill_geometry();
         let (cross_start, cross_end) =
             axis.cross_span((pill_left, pill_top, pill_left + pill_w, pill_top + pill_h));
-        let right = match self.tray_drag {
-            Some(drag) if drag.active => {
-                drag.current_x - drag.grab_offset_x + self.tray_group_width() * 0.5
-            }
-            _ => {
-                let rect = cells
-                    .iter()
-                    .find(|cell| cell.item == layout::ContentItem::Tray)?
-                    .rect;
-                axis.main_span(rect).1 + self.edit.tray_slide
-            }
+        let drag_pose = self.tray_drag.filter(|drag| drag.active).map(|drag| {
+            self.drag_pose(
+                layout::ContentItem::Tray,
+                drag.current_x,
+                drag.grab_offset_x,
+            )
+        });
+        let right = if let Some(pose) = drag_pose {
+            pose.center + self.tray_group_width() * 0.5
+        } else {
+            let rect = cells
+                .iter()
+                .find(|cell| cell.item == layout::ContentItem::Tray)?
+                .rect;
+            axis.main_span(rect).1 + self.edit.tray_slide
         };
         let inset = layout::cell_inset_dips(cross_end - cross_start);
-        let lift = if self.tray_drag.is_some_and(|drag| drag.active) {
-            edit_mode::EDIT_LIFT_DIPS * layout::bounce_direction(effective_edge(&self.settings))
-        } else {
-            0.0
-        };
+        // The lift spring raises the group on grab and lowers it as it lands.
+        let lift = drag_pose
+            .or_else(|| self.landing_pose(layout::ContentItem::Tray))
+            .map_or(0.0, |pose| {
+                edit_mode::EDIT_LIFT_DIPS
+                    * pose.lift
+                    * layout::bounce_direction(effective_edge(&self.settings))
+            });
         Some(axis.rect(
             right - self.size_profile().cell,
             cross_start + inset + lift,

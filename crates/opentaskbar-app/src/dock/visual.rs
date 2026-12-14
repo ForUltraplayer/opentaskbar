@@ -399,6 +399,9 @@ impl DockState {
         if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             return true;
         }
+        if self.drag_physics_in_motion() {
+            return true;
+        }
         if self.has_pending_hover_effect(now) {
             return true;
         }

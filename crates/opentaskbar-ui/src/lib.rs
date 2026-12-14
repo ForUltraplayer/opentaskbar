@@ -37,6 +37,7 @@ pub mod hotkey_capture;
 pub mod launcher_compat;
 pub mod layout;
 pub mod menu;
+pub mod motion;
 pub mod prompt;
 pub mod settings_search;
 pub mod text_input;

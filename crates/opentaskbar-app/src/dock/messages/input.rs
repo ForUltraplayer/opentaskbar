@@ -43,36 +43,52 @@ fn middle_press_matches(
     pressed.is_some() && pressed == released
 }
 
-/// Target insertion slot (`0..spans.len()`) when dragging a variable-width widget or
-/// fixed-width folder stack across horizontal `(left, width)` spans with hysteresis.
+/// Target insertion slot (`0..spans.len()`) of the item measured at
+/// `spans[from]` among the resting `(start, width)` spans of the strip, with
+/// `center` its dragged main-axis center and `current` its present target.
+///
+/// The item swaps with a neighbour once its center passes that neighbour's
+/// center by `max(DRAG_THRESHOLD_PX, ratio × neighbour width)`, and swaps back
+/// only once it returns as far past the other side. A wide neighbour therefore
+/// moves late and predictably instead of jumping its full width as soon as the
+/// gap is crossed, and a jitter at the threshold never flips the order.
 #[must_use]
-pub(crate) fn drag_reorder_target(
+pub(crate) fn drag_reorder_target_centers(
     spans: &[(f32, f32)],
-    pointer_x: f32,
-    current_to: usize,
-    hysteresis: f32,
+    center: f32,
+    from: usize,
+    current: usize,
+    ratio: f32,
 ) -> usize {
     if spans.len() <= 1 {
         return 0;
     }
-    let mut idx = current_to.min(spans.len() - 1);
-    while idx + 1 < spans.len() {
-        let boundary = (spans[idx].0 + spans[idx].1 + spans[idx + 1].0) * 0.5;
-        if pointer_x > boundary + hysteresis {
-            idx += 1;
+    let last = spans.len() - 1;
+    let from = from.min(last);
+    // The neighbour that changes sides between targets `t` and `t + 1`. Items
+    // past the dragged one keep their measured place until it passes them.
+    let crossing = |t: usize| {
+        let (start, width) = spans[if t >= from { t + 1 } else { t }];
+        (start + width * 0.5, (width * ratio).max(DRAG_THRESHOLD_PX))
+    };
+    let mut target = current.min(last);
+    while target < last {
+        let (neighbour, hysteresis) = crossing(target);
+        if center > neighbour + hysteresis {
+            target += 1;
         } else {
             break;
         }
     }
-    while idx > 0 {
-        let boundary = (spans[idx - 1].0 + spans[idx - 1].1 + spans[idx].0) * 0.5;
-        if pointer_x < boundary - hysteresis {
-            idx -= 1;
+    while target > 0 {
+        let (neighbour, hysteresis) = crossing(target - 1);
+        if center < neighbour - hysteresis {
+            target -= 1;
         } else {
             break;
         }
     }
-    idx
+    target
 }
 
 impl DockState {
@@ -161,12 +177,14 @@ impl DockState {
             return;
         }
 
+        // Item drags only record the pointer here; the next VSync tick applies
+        // it once (reorder target, follow spring, visuals), however fast the
+        // mouse reports.
         if self.drag.is_some() {
             self.hide_preview_now();
-            self.update_drag(main);
+            self.track_drag_pointer(main);
             self.cancel_widget_hover();
-            self.update_visuals();
-            self.ensure_animation();
+            self.request_drag_frame();
             return;
         }
 
@@ -194,12 +212,9 @@ impl DockState {
                 self.hover_capture_id = None;
                 let _ = self.widget_runtime.hover.end_slider_capture(Instant::now());
             }
+            self.widget_drag = Some(wdrag);
             if wdrag.active {
-                self.widget_drag = Some(wdrag);
-                self.update_content_order_drag(main);
-                self.update_visuals();
-            } else {
-                self.widget_drag = Some(wdrag);
+                self.request_drag_frame();
             }
             return;
         }
@@ -221,10 +236,8 @@ impl DockState {
                 if self.pressed_tray_pin.is_some() {
                     let tray = self.right_widget_rects_dips().0;
                     self.hovered_tray_pin = self.hit_tray_pin(tray, mx, my);
-                } else {
-                    self.update_content_order_drag(main);
                 }
-                self.update_visuals();
+                self.request_drag_frame();
             }
             return;
         }
@@ -242,12 +255,9 @@ impl DockState {
                 self.cancel_widget_hover();
                 self.ensure_animation();
             }
+            self.stack_drag = Some(sdrag);
             if sdrag.active {
-                self.stack_drag = Some(sdrag);
-                self.update_content_order_drag(main);
-                self.update_visuals();
-            } else {
-                self.stack_drag = Some(sdrag);
+                self.request_drag_frame();
             }
             return;
         }
@@ -1068,7 +1078,7 @@ impl DockState {
         if let Some(sdrag) = sdrag
             && sdrag.active
         {
-            self.finish_content_order_drag(main - sdrag.grab_offset_x);
+            self.finish_content_order_drag();
             self.update_visuals();
             return;
         }
@@ -1100,7 +1110,7 @@ impl DockState {
                         self.set_background_pin(&path, false);
                     }
                 } else {
-                    self.finish_content_order_drag(main - tdrag.grab_offset_x);
+                    self.finish_content_order_drag();
                 }
                 self.update_visuals();
                 return;
@@ -1171,7 +1181,7 @@ impl DockState {
                 wv.set_chip_opacity(1.0);
                 wv.bg.hide();
             }
-            self.finish_content_order_drag(main - wdrag.grab_offset_x);
+            self.finish_content_order_drag();
             self.update_visuals();
             return;
         }
@@ -2066,20 +2076,47 @@ mod tests;
 
 #[cfg(test)]
 mod drag_reorder_tests {
-    use super::drag_reorder_target;
+    use super::{REORDER_HYSTERESIS_RATIO, drag_reorder_target_centers};
+
+    fn target(spans: &[(f32, f32)], center: f32, from: usize, current: usize) -> usize {
+        drag_reorder_target_centers(spans, center, from, current, REORDER_HYSTERESIS_RATIO)
+    }
 
     #[test]
     fn drag_reorder_target_respects_hysteresis_on_variable_width_widgets() {
-        // Clock (0..148), Audio (154..222), Weather (228..328).
-        // Boundaries: 151.0 (0<->1) and 225.0 (1<->2).
+        // Clock (0..148) dragged over Audio (154..222) and Weather (228..328).
+        // Audio swaps past its center 188 + 12.24 (18% of 68 DIPs), Weather
+        // past 278 + 18; going back needs the same distance on the other side.
         let spans = [(0.0, 148.0), (154.0, 68.0), (228.0, 100.0)];
-        assert_eq!(drag_reorder_target(&spans, 155.0, 0, 6.0), 0);
-        assert_eq!(drag_reorder_target(&spans, 158.0, 0, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 232.0, 1, 6.0), 2);
-        // Moving back across the boundary requires crossing `boundary - hysteresis`.
-        assert_eq!(drag_reorder_target(&spans, 222.0, 2, 6.0), 2);
-        assert_eq!(drag_reorder_target(&spans, 218.0, 2, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 144.0, 1, 6.0), 0);
+        assert_eq!(target(&spans, 199.0, 0, 0), 0);
+        assert_eq!(target(&spans, 201.0, 0, 0), 1);
+        assert_eq!(target(&spans, 297.0, 0, 0), 2);
+        assert_eq!(target(&spans, 261.0, 0, 2), 2);
+        assert_eq!(target(&spans, 259.0, 0, 2), 1);
+        assert_eq!(target(&spans, 176.0, 0, 1), 1);
+        assert_eq!(target(&spans, 175.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn a_wide_neighbour_swaps_late_instead_of_at_the_gap() {
+        // A 96 DIP widget dragged toward a 192 DIP one. The gap midpoint is 99,
+        // where the old rule already swapped; now the dragged center must pass
+        // the wide neighbour's center 198 by 34.56 DIPs (18% of its width).
+        let spans = [(0.0, 96.0), (102.0, 192.0), (300.0, 96.0)];
+        assert_eq!(target(&spans, 106.0, 0, 0), 0);
+        assert_eq!(target(&spans, 200.0, 0, 0), 0);
+        assert_eq!(target(&spans, 233.0, 0, 0), 1);
+        // Released jitter around the swap point never flips the order back.
+        assert_eq!(target(&spans, 170.0, 0, 1), 1);
+        assert_eq!(target(&spans, 163.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn reorder_target_handles_degenerate_strips() {
+        assert_eq!(target(&[], 50.0, 0, 3), 0);
+        assert_eq!(target(&[(0.0, 40.0)], 500.0, 0, 0), 0);
+        // An out-of-range current target is clamped to the strip.
+        assert_eq!(target(&[(0.0, 40.0), (46.0, 40.0)], 0.0, 9, 9), 0);
     }
 
     #[test]
@@ -2104,14 +2141,20 @@ mod drag_reorder_tests {
 
     #[test]
     fn stack_drag_reorder_target_moves_across_uniform_resting_spans() {
-        // Three 52-DIP folder stacks separated by 6 DIPs:
-        // [0..52], [58..110], [116..168] -> boundaries at 55.0 and 113.0.
+        // Three 52-DIP folder stacks separated by 6 DIPs: [0..52], [58..110],
+        // [116..168]. Centers 26, 84 and 142; hysteresis max(6, 9.36).
         let spans = [(0.0, 52.0), (58.0, 52.0), (116.0, 52.0)];
-        assert_eq!(drag_reorder_target(&spans, 59.0, 0, 6.0), 0);
-        assert_eq!(drag_reorder_target(&spans, 62.0, 0, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 120.0, 1, 6.0), 2);
-        assert_eq!(drag_reorder_target(&spans, 106.0, 2, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 48.0, 1, 6.0), 0);
+        assert_eq!(target(&spans, 93.0, 0, 0), 0);
+        assert_eq!(target(&spans, 94.0, 0, 0), 1);
+        assert_eq!(target(&spans, 152.0, 0, 1), 2);
+        assert_eq!(target(&spans, 133.0, 0, 2), 2);
+        assert_eq!(target(&spans, 132.0, 0, 2), 1);
+        assert_eq!(target(&spans, 74.0, 0, 1), 0);
+        // Grabbed from the middle: each side swaps past its own neighbour.
+        assert_eq!(target(&spans, 17.0, 1, 1), 1);
+        assert_eq!(target(&spans, 16.0, 1, 1), 0);
+        assert_eq!(target(&spans, 151.0, 1, 1), 1);
+        assert_eq!(target(&spans, 152.0, 1, 1), 2);
     }
 
     #[test]
