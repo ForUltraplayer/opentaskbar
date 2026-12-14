@@ -1286,7 +1286,7 @@ mod live_tick_tests {
             width_dips: 264.0,
             blocks: Vec::new(),
         };
-        assert_eq!(live_tick_ms_for_spec(&spec), LIVE_MINUTE_TICK_MS);
-        assert_ne!(live_tick_ms_for_spec(&spec), LIVE_TICK_MS);
+        assert_eq!(live_tick_ms_for_spec(&spec), Some(LIVE_MINUTE_TICK_MS));
+        assert_ne!(live_tick_ms_for_spec(&spec), Some(LIVE_TICK_MS));
     }
 }
