@@ -138,22 +138,8 @@ impl SettingsView {
                         cx.notify();
                         return;
                     }
-                    let pre_action = this.settings.clone();
                     this.settings.mark_github_activity_credentials_changed();
-                    this.save_immediately_scoped(&pre_action, cx);
-                    if this.save_error.is_some() {
-                        match previous_key.as_deref() {
-                            Some(previous) => {
-                                widgets::telemetry::save_dpapi_secret(secret_key, previous);
-                            }
-                            None => {
-                                widgets::telemetry::clear_dpapi_secret(secret_key);
-                            }
-                        }
-                        this.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                        cx.notify();
-                        return;
-                    }
+                    this.auto_save(cx);
                     this.github_activity_secret_buffer.clear();
                     this.github_activity_secret_selection = 0..0;
                     this.github_activity_key_status = Some(loc::t("GitHubActivityTokenStored"));
@@ -200,17 +186,8 @@ impl SettingsView {
                         cleared_keys.push((*key, previous_key.clone()));
                     }
                     if !cleared_keys.is_empty() {
-                        let pre_action = this.settings.clone();
                         this.settings.mark_github_activity_credentials_changed();
-                        this.save_immediately_scoped(&pre_action, cx);
-                        if this.save_error.is_some() {
-                            for (key, value) in &cleared_keys {
-                                widgets::telemetry::save_dpapi_secret(key, value);
-                            }
-                            this.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                            cx.notify();
-                            return;
-                        }
+                        this.auto_save(cx);
                     }
                     if credential_keys
                         .iter()

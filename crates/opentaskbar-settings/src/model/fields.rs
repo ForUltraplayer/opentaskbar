@@ -518,22 +518,6 @@ impl SettingsView {
         self.auto_save(cx);
     }
 
-    /// Applies a theme change that must persist right away (preset/studio apply,
-    /// theme deletion): only the caller's own theme delta — everything changed
-    /// since `pre_action` — is written, unrelated pending edits stay dirty.
-    pub(crate) fn apply_theme_change_immediate(
-        &mut self,
-        window: Option<&Window>,
-        pre_action: &DockSettings,
-        cx: &mut Context<Self>,
-    ) {
-        sync_from_settings(&self.settings);
-        if let Some(win) = window {
-            self.sync_settings_glass(win);
-        }
-        self.save_immediately_scoped(pre_action, cx);
-    }
-
     /// Opens the shared Brush Picker modal preloaded with the live color of `token_key`.
     pub(crate) fn open_token_brush_picker(&mut self, token_key: &str, cx: &mut Context<Self>) {
         self.token_name = token_key.to_owned();

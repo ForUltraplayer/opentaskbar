@@ -6,6 +6,13 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### Settings
+
+- The Settings window now only writes when you press Save. Theme pack apply,
+  theme pack deletion, widget credentials (stock market, GitHub, email) and the
+  Cursor sign-in state are staged like every other field, so Cancel discards
+  them instead of some edits being persisted behind the dialog.
+
 ### Touchpad gestures
 
 - Fixed three-finger swipes in community and portable builds. Swiping down

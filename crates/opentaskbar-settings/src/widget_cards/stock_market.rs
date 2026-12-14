@@ -160,22 +160,8 @@ impl SettingsView {
                         cx.notify();
                         return;
                     }
-                    let pre_action = this.settings.clone();
                     this.settings.mark_stock_market_credentials_changed();
-                    this.save_immediately_scoped(&pre_action, cx);
-                    if this.save_error.is_some() {
-                        match previous_key.as_deref() {
-                            Some(previous) => {
-                                widgets::telemetry::save_dpapi_secret(secret_key, previous);
-                            }
-                            None => {
-                                widgets::telemetry::clear_dpapi_secret(secret_key);
-                            }
-                        }
-                        this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                        cx.notify();
-                        return;
-                    }
+                    this.auto_save(cx);
                     this.stock_market_secret_buffer.clear();
                     this.stock_market_secret_selection = 0..0;
                     this.stock_market_key_status = Some(loc::t("StockMarketApiKeyStored"));
@@ -195,26 +181,13 @@ impl SettingsView {
                         return;
                     }
                     if widgets::telemetry::has_dpapi_secret(secret_key) {
-                        let Some(previous_key) = widgets::telemetry::read_dpapi_secret(secret_key)
-                        else {
-                            this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                            cx.notify();
-                            return;
-                        };
                         if !widgets::telemetry::clear_dpapi_secret(secret_key) {
                             this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
                             cx.notify();
                             return;
                         }
-                        let pre_action = this.settings.clone();
                         this.settings.mark_stock_market_credentials_changed();
-                        this.save_immediately_scoped(&pre_action, cx);
-                        if this.save_error.is_some() {
-                            widgets::telemetry::save_dpapi_secret(secret_key, &previous_key);
-                            this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                            cx.notify();
-                            return;
-                        }
+                        this.auto_save(cx);
                     }
                     if !widgets::telemetry::has_dpapi_secret(secret_key) {
                         this.stock_market_secret_buffer.clear();

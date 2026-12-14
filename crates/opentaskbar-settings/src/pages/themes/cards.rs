@@ -91,7 +91,6 @@ impl SettingsView {
         .on_click(cx.listener(move |this, _, win, cx| {
             this.open_dropdown = None;
             this.snapshot_theme_for_undo();
-            let pre_action = this.settings.clone();
             this.settings.theme_pack = apply_id.clone().unwrap_or_default();
             if let Some(ref pid) = apply_id
                 && !theme_packs::is_built_in(pid)
@@ -104,7 +103,7 @@ impl SettingsView {
                 this.custom_theme_name_selection = 0..0;
             }
             persist_theme_tokens(&mut this.settings, Map::new());
-            this.apply_theme_change_immediate(Some(win), &pre_action, cx);
+            this.apply_theme_change(Some(win), cx);
         }))
         .child(mini_dock);
 
@@ -135,13 +134,12 @@ impl SettingsView {
                         Ok(cloned) => {
                             this.theme_packs_cache = None;
                             this.snapshot_theme_for_undo();
-                            let pre_action = this.settings.clone();
                             this.settings.theme_pack = cloned.id.clone();
                             this.custom_theme_name = cloned.display_name().to_owned();
                             let len = this.custom_theme_name.encode_utf16().count();
                             this.custom_theme_name_selection = len..len;
                             this.theme_status = loc::t("ThemePackDuplicated");
-                            this.apply_theme_change_immediate(Some(win), &pre_action, cx);
+                            this.apply_theme_change(Some(win), cx);
                             this.open_theme_studio(false, win, cx);
                         }
                         Err(err) => {
@@ -200,12 +198,11 @@ impl SettingsView {
                         .child(icon_glyph("\u{E70F}", 12.0, t.text_secondary))
                         .on_click(cx.listener(move |this, _, win, cx| {
                             this.open_dropdown = None;
-                            let pre_action = this.settings.clone();
                             this.settings.theme_pack = edit_id.clone();
                             this.custom_theme_name = edit_title.clone();
                             let len = this.custom_theme_name.encode_utf16().count();
                             this.custom_theme_name_selection = len..len;
-                            this.apply_theme_change_immediate(Some(win), &pre_action, cx);
+                            this.apply_theme_change(Some(win), cx);
                             this.open_theme_studio(false, win, cx);
                         })),
                     )

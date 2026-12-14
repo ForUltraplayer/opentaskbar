@@ -106,7 +106,6 @@ impl SettingsView {
         match theme_packs::save_custom_theme(&Self::themes_root(), target_id, &manifest, &widgets) {
             Ok(saved) => {
                 self.theme_packs_cache = None;
-                let pre_action = self.settings.clone();
                 self.settings.theme_pack = saved.id.clone();
                 self.custom_theme_name = saved.display_name().to_owned();
                 let len = self.custom_theme_name.encode_utf16().count();
@@ -114,7 +113,7 @@ impl SettingsView {
                 persist_theme_tokens(&mut self.settings, Map::new());
                 self.theme_status = loc::t("ThemeSavedMessage");
                 self.theme_studio_open = false;
-                self.apply_theme_change_immediate(Some(window), &pre_action, cx);
+                self.apply_theme_change(Some(window), cx);
             }
             Err(err) => {
                 self.theme_status = loc::t_fmt("ThemeSaveFailed", &[&localize_theme_error(&err)]);

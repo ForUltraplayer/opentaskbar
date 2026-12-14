@@ -91,7 +91,6 @@ impl SettingsView {
             return;
         }
         let was_active = self.settings.theme_pack.eq_ignore_ascii_case(id);
-        let pre_action = self.settings.clone();
         match theme_packs::delete_theme(&Self::themes_root(), id) {
             Ok(()) => {
                 self.theme_packs_cache = None;
@@ -100,7 +99,7 @@ impl SettingsView {
                     self.settings.theme_pack.clear();
                     self.custom_theme_name.clear();
                     self.custom_theme_name_selection = 0..0;
-                    self.apply_theme_change_immediate(window, &pre_action, cx);
+                    self.apply_theme_change(window, cx);
                     return;
                 }
             }
