@@ -3,14 +3,11 @@
 use super::*;
 use dcomp::{color_rgba, rrect};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_DASH_STYLE_DASH, D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::core::Result;
 use windows_numerics::Vector2;
 
-/// Full capsule: 8 gap + 1 hairline + 7 pad + 92 capsule + 4 pad.
-const DONE_CAPSULE_W: f32 = 92.0;
 const DONE_CIRCLE: f32 = 32.0;
 const HOVER_RADIUS: f32 = 10.0;
 const SHADOW_BLUR: f32 = 8.0;
@@ -123,19 +120,19 @@ fn badge_surface(
     })
 }
 
-/// 6-dot drag grip (`⋮⋮`) shown on movable items in edit mode.
+/// Horizontal 6-dot drag grip (3×2) shown centered at the top inner edge of movable items.
 fn grip_surface(
     engine: &DcompEngine,
     dpi: f32,
     palette: &design::Palette,
 ) -> Result<IDCompositionSurface> {
-    let w = (8.0 * dpi).ceil() as u32;
-    let h = (14.0 * dpi).ceil() as u32;
+    let w = (16.0 * dpi).ceil() as u32;
+    let h = (7.0 * dpi).ceil() as u32;
     engine.draw_surface(w, h, |dc, fw, fh| {
-        let (r, g, b) = palette.text_secondary;
-        let dot_r = (0.9 * dpi).max(1.0);
-        let cols = [fw * 0.30, fw * 0.70];
-        let rows = [fh * 0.20, fh * 0.50, fh * 0.80];
+        let (r, g, b) = palette.text_primary;
+        let dot_r = (1.05 * dpi).max(1.0);
+        let cols = [fw * 0.22, fw * 0.50, fw * 0.78];
+        let rows = [fh * 0.30, fh * 0.72];
         // SAFETY: draw_surface owns the active context and the brush is local.
         unsafe {
             let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 1.0), None)?;
@@ -222,69 +219,37 @@ fn shadow_surface(
 fn done_surface(
     engine: &DcompEngine,
     dpi: f32,
-    layout: DoneLayout,
-    height: f32,
+    _layout: DoneLayout,
+    _height: f32,
     palette: &design::Palette,
 ) -> Result<IDCompositionSurface> {
-    let (w, h) = if layout.compact {
-        (DONE_CIRCLE, DONE_CIRCLE)
-    } else {
-        (DONE_CAPSULE_W, height)
-    };
-    let label = loc::t("DockEditDone");
+    let (w, h) = (DONE_CIRCLE, DONE_CIRCLE);
     let check_w = 14.0;
-    let text_left = if layout.compact {
-        w
-    } else {
-        10.0 + check_w + 4.0
-    };
-    let format = engine.fitted_text_format(
-        &label,
-        &[13.0, 12.0, 11.0, 10.0, 9.0],
-        0,
-        (w - text_left - 8.0).max(1.0),
-    )?;
-    let utf16: Vec<_> = label.encode_utf16().collect();
     engine.draw_surface(
         (w * dpi).ceil() as u32,
         (h * dpi).ceil() as u32,
         |dc, _, _| {
-            let (red, green, blue) = palette.accent;
+            let (red, green, blue) = palette.selected_fill;
             let (sr, sg, sb) = palette.selected_stroke;
             let (ir, ig, ib) = palette.selected_fg;
             // SAFETY: local objects and the drawing context are valid until EndDraw.
             unsafe {
-                let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.92), None)?;
-                let stroke = dc.CreateSolidColorBrush(&color_rgba(sr, sg, sb, 0.65), None)?;
+                let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 1.0), None)?;
+                let stroke = dc.CreateSolidColorBrush(&color_rgba(sr, sg, sb, 1.0), None)?;
                 let ink = dc.CreateSolidColorBrush(&color_rgba(ir, ig, ib, 1.0), None)?;
                 let prev = dcomp::set_dpi_transform(dc, dpi);
                 let shape = rrect(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5 - 0.5);
                 dc.FillRoundedRectangle(&raw const shape, &bg);
                 dc.DrawRoundedRectangle(&raw const shape, &stroke, 1.0, None);
                 // Vector check mark, crisp at every DPI.
-                let x0 = if layout.compact {
-                    (w - check_w) * 0.5
-                } else {
-                    10.0
-                };
+                let x0 = (w - check_w) * 0.5;
                 let mid = h * 0.5;
                 let point = |x: f32, y: f32| Vector2 {
                     X: x0 + x * check_w,
                     Y: mid + (y - 0.5) * check_w * 0.75,
                 };
-                dc.DrawLine(point(0.0, 0.55), point(0.36, 0.92), &ink, 1.75, None);
-                dc.DrawLine(point(0.36, 0.92), point(1.0, 0.1), &ink, 1.75, None);
-                if !layout.compact {
-                    let text = rrect(text_left, 0.0, w - 8.0, h, 0.0);
-                    dc.DrawText(
-                        &utf16,
-                        &format,
-                        &raw const text.rect,
-                        &ink,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+                dc.DrawLine(point(0.0, 0.55), point(0.36, 0.92), &ink, 2.0, None);
+                dc.DrawLine(point(0.36, 0.92), point(1.0, 0.1), &ink, 2.0, None);
                 dc.SetTransform(&raw const prev);
             }
             Ok(())
@@ -412,7 +377,7 @@ impl DockState {
             .map(|drag| drag.source);
         let hovered = self.edit.hovered.filter(|_| !any_drag && p >= 1.0);
         let removal = self.edit.removal;
-        let span = self.edit.layout;
+        let _ = self.edit.layout;
         let viewport_end = end - self.edit.reserve_dips();
         let Some(v) = self.edit.visuals.as_mut() else {
             return Ok(());
@@ -439,13 +404,8 @@ impl DockState {
         v.well
             .set_rect_and_opacity(1.0, 1.0, px(well.0), px(well.1), p);
 
-        // Done slot after the viewport, sliding in as the pill grows.
-        let thickness = b - t - 2.0 * layout::cell_inset_dips(b - t);
-        let (done_main, done_cross) = if span.compact {
-            (DONE_CIRCLE, DONE_CIRCLE)
-        } else {
-            (DONE_CAPSULE_W, thickness.min(28.0))
-        };
+        // Icon-only circular Done button after the viewport, sliding in as the pill grows.
+        let (done_main, done_cross) = (DONE_CIRCLE, DONE_CIRCLE);
         let mid = (t + b) * 0.5;
         let slide = 10.0 * (1.0 - reserve);
         let sep = axis.rect(
@@ -461,7 +421,7 @@ impl DockState {
             px(sep.1),
             reserve,
         );
-        let lead = if span.compact { 12.0 } else { 16.0 };
+        let lead = 12.0;
         let done = axis.rect(
             viewport_end + lead + slide,
             mid - done_cross * 0.5,
@@ -573,19 +533,15 @@ impl DockState {
                     ContentItem::Widget(_) | ContentItem::App(_) | ContentItem::Stack(_)
                 );
             if show_grip {
-                let (m0, _) = axis.main_span(rect);
-                let (c0, c1) = axis.cross_span(rect);
-                let grip_main = if matches!(cell.item, ContentItem::Widget(_)) {
-                    m0 + 2.0
-                } else {
-                    m0
-                };
-                let grip_cross = (c0 + c1) * 0.5 - 7.0;
+                let (m0, m1) = axis.main_span(rect);
+                let (c0, _) = axis.cross_span(rect);
+                let grip_main = (m0 + m1) * 0.5 - 8.0;
+                let grip_cross = c0 + 1.5;
                 let (gx, gy) = axis.point(grip_main, grip_cross);
                 let grip_alpha = p * if hovered == Some(cell.item) {
-                    0.90
+                    0.95
                 } else {
-                    0.42
+                    0.65
                 };
                 item.grip
                     .set_rect_and_opacity(1.0, 1.0, px(gx), px(gy), grip_alpha);
