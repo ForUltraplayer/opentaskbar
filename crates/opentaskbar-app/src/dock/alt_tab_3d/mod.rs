@@ -12,11 +12,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::{
-    log,
+    i18n, log,
     settings::{AltTabStyle, DockSettings},
     wide,
 };
-use opentaskbar_shell::tracker::{self, RunningWindow};
+use opentaskbar_shell::{
+    taskbar,
+    tracker::{self, RunningWindow},
+};
 use windows::core::{Error, Result};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -323,7 +326,18 @@ impl Drop for Session {
 impl Session {
     fn start(hwnd: HWND, step: Move) -> Result<Option<Self>> {
         let style = STYLE.get();
-        let windows = tracker::enumerate_windows();
+        let mut windows = tracker::enumerate_windows();
+        if windows.is_empty() {
+            return Ok(None);
+        }
+        windows.push(RunningWindow {
+            hwnd: 0,
+            pid: 0,
+            title: i18n::t("Desktop"),
+            exe_path: String::new(),
+            aumid: String::new(),
+            is_foreground: false,
+        });
         let current = windows.iter().position(|w| w.is_foreground);
         let Some(selected) = select_for_style(style, windows.len(), current, step, 1) else {
             return Ok(None);
@@ -492,11 +506,15 @@ impl Session {
     }
 
     /// Sends `WM_CLOSE` to the window at `index` and rebuilds the scene without
-    /// dismissing the switcher unless it was the last remaining window.
+    /// dismissing the switcher unless it was the last remaining real window.
     fn close_window(&mut self, index: usize) -> Result<bool> {
         let Some(window) = self.windows.get(index) else {
             return Ok(false);
         };
+        if window.hwnd == 0 {
+            // The Desktop entry cannot be closed.
+            return Ok(false);
+        }
         if capture::live(window) {
             // SAFETY: posting WM_CLOSE requests graceful window close without blocking.
             unsafe {
@@ -504,7 +522,7 @@ impl Session {
             }
         }
         self.windows.remove(index);
-        if self.windows.is_empty() {
+        if !self.windows.iter().any(|w| w.hwnd != 0) {
             return Ok(true);
         }
         if self.selected >= self.windows.len() {
@@ -580,6 +598,16 @@ impl Session {
         let scene = self.scene.as_ref()?;
         scene.hit(self.windows.len(), self.selected, x, y)
     }
+
+    fn hit_close(&self, x: f32, y: f32) -> Option<usize> {
+        let scene = self.scene.as_ref()?;
+        scene.hit_close(self.selected, x, y)
+    }
+}
+
+enum CommitAction {
+    Activate(usize),
+    ShowDesktop,
 }
 
 fn handle(
@@ -588,7 +616,7 @@ fn handle(
     w: WPARAM,
     l: LPARAM,
     slot: &mut Option<Session>,
-) -> Result<Option<usize>> {
+) -> Result<Option<CommitAction>> {
     if msg == NAVIGATE {
         let step = match w as u16 {
             VK_LEFT => Move::Previous,
@@ -629,6 +657,16 @@ fn handle(
         }
         return Ok(None);
     }
+    if msg == WM_LBUTTONUP {
+        let (x, y) = (f32::from(l as i16), f32::from((l >> 16) as i16));
+        if let Some(idx) = session.hit_close(x, y) {
+            if session.close_window(idx)? {
+                ACTIVE.store(false, Ordering::Release);
+                drop(slot.take());
+            }
+            return Ok(None);
+        }
+    }
     let target = match msg {
         FINISH => (w == 1).then_some(session.selected),
         WM_LBUTTONUP => {
@@ -651,13 +689,19 @@ fn handle(
             None
         }
     };
-    let hwnd = target
+    let action = target
         .and_then(|i| session.windows.get(i))
-        // SAFETY: read-only check that the target HWND still exists before activating.
-        .filter(|window| unsafe { IsWindow(window.hwnd as HWND) != 0 })
-        .map(|window| window.hwnd);
+        .and_then(|window| {
+            if window.hwnd == 0 {
+                Some(CommitAction::ShowDesktop)
+            } else if unsafe { IsWindow(window.hwnd as HWND) != 0 } {
+                Some(CommitAction::Activate(window.hwnd))
+            } else {
+                None
+            }
+        });
     drop(slot.take());
-    Ok(hwnd)
+    Ok(action)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -702,7 +746,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             result
         });
         match result {
-            Ok(Some(window)) => tracker::activate_window(window),
+            Ok(Some(CommitAction::Activate(window))) => tracker::activate_window(window),
+            Ok(Some(CommitAction::ShowDesktop)) => taskbar::show_desktop(),
             Err(error) => log::warn(format!("Alt+Tab overlay: {error}")),
             Ok(None) => {}
         }

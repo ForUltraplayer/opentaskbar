@@ -188,6 +188,15 @@ impl Layout {
         self.style == AltTabStyle::CoverFlow
     }
 
+    /// Card-local `(x, y, side, side)` bounds for the top-right close (`×`) button.
+    pub fn close_button_rect(self) -> (f32, f32, f32, f32) {
+        let side = (26.0 * self.dpi).round().clamp(20.0, 32.0);
+        let pad = (8.0 * self.dpi).round();
+        let x = (self.width - side - pad).max(2.0);
+        let y = pad.min((self.height - side).max(2.0));
+        (x, y, side, side)
+    }
+
     pub fn icon_at(self, count: usize, x: f32, y: f32) -> Option<usize> {
         if count == 0 || !self.shows_bottom_strip() {
             return None;
@@ -541,13 +550,31 @@ impl Pose {
 
     /// Exact 2D projected-quad point-in-polygon hit-testing.
     pub fn contains(self, layout: Layout, x: f32, y: f32) -> bool {
+        self.contains_local_rect(layout, 0.0, 0.0, layout.width, layout.height, x, y)
+    }
+
+    /// Exact 2D projected-quad hit-testing for the card's top-right close button.
+    pub fn contains_close_button(self, layout: Layout, x: f32, y: f32) -> bool {
+        let (bx, by, bw, bh) = layout.close_button_rect();
+        self.contains_local_rect(layout, bx, by, bx + bw, by + bh, x, y)
+    }
+
+    fn contains_local_rect(
+        self,
+        layout: Layout,
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        x: f32,
+        y: f32,
+    ) -> bool {
         let m = self.matrix(layout);
-        let (w, h) = (layout.width, layout.height);
         let (Some(p0), Some(p1), Some(p2), Some(p3)) = (
-            project_with_matrix(m, 0.0, 0.0),
-            project_with_matrix(m, w, 0.0),
-            project_with_matrix(m, w, h),
-            project_with_matrix(m, 0.0, h),
+            project_with_matrix(m, u0, v0),
+            project_with_matrix(m, u1, v0),
+            project_with_matrix(m, u1, v1),
+            project_with_matrix(m, u0, v1),
         ) else {
             return false;
         };

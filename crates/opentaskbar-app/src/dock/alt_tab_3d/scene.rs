@@ -62,6 +62,9 @@ fn place_icon(node: &VisualNode, x: f32, y: f32, side: f32) {
 
 fn icon(engine: &DcompEngine, window: &RunningWindow) -> Result<IDCompositionSurface> {
     let px = icon_cache::ICON_PX;
+    if window.hwnd == 0 {
+        return draw_desktop_icon_surface(engine, px);
+    }
     let cached = icon_cache::lookup_memory_cached(&window.exe_path, px)
         .map(|(width, height, pixels)| RawIcon {
             width,
@@ -74,6 +77,123 @@ fn icon(engine: &DcompEngine, window: &RunningWindow) -> Result<IDCompositionSur
     } else {
         engine.create_fallback_tile_surface(&window.title.chars().take(1).collect::<String>(), px)
     }
+}
+
+fn draw_desktop_icon_surface(engine: &DcompEngine, px: u32) -> Result<IDCompositionSurface> {
+    engine.draw_surface(px.max(16), px.max(16), |dc, w, h| {
+        // SAFETY: brushes live strictly within this D2D draw callback.
+        unsafe {
+            let bg =
+                dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(44, 62, 92, 0.92)), None)?;
+            let screen = dc
+                .CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(92, 148, 224, 0.92)), None)?;
+            let rim = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(240, 246, 255, 0.92)),
+                None,
+            )?;
+            let pad_x = w * 0.14;
+            let pad_y = h * 0.18;
+            let mon_w = w - pad_x * 2.0;
+            let mon_h = h * 0.50;
+            let outer = rrect(pad_x, pad_y, pad_x + mon_w, pad_y + mon_h, w * 0.08);
+            dc.FillRoundedRectangle(&raw const outer, &bg);
+            let inner = rrect(
+                pad_x + w * 0.05,
+                pad_y + h * 0.05,
+                pad_x + mon_w - w * 0.05,
+                pad_y + mon_h - h * 0.05,
+                w * 0.04,
+            );
+            dc.FillRoundedRectangle(&raw const inner, &screen);
+            dc.DrawRoundedRectangle(&raw const outer, &rim, (w * 0.035).max(1.5), None);
+            // Monitor stand
+            let stand_top = pad_y + mon_h;
+            let stand_bot = pad_y + mon_h + h * 0.12;
+            dc.DrawLine(
+                Vector2 {
+                    X: w * 0.5,
+                    Y: stand_top,
+                },
+                Vector2 {
+                    X: w * 0.5,
+                    Y: stand_bot,
+                },
+                &rim,
+                (w * 0.045).max(2.0),
+                None,
+            );
+            dc.DrawLine(
+                Vector2 {
+                    X: w * 0.34,
+                    Y: stand_bot,
+                },
+                Vector2 {
+                    X: w * 0.66,
+                    Y: stand_bot,
+                },
+                &rim,
+                (w * 0.045).max(2.0),
+                None,
+            );
+        }
+        Ok(())
+    })
+}
+
+fn draw_close_button_surface(engine: &DcompEngine, side: f32) -> Result<IDCompositionSurface> {
+    let s = side.ceil().max(16.0);
+    let half = s * 0.5;
+    engine.draw_surface(s as u32, s as u32, |dc, _, _| {
+        // SAFETY: brushes live strictly within this D2D draw callback.
+        unsafe {
+            let bg =
+                dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(18, 22, 32, 0.84)), None)?;
+            let rim = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(255, 255, 255, 0.28)),
+                None,
+            )?;
+            let glyph = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(245, 248, 255, 0.96)),
+                None,
+            )?;
+            let circle = D2D1_ELLIPSE {
+                point: Vector2 { X: half, Y: half },
+                radiusX: half - 1.0,
+                radiusY: half - 1.0,
+            };
+            dc.FillEllipse(&raw const circle, &bg);
+            dc.DrawEllipse(&raw const circle, &rim, 1.0, None);
+            let arm = s * 0.22;
+            let stroke = (s * 0.075).max(1.5);
+            dc.DrawLine(
+                Vector2 {
+                    X: half - arm,
+                    Y: half - arm,
+                },
+                Vector2 {
+                    X: half + arm,
+                    Y: half + arm,
+                },
+                &glyph,
+                stroke,
+                None,
+            );
+            dc.DrawLine(
+                Vector2 {
+                    X: half + arm,
+                    Y: half - arm,
+                },
+                Vector2 {
+                    X: half - arm,
+                    Y: half + arm,
+                },
+                &glyph,
+                stroke,
+                None,
+            );
+        }
+        Ok(())
+    })
 }
 
 fn app_display_name(window: &RunningWindow) -> String {
@@ -427,6 +547,7 @@ struct Card {
     image: VisualNode,
     surface: Option<IDCompositionSurface>,
     border: VisualNode,
+    close_btn: Option<VisualNode>,
     reflection: Option<ReflectionNode>,
     sampled: bool,
 }
@@ -524,9 +645,11 @@ pub(super) struct Scene {
     group: VisualNode,
     base: Option<IDCompositionSurface>,
     outline: Option<IDCompositionSurface>,
+    close_btn_surface: Option<IDCompositionSurface>,
     reflection_base: Option<IDCompositionSurface>,
     icons: Vec<IDCompositionSurface>,
     titles: Vec<String>,
+    closable: Vec<bool>,
     title_pill: VisualNode,
     title: VisualNode,
     title_icon: VisualNode,
@@ -586,6 +709,12 @@ impl Scene {
         } else {
             (None, None)
         };
+        let close_btn_surface = if style.uses_live_capture() {
+            let (_, _, side, _) = l.close_button_rect();
+            Some(draw_close_button_surface(&engine, side)?)
+        } else {
+            None
+        };
         let reflection_base = if style == AltTabStyle::ReflectiveDeck {
             Some(draw_reflection_base(
                 &engine,
@@ -599,9 +728,11 @@ impl Scene {
 
         let mut icons = Vec::with_capacity(windows.len());
         let mut titles = Vec::with_capacity(windows.len());
+        let mut closable = Vec::with_capacity(windows.len());
         for window in windows {
             icons.push(icon(&engine, window)?);
             titles.push(window.title.clone());
+            closable.push(window.hwnd != 0);
         }
 
         let mut highlight: Option<VisualNode> = None;
@@ -753,9 +884,11 @@ impl Scene {
             group,
             base,
             outline,
+            close_btn_surface,
             reflection_base,
             icons,
             titles,
+            closable,
             title_pill,
             title,
             title_icon,
@@ -797,6 +930,22 @@ impl Scene {
             }
             self.engine.dcomp_device.Commit()
         }
+    }
+
+    pub fn hit_close(&self, selected: usize, x: f32, y: f32) -> Option<usize> {
+        let l = self.layout;
+        if !l.style.uses_live_capture() {
+            return None;
+        }
+        self.stack
+            .iter()
+            .rev()
+            .find(|&&(idx, pose)| {
+                self.closable.get(idx).copied().unwrap_or(false)
+                    && (l.style == AltTabStyle::OverviewGrid || idx == selected)
+                    && pose.contains_close_button(l, x, y)
+            })
+            .map(|p| p.0)
     }
 
     pub fn hit(&self, count: usize, selected: usize, x: f32, y: f32) -> Option<usize> {
@@ -867,9 +1016,11 @@ impl Scene {
         };
 
         let height = 34.0 * l.dpi;
+        let total = self.icons.len().max(1);
+        let caption_text = format!("{}  ·  {} / {}", window.title, i + 1, total);
         let (caption, width) = draw_text_surface(
             &self.engine,
-            &window.title,
+            &caption_text,
             design::fonts::scaled_size(17.5) * l.dpi,
             true,
             max_w,
@@ -956,9 +1107,15 @@ impl Scene {
         );
 
         let title_h = (22.0 * l.dpi).round();
+        let hub_subtitle = format!(
+            "{}  ·  {} / {}",
+            window.title,
+            i + 1,
+            self.icons.len().max(1)
+        );
         let (title_surf, _) = draw_text_surface(
             &self.engine,
-            &window.title,
+            &hub_subtitle,
             design::fonts::scaled_size(11.5) * l.dpi,
             false,
             max_text_w,
@@ -1058,6 +1215,16 @@ impl Scene {
             label_node.set_transform(1.0, 1.0, text_left.round(), (bar_y + 4.0 * l.dpi).round());
         }
         let border = child(engine, &root.visual, self.outline.as_ref())?;
+        let close_btn = if self.closable.get(i).copied().unwrap_or(false)
+            && let Some(surf) = &self.close_btn_surface
+        {
+            let node = child(engine, &root.visual, Some(surf))?;
+            let (bx, by, _, _) = l.close_button_rect();
+            node.set_transform(1.0, 1.0, bx, by);
+            Some(node)
+        } else {
+            None
+        };
 
         // Real vertically flipped reflection child visual created ONLY for ReflectiveDeck.
         let reflection = if l.style == AltTabStyle::ReflectiveDeck {
@@ -1101,6 +1268,7 @@ impl Scene {
             image,
             surface: None,
             border,
+            close_btn,
             reflection,
             sampled: false,
         })
@@ -1149,6 +1317,16 @@ impl Scene {
             card.root.set_opacity(pose.alpha);
             card.border
                 .set_opacity(if index == selected { 1.0 } else { 0.0 });
+            if let Some(btn) = &card.close_btn {
+                let btn_alpha = if index == selected {
+                    1.0
+                } else if self.layout.style == AltTabStyle::OverviewGrid {
+                    0.78
+                } else {
+                    0.0
+                };
+                btn.set_opacity(btn_alpha);
+            }
             if let Some(refl) = &card.reflection {
                 refl.root.set_opacity(pose.reflection_alpha);
             }
