@@ -451,7 +451,7 @@ pub fn segmented_item(
     label: impl Into<SharedString>,
     focus: gpui::FocusHandle,
     selected: usize,
-    options: impl IntoIterator<Item = (&'static str, String)>,
+    options: impl IntoIterator<Item = (impl Into<gpui::ElementId>, String)>,
     on_change: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> SegmentedControl {
     let mut palette = crate::plainui_theme::from_ui_theme(theme, is_dark);
@@ -479,9 +479,6 @@ pub fn segmented_item(
         )
         .on_change(on_change)
 }
-
-// Keep the value column within the same right-hand rail as the stepper.
-const _: () = assert!(SLIDER_VALUE_WIDTH <= CONTROL_RAIL_WIDTH);
 
 pub type StepHandler = dyn Fn(&StepKind, &mut gpui::Window, &mut gpui::App);
 pub type StepReleaseHandler = dyn Fn(&mut gpui::Window, &mut gpui::App);

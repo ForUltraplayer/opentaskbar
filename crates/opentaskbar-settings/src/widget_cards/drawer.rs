@@ -42,42 +42,53 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         use opentaskbar_core::settings::PeriodProgressChipMode;
         let current = self.settings.period_progress_chip_mode(wid);
-        let control = segmented_track(
+        let modes = [
+            (
+                "both",
+                PeriodProgressChipMode::Both,
+                "PeriodProgressChipModeBoth",
+            ),
+            (
+                "bar",
+                PeriodProgressChipMode::Bar,
+                "PeriodProgressChipModeBar",
+            ),
+            (
+                "percent",
+                PeriodProgressChipMode::Percent,
+                "PeriodProgressChipModePercent",
+            ),
+        ];
+        let selected = modes
+            .iter()
+            .position(|(_, mode, _)| *mode == current)
+            .unwrap_or_default();
+        let select = cx.listener(move |this, index: &usize, _, cx| {
+            let Some(&(_, mode, _)) = modes.get(*index) else {
+                return;
+            };
+            if this.settings.period_progress_chip_mode(wid) != mode {
+                this.settings.set_period_progress_chip_mode(wid, mode);
+                this.auto_save(cx);
+                cx.notify();
+            }
+        });
+        let control = segmented_item(
             t,
-            [
+            self.resolve_is_dark(),
+            loc::t("PeriodProgressChipMode"),
+            self.switch_focus_handle(
+                &SharedString::from(format!("period-progress-mode-{wid}")).into(),
+                cx,
+            ),
+            selected,
+            modes.map(|(slug, _, key)| {
                 (
-                    "both",
-                    PeriodProgressChipMode::Both,
-                    loc::t("PeriodProgressChipModeBoth"),
-                ),
-                (
-                    "bar",
-                    PeriodProgressChipMode::Bar,
-                    loc::t("PeriodProgressChipModeBar"),
-                ),
-                (
-                    "percent",
-                    PeriodProgressChipMode::Percent,
-                    loc::t("PeriodProgressChipModePercent"),
-                ),
-            ]
-            .into_iter()
-            .map(|(slug, mode, label)| {
-                segmented_item(
-                    format!("period-progress-mode-{wid}-{slug}"),
-                    t,
-                    label,
-                    current == mode,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.settings.period_progress_chip_mode(wid) != mode {
-                            this.settings.set_period_progress_chip_mode(wid, mode);
-                            this.auto_save(cx);
-                            cx.notify();
-                        }
-                    }),
+                    SharedString::from(format!("period-progress-mode-{wid}-{slug}")),
+                    loc::t(key),
                 )
-            })
-            .collect(),
+            }),
+            move |index, win, app| select(&index, win, app),
         );
         vec![self.setting_row(
             Some("PeriodProgressChipMode"),
