@@ -450,14 +450,14 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_MOUSEMOVE => {
             let mx_px = loword_i16(lparam);
             let my_px = hiword_i16(lparam);
-            if let Some(ref mut glass) = state.spatial_glass {
-                glass.set_pointer(mx_px, my_px);
-            }
             let mx = mx_px / state.dpi;
             let my = my_px / state.dpi;
             // 1000 Hz mice repeat the same point many times; hit testing and
             // animation wake-ups must run only for a genuinely new coordinate.
             if layout::mouse_move_coalesce(&mut state.last_mouse_move, mx, my) {
+                // The glass hover light aims at most once per coalesced move;
+                // its follow spring glides on the frame tick (1 commit/frame).
+                state.aim_glass_light(mx_px, my_px);
                 // Ambient mode: pointer activity over the dock restores it immediately.
                 if state.ambient_opacity < 1.0 {
                     state.set_ambient_dim(false);
@@ -471,9 +471,9 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_MOUSELEAVE => {
-            if let Some(ref mut glass) = state.spatial_glass {
-                glass.clear_pointer();
-            }
+            // The light freezes in place and fades out gently (instantly
+            // with motion off); nothing re-rasterizes.
+            state.exit_glass_light();
             state.handle_mouse_leave();
             0
         }
@@ -1099,6 +1099,13 @@ unsafe extern "system" fn dock_wnd_proc(
             state.evaluate_auto_hide_guard();
             0
         }
+        WM_TIMER if wparam == TIMER_MOTION_SETTLE => {
+            // A native auto-hide flight finished (or a reversal moved its
+            // deadline): finalize the slide, sync the native HWND state and
+            // leave no timer behind.
+            state.on_motion_settle();
+            0
+        }
         WM_TIMER if wparam == TIMER_HOVER_INTENT => {
             if state.is_suspended()
                 || (state.fullscreen_on_own_monitor && state.target_hidden)
@@ -1222,7 +1229,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // throttled to every tenth tick (~20 s): nothing on screen can
             // change, and the reveal path refreshes immediately anyway.
             // Cheap alert checks above still run every tick.
-            let fully_hidden = state.target_hidden && state.hide_progress >= 0.98;
+            let fully_hidden = state.target_hidden && state.hide_motion.value >= 0.98;
             let skip_heavy = if fully_hidden {
                 state.hidden_widget_ticks = state.hidden_widget_ticks.wrapping_add(1);
                 state.hidden_widget_ticks % 10 != 0

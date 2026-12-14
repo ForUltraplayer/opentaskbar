@@ -112,8 +112,10 @@ impl DockState {
                 pin.press_scale = if pressed { 0.86 } else { 1.0 };
                 pin.press_vel = 0.0;
             }
-            self.hide_progress = if self.target_hidden { 1.0 } else { 0.0 };
-            self.hide_vel = 0.0;
+            // Motion off (reduced motion): the slide jumps to its target and
+            // any native flight plus its settle timer are dropped.
+            self.snap_hide_slide();
+            self.glass_light.snap();
             self.sync_window_input_and_visibility();
             self.scroll_offset = self
                 .scroll_target
@@ -163,20 +165,16 @@ impl DockState {
             self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
         }
 
-        // Asymmetric critically damped auto-hide (brisk reveal, gentle tuck).
-        let hide_target = if self.target_hidden { 1.0 } else { 0.0 };
-        let hide_params = if self.target_hidden {
-            SPRING_HIDE_TUCK
-        } else {
-            SPRING_HIDE_REVEAL
-        };
-        if step_scalar_spring(
-            &mut self.hide_progress,
-            &mut self.hide_vel,
-            hide_target,
-            dt,
-            hide_params,
-        ) {
+        // Asymmetric auto-hide (brisk Fluid reveal, soft Gentle tuck). A
+        // native flight plays on the compositor and must never be stepped
+        // here; the stepped fallback (glass host active) advances once per
+        // frame.
+        if !self.hide_native && self.hide_motion.step(dt) {
+            moving = true;
+        }
+        // The glass hover light follows the pointer with its own stepped
+        // springs; it only moves while the light is enabled and unsettled.
+        if self.glass_light_available() && self.glass_light.step(dt) {
             moving = true;
         }
         self.sync_window_input_and_visibility();

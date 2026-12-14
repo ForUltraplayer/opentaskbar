@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::autohide::hide_slide_needs_frames;
 use crate::dock::*;
 use opentaskbar_core::settings::{
     ActiveIndicatorStyle, DockCornerStyle, DockShellStyle, GlassRimStyle, IconContainerStyle,
@@ -56,7 +57,7 @@ impl DockState {
         widget_anim_gate_open(
             self.is_suspended(),
             self.target_hidden,
-            self.hide_progress,
+            self.hide_motion.value,
             self.fullscreen_on_own_monitor,
         )
     }
@@ -417,10 +418,15 @@ impl DockState {
         if self.scroll_pan.is_none() && (self.scroll_target - self.scroll_offset).abs() > 0.3 {
             return true;
         }
-        let hide_target = if self.target_hidden { 1.0 } else { 0.0 };
-        if (self.hide_progress - hide_target).abs() > SPRING_HIDE_REVEAL.pos_eps
-            || self.hide_vel.abs() > SPRING_HIDE_REVEAL.vel_eps
-        {
+        // The auto-hide slide only needs frames on the stepped fallback: a
+        // native flight plays on the compositor clock and a settled channel
+        // is idle, so neither may keep the producer awake.
+        if hide_slide_needs_frames(self.hide_native, self.hide_motion.active) {
+            return true;
+        }
+        // The glass hover light glides and fades on stepped channels while it
+        // is enabled; a dark parked light requests nothing.
+        if self.glass_light_available() && self.glass_light.in_motion() {
             return true;
         }
         let active_drag = self.drag.filter(|d| d.active);
@@ -1544,7 +1550,7 @@ impl DockState {
         } else {
             0.25
         };
-        let hide_opacity = (1.0 - self.hide_progress * 0.85).clamp(0.0, 1.0);
+        let hide_opacity = (1.0 - self.hide_motion.value * 0.85).clamp(0.0, 1.0);
         let from = (self.ambient_opacity * hide_opacity).clamp(0.0, 1.0);
         let to = (target * hide_opacity).clamp(0.0, 1.0);
         self.dcomp.animate_root_opacity(from, to, duration);

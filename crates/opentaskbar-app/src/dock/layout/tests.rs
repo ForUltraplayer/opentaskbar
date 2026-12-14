@@ -662,15 +662,28 @@ fn every_spring_preset_settles_exactly_within_120_frames() {
 
 #[test]
 fn scalar_spring_damping_regimes_and_frame_rate_independence() {
-    // Critically damped presets approach from below without overshoot.
+    // Critically damped presets approach from below without overshoot. The
+    // auto-hide tuck keeps that regime; the reveal is the shared under-damped
+    // `Fluid` tuning and crosses a mid-range target slightly.
     let (mut value, mut vel) = (0.0, 0.0);
+    let mut peak = 0.0_f32;
     for _ in 0..120 {
-        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_REVEAL);
+        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_TUCK);
         assert!(value <= 0.5, "{value}");
         if !moving {
             break;
         }
     }
+    assert_eq!((value, vel), (0.5, 0.0));
+    let (mut value, mut vel) = (0.0, 0.0);
+    for _ in 0..120 {
+        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_REVEAL);
+        peak = peak.max(value);
+        if !moving {
+            break;
+        }
+    }
+    assert!(peak > 0.501, "Fluid reveal must overshoot: {peak}");
     assert_eq!((value, vel), (0.5, 0.0));
     // The release preset is under-damped: it overshoots, then comes back.
     let (mut value, mut vel) = (0.8, 0.0);

@@ -1175,11 +1175,19 @@ pub struct DockState {
     pub(crate) pointer_over_content: bool,
     /// Window region applied by `sync_input_region`; `None` is the whole window.
     pub(crate) input_band: Option<(i32, i32, i32, i32)>,
-    /// Auto-hide smooth animation (`0.0` = fully shown, `1.0` = slid off edge).
-    pub(crate) hide_progress: f32,
-    pub(crate) hide_vel: f32,
+    /// Auto-hide slide motion (`0.0` = fully shown, `1.0` = slid off edge):
+    /// one shared spring channel, `Fluid` on the reveal and `Gentle` on the
+    /// tuck, played either as a native compositor flight (see `hide_native`)
+    /// or stepped once per frame.
+    pub(crate) hide_motion: opentaskbar_ui::motion::MotionChannel,
+    /// `true` while the compositor plays an auto-hide flight on the root
+    /// visual; the UI thread only holds one settle timer for it.
+    pub(crate) hide_native: bool,
     pub(crate) hide_opacity_applied: f32,
     pub(crate) target_hidden: bool,
+    /// Smoothed motion of the glass hover light (pointer follow + intensity
+    /// fade); applied to the spatial glass host, `None`-cheap without it.
+    pub(crate) glass_light: crate::dock::dcomp::GlassHoverLight,
     /// Count of TIMER_WIDGETS ticks skipped while fully hidden (the heavy
     /// telemetry refresh runs only every Nth tick in that state).
     pub(crate) hidden_widget_ticks: u8,
@@ -1757,10 +1765,14 @@ impl DockState {
             touch: crate::touch::TouchRecognizer::default(),
             pointer_over_content: false,
             input_band: None,
-            hide_progress: 0.0,
-            hide_vel: 0.0,
+            hide_motion: opentaskbar_ui::motion::MotionChannel::new(
+                0.0,
+                crate::dock::SPRING_HIDE_REVEAL,
+            ),
+            hide_native: false,
             hide_opacity_applied: 1.0,
             target_hidden: false,
+            glass_light: crate::dock::dcomp::GlassHoverLight::new(),
             hidden_widget_ticks: 0,
             manual_hidden_override: None,
             // Startup (`run.rs`) creates the HWND without `WS_EX_TRANSPARENT`,

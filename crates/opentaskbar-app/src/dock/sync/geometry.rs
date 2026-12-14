@@ -1734,7 +1734,7 @@ impl DockState {
         let px = |v: f32| (v * self.dpi).round() as i32;
         let (x, y, w, h) = self.live_pill_geometry();
         let edge = effective_edge(&self.settings);
-        let slide = px(self.hide_progress * hide_offset(edge, h + VERTICAL_EDGE_GAP + 10.0));
+        let slide = px(self.hide_motion.value * hide_offset(edge, h + VERTICAL_EDGE_GAP + 10.0));
         let headroom = if magnification_expands_dock(&self.settings) {
             0
         } else {

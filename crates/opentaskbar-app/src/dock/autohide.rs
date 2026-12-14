@@ -3,6 +3,7 @@
 #![allow(clippy::fn_params_excessive_bools)]
 use crate::dock::*;
 
+use opentaskbar_ui::motion::{Curve, MotionChannel};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -415,6 +416,62 @@ pub(crate) const fn should_arm_revealed_guard(
             || win_key_hold_active)
 }
 
+/// How one auto-hide target change plays out. Pure: no window, no COM.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum HideSlidePlan {
+    /// Reduced motion, or the slide already rests at its target: the progress
+    /// jumped to `0.0` (shown) or `1.0` (hidden) and no curve exists.
+    Snap(f32),
+    /// The compositor plays the progress curve; the UI thread only arms one
+    /// settle timer at `deadline` and stays otherwise idle (0 frames).
+    Native { progress: Curve, deadline: Instant },
+    /// The CPU steps the same spring once per frame: the glass host is active
+    /// (its WinRT tree cannot follow an `IDCompositionAnimation`) or the
+    /// compositor curves could not be bound by the caller.
+    Stepped,
+}
+
+/// Replans the auto-hide slide channel for `target_hidden` (hide = `1.0`,
+/// reveal = `0.0`) with the shared presets: a `Gentle` tuck hides the dock, a
+/// `Fluid` reveal brings it back. A direction change samples the playing
+/// flight first, so position and velocity carry over and an edge hit mid-show
+/// or mid-hide never snaps. With `enabled` false the channel jumps to its
+/// target and no curve is built (reduced motion: zero animation).
+#[must_use]
+pub(crate) fn plan_hide_slide(
+    motion: &mut MotionChannel,
+    target_hidden: bool,
+    native_available: bool,
+    now: Instant,
+    enabled: bool,
+) -> HideSlidePlan {
+    let target = if target_hidden { 1.0 } else { 0.0 };
+    let params = if target_hidden {
+        SPRING_HIDE_TUCK
+    } else {
+        SPRING_HIDE_REVEAL
+    };
+    motion.set_target_with(target, params, now, enabled);
+    if !motion.active {
+        return HideSlidePlan::Snap(motion.value);
+    }
+    if !native_available {
+        return HideSlidePlan::Stepped;
+    }
+    HideSlidePlan::Native {
+        progress: motion.curve(),
+        deadline: motion.deadline().unwrap_or(now),
+    }
+}
+
+/// Whether the auto-hide slide needs UI-thread frames: only the stepped
+/// fallback does. A native flight plays on the compositor clock and a settled
+/// channel needs nothing, so an idle dock wakes the producer for none of them.
+#[must_use]
+pub(crate) const fn hide_slide_needs_frames(native_flight: bool, active: bool) -> bool {
+    !native_flight && active
+}
+
 impl DockState {
     pub(crate) fn evaluate_auto_hide(&mut self) {
         self.evaluate_auto_hide_inner(true);
@@ -527,7 +584,7 @@ impl DockState {
             return;
         }
         let interaction_locked = self.interaction_locked();
-        let undecided = !self.target_hidden || interaction_locked || self.hide_progress < 0.99;
+        let undecided = !self.target_hidden || interaction_locked || self.hide_motion.value < 0.99;
         if undecided {
             // The dock is visible or interactive: focus must stay per monitor,
             // so another monitor's fullscreen app is ignored.
@@ -556,8 +613,142 @@ impl DockState {
         }
     }
 
+    /// Replans the auto-hide slide after `target_hidden` changed. A native
+    /// flight is one root-offset/opacity curve pair plus one commit and one
+    /// settle timer; with the glass host active (or the binding failed) the
+    /// same spring steps on the CPU. Reduced motion jumps in every case.
+    pub(crate) fn retarget_auto_hide_motion(&mut self) {
+        let now = Instant::now();
+        // The spatial glass host is a separate WinRT visual tree that
+        // `IDCompositionAnimation` cannot drive, so while it is visible the
+        // slide steps on the CPU to keep the blur capsule in sync (the island
+        // cards made the same call for their motion driver).
+        let native_available = self.hwnd != 0
+            && self
+                .spatial_glass
+                .as_ref()
+                .is_none_or(|glass| !glass.is_enabled());
+        let animate = self.animations_effective();
+        let plan = plan_hide_slide(
+            &mut self.hide_motion,
+            self.target_hidden,
+            native_available,
+            now,
+            animate,
+        );
+        match plan {
+            HideSlidePlan::Stepped | HideSlidePlan::Snap(_) => {
+                self.hide_native = false;
+                self.ensure_animation();
+            }
+            HideSlidePlan::Native { progress, deadline } => {
+                let ((ax, bx), (ay, by), (ao, bo)) = self.hide_slide_mapping();
+                if self
+                    .dcomp
+                    .bind_hide_slide(&progress, (ax, bx), (ay, by), (ao, bo))
+                {
+                    self.hide_native = true;
+                    self.arm_hide_settle_timer(deadline, now);
+                    self.dcomp.commit_if_dirty();
+                } else {
+                    self.hide_native = false;
+                    self.ensure_animation();
+                }
+            }
+        }
+    }
+
+    /// The affine pixel map of one hide flight, exactly what the static path
+    /// writes per frame: `offset = a + b·progress` per axis (signed hide
+    /// amplitude on the edge axis, the burn-in nudge on both) and the root
+    /// opacity `ambient·(1 − 0.85·progress)`.
+    fn hide_slide_mapping(&self) -> ((f32, f32), (f32, f32), (f32, f32)) {
+        let edge = effective_edge(&self.settings);
+        let vertical = layout::is_vertical(edge);
+        let (_, _, pill_w, pill_h) = self.live_pill_geometry();
+        let pill_thickness = if vertical { pill_w } else { pill_h };
+        let amplitude_px = hide_offset(edge, pill_thickness + VERTICAL_EDGE_GAP + 10.0) * self.dpi;
+        let (burn_dx, burn_dy) =
+            burn_in_shift_px(&self.settings, self.burn_in_epoch.elapsed().as_secs() / 60);
+        let burn_x = (burn_dx as f32 * self.dpi).round();
+        let burn_y = (burn_dy as f32 * self.dpi).round();
+        let (x, y) = if vertical {
+            ((burn_x, amplitude_px), (burn_y, 0.0))
+        } else {
+            ((burn_x, 0.0), (burn_y, amplitude_px))
+        };
+        let ambient = self.ambient_opacity;
+        (x, y, (ambient, -0.85 * ambient))
+    }
+
+    /// Arms (or moves) the one-shot settle timer of a native hide flight. The
+    /// deadline is rounded up so the timer never fires a hair before the
+    /// compositor curve has reached its end value.
+    fn arm_hide_settle_timer(&self, deadline: Instant, now: Instant) {
+        let ms = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32;
+        // SAFETY: `self.hwnd` is this dock's live HWND on the owning UI thread.
+        unsafe {
+            SetTimer(
+                self.hwnd as HWND,
+                TIMER_MOTION_SETTLE,
+                ms.saturating_add(1),
+                None,
+            );
+        }
+    }
+
+    /// Drops any native hide flight and jumps the progress to its target
+    /// (animations disabled, suspend, or the HWND was rebuilt underneath).
+    pub(crate) fn snap_hide_slide(&mut self) {
+        self.hide_native = false;
+        self.hide_motion
+            .jump(if self.target_hidden { 1.0 } else { 0.0 });
+        if self.hwnd != 0 {
+            // SAFETY: `self.hwnd` is this dock's live HWND on the owning UI thread.
+            unsafe {
+                let _ = KillTimer(self.hwnd as HWND, TIMER_MOTION_SETTLE);
+            }
+        }
+    }
+
+    /// One-shot settle of a native auto-hide flight (`TIMER_MOTION_SETTLE`):
+    /// finalizes the slide at its target, re-applies the native window state
+    /// (the HWND leaves the screen once a tuck completes) and leaves not one
+    /// timer or wake-up behind — strict 0 FPS idle.
+    pub(crate) fn on_motion_settle(&mut self) {
+        let now = Instant::now();
+        self.hide_motion.sample(now);
+        if self.hide_native && self.hide_motion.active {
+            // A mid-flight reversal re-armed a longer flight: move the
+            // one-shot to the new deadline and let the compositor keep playing.
+            if let Some(deadline) = self.hide_motion.deadline() {
+                self.arm_hide_settle_timer(deadline, now);
+            }
+            return;
+        }
+        self.hide_native = false;
+        if self.hwnd != 0 {
+            // SAFETY: `self.hwnd` is this dock's live HWND on the owning UI thread.
+            unsafe {
+                let _ = KillTimer(self.hwnd as HWND, TIMER_MOTION_SETTLE);
+            }
+        }
+        self.sync_window_input_and_visibility();
+        if !self.is_suspended() {
+            // One final static frame: pixel-snapped rest offsets, the settled
+            // opacity, and a fresh input region. No producer frame follows it.
+            self.update_visuals();
+        }
+    }
+
     pub(crate) fn evaluate_auto_hide_inner(&mut self, allow_cross_process: bool) {
         let now = Instant::now();
+        // Keep the CPU-side progress fresh while a native flight plays: the
+        // decision below reads it for hit testing and the native HWND state.
+        self.hide_motion.sample(now);
         if allow_cross_process {
             self.refresh_fullscreen_state(now);
         }
@@ -773,7 +964,7 @@ impl DockState {
         let base = native_dock_visibility(
             self.target_hidden,
             self.fullscreen_on_own_monitor,
-            self.hide_progress,
+            self.hide_motion.value,
             interaction_locked,
             self.cached_fullscreen_any_monitor && !interaction_locked,
         );
@@ -903,6 +1094,10 @@ impl DockState {
         // SAFETY: `self.hwnd` is this dock's live HWND on the owning UI thread.
         let currently_hidden = self.hwnd != 0 && unsafe { IsWindowVisible(self.hwnd as HWND) == 0 };
         self.native_window.invalidate(currently_hidden);
+        // A native hide flight was bound to the previous root/HWND; the new
+        // one plays no curve, so the slide jumps to its target and the regular
+        // stepped path takes over from here.
+        self.snap_hide_slide();
     }
 
     /// Re-asserts `HWND_TOPMOST` membership and promotes the dock to the top of
@@ -967,7 +1162,7 @@ impl DockState {
         // Native visibility is reconciled by `evaluate_auto_hide_inner`, which
         // every caller invokes immediately after this setter. Keeping the sync
         // here as well would issue duplicate Win32 calls on the same transition.
-        self.ensure_animation();
+        self.retarget_auto_hide_motion();
         true
     }
 
@@ -2605,5 +2800,143 @@ mod tests {
         ));
         // Outside fullscreen the edge band still reveals normally.
         assert!(edge_reveal_requested(true, true, false));
+    }
+
+    #[test]
+    fn hide_slide_reveal_is_fluid_and_tuck_is_gentle() {
+        use opentaskbar_ui::motion::MotionPreset;
+        assert_eq!(
+            (SPRING_HIDE_REVEAL.omega, SPRING_HIDE_REVEAL.zeta),
+            MotionPreset::Fluid.omega_zeta()
+        );
+        assert_eq!(
+            (SPRING_HIDE_TUCK.omega, SPRING_HIDE_TUCK.zeta),
+            MotionPreset::Gentle.omega_zeta()
+        );
+        // Both presets keep the progress bounds of the slide unit.
+        for params in [SPRING_HIDE_REVEAL, SPRING_HIDE_TUCK] {
+            assert_eq!((params.min_bound, params.max_bound), (0.0, 1.0));
+        }
+
+        let t0 = Instant::now();
+        let mut reveal = MotionChannel::new(1.0, SPRING_HIDE_REVEAL);
+        let HideSlidePlan::Native {
+            progress: reveal_curve,
+            deadline: reveal_deadline,
+        } = plan_hide_slide(&mut reveal, false, true, t0, true)
+        else {
+            panic!("a reveal must fly natively");
+        };
+        assert_eq!(reveal_curve.value, 0.0);
+
+        let mut tuck = MotionChannel::new(0.0, SPRING_HIDE_TUCK);
+        let HideSlidePlan::Native {
+            deadline: tuck_deadline,
+            ..
+        } = plan_hide_slide(&mut tuck, true, true, t0, true)
+        else {
+            panic!("a tuck must fly natively");
+        };
+        assert!(
+            tuck_deadline > reveal_deadline,
+            "the Gentle tuck settles later than the Fluid reveal"
+        );
+    }
+
+    #[test]
+    fn hide_slide_mid_flight_reversal_never_jumps() {
+        let t0 = Instant::now();
+        let mut motion = MotionChannel::new(1.0, SPRING_HIDE_REVEAL);
+        assert!(matches!(
+            plan_hide_slide(&mut motion, false, true, t0, true),
+            HideSlidePlan::Native { .. }
+        ));
+        // Mid-reveal: the dock is partway out and still moving.
+        let mid = t0 + std::time::Duration::from_millis(70);
+        motion.sample(mid);
+        let (value, vel) = (motion.value, motion.vel);
+        assert!(
+            value > 0.05 && value < 0.95,
+            "the sample must be mid-flight, got {value}"
+        );
+        assert!(vel < 0.0, "the reveal is still sliding out");
+
+        // An edge hit reverses the slide mid-show: the tuck must continue
+        // from the exact sampled state — no jump in position or velocity.
+        let HideSlidePlan::Native { progress, .. } =
+            plan_hide_slide(&mut motion, true, true, mid, true)
+        else {
+            panic!("the reversal must keep flying");
+        };
+        assert!(
+            (progress.sample(0.0) - value).abs() < 1e-4,
+            "position jumped on reversal: {} -> {}",
+            value,
+            progress.sample(0.0)
+        );
+        assert!(
+            (progress.segments()[0].c1 - vel).abs() < 1e-3,
+            "velocity jumped"
+        );
+        assert_eq!(progress.value, 1.0);
+    }
+
+    #[test]
+    fn hide_slide_settles_to_idle_zero_fps() {
+        // Stepped fallback (glass host active): a tuck from shown settles,
+        // then requests no frames.
+        let mut motion = MotionChannel::new(0.0, SPRING_HIDE_TUCK);
+        assert_eq!(
+            plan_hide_slide(&mut motion, true, false, Instant::now(), true),
+            HideSlidePlan::Stepped
+        );
+        assert!(hide_slide_needs_frames(false, motion.active));
+        let mut frames = 0;
+        while motion.step(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 240, "the tuck spring never settled");
+        }
+        assert_eq!(motion.value, 1.0);
+        assert_eq!(motion.vel, 0.0);
+        assert!(
+            !hide_slide_needs_frames(false, motion.active),
+            "a settled stepped slide must not request frames"
+        );
+
+        // Native flight: the compositor plays it, so the producer stays parked
+        // for the whole flight and the settle timer is the only wake-up.
+        let mut native = MotionChannel::new(1.0, SPRING_HIDE_REVEAL);
+        let HideSlidePlan::Native { deadline, .. } =
+            plan_hide_slide(&mut native, false, true, Instant::now(), true)
+        else {
+            panic!("must fly natively");
+        };
+        assert!(native.active);
+        assert!(!hide_slide_needs_frames(true, native.active));
+        assert!(deadline > Instant::now());
+        // Past the deadline the closed form snaps to rest: idle again.
+        native.sample(deadline + std::time::Duration::from_millis(1));
+        assert!(!native.active);
+        assert_eq!(native.value, 0.0);
+        assert!(!hide_slide_needs_frames(true, native.active));
+    }
+
+    #[test]
+    fn hide_slide_reduced_motion_jumps_with_zero_curves() {
+        let t0 = Instant::now();
+        let mut motion = MotionChannel::new(0.3, SPRING_HIDE_TUCK);
+        assert_eq!(
+            plan_hide_slide(&mut motion, true, true, t0, false),
+            HideSlidePlan::Snap(1.0)
+        );
+        assert_eq!((motion.value, motion.vel, motion.active), (1.0, 0.0, false));
+        assert_eq!(motion.deadline(), None, "reduced motion must arm nothing");
+        assert_eq!(motion.curve(), Curve::hold(1.0));
+
+        // Already at rest: no flight is armed even with motion on.
+        assert_eq!(
+            plan_hide_slide(&mut motion, true, true, t0, true),
+            HideSlidePlan::Snap(1.0)
+        );
     }
 }

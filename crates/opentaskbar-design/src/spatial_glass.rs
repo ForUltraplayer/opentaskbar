@@ -931,6 +931,8 @@ mod imp {
         last_root_offset: Cell<Option<(f32, f32)>>,
         /// Last successfully committed point-light offset (pointer glow dedupe).
         last_pointer: Option<(f32, f32, f32)>,
+        /// Last successfully committed point-light intensity.
+        last_light_intensity: f32,
         /// Last successfully committed root opacity.
         last_opacity: f32,
         /// Pending visual mutations that should be committed synchronously with the foreground tree.
@@ -1077,6 +1079,7 @@ mod imp {
                 last_dpi: 1.0,
                 last_root_offset: Cell::new(None),
                 last_pointer: Some((-1000.0, -1000.0, 58.0)),
+                last_light_intensity: 1.0,
                 last_opacity: 1.0,
                 dirty: Cell::new(true),
             })
@@ -1121,6 +1124,13 @@ mod imp {
             if !config.pointer_light || config.rim_style == GlassRimStyle::None {
                 self.clear_pointer();
             }
+            // A re-enabled pointer light starts from the stock intensity, not
+            // from whatever a previous hover fade left behind.
+            if self.last_light_intensity != 1.0 {
+                self.last_light_intensity = 1.0;
+                let _ = self.point_light.SetIntensity(1.0);
+                self.dirty.set(true);
+            }
         }
 
         /// Moves the 3D cursor edge light in window-local pixel coordinates (0 allocations).
@@ -1146,6 +1156,39 @@ mod imp {
         }
         pub fn clear_pointer(&mut self) {
             self.move_light(-2000.0, -2000.0);
+        }
+
+        /// Whether the pointer-reactive edge light is part of the current
+        /// configuration. Callers use this to skip smoothing work entirely
+        /// when there is no light to move.
+        pub fn pointer_light_enabled(&self) -> bool {
+            self.config.enabled && self.config.pointer_light
+        }
+
+        /// Dims the 3D cursor edge light to `alpha` (`0.0` = off, `1.0` = stock)
+        /// via the light's `Intensity` property: a scalar composition property,
+        /// so no glass surface is ever re-rasterized. Returns `true` when a new
+        /// intensity was applied (`IPointLight2` is unavailable on pre-1809
+        /// systems, where the call degrades to a no-op).
+        pub fn set_pointer_light_intensity(&mut self, alpha: f32) -> bool {
+            if !self.pointer_light_enabled() {
+                return false;
+            }
+            let a = if alpha.is_finite() {
+                alpha.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if (self.last_light_intensity - a).abs() < 0.0005 {
+                return false;
+            }
+            if self.point_light.SetIntensity(a).is_ok() {
+                self.last_light_intensity = a;
+                self.dirty.set(true);
+                true
+            } else {
+                false
+            }
         }
         pub fn set_root_offset(&self, x: f32, y: f32) {
             if x.is_finite()
@@ -2637,6 +2680,12 @@ mod imp {
         }
         pub fn set_pointer(&mut self, _x_px: f32, _y_px: f32) {}
         pub fn clear_pointer(&mut self) {}
+        pub fn pointer_light_enabled(&self) -> bool {
+            self.config.enabled && self.config.pointer_light
+        }
+        pub fn set_pointer_light_intensity(&mut self, _alpha: f32) -> bool {
+            false
+        }
         pub fn set_root_offset(&self, _offset_x_px: f32, _offset_y_px: f32) {}
         #[allow(clippy::too_many_arguments)]
         pub fn sync_rect(

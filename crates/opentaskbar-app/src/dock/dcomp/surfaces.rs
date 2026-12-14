@@ -4,6 +4,7 @@
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
+use opentaskbar_ui::motion::Curve;
 
 impl DcompEngine {
     /// Read back a static chip only when a settings tile first becomes visible.
@@ -559,6 +560,52 @@ impl DcompEngine {
             self.root_alpha.set(Some(to));
             self.dirty.set(true);
         }
+    }
+
+    /// Binds the auto-hide slide of the dock root to one compositor progress
+    /// flight: `offset_x/y` follow `a + b·progress` (the signed hide amplitude
+    /// plus the burn-in nudge) and the root opacity follows its own affine map
+    /// of the same progress. The compositor plays the curves; the UI thread
+    /// only commits once and arms one settle timer (zero per-frame work, no
+    /// D2D surface is re-rasterized). Returns `false` when an offset curve
+    /// could not be bound, so the caller steps the same spring on the CPU.
+    pub(crate) fn bind_hide_slide(
+        &self,
+        progress: &Curve,
+        (ax, bx): (f32, f32),
+        (ay, by): (f32, f32),
+        (ao, bo): (f32, f32),
+    ) -> bool {
+        let (Some(offset_x), Some(offset_y)) = (
+            self.curve_animation(progress, ax, bx),
+            self.curve_animation(progress, ay, by),
+        ) else {
+            return false;
+        };
+        // SAFETY: the root visual and the animation objects belong to this
+        // device on the UI thread.
+        unsafe {
+            if self.root.SetOffsetX(&offset_x).is_err() {
+                return false;
+            }
+            if self.root.SetOffsetY(&offset_y).is_err() {
+                return false;
+            }
+        }
+        self.root_x.set(None);
+        self.root_y.set(None);
+        self.dirty.set(true);
+        if let Ok(root3) = self.root.cast::<IDCompositionVisual3>()
+            && let Some(alpha) = self.curve_animation(progress, ao, bo)
+            // SAFETY: cast checked above; the animation belongs to this device.
+            && unsafe { root3.SetOpacity(&alpha) }.is_ok()
+        {
+            self.root_alpha.set(None);
+        }
+        // Offsets bound: the flight can run. The opacity simply holds its
+        // current value until the settle handler writes the final alpha when
+        // the visual could not take an opacity curve.
+        true
     }
 
     /// Pre-renders a small (`96x96` px) soft radial gradient blob used as one layer of the
