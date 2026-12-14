@@ -778,18 +778,18 @@ pub struct MosaicCell {
 /// 2 = side-by-side pair, 3 = one over two, 4+ = 2x2 grid of the first
 /// four members. Never returns more than four cells.
 #[must_use]
-pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
+pub fn group_mosaic_cells(count: usize) -> &'static [MosaicCell] {
     const CELL: f32 = 0.44;
     const LO: f32 = 0.26;
     const HI: f32 = 0.74;
     match count {
-        0 => Vec::new(),
-        1 => vec![MosaicCell {
+        0 => &[],
+        1 => &[MosaicCell {
             center_x: 0.5,
             center_y: 0.5,
             size: 1.0,
         }],
-        2 => vec![
+        2 => &[
             MosaicCell {
                 center_x: LO,
                 center_y: 0.5,
@@ -801,7 +801,7 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
                 size: CELL,
             },
         ],
-        3 => vec![
+        3 => &[
             MosaicCell {
                 center_x: 0.5,
                 center_y: LO,
@@ -818,7 +818,7 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
                 size: CELL,
             },
         ],
-        _ => vec![
+        _ => &[
             MosaicCell {
                 center_x: LO,
                 center_y: LO,

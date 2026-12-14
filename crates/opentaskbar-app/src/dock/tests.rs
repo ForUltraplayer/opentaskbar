@@ -5258,3 +5258,47 @@ fn unicode_pinned_shortcuts_keep_slot_stability_and_window_matching() {
         r"C:\Apps\İstanbul.exe",
     ));
 }
+
+#[test]
+fn frame_scratch_resets_missing_cells_and_retains_capacity() {
+    let mut scratch = FrameScratch::default();
+    scratch.reset(4, 10.0, 2);
+    scratch.app_centers[0] = 50.0;
+    scratch.stack_rects[0].0 = 12.0;
+    scratch.widget_rects.push((0, DipRect::default()));
+    let buffers = (
+        scratch.app_centers.as_ptr(),
+        scratch.stack_rects.as_ptr(),
+        scratch.widget_rects.as_ptr(),
+    );
+    scratch.reset(0, 0.0, 0);
+    scratch.reset(3, 20.0, 1);
+    assert_eq!(scratch.app_centers, [20.0; 3]);
+    assert_eq!(scratch.stack_rects, [DipRect::default()]);
+    assert_eq!(scratch.widget_rects, [] as [(usize, DipRect); 0]);
+    assert_eq!(
+        buffers,
+        (
+            scratch.app_centers.as_ptr(),
+            scratch.stack_rects.as_ptr(),
+            scratch.widget_rects.as_ptr()
+        )
+    );
+}
+
+#[test]
+fn mosaic_rebinds_only_for_source_availability_or_generation_changes() {
+    let bound = ("icon", true, 5);
+    assert!(!flyouts::mosaic_binding_changed(bound, bound));
+    for changed in [("other", true, 5), ("icon", false, 5), ("icon", true, 6)] {
+        assert!(flyouts::mosaic_binding_changed(bound, changed));
+    }
+    assert!(std::ptr::eq(group_mosaic_cells(4), group_mosaic_cells(8)));
+}
+
+#[test]
+fn packed_coordinates_preserve_signed_halves() {
+    assert_eq!(loword_i16(0x7fff_8000), -32768.0);
+    assert_eq!(hiword_i16(0x7fff_8000), 32767.0);
+    assert_eq!(hiword_i16(-1), -1.0);
+}

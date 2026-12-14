@@ -287,7 +287,7 @@ impl SettingsView {
                 t,
                 "...",
                 ButtonVariant::Secondary,
-                cx.listener(|this, _, _, cx| this.edit_stock_market_symbol(cx)),
+                cx.listener(|this, _, window, cx| this.edit_stock_market_symbol(window, cx)),
             ));
         if catalog_status == widgets::telemetry::SymbolCatalogStatus::Failed {
             ticker_controls = ticker_controls.child(button(
@@ -471,14 +471,15 @@ impl SettingsView {
         rows
     }
 
-    fn edit_stock_market_symbol(&mut self, cx: &mut Context<Self>) {
+    fn edit_stock_market_symbol(&mut self, window: &Window, cx: &mut Context<Self>) {
         let current = self.settings.stock_market_symbol();
         let title = loc::t("StockMarketTicker");
         let hint = loc::t("StockMarketTickerDescription");
         let is_dark = self.is_dark();
+        let owner = Self::window_hwnd(window);
         run_modal_then(
             cx,
-            move || prompt::ask_name(0, is_dark, &title, &hint, &current),
+            move || prompt::ask_name(owner, is_dark, &title, &hint, &current),
             |this, entered, cx| {
                 let Some(symbol) = entered else {
                     return;
