@@ -845,16 +845,16 @@ struct Badge {
 impl Badge {
     fn new(rect: DipRect, edge: DockEdge, overhang: f32, scale: f32, dpi: f32) -> Self {
         let axis = layout::axis_for_edge(edge);
-        let (main_start, _) = axis.main_span(rect);
+        let (main_start, main_end) = axis.main_span(rect);
         let (cross_start, cross_end) = axis.cross_span(rect);
         let inward = layout::bounce_direction(edge);
         let inward_edge = if inward < 0.0 { cross_start } else { cross_end };
         let hover_only = overhang < BADGE_MIN_OVERHANG;
-        let (main, cross) = if hover_only {
-            (main_start + 8.0, inward_edge - inward * 8.0)
-        } else {
-            (main_start - 1.0, inward_edge + inward)
-        };
+        // Seat the remove badge cleanly inside the top-right corner of its own card
+        // so it never clips the dock edge or ambiguously overlaps the previous widget.
+        let inset = BADGE_RADIUS + 2.0;
+        let main = (main_end - inset).max(main_start + BADGE_RADIUS);
+        let cross = inward_edge - inward * inset;
         let (cx, cy) = axis.point(main, cross);
         let radius = BADGE_RADIUS * scale;
         // Snap the surface origin just once. Hit testing uses this same center.

@@ -173,18 +173,14 @@ fn badge_never_covers_content_or_leaves_its_clip() {
                     badge.y
                 };
                 let snap = 1.0 / dpi;
-                // At most 6 DIP into the item on both axes.
-                assert!(main + badge.radius - main_start <= 6.0 + snap);
-                assert!(main - badge.radius >= main_start - 9.0);
-                assert!(main < main_end);
+                // Seated inside the trailing/inward corner of the item.
+                assert!(main >= main_start && main <= main_end);
+                assert!(main_end - main <= BADGE_RADIUS + 4.0 + snap);
                 let inward = layout::bounce_direction(edge);
                 if inward < 0.0 {
-                    assert!(cross + badge.radius - cross_start <= 6.0 + snap);
-                    // Inside the 8 DIP overhang clip on the inward side.
-                    assert!(cross - badge.radius >= cross_start - 8.0 - snap);
+                    assert!(cross >= cross_start - snap && cross <= cross_end);
                 } else {
-                    assert!(cross_end - (cross - badge.radius) <= 6.0 + snap);
-                    assert!(cross + badge.radius <= cross_end + 8.0 + snap);
+                    assert!(cross <= cross_end + snap && cross >= cross_start);
                 }
             }
         }

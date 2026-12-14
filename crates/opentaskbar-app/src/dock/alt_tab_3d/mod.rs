@@ -552,7 +552,7 @@ impl Session {
 }
 
 enum CommitAction {
-    Activate(usize),
+    Activate { hwnd: usize, pid: u32 },
     ShowDesktop,
 }
 
@@ -637,7 +637,10 @@ fn handle(
             if window.hwnd == 0 {
                 Some(CommitAction::ShowDesktop)
             } else if unsafe { IsWindow(window.hwnd as HWND) != 0 } {
-                Some(CommitAction::Activate(window.hwnd))
+                Some(CommitAction::Activate {
+                    hwnd: window.hwnd,
+                    pid: window.pid,
+                })
             } else {
                 None
             }
@@ -687,7 +690,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             result
         });
         match result {
-            Ok(Some(CommitAction::Activate(window))) => tracker::activate_window(window),
+            Ok(Some(CommitAction::Activate { hwnd, pid })) => {
+                if !crate::dock::run::post_genie_window_action(
+                    None,
+                    crate::dock::run::GenieWindowAction::Activate { hwnd, pid },
+                ) {
+                    tracker::activate_window(hwnd);
+                }
+            }
             Ok(Some(CommitAction::ShowDesktop)) => taskbar::show_desktop(),
             Err(error) => log::warn(format!("Alt+Tab overlay: {error}")),
             Ok(None) => {}

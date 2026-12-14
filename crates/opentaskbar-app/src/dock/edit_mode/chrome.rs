@@ -2,7 +2,9 @@
 //! animate only compositor transforms, clips and opacity.
 use super::*;
 use dcomp::{color_rgba, rrect};
-use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DASH_STYLE_DASH, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_STROKE_STYLE_PROPERTIES,
+};
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::core::Result;
 use windows_numerics::Vector2;
@@ -119,7 +121,7 @@ fn badge_surface(
     })
 }
 
-/// The single "editing" cue: a faint accent well over the content viewport.
+/// The single "editing" cue: a faint accent well with a dashed border over the content viewport.
 fn well_surface(
     engine: &DcompEngine,
     size: (u32, u32),
@@ -128,6 +130,18 @@ fn well_surface(
     palette: &design::Palette,
     glass: bool,
 ) -> Result<IDCompositionSurface> {
+    let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
+        dashStyle: D2D1_DASH_STYLE_DASH,
+        ..Default::default()
+    };
+    // SAFETY: factory outlives the stroke style.
+    let dashed = unsafe {
+        windows::Win32::Graphics::Direct2D::ID2D1Factory::CreateStrokeStyle(
+            &engine.d2d_factory,
+            &raw const stroke_props,
+            None,
+        )?
+    };
     engine.draw_surface(size.0, size.1, |dc, w, h| {
         let (red, green, blue) = palette.accent;
         let inset = 0.5 * dpi;
@@ -136,12 +150,12 @@ fn well_surface(
         // SAFETY: draw_surface owns the active context and the brushes are local.
         unsafe {
             let fill = dc.CreateSolidColorBrush(
-                &color_rgba(red, green, blue, if glass { 0.035 } else { 0.05 }),
+                &color_rgba(red, green, blue, if glass { 0.04 } else { 0.06 }),
                 None,
             )?;
-            let stroke = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.40), None)?;
+            let stroke = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.55), None)?;
             dc.FillRoundedRectangle(&raw const shape, &fill);
-            dc.DrawRoundedRectangle(&raw const shape, &stroke, dpi, None);
+            dc.DrawRoundedRectangle(&raw const shape, &stroke, 1.25 * dpi, Some(&dashed));
         }
         Ok(())
     })
@@ -201,14 +215,12 @@ fn done_surface(
         (w * dpi).ceil() as u32,
         (h * dpi).ceil() as u32,
         |dc, _, _| {
-            let (red, green, blue) = palette.selected_fill;
-            let (sr, sg, sb) = palette.selected_stroke;
-            let (a, b, c) = palette.selected_fg;
+            let (red, green, blue) = palette.accent;
             // SAFETY: local objects and the drawing context are valid until EndDraw.
             unsafe {
-                let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 1.0), None)?;
-                let stroke = dc.CreateSolidColorBrush(&color_rgba(sr, sg, sb, 1.0), None)?;
-                let ink = dc.CreateSolidColorBrush(&color_rgba(a, b, c, 1.0), None)?;
+                let bg = dc.CreateSolidColorBrush(&color_rgba(red, green, blue, 0.94), None)?;
+                let stroke = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, 0.24), None)?;
+                let ink = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, 1.0), None)?;
                 let prev = dcomp::set_dpi_transform(dc, dpi);
                 let shape = rrect(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5 - 0.5);
                 dc.FillRoundedRectangle(&raw const shape, &bg);
