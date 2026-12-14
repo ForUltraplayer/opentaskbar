@@ -279,3 +279,38 @@ fn snipping_tool_capture_surface_counts_as_an_overlay_but_its_editor_does_not() 
         &mon
     ));
 }
+
+#[test]
+fn desktop_and_shell_classes_classify_as_desktop_or_empty() {
+    for class_name in [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ] {
+        assert!(is_desktop_or_shell_window_class(class_name));
+        assert_eq!(
+            classify_foreground_window(0x1234, false, Some(class_name)),
+            ForegroundProbe::DesktopOrEmpty
+        );
+    }
+    assert_eq!(
+        classify_foreground_window(0, false, Some("Notepad")),
+        ForegroundProbe::DesktopOrEmpty
+    );
+    assert_eq!(
+        classify_foreground_window(0x1234, true, Some("OpenTaskbarDock")),
+        ForegroundProbe::OwnProcess
+    );
+    for app_class in ["Notepad", "CabinetWClass", "Chrome_WidgetWin_1", ""] {
+        assert!(!is_desktop_or_shell_window_class(app_class));
+        assert_eq!(
+            classify_foreground_window(0x1234, false, Some(app_class)),
+            ForegroundProbe::Window(0x1234)
+        );
+    }
+    assert_eq!(
+        classify_foreground_window(0x1234, false, None),
+        ForegroundProbe::Window(0x1234)
+    );
+}

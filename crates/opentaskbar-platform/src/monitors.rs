@@ -435,6 +435,42 @@ pub enum ForegroundProbe {
     Window(usize),
 }
 
+#[must_use]
+pub fn is_desktop_or_shell_window_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+#[must_use]
+pub fn classify_foreground_window(
+    hwnd: usize,
+    is_own_process: bool,
+    class_name: Option<&str>,
+) -> ForegroundProbe {
+    if hwnd == 0 {
+        return ForegroundProbe::DesktopOrEmpty;
+    }
+    if is_own_process {
+        return ForegroundProbe::OwnProcess;
+    }
+    if class_name.is_some_and(is_desktop_or_shell_window_class) {
+        return ForegroundProbe::DesktopOrEmpty;
+    }
+    ForegroundProbe::Window(hwnd)
+}
+
+fn read_window_class_name(hwnd: HWND) -> Option<String> {
+    let mut cls = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
+    if len > 0 {
+        Some(String::from_utf16_lossy(&cls[..len as usize]))
+    } else {
+        None
+    }
+}
+
 pub fn try_get_foreground_application_window() -> ForegroundProbe {
     unsafe {
         let fg = GetForegroundWindow();
@@ -448,7 +484,19 @@ pub fn try_get_foreground_application_window() -> ForegroundProbe {
         }
         let root = GetAncestor(fg, GA_ROOTOWNER);
         let resolved = if !root.is_null() { root } else { fg };
-        ForegroundProbe::Window(resolved as usize)
+        let fg_class = read_window_class_name(fg);
+        if fg_class
+            .as_deref()
+            .is_some_and(is_desktop_or_shell_window_class)
+        {
+            return ForegroundProbe::DesktopOrEmpty;
+        }
+        let resolved_class = if resolved == fg {
+            fg_class
+        } else {
+            read_window_class_name(resolved)
+        };
+        classify_foreground_window(resolved as usize, false, resolved_class.as_deref())
     }
 }
 
