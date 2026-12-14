@@ -1000,16 +1000,20 @@ impl Scene {
         let image = child(engine, &root.visual, None)?;
         let (sw, sh) = preview_surface_dims(l);
         image.set_transform(l.width / sw, l.height / sh, 0.0, 0.0);
+        // DirectComposition applies `SetClip` in the visual's pre-transform (surface)
+        // coordinate space, so scale the clip rect and corner radii to match `(sw, sh)`.
         let clip = engine.create_rect_clip()?;
+        let scale_x = sw / l.width.max(1.0);
+        let scale_y = sh / l.height.max(1.0);
         let radius = 14.0 * l.dpi;
         DcompEngine::update_rounded_clip_rect(
             &clip,
-            1.0,
-            1.0,
-            (l.width - 1.0).max(2.0),
-            (l.height - 1.0).max(2.0),
-            radius,
-            radius,
+            scale_x,
+            scale_y,
+            (sw - scale_x).max(2.0),
+            (sh - scale_y).max(2.0),
+            radius * scale_x,
+            radius * scale_y,
         );
         image.set_clip(&clip);
         // In OverviewGrid, show a subtle bottom caption bar (icon + title) on every
