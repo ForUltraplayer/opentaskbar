@@ -107,14 +107,18 @@ pub fn critical_damping(stiffness: f32) -> f32 {
 }
 
 /// `(stiffness, damping)` for the fisheye spring: crisp and critically damped
-/// while the pointer tracks the strip, softer (still critically damped) on exit.
+/// while the pointer tracks the strip (stepped every frame), then the shared
+/// `Fluid` tuning on exit, so the arch settles back with a soft, organic ease.
 pub fn fisheye_spring_params(hovering: bool) -> (f32, f32) {
-    let k = if hovering {
-        HOVER_SPRING_STIFFNESS
+    if hovering {
+        (
+            HOVER_SPRING_STIFFNESS,
+            critical_damping(HOVER_SPRING_STIFFNESS),
+        )
     } else {
-        RELEASE_SPRING_STIFFNESS
-    };
-    (k, critical_damping(k))
+        let (omega, zeta) = MotionPreset::Fluid.omega_zeta();
+        (omega * omega, 2.0 * zeta * omega)
+    }
 }
 
 /// Closed-form damped spring with explicit stiffness/damping. Handles the
@@ -230,25 +234,14 @@ pub const SPRING_HIDE_TUCK: ScalarSpringParams = ScalarSpringParams {
     vel_eps: 0.005,
 };
 
-/// Running indicator appearing or disappearing.
-pub const SPRING_INDICATOR_PRESENCE: ScalarSpringParams = ScalarSpringParams {
-    omega: 26.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.004,
-    vel_eps: 0.02,
-};
+/// Running indicator appearing or disappearing (shared `Snappy` tuning).
+pub const SPRING_INDICATOR_PRESENCE: ScalarSpringParams =
+    MotionPreset::Snappy.spring(0.0, 1.0, 0.004, 0.02);
 
-/// Running indicator morphing between idle and active.
-pub const SPRING_INDICATOR_ACTIVE: ScalarSpringParams = ScalarSpringParams {
-    omega: 28.0,
-    zeta: 0.85,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.004,
-    vel_eps: 0.02,
-};
+/// Running indicator morphing between the idle dot and the active pill
+/// (shared `Snappy` tuning; the width bound absorbs its slight overshoot).
+pub const SPRING_INDICATOR_ACTIVE: ScalarSpringParams =
+    MotionPreset::Snappy.spring(0.0, 1.0, 0.004, 0.02);
 
 /// Hover scale of the trailing (tray/bin) buttons.
 pub const SPRING_TRAILING_HOVER: ScalarSpringParams = ScalarSpringParams {

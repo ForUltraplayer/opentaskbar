@@ -567,7 +567,8 @@ impl DockSlot {
 
     pub(crate) fn layout_fraction(&self, now: Instant) -> f32 {
         if self.is_exiting() {
-            1.0 - close_progress(self.close_started, self.close_duration, now)
+            // The cell collapses on `Fluid`, starting with the `Gentle` shrink.
+            1.0 - close_layout_progress(self.close_started, self.close_duration, now)
         } else if self.open_started.is_some() {
             cubic_ease_out(open_progress(self.open_started, self.open_duration, now))
         } else {
@@ -1178,6 +1179,10 @@ pub struct DockState {
     /// Auto-hide smooth animation (`0.0` = fully shown, `1.0` = slid off edge).
     pub(crate) hide_progress: f32,
     pub(crate) hide_vel: f32,
+    /// Displayed pill extent while a layout change reflows (`Fluid`).
+    pub(crate) pill_reflow: PillReflow,
+    /// Active indicator sliding to a sibling slot (`Snappy`).
+    pub(crate) indicator_slide: IndicatorSlide,
     pub(crate) hide_opacity_applied: f32,
     pub(crate) target_hidden: bool,
     /// Count of TIMER_WIDGETS ticks skipped while fully hidden (the heavy
@@ -1759,6 +1764,8 @@ impl DockState {
             input_band: None,
             hide_progress: 0.0,
             hide_vel: 0.0,
+            pill_reflow: PillReflow::resting(),
+            indicator_slide: IndicatorSlide::resting(),
             hide_opacity_applied: 1.0,
             target_hidden: false,
             hidden_widget_ticks: 0,

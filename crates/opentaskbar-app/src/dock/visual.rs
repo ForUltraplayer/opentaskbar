@@ -399,7 +399,7 @@ impl DockState {
         if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             return true;
         }
-        if self.drag_physics_in_motion() {
+        if self.drag_physics_in_motion() || self.reflow_in_motion() {
             return true;
         }
         if self.has_pending_hover_effect(now) {
@@ -1435,6 +1435,17 @@ impl DockState {
             .iter()
             .map(|wv| self.widget_width_for(wv.id))
             .collect();
+        // A resizing widget reflows the strip: its neighbours and the pill
+        // glide from where they show (captured only when a width changes).
+        let reflow = if live_widths
+            .iter()
+            .zip(&self.widget_visuals)
+            .any(|(live_w, wv)| (live_w - wv.width_dips).abs() > 0.5)
+        {
+            self.reflow_snapshot()
+        } else {
+            None
+        };
         for (index, live_w) in live_widths.into_iter().enumerate() {
             let wv = &mut self.widget_visuals[index];
             if (live_w - wv.width_dips).abs() > 0.5 {
@@ -1447,6 +1458,7 @@ impl DockState {
         if width_changed || structure_changed {
             self.sync_window_bounds();
         }
+        self.finish_reflow(reflow);
         if self.settings.show_recycle_bin && self.sync_recycle_bin_state() {
             changed = true;
         }

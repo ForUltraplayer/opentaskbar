@@ -378,6 +378,13 @@ impl DockState {
                 }
             }
         }
+        // The new layout is computed once; the displayed strip reflows into it
+        // (pinned slots leave at once, so their neighbours glide instead).
+        let reflow = if changed {
+            self.reflow_snapshot()
+        } else {
+            None
+        };
         self.slots = next;
         if len_changed
             && let Some(signaled) = self.window_creation_signaled_at.take()
@@ -400,6 +407,7 @@ impl DockState {
             self.rebuild_visual_tree();
             self.sync_window_bounds();
         }
+        self.finish_reflow(reflow);
         if changed {
             // A window set / foreground change is a genuine shell change: request
             // one overlap rescan (still gated by the 1 s minimum interval).
@@ -693,7 +701,24 @@ impl DockState {
         ))
     }
 
+    /// Live (or resting) pill geometry. While a shrink reflows, the live pill
+    /// keeps its displayed extent about the same center; cells, clips, glass
+    /// and hit tests all read this one geometry, so they move together.
     pub(crate) fn pill_geometry_impl(&self, now: Instant, resting: bool) -> (f32, f32, f32, f32) {
+        let natural = self.natural_pill_geometry(now, resting);
+        if resting {
+            natural
+        } else {
+            self.reflow_pill_geometry(natural)
+        }
+    }
+
+    /// Pill geometry of the computed layout, without any reflow.
+    pub(crate) fn natural_pill_geometry(
+        &self,
+        now: Instant,
+        resting: bool,
+    ) -> (f32, f32, f32, f32) {
         if layout::is_vertical(effective_edge(&self.settings)) {
             let (win_w, win_h) = self.window_dips_for_layout();
             let pill_w = self.size_profile().shelf.min(win_w);

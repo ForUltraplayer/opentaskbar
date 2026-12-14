@@ -114,6 +114,8 @@ impl DockState {
             }
             self.hide_progress = if self.target_hidden { 1.0 } else { 0.0 };
             self.hide_vel = 0.0;
+            // Reflow and indicator slide end on the computed layout.
+            self.snap_reflow();
             self.sync_window_input_and_visibility();
             self.scroll_offset = self
                 .scroll_target
@@ -180,6 +182,9 @@ impl DockState {
             moving = true;
         }
         self.sync_window_input_and_visibility();
+
+        // Layout reflow (`Fluid` pill extent) and the indicator slide (`Snappy`).
+        moving |= self.step_reflow(now, dt);
 
         // Fisheye targets come from the *resting* layout (frozen per hover
         // session) and the budget is computed once per frame: O(N), and the

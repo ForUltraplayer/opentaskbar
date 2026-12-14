@@ -150,6 +150,7 @@ mod genie;
 mod messages;
 mod metrics;
 mod monitors;
+mod reflow;
 mod run;
 mod shell_buttons;
 mod slots;
@@ -164,6 +165,10 @@ pub use self::effects::*;
 pub use self::messages::*;
 pub use self::metrics::*;
 pub use self::monitors::*;
+use self::reflow::{
+    IndicatorSlide, PillReflow, ReflowSnapshot, axis_scale, close_reflow_progress,
+    close_shrink_progress, press_squish,
+};
 pub use self::run::*;
 pub use self::shell_buttons::*;
 pub use self::slots::*;
