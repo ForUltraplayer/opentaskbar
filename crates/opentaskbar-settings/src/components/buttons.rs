@@ -1,4 +1,8 @@
 #![allow(clippy::unreadable_literal)]
+use gpui::CursorStyle;
+use plainui::components::{Button, ButtonStyleOverride, ButtonVariant as PlainButtonVariant};
+use plainui::style::{Style, StyleColor};
+
 use crate::components::*;
 
 struct SidebarTooltip {
@@ -193,6 +197,20 @@ pub fn dialog_button(
     )
 }
 
+fn button_paint(hex: u32) -> StyleColor {
+    crate::plainui_theme::rgba_u32_to_hsla(hex).into()
+}
+
+fn plain_button_variant(variant: ButtonVariant) -> PlainButtonVariant {
+    match variant {
+        ButtonVariant::Primary => PlainButtonVariant::Solid,
+        ButtonVariant::Danger => PlainButtonVariant::Destructive,
+        ButtonVariant::Secondary | ButtonVariant::DangerSubtle | ButtonVariant::Warning => {
+            PlainButtonVariant::Secondary
+        }
+    }
+}
+
 fn button_with_metrics(
     id: impl Into<gpui::ElementId>,
     theme: &UiTheme,
@@ -200,56 +218,97 @@ fn button_with_metrics(
     config: ButtonConfig,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let metrics = config.size.metrics();
-    let colors = button_colors(theme, config.variant);
-
-    let theme_copy = *theme;
-    let mut button = div().id(id).min_h(px(CONTROL_HEIGHT));
-    if let Some(focus_handle) = config.focus_handle {
-        button = button.track_focus(&focus_handle);
-    }
-    button
-        .px(px(metrics.px))
-        .py(px(metrics.py))
-        .rounded(px(metrics.radius))
-        .bg(rgba(colors.bg))
-        .border_1()
-        .border_color(rgba(if config.focused {
-            theme_copy.focus_indicator
+    let ButtonConfig {
+        variant,
+        enabled,
+        size,
+        focus_handle,
+        focused,
+    } = config;
+    let metrics = size.metrics();
+    let colors = button_colors(theme, variant);
+    let label = label.into();
+    let dialog = size == ButtonSize::Dialog;
+    let dialog_ring = dialog && focused;
+    let border = if dialog_ring {
+        theme.focus_indicator
+    } else {
+        colors.border
+    };
+    let border_width = if dialog_ring { 2.0 } else { 1.0 };
+    // PlainUI always paints a 2px focus border. Restore the existing ring:
+    // dialogs follow the caller's focus flag; other buttons recolor one pixel
+    // only while keyboard focus is visible.
+    let focus_border = if dialog {
+        if focused {
+            theme.focus_indicator
         } else {
             colors.border
-        }))
-        .when(
-            config.size == ButtonSize::Dialog && config.focused,
-            gpui::Styled::border_2,
+        }
+    } else if enabled && theme.focus_visible {
+        theme.focus_indicator
+    } else {
+        colors.border
+    };
+    let focus_width = if dialog && focused { 2.0 } else { 1.0 };
+    let min_h = metrics.min_height().unwrap_or(CONTROL_HEIGHT);
+    let suppress_tab = !enabled && focus_handle.is_some();
+    let mut button = Button::with_id(id, label.clone())
+        .variant(plain_button_variant(variant))
+        .disabled(!enabled)
+        .full_width(dialog)
+        .style_override(ButtonStyleOverride {
+            background: Some(crate::plainui_theme::rgba_u32_to_hsla(colors.bg)),
+            foreground: Some(crate::plainui_theme::rgba_u32_to_hsla(colors.fg)),
+            border_color: Some(crate::plainui_theme::rgba_u32_to_hsla(border)),
+            hover_background: None,
+            active_background: None,
+        })
+        .style(
+            Style::new()
+                .h_auto()
+                .min_h(min_h)
+                .px(metrics.px)
+                .py(metrics.py)
+                .rounded(metrics.radius)
+                .border_width(border_width),
         )
-        .when_some(metrics.min_height(), |button, height| {
-            button.min_h(px(height))
+        .content(
+            div()
+                .text_size(px(fonts::scaled_size(metrics.font_size)))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgba(colors.fg))
+                .child(label),
+        )
+        .hover_style(Style::new().bg(button_paint(colors.hover_bg)))
+        .focus_style(
+            Style::new()
+                .border_width(focus_width)
+                .border_color(button_paint(focus_border)),
+        )
+        .active_style(if variant == ButtonVariant::Primary {
+            Style::new().bg(button_paint(colors.pressed_bg))
+        } else {
+            Style::new()
+                .bg(button_paint(colors.bg))
+                .opacity(BUTTON_ACTIVE_OPACITY)
         })
-        .text_size(px(fonts::scaled_size(metrics.font_size)))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgba(colors.fg))
-        .flex_shrink_0()
-        .when(config.size == ButtonSize::Dialog, |button| {
-            button.w_full().flex().items_center().justify_center()
-        })
-        .when(!config.enabled, |b| {
-            b.opacity(DISABLED_OPACITY).cursor_default()
-        })
-        .when(config.enabled, move |b| {
-            apply_focus_ring(
-                b.cursor_pointer().tab_index(0),
-                &theme_copy,
-                FocusPolicy::FocusVisible,
-            )
-            .hover(move |s| s.bg(rgba(colors.hover_bg)))
-            .active(move |s| match config.variant {
-                ButtonVariant::Primary => s.bg(rgba(colors.pressed_bg)),
-                _ => s.opacity(BUTTON_ACTIVE_OPACITY),
-            })
-            .on_click(on_click)
-        })
-        .child(label.into())
+        .on_click(on_click);
+    if let Some(handle) = focus_handle {
+        button = button.focus_handle(handle);
+    }
+    if !enabled {
+        button = button
+            .disabled_style(|style| style.opacity(DISABLED_OPACITY).cursor(CursorStyle::Arrow));
+    }
+    button.customize(move |element| {
+        let element = element.flex_shrink_0();
+        if suppress_tab {
+            element.tab_stop(false)
+        } else {
+            element
+        }
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

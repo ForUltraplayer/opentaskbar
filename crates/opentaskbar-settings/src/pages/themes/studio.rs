@@ -4,6 +4,11 @@
 use crate::*;
 
 use crate::pages::themes::resolved_theme_token_rgba;
+use plainui::components::{
+    ButtonSize as PlainButtonSize, ButtonStyleOverride, ButtonVariant as PlainButtonVariant,
+    IconButton,
+};
+use plainui::style::Style;
 
 fn relative_luminance(c: TokenRgba) -> f64 {
     let channel = |v: u8| {
@@ -39,7 +44,7 @@ impl SettingsView {
         self.theme_studio_open = true;
         self.theme_studio_scroll
             .set_offset(gpui::point(px(0.0), px(0.0)));
-        self.custom_theme_name_focus.focus(window);
+        self.custom_theme_name_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -252,7 +257,7 @@ impl SettingsView {
             FocusPolicy::Always,
         )
         .on_click(cx.listener(|this, _, win, cx| {
-            this.custom_theme_name_focus.focus(win);
+            this.custom_theme_name_focus.focus(win, cx);
             cx.notify();
         }))
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, win, cx| {
@@ -630,26 +635,29 @@ impl SettingsView {
                                 .child(loc::t("ThemeStudioTitle")),
                         )
                         .child(
-                            div()
-                                .id("theme-studio-close")
-                                .size(px(28.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover({
-                                    let hover_bg = t.surface_hover;
-                                    move |s| s.bg(rgba(hover_bg))
-                                })
-                                .on_click(cx.listener(|this, _, win, cx| {
+                            IconButton::new(
+                                "theme-studio-close",
+                                icon_glyph("\u{E711}", 12.0, t.text_secondary),
+                            )
+                            .variant(PlainButtonVariant::Ghost)
+                            .size(PlainButtonSize::Sm)
+                            .style_override(ButtonStyleOverride {
+                                hover_background: Some(crate::plainui_theme::rgba_u32_to_hsla(
+                                    t.surface_hover,
+                                )),
+                                ..ButtonStyleOverride::default()
+                            })
+                            .style(Style::new().rounded(6.0))
+                            .accessible_label(loc::t("Close"))
+                            .on_click(cx.listener(
+                                |this, _, win, cx| {
                                     this.theme_studio_open = false;
                                     if let Some(prev) = this.overlay_return_focus.take() {
-                                        prev.focus(win);
+                                        prev.focus(win, cx);
                                     }
                                     cx.notify();
-                                }))
-                                .child(icon_glyph("\u{E711}", 12.0, t.text_secondary)),
+                                },
+                            )),
                         ),
                 )
                 .child(preview_strip)
@@ -672,7 +680,7 @@ impl SettingsView {
                     cx.listener(|this, _, win, cx| {
                         this.theme_studio_open = false;
                         if let Some(prev) = this.overlay_return_focus.take() {
-                            prev.focus(win);
+                            prev.focus(win, cx);
                         }
                         cx.notify();
                     }),

@@ -4,7 +4,7 @@
 //! - Semantic Light/Dark tokens
 //! - Strict `min_w_0()` / `w_full()` / `shrink_0()` layout discipline (zero horizontal overflow)
 //! - Native Windows 11 `Segoe Fluent Icons` glyphs
-//! - Grouped inset `section_card`, concise `setting_row`, `ios_switch`, `segmented_track`,
+//! - Grouped inset `setting_section`, concise `setting_row`, `ios_switch`, `segmented_track`,
 //!   `stepper`, `button`, `badge`, `sidebar_nav_item`, and `scrollbar_overlay`.
 #![allow(clippy::assigning_clones, clippy::unreadable_literal)]
 #![allow(unused_imports)]
@@ -23,7 +23,6 @@ use opentaskbar_core::i18n as loc;
 
 use opentaskbar_design::{self, fonts, gpui_rgba};
 
-const PANEL_RADIUS: f32 = 14.0;
 const POPOVER_RADIUS: f32 = 10.0;
 pub(crate) const CONTROL_RADIUS: f32 = 8.0;
 /// One vertical rhythm for settings inputs, dropdown triggers, standard buttons and
@@ -584,14 +583,6 @@ impl gpui::Element for ViewportPopover {
         cx: &mut gpui::App,
     ) {
         self.child.paint(window, cx);
-    }
-}
-
-impl IntoElement for ViewportPopover {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

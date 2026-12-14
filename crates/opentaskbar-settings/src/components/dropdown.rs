@@ -1,5 +1,59 @@
 #![allow(clippy::unreadable_literal)]
+use plainui::accessibility::{AccessibilityConfig, SemanticRole};
+use plainui::components::{
+    Button, ButtonSize as PlainButtonSize, ButtonStyleOverride, ButtonVariant as PlainButtonVariant,
+};
+use plainui::style::{Style, StyleColor};
+
 use crate::components::*;
+use crate::plainui_theme::rgba_u32_to_hsla;
+
+const TRIGGER_PADDING_X: f32 = 11.0;
+
+fn trigger_border_color(theme: &UiTheme, open: bool) -> u32 {
+    if open {
+        theme.line_strong
+    } else {
+        theme.border
+    }
+}
+
+fn trigger_style_override(theme: &UiTheme, open: bool) -> ButtonStyleOverride {
+    let trigger_bg = if open {
+        theme.surface_hover
+    } else {
+        theme.surface_muted
+    };
+    let trigger_border = trigger_border_color(theme, open);
+    ButtonStyleOverride {
+        background: Some(rgba_u32_to_hsla(trigger_bg)),
+        foreground: Some(rgba_u32_to_hsla(theme.text_primary)),
+        border_color: Some(rgba_u32_to_hsla(trigger_border)),
+        hover_background: Some(rgba_u32_to_hsla(theme.surface_hover)),
+        active_background: Some(rgba_u32_to_hsla(theme.surface_hover)),
+    }
+}
+
+fn trigger_focus_border_color(theme: &UiTheme, open: bool) -> u32 {
+    if theme.focus_visible {
+        theme.focus_indicator
+    } else {
+        trigger_border_color(theme, open)
+    }
+}
+
+fn trigger_content_min_width(border_width: f32) -> f32 {
+    (CONTROL_RAIL_WIDTH - TRIGGER_PADDING_X * 2.0 - border_width.max(0.0) * 2.0).max(0.0)
+}
+
+const fn trigger_accessibility(open: bool, is_action_menu: bool) -> AccessibilityConfig {
+    let role = if is_action_menu {
+        SemanticRole::Button
+    } else {
+        SemanticRole::ComboBox
+    };
+    AccessibilityConfig::new().role(role).expanded(Some(open))
+}
 
 thread_local! {
     static DROPDOWN_SCROLL: RefCell<Option<(String, gpui::ScrollHandle)>> = const { RefCell::new(None) };
@@ -33,7 +87,7 @@ fn dropdown_scroll_shell(
     let estimate =
         count as f32 * (fonts::control_min_height(30.0, CONTROL_FONT_SIZE, 4.0) + 2.0) + 8.0;
     let viewport = POPOVER_MAX_H;
-    let measured: f32 = handle.max_offset().height.into();
+    let measured: f32 = handle.max_offset().y.into();
     let content = if measured > 0.0 {
         viewport + measured
     } else {
@@ -200,6 +254,7 @@ pub fn dropdown_labeled(
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
     let id: SharedString = id.into();
+    let is_action_menu = trigger_label.is_some();
     let current_label = trigger_label.unwrap_or_else(|| {
         options
             .iter()
@@ -219,19 +274,9 @@ pub fn dropdown_labeled(
         .or_else(|| options.first())
         .and_then(|o| o.glyph);
 
-    let trigger_bg = if open {
-        theme.surface_hover
-    } else {
-        theme.surface_muted
-    };
-    let trigger_border = if open {
-        theme.line_strong
-    } else {
-        theme.border
-    };
-    let hover_bg = theme.surface_hover;
-
     let ring = theme.focus_indicator;
+    let focus_border = trigger_focus_border_color(theme, open);
+    let border_width = theme.border_width;
     let mut trigger_left = div()
         .flex()
         .flex_1()
@@ -258,45 +303,54 @@ pub fn dropdown_labeled(
             .whitespace_nowrap()
             .text_ellipsis()
             .overflow_hidden()
-            .child(current_label),
+            .child(current_label.clone()),
     );
 
-    let trigger = apply_focus_ring(
-        div()
-            .id(SharedString::from(format!("dd-trig-{id}")))
-            .min_w(px(CONTROL_RAIL_WIDTH))
-            .h(px(CONTROL_HEIGHT))
-            .px(px(11.0))
-            .rounded(px(CONTROL_RADIUS))
-            .bg(rgba(trigger_bg))
-            .border_1()
-            .border_color(rgba(trigger_border))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .cursor_pointer()
-            .tab_index(0),
-        theme,
-        FocusPolicy::FocusVisible,
-    )
-    .hover(move |s| s.bg(rgba(hover_bg)))
-    .active(|s| s.opacity(0.88))
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        on_toggle(window, cx);
-    })
-    .child(trigger_left)
-    .child(icon_glyph(
-        if open { "\u{E70E}" } else { "\u{E70D}" },
-        10.0,
-        if open {
-            theme.accent
-        } else {
-            theme.text_secondary
-        },
-    ));
+    let trigger_content = div()
+        .min_w(px(trigger_content_min_width(border_width)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .overflow_hidden()
+        .child(trigger_left)
+        .child(icon_glyph(
+            if open { "\u{E70E}" } else { "\u{E70D}" },
+            10.0,
+            if open {
+                theme.accent
+            } else {
+                theme.text_secondary
+            },
+        ));
+
+    // Keep OpenTaskbar's ViewportPopover controller (titlebar clearance, 260 px menu
+    // width for long translations, zero exit-animation repaint loop, and root
+    // outside-click/Escape coordination) while backing the trigger with PlainUI Button.
+    let trigger = Button::with_id(SharedString::from(format!("dd-trig-{id}")), current_label)
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .style_override(trigger_style_override(theme, open))
+        .style(
+            Style::new()
+                .min_w(CONTROL_RAIL_WIDTH)
+                .h(CONTROL_HEIGHT)
+                .px(TRIGGER_PADDING_X)
+                .rounded(CONTROL_RADIUS)
+                .border_width(border_width),
+        )
+        .focus(move |s| {
+            s.border_width(border_width)
+                .border_color(StyleColor::Custom(rgba_u32_to_hsla(focus_border)))
+        })
+        .active(|s| s.opacity(0.88))
+        .accessibility(trigger_accessibility(open, is_action_menu))
+        .on_mouse_down(|_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_toggle(window, cx);
+        })
+        .content(trigger_content);
 
     let mut wrap = div().relative().flex_shrink_0().child(trigger);
 
@@ -308,7 +362,7 @@ pub fn dropdown_labeled(
             .max_h(px(POPOVER_MAX_H))
             .overflow_y_scroll()
             .track_scroll(&handle)
-            .on_scroll_wheel(|_, _, cx| cx.refresh_windows())
+            .on_scroll(|_, _, cx| cx.refresh_windows())
             .p(px(4.0))
             .rounded(px(POPOVER_RADIUS))
             .bg(rgba(theme.popover_bg))
@@ -342,4 +396,96 @@ pub fn dropdown_labeled(
     }
 
     wrap
+}
+
+#[cfg(test)]
+mod tests {
+    use opentaskbar_core::settings::SurfaceBackground;
+
+    use super::*;
+
+    #[test]
+    fn trigger_style_override_reflects_open_closed_and_theme_surfaces() {
+        for (is_dark, background, opacity) in [
+            (false, SurfaceBackground::Solid, 1.0),
+            (true, SurfaceBackground::Solid, 1.0),
+            (true, SurfaceBackground::TrueBlack, 1.0),
+            (true, SurfaceBackground::Glass, 0.65),
+            (false, SurfaceBackground::Glass, 0.65),
+        ] {
+            let theme = UiTheme::for_settings_background(is_dark, background, opacity);
+
+            let closed = trigger_style_override(&theme, false);
+            assert_eq!(
+                closed.background,
+                Some(rgba_u32_to_hsla(theme.surface_muted))
+            );
+            assert_eq!(
+                closed.foreground,
+                Some(rgba_u32_to_hsla(theme.text_primary))
+            );
+            assert_eq!(closed.border_color, Some(rgba_u32_to_hsla(theme.border)));
+            assert_eq!(
+                closed.hover_background,
+                Some(rgba_u32_to_hsla(theme.surface_hover))
+            );
+            assert_eq!(
+                closed.active_background,
+                Some(rgba_u32_to_hsla(theme.surface_hover))
+            );
+
+            let open = trigger_style_override(&theme, true);
+            assert_eq!(open.background, Some(rgba_u32_to_hsla(theme.surface_hover)));
+            assert_eq!(open.foreground, Some(rgba_u32_to_hsla(theme.text_primary)));
+            assert_eq!(open.border_color, Some(rgba_u32_to_hsla(theme.line_strong)));
+        }
+    }
+
+    #[test]
+    fn trigger_focus_border_respects_focus_visible_modality() {
+        let keyboard = UiTheme::for_settings_background(true, SurfaceBackground::Solid, 1.0)
+            .with_focus_visible(true);
+        assert_eq!(
+            trigger_focus_border_color(&keyboard, false),
+            keyboard.focus_indicator
+        );
+        assert_eq!(
+            trigger_focus_border_color(&keyboard, true),
+            keyboard.focus_indicator
+        );
+
+        let pointer = keyboard.with_focus_visible(false);
+        assert_eq!(trigger_focus_border_color(&pointer, false), pointer.border);
+        assert_eq!(
+            trigger_focus_border_color(&pointer, true),
+            pointer.line_strong
+        );
+    }
+
+    #[test]
+    fn trigger_content_min_width_accounts_for_padding_and_border_width() {
+        assert_eq!(trigger_content_min_width(1.0), CONTROL_RAIL_WIDTH - 24.0);
+        assert_eq!(trigger_content_min_width(2.0), CONTROL_RAIL_WIDTH - 26.0);
+        assert_eq!(trigger_content_min_width(-1.0), CONTROL_RAIL_WIDTH - 22.0);
+        assert_eq!(trigger_content_min_width(200.0), 0.0);
+    }
+
+    #[test]
+    fn trigger_accessibility_sets_role_and_expanded_state() {
+        let closed_select = trigger_accessibility(false, false);
+        assert_eq!(closed_select.role, Some(SemanticRole::ComboBox));
+        assert_eq!(closed_select.expanded, Some(false));
+
+        let open_select = trigger_accessibility(true, false);
+        assert_eq!(open_select.role, Some(SemanticRole::ComboBox));
+        assert_eq!(open_select.expanded, Some(true));
+
+        let closed_menu = trigger_accessibility(false, true);
+        assert_eq!(closed_menu.role, Some(SemanticRole::Button));
+        assert_eq!(closed_menu.expanded, Some(false));
+
+        let open_menu = trigger_accessibility(true, true);
+        assert_eq!(open_menu.role, Some(SemanticRole::Button));
+        assert_eq!(open_menu.expanded, Some(true));
+    }
 }

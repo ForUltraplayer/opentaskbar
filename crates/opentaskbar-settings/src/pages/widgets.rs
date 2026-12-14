@@ -1,4 +1,31 @@
+use opentaskbar_design::tokens::TypeRole;
+use plainui::components::{
+    Button, ButtonSize as PlainButtonSize, ButtonStyleOverride,
+    ButtonVariant as PlainButtonVariant, IconButton, Typography,
+};
+use plainui::semantic::SemanticColor;
+use plainui::style::Style;
+use plainui::tokens::Weight;
+
+use crate::plainui_theme::rgba_u32_to_hsla;
 use crate::*;
+
+fn should_dismiss_widget_panel_on_backdrop_click(dropdown_open: bool) -> bool {
+    !dropdown_open
+}
+
+fn widget_editor_heading_title(title: impl Into<SharedString>) -> impl IntoElement {
+    div().flex_1().min_w_0().child(
+        Typography::title(title)
+            .weight(Weight::SemiBold)
+            .color(SemanticColor::SurfaceElevatedForeground)
+            .style(
+                Style::new()
+                    .font_size(fonts::scaled_role_size(TypeRole::SectionTitle))
+                    .line_height(fonts::scaled_role_line_height(TypeRole::SectionTitle)),
+            ),
+    )
+}
 
 pub(crate) fn widget_grid_columns(available_width: f32, font_scale: f32) -> usize {
     if !available_width.is_finite() {
@@ -375,16 +402,14 @@ impl SettingsView {
             }
             if general {
                 out.push(
-                    button(
-                        "widget-general-result",
-                        t,
-                        loc::t("WidgetGeneralSettings"),
-                        ButtonVariant::Secondary,
-                        cx.listener(|this, _, _, cx| {
+                    Button::with_id("widget-general-result", loc::t("WidgetGeneralSettings"))
+                        .variant(PlainButtonVariant::Secondary)
+                        .size(PlainButtonSize::Md)
+                        .style_override(crate::plainui_theme::secondary_button_override(t))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.open_widget_editor(WidgetEditor::General, cx);
-                        }),
-                    )
-                    .into_any_element(),
+                        }))
+                        .into_any_element(),
                 );
             }
         }
@@ -406,20 +431,23 @@ impl SettingsView {
                 div()
                     .w_full()
                     .pt(px(10.0))
-                    .text_size(px(fonts::scaled_size(15.0)))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .flex()
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(10.0))
-                    .text_color(rgba(t.text_primary))
-                    .child(category_label(cat))
                     .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(items.len().to_string()),
+                        Typography::heading(category_label(cat))
+                            .weight(Weight::SemiBold)
+                            .color(SemanticColor::Foreground)
+                            .style(
+                                Style::new()
+                                    .font_size(fonts::scaled_role_size(TypeRole::SectionHeader))
+                                    .line_height(fonts::scaled_role_line_height(
+                                        TypeRole::SectionHeader,
+                                    )),
+                            ),
                     )
+                    .child(badge(t, items.len().to_string(), false))
                     .into_any_element(),
             );
 
@@ -444,9 +472,13 @@ impl SettingsView {
         }
         if out.is_empty() {
             out.push(
-                div()
-                    .text_color(rgba(t.text_secondary))
-                    .child(loc::t("SettingsSearchEmpty"))
+                Typography::new(loc::t("SettingsSearchEmpty"))
+                    .color(SemanticColor::MutedForeground)
+                    .style(
+                        Style::new()
+                            .font_size(fonts::scaled_role_size(TypeRole::Body))
+                            .line_height(fonts::scaled_role_line_height(TypeRole::Body)),
+                    )
                     .into_any_element(),
             );
         }
@@ -470,9 +502,7 @@ impl SettingsView {
             .px(px(20.0))
             .py(px(14.0))
             .border_b_1()
-            .border_color(rgba(t.border))
-            .text_size(px(fonts::scaled_size(17.0)))
-            .font_weight(gpui::FontWeight::SEMIBOLD);
+            .border_color(rgba(t.border));
         let mut body = div()
             .id("widget-editor-scroll")
             .w_full()
@@ -482,13 +512,14 @@ impl SettingsView {
         let mut rows = Vec::new();
         match panel.editor {
             WidgetEditor::General => {
-                heading = heading.child(div().flex_1().child(loc::t("WidgetGeneralSettings")));
+                heading =
+                    heading.child(widget_editor_heading_title(loc::t("WidgetGeneralSettings")));
                 rows = self.render_general_widget_rows(t, cx);
             }
             WidgetEditor::Widget(id) => {
                 heading = heading
                     .child(widget_card_icon(id, &self.settings, t, is_dark))
-                    .child(div().flex_1().min_w_0().child(widgets::widget_name(id)))
+                    .child(widget_editor_heading_title(widgets::widget_name(id)))
                     .child(self.widget_enable_switch(id, true, t, cx));
                 body = body.child(self.widget_preview_stage(id, true, t));
                 if widgets::custom_widgets::is_custom(id) {
@@ -514,23 +545,19 @@ impl SettingsView {
                 rows.extend(self.render_widget_inline_settings(id, t, window, cx));
             }
         }
-        let hover = t.surface_hover;
         heading = heading.child(
-            apply_focus_ring(
-                div()
-                    .id("widget-editor-close")
-                    .tab_index(0)
-                    .size(px(32.0))
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgba(hover))),
-                t,
-                FocusPolicy::FocusVisible,
+            IconButton::new(
+                "widget-editor-close",
+                icon_glyph("\u{E711}", 15.0, t.text_secondary),
             )
-            .child(icon_glyph("\u{E711}", 15.0, t.text_secondary))
+            .variant(PlainButtonVariant::Ghost)
+            .size(PlainButtonSize::Md)
+            .style_override(ButtonStyleOverride {
+                hover_background: Some(rgba_u32_to_hsla(t.surface_hover)),
+                ..ButtonStyleOverride::default()
+            })
+            .style(Style::new().rounded(6.0))
+            .accessible_label(loc::t("Cancel"))
             .on_click(
                 cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
             ),
@@ -545,28 +572,38 @@ impl SettingsView {
             .p(px(16.0))
             .border_t_1()
             .border_color(rgba(t.border))
-            .child(button(
-                "widget-editor-reset",
-                t,
-                loc::t("ThemeEditorReset"),
-                ButtonVariant::Secondary,
-                cx.listener(|this, _, _, cx| this.reset_widget_editor(cx)),
-            ))
+            .child(
+                Button::with_id("widget-editor-reset", loc::t("ThemeEditorReset"))
+                    .variant(PlainButtonVariant::Secondary)
+                    .size(PlainButtonSize::Md)
+                    .style_override(crate::plainui_theme::secondary_button_override(t))
+                    .on_click(cx.listener(|this, _, _, cx| this.reset_widget_editor(cx))),
+            )
             .child(div().flex_1())
-            .child(button(
-                "widget-editor-cancel",
-                t,
-                loc::t("Cancel"),
-                ButtonVariant::Secondary,
-                cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
-            ))
-            .child(button(
-                "widget-editor-apply",
-                t,
-                loc::t("Ok"),
-                ButtonVariant::Primary,
-                cx.listener(|this, _, window, cx| this.finish_widget_editor(true, window, cx)),
-            ));
+            .child(
+                Button::with_id("widget-editor-cancel", loc::t("Cancel"))
+                    .variant(PlainButtonVariant::Secondary)
+                    .size(PlainButtonSize::Md)
+                    .style_override(crate::plainui_theme::secondary_button_override(t))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.finish_widget_editor(false, window, cx);
+                    })),
+            )
+            .child(
+                Button::with_id("widget-editor-apply", loc::t("Ok"))
+                    .variant(PlainButtonVariant::Solid)
+                    .size(PlainButtonSize::Md)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.finish_widget_editor(true, window, cx);
+                    })),
+            );
+        // Keep the centered modal shell owned by SettingsView rather than PlainUI's
+        // `Dialog` (`AnchoredLayer`): PlainUI 33bd15b captures Escape/Tab/outside-click
+        // on the window at deferred priority 6 with a 150 ms exit fade, which would
+        // conflict with root layer ordering, `ViewportPopover` (priority 1), and the
+        // `widget_panel_focus` tab trap.
+        let dismiss_on_backdrop =
+            should_dismiss_widget_panel_on_backdrop_click(self.open_dropdown.is_some());
         Some(
             div()
                 .id("widget-panel-host")
@@ -577,9 +614,11 @@ impl SettingsView {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x0000_0099))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.finish_widget_editor(false, window, cx)),
-                )
+                .when(dismiss_on_backdrop, |host| {
+                    host.on_click(cx.listener(|this, _, window, cx| {
+                        this.finish_widget_editor(false, window, cx);
+                    }))
+                })
                 .child(
                     div()
                         .id("widget-panel-card")
@@ -638,5 +677,11 @@ mod tests {
         settings.set_widget_density_per_widget(true);
         reset_widget_settings(&mut settings, WidgetEditor::General);
         assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn backdrop_click_yields_to_open_dropdown_before_dismissing_editor() {
+        assert!(!should_dismiss_widget_panel_on_backdrop_click(true));
+        assert!(should_dismiss_widget_panel_on_backdrop_click(false));
     }
 }

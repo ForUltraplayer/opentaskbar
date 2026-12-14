@@ -533,7 +533,8 @@ fn component_layer_font_literals_do_not_grow() {
              use a TypeRole instead of adding a literal"
         );
     }
-    assert!(cards.contains("TypeRole::SectionHeader"));
+    // Section headers are typed by PlainUI's `SettingGroup` title now.
+    assert!(cards.contains("SettingGroup::new()"));
     assert!(cards.contains("TypeRole::RowTitle"));
     assert!(cards.contains("TypeRole::Metadata"));
 }
@@ -591,8 +592,10 @@ fn component_radius_and_opacity_tokens_maintain_hierarchy() {
     assert_eq!(super::DISABLED_OPACITY, 0.45);
     assert_eq!(super::BUTTON_ACTIVE_OPACITY, 0.84);
     assert_eq!(super::CONTROL_INNER_RADIUS, super::CONTROL_RADIUS - 3.0);
+    // Settings section cards take their radius from the PlainUI theme scale
+    // (`Radius::Lg`), so the largest card surface still authored here is the widget card.
     const {
-        assert!(super::PANEL_RADIUS > super::POPOVER_RADIUS);
+        assert!(super::widget_card::RADIUS > super::POPOVER_RADIUS);
         assert!(super::POPOVER_RADIUS > super::CONTROL_RADIUS);
         assert!(super::CONTROL_RADIUS > super::CONTROL_INNER_RADIUS);
         assert!(super::CONTROL_INNER_RADIUS > 0.0);

@@ -1,6 +1,7 @@
 //! The animations section of the customization page: one card per dock icon
 //! animation, showing only the controls that the chosen effect actually uses.
 
+use crate::components::setting_section;
 use crate::*;
 use opentaskbar_core::settings::{
     AppearEffect, EventAnimation, FisheyeIntensity, IconAnimationSettings, IconEffect,
@@ -311,7 +312,7 @@ impl SettingsView {
             )
             .into_any_element()
         }));
-        section_card(t, loc::t("AnimMagnifySection"), rows).into_any_element()
+        setting_section(loc::t("AnimMagnifySection"), rows)
     }
 
     fn press_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -327,7 +328,7 @@ impl SettingsView {
             |a, v| a.press_depth = v,
             cx,
         );
-        section_card(t, loc::t("AnimPressSection"), vec![row]).into_any_element()
+        setting_section(loc::t("AnimPressSection"), vec![row])
     }
 
     fn event_card(&self, card: &EventCard, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -436,7 +437,7 @@ impl SettingsView {
                 ));
             }
         }
-        section_card(t, loc::t(card.title_key), rows).into_any_element()
+        setting_section(loc::t(card.title_key), rows)
     }
 
     fn appear_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -494,7 +495,7 @@ impl SettingsView {
                 cx,
             ));
         }
-        section_card(t, loc::t("AnimAppearSection"), rows).into_any_element()
+        setting_section(loc::t("AnimAppearSection"), rows)
     }
 
     fn vanish_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -555,7 +556,7 @@ impl SettingsView {
                 cx,
             ));
         }
-        section_card(t, loc::t("AnimVanishSection"), rows).into_any_element()
+        setting_section(loc::t("AnimVanishSection"), rows)
     }
 
     /// The two Alt+Tab switcher rows: the opt-in toggle and its style picker.
@@ -613,8 +614,7 @@ impl SettingsView {
     pub(crate) fn render_animations(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let enabled = self.settings.animations_enabled;
         let [alt_tab_switch, alt_tab_style] = self.alt_tab_rows(t, cx);
-        let master = section_card(
-            t,
+        let master = setting_section(
             loc::t("Animations"),
             vec![
                 self.setting_row(
@@ -758,8 +758,7 @@ impl SettingsView {
                 alt_tab_switch,
                 alt_tab_style,
             ],
-        )
-        .into_any_element();
+        );
 
         let mut cards = vec![self.magnification_card(t, cx), self.press_card(t, cx)];
         for card in &EVENT_CARDS {

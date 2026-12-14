@@ -877,6 +877,9 @@ pub struct SettingsView {
     #[allow(dead_code)] // retained for the test fixture surface
     pub(crate) settings_window_size: gpui::Size<gpui::Pixels>,
     pub(crate) disabled_hint_focus: HashMap<String, FocusHandle>,
+    /// One stable focus handle per rendered toggle switch, keyed by element id, so
+    /// Tab order and keyboard focus survive re-renders of the `&self` page builders.
+    pub(crate) switch_focus: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
     pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
     /// rendered caret in agreement even for non-ASCII (e.g. Turkish) text.
@@ -1080,7 +1083,7 @@ pub struct SettingsView {
     pub brush_hex: String,
     /// Clear Crystal optical glass host (`topmost = false`) underneath GPUI's DComp swapchain.
     pub spatial_glass: Option<SpatialGlassHost>,
-    pub last_glass_hwnd_state: Option<(bool, bool)>,
+    pub last_glass_hwnd_state: Option<(bool, bool, bool)>,
     pub ai_status: String,
     /// Authoritative monitor snapshot shared by the Displays page and widget placement drawers.
     pub display_monitors: Vec<win32::MonitorInfo>,

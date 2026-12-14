@@ -3,6 +3,34 @@
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::components::DisabledReasons;
 use crate::*;
+use plainui::components::{
+    Button, ButtonSize as PlainButtonSize, ButtonVariant as PlainButtonVariant,
+};
+
+fn list_remove_button(
+    id: impl Into<gpui::ElementId>,
+    t: &UiTheme,
+    row_context: &str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let remove_label = loc::t("WidgetRemove");
+    let accessible_name = format!("{remove_label}: {row_context}");
+    Button::with_id(id, remove_label)
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .disabled(!enabled)
+        .style_override(crate::plainui_theme::secondary_button_override(t))
+        .accessible_label(accessible_name)
+        // Match the legacy disabled look so the last world clock row reads as
+        // inactive instead of a normal secondary button.
+        .disabled_style(|style| {
+            style
+                .opacity(crate::components::DISABLED_OPACITY)
+                .cursor(gpui::CursorStyle::Arrow)
+        })
+        .on_click(on_click)
+}
 
 impl SettingsView {
     /// Widget placement control used by the central Widgets page.
@@ -1937,6 +1965,8 @@ impl SettingsView {
             },
             |cx, pair, row| {
                 let (base, quote) = pair;
+                let pair_label = loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]);
+                let remove_context = format!("{pair_label} ({base}/{quote})");
                 let options_for = |except: &str| {
                     currencies
                         .iter()
@@ -1994,11 +2024,11 @@ impl SettingsView {
                         cx,
                     ))
                     .child(
-                        button(
+                        list_remove_button(
                             SharedString::from(format!("btn-currency-remove-pair-{row}")),
                             t,
-                            loc::t("WidgetRemove"),
-                            ButtonVariant::Secondary,
+                            &remove_context,
+                            true,
                             cx.listener(move |this, _, _, cx| {
                                 let mut pairs = this.settings.currency_extra_pairs();
                                 if row < pairs.len() {
@@ -2079,11 +2109,11 @@ impl SettingsView {
             |city, _| (city.clone(), None),
             |cx, city, idx| {
                 let city_val = city.clone();
-                button(
+                list_remove_button(
                     SharedString::from(format!("btn-weather-remove-city-{idx}")),
                     t,
-                    loc::t("WidgetRemove"),
-                    ButtonVariant::Secondary,
+                    city,
+                    true,
                     cx.listener(move |this, _, _, cx| {
                         let mut cities = this.settings.weather_extra_cities();
                         cities.retain(|c| !c.eq_ignore_ascii_case(&city_val));
@@ -2174,11 +2204,11 @@ impl SettingsView {
             |city, _| (format!("{} · {}", city.code, city.name), None),
             |cx, city, idx| {
                 let city_id = city.id;
-                button_with_state(
+                let city_label = format!("{} · {}", city.code, city.name);
+                list_remove_button(
                     SharedString::from(format!("btn-worldclock-remove-{idx}")),
                     t,
-                    loc::t("WidgetRemove"),
-                    ButtonVariant::Secondary,
+                    &city_label,
                     can_remove,
                     cx.listener(move |this, _, _, cx| {
                         let mut list: Vec<String> =
@@ -2291,7 +2321,7 @@ impl SettingsView {
                 FocusPolicy::Always,
             )
             .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
+                focus_for_click.focus(window, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -2556,7 +2586,7 @@ impl SettingsView {
                 FocusPolicy::Always,
             )
             .on_click(cx.listener(move |_, _, window, cx| {
-                focus_for_click.focus(window);
+                focus_for_click.focus(window, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {

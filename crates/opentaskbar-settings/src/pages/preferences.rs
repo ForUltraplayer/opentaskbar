@@ -6,6 +6,9 @@
     clippy::map_unwrap_or,
     clippy::unreadable_literal
 )]
+use plainui::components::{Button, ButtonSize, ButtonVariant as PlainButtonVariant};
+
+use crate::components::setting_section;
 use crate::*;
 
 impl SettingsView {
@@ -354,7 +357,7 @@ impl SettingsView {
             );
         }
 
-        section_card(t, loc::t("SectionHotkeys"), hotkey_rows).into_any_element()
+        setting_section(loc::t("SectionHotkeys"), hotkey_rows)
     }
 
     pub(crate) fn render_preferences(
@@ -389,31 +392,30 @@ impl SettingsView {
         let out = vec![
             self.shortcuts_card(t, cx),
             if opentaskbar_platform::app_identity::is_packaged() {
-                section_card(
-                    t,
+                setting_section(
                     loc::t("CheckForUpdates"),
-                    vec![
-                        self.setting_row(
-                            Some("StoreUpdates"),
-                            t,
-                            Some("\u{E895}"),
-                            loc::t("StoreUpdates"),
-                            None,
-                            button(
-                                "btn-store-updates",
-                                t,
-                                loc::t("OpenMicrosoftStore"),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, window, cx| this.check_updates(window, cx)),
-                            ),
-                            SettingRowLayout::Inline,
-                        )
-                        .into_any_element(),
-                    ],
+                    vec![self.setting_row(
+                        Some("StoreUpdates"),
+                        t,
+                        Some("\u{E895}"),
+                        loc::t("StoreUpdates"),
+                        None,
+                        {
+                            let entity = cx.entity().downgrade();
+                            Button::with_id("btn-store-updates", loc::t("OpenMicrosoftStore"))
+                                .variant(PlainButtonVariant::Secondary)
+                                .size(ButtonSize::Md)
+                                .style_override(crate::plainui_theme::secondary_button_override(t))
+                                .on_click(move |_, window, app| {
+                                    let _ = entity
+                                        .update(app, |this, cx| this.check_updates(window, cx));
+                                })
+                        },
+                        SettingRowLayout::Inline,
+                    )],
                 )
             } else {
-                section_card(
-                    t,
+                setting_section(
                     loc::t("CheckForUpdates"),
                     vec![
                         self.setting_row(
@@ -458,15 +460,20 @@ impl SettingsView {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(button(
-                                    "btn-check-update",
-                                    t,
-                                    loc::t("CheckForUpdates"),
-                                    ButtonVariant::Secondary,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.check_updates(window, cx);
-                                    }),
-                                ))
+                                .child({
+                                    let entity = cx.entity().downgrade();
+                                    Button::with_id("btn-check-update", loc::t("CheckForUpdates"))
+                                        .variant(PlainButtonVariant::Secondary)
+                                        .size(ButtonSize::Md)
+                                        .style_override(
+                                            crate::plainui_theme::secondary_button_override(t),
+                                        )
+                                        .on_click(move |_, window, app| {
+                                            let _ = entity.update(app, |this, cx| {
+                                                this.check_updates(window, cx);
+                                            });
+                                        })
+                                })
                                 .when(!self.update_status.is_empty(), |row| {
                                     row.child(
                                         div()
@@ -478,15 +485,25 @@ impl SettingsView {
                                     )
                                 });
                             if let Some(release) = &self.update_release {
-                                controls = controls.child(button(
-                                    "btn-download-update",
-                                    t,
-                                    loc::t_fmt("UpdateDownload", &[&release.version]),
-                                    ButtonVariant::Secondary,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.download_update(window, cx);
-                                    }),
-                                ));
+                                let entity = cx.entity().downgrade();
+                                controls = controls.child(
+                                    Button::with_id(
+                                        "btn-download-update",
+                                        loc::t_fmt("UpdateDownload", &[&release.version]),
+                                    )
+                                    .variant(PlainButtonVariant::Secondary)
+                                    .size(ButtonSize::Md)
+                                    .style_override(
+                                        crate::plainui_theme::secondary_button_override(t),
+                                    )
+                                    .on_click(
+                                        move |_, window, app| {
+                                            let _ = entity.update(app, |this, cx| {
+                                                this.download_update(window, cx);
+                                            });
+                                        },
+                                    ),
+                                );
                             }
                             controls.into_any_element()
                         },
@@ -494,7 +511,7 @@ impl SettingsView {
                 )
             }
             .into_any_element(),
-            section_card(t, loc::t("SectionSystem"), {
+            setting_section(loc::t("SectionSystem"), {
                 #[cfg_attr(feature = "store", allow(unused_mut))]
                 let mut rows: Vec<AnyElement> = vec![
                     self.setting_row(
@@ -630,172 +647,206 @@ impl SettingsView {
                     }
                 }
                 rows
-            })
-            .into_any_element(),
-            section_card(t, loc::t("Backup"), {
+            }),
+            setting_section(loc::t("Backup"), {
                 let mut backup_rows: Vec<AnyElement> = vec![
-                    self.setting_row(
-                        Some("SettingsBackup"),
-                        t,
-                        Some("\u{EDE1}"),
-                        loc::t("SettingsBackup"),
-                        None,
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(button(
-                                "btn-export",
+                            self.setting_row(
+                                Some("SettingsBackup"),
                                 t,
-                                loc::t("ExportSettings"),
-                                ButtonVariant::Secondary,
-                                // The file picker is a blocking Win32 modal; see `run_modal_then`.
-                                cx.listener(|this, _, _, cx| {
-                                    let exported = this.settings_for_export();
-                                    let filter = loc::t("SettingsBackup");
-                                    run_modal_then(
-                                        cx,
-                                        move || {
-                                            prompt::save_file(
-                                                &loc::t("ExportSettings"),
-                                                "opentaskbar-settings.json",
-                                                &filter,
-                                                "*.json",
+                                Some("\u{EDE1}"),
+                                loc::t("SettingsBackup"),
+                                None,
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child({
+                                        let entity = cx.entity().downgrade();
+                                        Button::with_id("btn-export", loc::t("ExportSettings"))
+                                            .variant(PlainButtonVariant::Secondary)
+                                            .size(ButtonSize::Md)
+                                            .style_override(
+                                                crate::plainui_theme::secondary_button_override(t),
                                             )
-                                        },
-                                        move |this, path, cx| {
-                                            let Some(path) = path else {
-                                                return;
-                                            };
-                                            this.backup_status =
-                                                match settings::save_to(&path, &exported) {
-                                                    Ok(()) => loc::t_fmt(
-                                                        "BackupExported",
-                                                        &[path.to_string_lossy().as_ref()],
-                                                    ),
-                                                    Err(err) => loc::t_fmt(
-                                                        "BackupExportFailed",
-                                                        &[&err.to_string()],
-                                                    ),
-                                                };
-                                            cx.notify();
-                                        },
-                                    );
-                                }),
-                            ))
-                            .child(button(
-                                "btn-import",
-                                t,
-                                loc::t("ImportSettings"),
-                                ButtonVariant::Secondary,
-                                cx.listener(|_this, _, _, cx| {
-                                    let filter = loc::t("SettingsBackup");
-                                    run_modal_then(
-                                        cx,
-                                        move || {
-                                            prompt::open_file(
-                                                &loc::t("ImportSettings"),
-                                                &filter,
-                                                "*.json",
-                                            )
-                                        },
-                                        move |this, path, cx| {
-                                            let Some(path) = path else {
-                                                return;
-                                            };
-                                            match settings::try_load_from(&path) {
-                                                Ok(imported) => {
-                                                    // Confirm before the replace:
-                                                    // importing overwrites every
-                                                    // setting (and any pending
-                                                    // edits) and saves at once.
-                                                    let has_pending =
-                                                        this.settings != this.saved_settings;
-                                                    let title = loc::t("SettingImportConfirmTitle");
-                                                    let message = loc::t(if has_pending {
-                                                        "SettingImportConfirmPendingMessage"
-                                                    } else {
-                                                        "SettingImportConfirmMessage"
-                                                    });
+                                            // The file picker is a blocking Win32 modal; see `run_modal_then`.
+                                            .on_click(move |_, _, app| {
+                                                let _ = entity.update(app, |this, cx| {
+                                                    let exported = this.settings_for_export();
+                                                    let filter = loc::t("SettingsBackup");
                                                     run_modal_then(
                                                         cx,
                                                         move || {
-                                                            prompt::confirm_replace(
-                                                                &title, &message,
+                                                            prompt::save_file(
+                                                                &loc::t("ExportSettings"),
+                                                                "opentaskbar-settings.json",
+                                                                &filter,
+                                                                "*.json",
                                                             )
                                                         },
-                                                        move |this, confirmed, cx| {
-                                                            if !confirmed {
+                                                        move |this, path, cx| {
+                                                            let Some(path) = path else {
                                                                 return;
-                                                            }
-                                                            if this.replace_settings(imported, cx) {
-                                                                this.backup_status = loc::t_fmt(
-                                                                    "BackupImported",
-                                                                    &[path
-                                                                        .to_string_lossy()
-                                                                        .as_ref()],
-                                                                );
-                                                            } else if let Some(err) =
-                                                                &this.save_error
-                                                            {
-                                                                this.backup_status = loc::t_fmt(
-                                                                    "BackupImportFailed",
-                                                                    &[err],
-                                                                );
+                                                            };
+                                                            this.backup_status =
+                                                                match settings::save_to(
+                                                                    &path, &exported,
+                                                                ) {
+                                                                    Ok(()) => loc::t_fmt(
+                                                                        "BackupExported",
+                                                                        &[path
+                                                                            .to_string_lossy()
+                                                                            .as_ref()],
+                                                                    ),
+                                                                    Err(err) => loc::t_fmt(
+                                                                        "BackupExportFailed",
+                                                                        &[&err.to_string()],
+                                                                    ),
+                                                                };
+                                                            cx.notify();
+                                                        },
+                                                    );
+                                                });
+                                            })
+                                    })
+                                    .child({
+                                        let entity = cx.entity().downgrade();
+                                        Button::with_id("btn-import", loc::t("ImportSettings"))
+                                            .variant(PlainButtonVariant::Secondary)
+                                            .size(ButtonSize::Md)
+                                            .style_override(
+                                                crate::plainui_theme::secondary_button_override(t),
+                                            )
+                                            .on_click(move |_, _, app| {
+                                                let _ = entity.update(app, |_this, cx| {
+                                                    let filter = loc::t("SettingsBackup");
+                                                    run_modal_then(
+                                                        cx,
+                                                        move || {
+                                                            prompt::open_file(
+                                                                &loc::t("ImportSettings"),
+                                                                &filter,
+                                                                "*.json",
+                                                            )
+                                                        },
+                                                        move |this, path, cx| {
+                                                            let Some(path) = path else {
+                                                                return;
+                                                            };
+                                                            match settings::try_load_from(&path) {
+                                                                Ok(imported) => {
+                                                                    // Confirm before the replace:
+                                                                    // importing overwrites every
+                                                                    // setting (and any pending
+                                                                    // edits) and saves at once.
+                                                                    let has_pending = this.settings
+                                                                        != this.saved_settings;
+                                                                    let title = loc::t(
+                                                                        "SettingImportConfirmTitle",
+                                                                    );
+                                                                    let message =
+                                                                        loc::t(if has_pending {
+                                                                            "SettingImportConfirmPendingMessage"
+                                                                        } else {
+                                                                            "SettingImportConfirmMessage"
+                                                                        });
+                                                                    run_modal_then(
+                                                                        cx,
+                                                                        move || {
+                                                                            prompt::confirm_replace(
+                                                                                &title, &message,
+                                                                            )
+                                                                        },
+                                                                        move |this,
+                                                                              confirmed,
+                                                                              cx| {
+                                                                            if !confirmed {
+                                                                                return;
+                                                                            }
+                                                                            if this
+                                                                                .replace_settings(
+                                                                                    imported, cx,
+                                                                                )
+                                                                            {
+                                                                                this.backup_status =
+                                                                                    loc::t_fmt(
+                                                                                        "BackupImported",
+                                                                                        &[path
+                                                                                            .to_string_lossy()
+                                                                                            .as_ref()],
+                                                                                    );
+                                                                            } else if let Some(
+                                                                                err,
+                                                                            ) = &this.save_error
+                                                                            {
+                                                                                this.backup_status =
+                                                                                    loc::t_fmt(
+                                                                                        "BackupImportFailed",
+                                                                                        &[err],
+                                                                                    );
+                                                                            }
+                                                                            cx.notify();
+                                                                        },
+                                                                    );
+                                                                }
+                                                                Err(err) => {
+                                                                    this.backup_status = loc::t_fmt(
+                                                                        "BackupImportFailed",
+                                                                        &[&err.to_string()],
+                                                                    );
+                                                                }
                                                             }
                                                             cx.notify();
                                                         },
                                                     );
-                                                }
-                                                Err(err) => {
-                                                    this.backup_status = loc::t_fmt(
-                                                        "BackupImportFailed",
-                                                        &[&err.to_string()],
-                                                    );
-                                                }
-                                            }
-                                            cx.notify();
-                                        },
-                                    );
-                                }),
-                            )),
-                        SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
-                    self.setting_row(
-                        Some("ResetDefaults"),
-                        t,
-                        Some("\u{E777}"),
-                        loc::t("ResetDefaults"),
-                        None,
-                        button(
-                            "btn-reset-all",
-                            t,
-                            loc::t("Reset"),
-                            ButtonVariant::Danger,
-                            cx.listener(|_this, _, _, cx| {
-                                let title = loc::t("SettingResetDefaultsConfirmTitle");
-                                let message = loc::t("SettingResetDefaultsConfirmMessage");
-                                run_modal_then(
-                                    cx,
-                                    move || prompt::confirm_replace(&title, &message),
-                                    move |this, confirmed, cx| {
-                                        if confirmed
-                                            && this.replace_settings(DockSettings::default(), cx)
-                                        {
-                                            this.custom_theme_name.clear();
-                                            this.custom_theme_name_selection = 0..0;
-                                            this.theme_status.clear();
-                                            this.token_apply_status.clear();
-                                        }
-                                    },
-                                );
-                            }),
-                        ),
-                        SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
-                ];
+                                                });
+                                            })
+                                    }),
+                                SettingRowLayout::Inline,
+                            )
+                            .into_any_element(),
+                            self.setting_row(
+                                Some("ResetDefaults"),
+                                t,
+                                Some("\u{E777}"),
+                                loc::t("ResetDefaults"),
+                                None,
+                                {
+                                    let entity = cx.entity().downgrade();
+                                    Button::with_id("btn-reset-all", loc::t("Reset"))
+                                        .variant(PlainButtonVariant::Destructive)
+                                        .size(ButtonSize::Md)
+                                        .on_click(move |_, _, app| {
+                                            let _ = entity.update(app, |_this, cx| {
+                                                let title =
+                                                    loc::t("SettingResetDefaultsConfirmTitle");
+                                                let message =
+                                                    loc::t("SettingResetDefaultsConfirmMessage");
+                                                run_modal_then(
+                                                    cx,
+                                                    move || {
+                                                        prompt::confirm_replace(&title, &message)
+                                                    },
+                                                    move |this, confirmed, cx| {
+                                                        if confirmed
+                                                            && this.replace_settings(
+                                                                DockSettings::default(),
+                                                                cx,
+                                                            )
+                                                        {
+                                                            this.custom_theme_name.clear();
+                                                            this.custom_theme_name_selection = 0..0;
+                                                            this.theme_status.clear();
+                                                            this.token_apply_status.clear();
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        })
+                                },
+                                SettingRowLayout::Inline,
+                            )
+                            .into_any_element(),
+                        ];
                 backup_rows.extend(self.render_backup_ui(t, cx));
                 // One shared status line for both backup mechanisms and reset,
                 // so a JSON export result never appears under the archive card.
@@ -817,8 +868,7 @@ impl SettingsView {
                         .into_any_element(),
                 );
                 backup_rows
-            })
-            .into_any_element(),
+            }),
         ];
         out
     }

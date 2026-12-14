@@ -89,7 +89,7 @@ impl SettingsView {
         fonts::apply_settings(&settings);
         sync_from_settings(&settings);
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         let mut disabled_hint_focus = HashMap::new();
         let mut hint_ids = Vec::new();
         for (prefix, count) in [
@@ -124,7 +124,7 @@ impl SettingsView {
         }
         let window_id = window_id_u64(window);
         let _ = set_window_focus_modality(window_id, InputModality::Pointer, cx);
-        cx.on_window_closed(move |app| {
+        cx.on_window_closed(move |app, _| {
             if !app
                 .windows()
                 .iter()
@@ -142,6 +142,13 @@ impl SettingsView {
                 opentaskbar_design::windows_palette::system_is_dark()
             }
         };
+        let initial_theme = UiTheme::for_settings_background(
+            is_dark,
+            settings.settings_background,
+            settings.settings_opacity,
+        )
+        .with_focus_visible(false);
+        crate::plainui_theme::sync_global_theme(&initial_theme, is_dark);
         let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
         let glass_cfg = SpatialGlassConfig::from_settings(
             &settings,
@@ -151,13 +158,21 @@ impl SettingsView {
             false,
         )
         .with_theme_tint(tint_rgb, rim_rgb);
+        let transparent = crate::needs_transparent_surface(
+            glass_cfg.enabled,
+            settings.settings_background,
+            settings.settings_opacity,
+        );
+        window.set_background_appearance(crate::settings_window_background(transparent));
         let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
         // Rounded Win11 chrome / no phantom NC skirt (after the backdrop margins are set),
         // the real app icon and the cross-process single-instance marker.
+        // GPUI test windows have no HWND or Common Controls v6 activation context.
+        #[cfg(not(test))]
         window_chrome::apply_window_chrome(hwnd);
         window_chrome::apply_app_icon(hwnd);
         window_chrome::mark_settings_window(hwnd);
-        let initial_glass_hwnd_state = Some((is_dark, glass_cfg.enabled));
+        let initial_glass_hwnd_state = Some((is_dark, glass_cfg.enabled, transparent));
         let mut spatial_glass = if glass_cfg.enabled {
             SpatialGlassHost::attach(hwnd, false, glass_cfg)
         } else {
@@ -328,6 +343,7 @@ impl SettingsView {
             focus,
             settings_window_size,
             disabled_hint_focus,
+            switch_focus: std::cell::RefCell::new(HashMap::new()),
             active_disabled_hint: None,
             search_text: String::new(),
             search_selection: 0..0,
@@ -963,7 +979,7 @@ impl SettingsView {
         edit.max = bounds.1;
         self.stepper_edit = Some(edit);
         self.end_stepper_repeat(cx);
-        self.stepper_edit_focus.focus(window);
+        self.stepper_edit_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1250,18 +1266,18 @@ impl SettingsView {
 
     /// Restores keyboard focus to the control that opened an overlay, falling back
     /// to the Settings root when no prior handle was captured.
-    pub(crate) fn restore_overlay_focus(&mut self, window: &mut Window) {
+    pub(crate) fn restore_overlay_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.overlay_return_focus.take() {
-            previous.focus(window);
+            previous.focus(window, cx);
         } else {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
     }
 
     pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.brush_picker_open {
             self.brush_picker_open = false;
-            self.restore_overlay_focus(window);
+            self.restore_overlay_focus(window, cx);
             cx.notify();
         }
     }
@@ -1313,7 +1329,7 @@ impl SettingsView {
             self.sync_widget_editor_inputs(panel.editor, cx);
             self.widget_runtime.tick_timers(&self.settings);
         }
-        self.restore_overlay_focus(window);
+        self.restore_overlay_focus(window, cx);
         cx.notify();
     }
 

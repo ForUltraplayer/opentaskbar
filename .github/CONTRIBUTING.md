@@ -78,7 +78,7 @@ cargo xtask gate i18n
 cargo test --workspace
 ```
 
-MSRV and repository hygiene are checked by CI's `static-analysis` job (`cargo +1.95 check`, `taplo fmt --check`, `cargo machete`). Run them locally when changing dependencies or manifests.
+MSRV and repository hygiene are checked by CI's `static-analysis` job (`cargo +1.100 check`, `taplo fmt --check`, `cargo machete`). Run them locally when changing dependencies or manifests.
 
 Locale and release changes have dedicated gates:
 ```pwsh

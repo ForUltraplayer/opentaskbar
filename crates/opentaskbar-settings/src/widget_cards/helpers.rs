@@ -171,13 +171,13 @@ pub fn lucide_icon_canvas(
                         gpui::PathBuilder::stroke(px(stroke_px))
                     }
                     opentaskbar_ui::chip_spec::LucideStyle::Fill => gpui::PathBuilder::fill()
-                        .with_style(gpui::PathStyle::Fill(
-                            gpui::FillOptions::default().with_fill_rule(if logo.winding {
+                        .with_style(gpui::PathStyle::Fill(gpui::FillOptions {
+                            fill_rule: if logo.winding {
                                 gpui::FillRule::NonZero
                             } else {
                                 gpui::FillRule::EvenOdd
-                            }),
-                        )),
+                            },
+                        })),
                 };
                 for op in &logo.ops {
                     match *op {
@@ -241,13 +241,14 @@ fn brand_logo_canvas(
             let map = |x: f32, y: f32| gpui::point(px(tx + x * scale), px(ty + y * scale));
 
             use opentaskbar_design::brand_paths::PathOp;
-            let mut pb = gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(
-                gpui::FillOptions::default().with_fill_rule(if logo.winding {
-                    gpui::FillRule::NonZero
-                } else {
-                    gpui::FillRule::EvenOdd
-                }),
-            ));
+            let mut pb =
+                gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(gpui::FillOptions {
+                    fill_rule: if logo.winding {
+                        gpui::FillRule::NonZero
+                    } else {
+                        gpui::FillRule::EvenOdd
+                    },
+                }));
             for op in &logo.ops {
                 match *op {
                     PathOp::MoveTo(x, y) => pb.move_to(map(x, y)),

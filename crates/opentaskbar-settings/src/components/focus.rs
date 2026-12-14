@@ -1,6 +1,6 @@
 //! Window-scoped input-modality and focus-visible policy for GPUI controls.
 //!
-//! GPUI 0.2.2 evaluates `.focus(...)` whenever an element's `FocusHandle` is
+//! GPUI evaluates `.focus(...)` whenever an element's `FocusHandle` is
 //! focused, without distinguishing pointer clicks from keyboard navigation.
 //! [`FocusModalityObserver`] tracks the active [`InputModality`] per
 //! `WindowId` during event capture so standard interactive controls show focus
@@ -223,13 +223,5 @@ impl gpui::Element for FocusModalityObserver {
                 cx.notify(view_id);
             }
         });
-    }
-}
-
-impl gpui::IntoElement for FocusModalityObserver {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }

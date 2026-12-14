@@ -1,7 +1,15 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::semicolon_if_nothing_returned)]
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::*;
+
+const SV_FIELD_COLS: usize = 24;
+const SV_FIELD_ROWS: usize = 12;
+const SV_FIELD_W: f32 = 312.0;
+const SV_FIELD_H: f32 = 144.0;
 
 impl SettingsView {
     /// Shared Figma-style floating Color & Gradient Brush Picker modal (used by both
@@ -28,65 +36,91 @@ impl SettingsView {
         };
 
         // 2D Saturation / Value field (Figma-style crisp interactive square).
-        const FIELD_COLS: usize = 24;
-        const FIELD_ROWS: usize = 12;
-        const FIELD_W: f32 = 312.0;
-        const FIELD_H: f32 = 144.0;
-        let field_hue = active_hsv.h;
-        let mut sv_field = div()
+        let field_hue = sv_field_hue(self.brush_hsv, active_color);
+        let sv_bounds: Rc<Cell<Option<SvFieldRect>>> = Rc::new(Cell::new(None));
+        let prepaint_bounds = sv_bounds.clone();
+        let down_bounds = sv_bounds.clone();
+        let move_bounds = sv_bounds;
+        let marker_x = (active_hsv.s * f64::from(SV_FIELD_W) - 7.0)
+            .clamp(0.0, f64::from(SV_FIELD_W) - 14.0) as f32;
+        let marker_y = ((1.0 - active_hsv.v) * f64::from(SV_FIELD_H) - 7.0)
+            .clamp(0.0, f64::from(SV_FIELD_H) - 14.0) as f32;
+        let sv_field = div()
             .id("figma-sv-field")
             .relative()
-            .w(px(FIELD_W))
-            .h(px(FIELD_H))
+            .w(px(SV_FIELD_W))
+            .h(px(SV_FIELD_H))
             .rounded(px(8.0))
             .border_1()
             .border_color(rgba(t.border))
-            .overflow_hidden();
-        for row in 0..FIELD_ROWS {
-            let mut line = div().w_full().h(px(FIELD_H / FIELD_ROWS as f32)).flex();
-            for col in 0..FIELD_COLS {
-                let cell = field_cell_hsv(field_hue, col, row, FIELD_COLS, FIELD_ROWS);
-                let cell_color = cell.to_rgba(255).to_gpui();
-                line = line.child(
-                    div()
-                        .id(SharedString::from(format!("figma-sv-{row}-{col}")))
-                        .flex_1()
-                        .h_full()
-                        .cursor_pointer()
-                        .bg(rgba(cell_color))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_brush_hsv(cell, cx);
-                            }),
-                        )
-                        .on_mouse_move(cx.listener(
-                            move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                                if ev.dragging() {
-                                    this.set_brush_hsv(cell, cx);
-                                }
-                            },
-                        )),
-                );
-            }
-            sv_field = sv_field.child(line);
-        }
-        let marker_x =
-            (active_hsv.s * f64::from(FIELD_W) - 7.0).clamp(0.0, f64::from(FIELD_W) - 14.0) as f32;
-        let marker_y = ((1.0 - active_hsv.v) * f64::from(FIELD_H) - 7.0)
-            .clamp(0.0, f64::from(FIELD_H) - 14.0) as f32;
-        sv_field = sv_field.child(
-            div()
-                .absolute()
-                .left(px(marker_x))
-                .top(px(marker_y))
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded(px(7.0))
-                .border_2()
-                .border_color(rgba(0xFFFF_FFFF))
-                .bg(rgba(active_color.to_gpui())),
-        );
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(rect) = down_bounds.get() {
+                        let hue = sv_field_hue(this.brush_hsv, this.brush_active_color());
+                        if let Some(cell) = sv_field_hsv_at(
+                            hue,
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            rect,
+                            SV_FIELD_COLS,
+                            SV_FIELD_ROWS,
+                        ) {
+                            this.set_brush_hsv(cell, cx);
+                        }
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if ev.dragging()
+                    && let Some(rect) = move_bounds.get()
+                {
+                    let hue = sv_field_hue(this.brush_hsv, this.brush_active_color());
+                    if let Some(cell) = sv_field_hsv_at(
+                        hue,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        rect,
+                        SV_FIELD_COLS,
+                        SV_FIELD_ROWS,
+                    ) && (this.brush_hsv != cell
+                        || this.brush_active_color() != cell.to_rgba(this.brush_alpha))
+                    {
+                        this.set_brush_hsv(cell, cx);
+                    }
+                }
+            }))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        prepaint_bounds.set(Some(SvFieldRect::from_bounds(bounds)));
+                    },
+                    move |bounds, (), window, _| {
+                        paint_sv_field_grid(
+                            bounds,
+                            field_hue,
+                            SV_FIELD_COLS,
+                            SV_FIELD_ROWS,
+                            window,
+                        );
+                    },
+                )
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(marker_x))
+                    .top(px(marker_y))
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .rounded(px(7.0))
+                    .border_2()
+                    .border_color(rgba(0xFFFF_FFFF))
+                    .bg(rgba(active_color.to_gpui())),
+            );
 
         // Rainbow Hue spectrum bar (36 steps) with circular Figma thumb.
         const BAR_W: f32 = 312.0;
@@ -474,15 +508,7 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(30.0))
-                        .h(px(30.0))
-                        .rounded(px(7.0))
-                        .border_1()
-                        .border_color(rgba(t.border))
-                        .bg(rgba(active_color.to_gpui())),
-                )
+                .child(brush_swatch(active_color, 30.0))
                 .child(
                     apply_focus_ring(
                         div()
@@ -505,7 +531,7 @@ impl SettingsView {
                     )
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        hex_focus.focus(window);
+                        hex_focus.focus(window, cx);
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         let mut buffer = this.brush_hex.clone();
@@ -581,14 +607,14 @@ impl SettingsView {
                     .id(SharedString::from(format!("figma-swatch-{idx}")))
                     .w(px(28.0))
                     .h(px(22.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .bg(rgba(sw.to_gpui()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_brush_hsv(Hsv::from(sw), cx);
-                    })),
+                    }))
+                    .child(brush_swatch(sw, 22.0)),
             );
         }
         modal = modal.child(swatch_row);
@@ -686,5 +712,324 @@ impl SettingsView {
                 .child(modal)
                 .into_any_element(),
         )
+    }
+}
+
+/// PlainUI swatch for brush preview/quick colours; themed via the synced global theme.
+fn brush_swatch(
+    color: opentaskbar_design::tokens::Rgba,
+    size: f32,
+) -> plainui::components::ColorSwatch {
+    plainui::components::ColorSwatch::new(crate::plainui_theme::rgba_u32_to_hsla(color.to_gpui()))
+        .size(px(size))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SvFieldRect {
+    origin_x: f32,
+    origin_y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl SvFieldRect {
+    fn from_bounds(bounds: gpui::Bounds<gpui::Pixels>) -> Self {
+        Self {
+            origin_x: f32::from(bounds.origin.x),
+            origin_y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        }
+    }
+}
+
+/// Resolves the SV field's hue while preserving the active `brush_hsv` hue on
+/// gray, white, black, or low-value quantized colors where `Hsv::from(Rgba)`
+/// collapses hue to `0.0` or drifts under 8-bit rounding.
+fn sv_field_hue(brush_hsv: Hsv, active_color: opentaskbar_design::tokens::Rgba) -> f64 {
+    if brush_hsv.to_rgba(active_color.a) == active_color {
+        return brush_hsv.h;
+    }
+    if active_color.r == active_color.g && active_color.g == active_color.b {
+        brush_hsv.h
+    } else {
+        Hsv::from(active_color).h
+    }
+}
+
+/// Maps a window-space pointer position inside the SV field bounds to a clamped
+/// `(col, row)` cell index on the `cols × rows` discrete grid.
+fn sv_field_cell_at(
+    pointer_x: f32,
+    pointer_y: f32,
+    rect: SvFieldRect,
+    cols: usize,
+    rows: usize,
+) -> Option<(usize, usize)> {
+    if cols == 0
+        || rows == 0
+        || !pointer_x.is_finite()
+        || !pointer_y.is_finite()
+        || !rect.origin_x.is_finite()
+        || !rect.origin_y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+        || rect.width <= 0.0
+        || rect.height <= 0.0
+    {
+        return None;
+    }
+    let norm_x = ((pointer_x - rect.origin_x) / rect.width).clamp(0.0, 1.0);
+    let norm_y = ((pointer_y - rect.origin_y) / rect.height).clamp(0.0, 1.0);
+    let col = ((norm_x * cols as f32).floor() as usize).min(cols - 1);
+    let row = ((norm_y * rows as f32).floor() as usize).min(rows - 1);
+    Some((col, row))
+}
+
+/// Converts a window-space pointer position to the discrete SV grid's HSV value.
+fn sv_field_hsv_at(
+    hue: f64,
+    pointer_x: f32,
+    pointer_y: f32,
+    rect: SvFieldRect,
+    cols: usize,
+    rows: usize,
+) -> Option<Hsv> {
+    let (col, row) = sv_field_cell_at(pointer_x, pointer_y, rect, cols, rows)?;
+    Some(field_cell_hsv(hue, col, row, cols, rows))
+}
+
+/// Paints the `cols × rows` discrete SV cells directly into the canvas bounds
+/// using shared cell edges so adjacent quads never leave subpixel seams.
+fn paint_sv_field_grid(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    field_hue: f64,
+    cols: usize,
+    rows: usize,
+    window: &mut Window,
+) {
+    let rect = SvFieldRect::from_bounds(bounds);
+    if cols == 0
+        || rows == 0
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+        || rect.width <= 0.0
+        || rect.height <= 0.0
+    {
+        return;
+    }
+    let cols_f = cols as f32;
+    let rows_f = rows as f32;
+    for row in 0..rows {
+        let y0 = rect.origin_y + (row as f32 * rect.height) / rows_f;
+        let y1 = rect.origin_y + ((row + 1) as f32 * rect.height) / rows_f;
+        for col in 0..cols {
+            let x0 = rect.origin_x + (col as f32 * rect.width) / cols_f;
+            let x1 = rect.origin_x + ((col + 1) as f32 * rect.width) / cols_f;
+            let cell = field_cell_hsv(field_hue, col, row, cols, rows);
+            let cell_bounds = gpui::Bounds::new(
+                gpui::point(px(x0), px(y0)),
+                gpui::size(px(x1 - x0), px(y1 - y0)),
+            );
+            window.paint_quad(gpui::fill(cell_bounds, rgba(cell.to_rgba(255).to_gpui())));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SV_FIELD_COLS, SV_FIELD_H, SV_FIELD_ROWS, SV_FIELD_W, SvFieldRect, sv_field_cell_at,
+        sv_field_hsv_at, sv_field_hue,
+    };
+    use crate::field_cell_hsv;
+    use opentaskbar_design::brush::Hsv;
+    use opentaskbar_design::tokens::Rgba;
+
+    const RECT: SvFieldRect = SvFieldRect {
+        origin_x: 40.0,
+        origin_y: 80.0,
+        width: SV_FIELD_W - 2.0,
+        height: SV_FIELD_H - 2.0,
+    };
+
+    #[test]
+    fn sv_field_corners_map_to_expected_cells_and_hsv() {
+        let hue = 215.0;
+        let cases = [
+            (RECT.origin_x, RECT.origin_y, 0, 0),
+            (
+                RECT.origin_x + RECT.width,
+                RECT.origin_y,
+                SV_FIELD_COLS - 1,
+                0,
+            ),
+            (
+                RECT.origin_x,
+                RECT.origin_y + RECT.height,
+                0,
+                SV_FIELD_ROWS - 1,
+            ),
+            (
+                RECT.origin_x + RECT.width,
+                RECT.origin_y + RECT.height,
+                SV_FIELD_COLS - 1,
+                SV_FIELD_ROWS - 1,
+            ),
+        ];
+        for (x, y, col, row) in cases {
+            assert_eq!(
+                sv_field_cell_at(x, y, RECT, SV_FIELD_COLS, SV_FIELD_ROWS),
+                Some((col, row))
+            );
+            assert_eq!(
+                sv_field_hsv_at(hue, x, y, RECT, SV_FIELD_COLS, SV_FIELD_ROWS),
+                Some(field_cell_hsv(hue, col, row, SV_FIELD_COLS, SV_FIELD_ROWS))
+            );
+        }
+    }
+
+    #[test]
+    fn sv_field_center_and_cell_midpoints_round_trip() {
+        let hue = 142.0;
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x + RECT.width * 0.5,
+                RECT.origin_y + RECT.height * 0.5,
+                RECT,
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            Some((SV_FIELD_COLS / 2, SV_FIELD_ROWS / 2))
+        );
+        for row in 0..SV_FIELD_ROWS {
+            let y = RECT.origin_y + ((row as f32 + 0.5) * RECT.height) / SV_FIELD_ROWS as f32;
+            for col in 0..SV_FIELD_COLS {
+                let x = RECT.origin_x + ((col as f32 + 0.5) * RECT.width) / SV_FIELD_COLS as f32;
+                assert_eq!(
+                    sv_field_cell_at(x, y, RECT, SV_FIELD_COLS, SV_FIELD_ROWS),
+                    Some((col, row))
+                );
+                assert_eq!(
+                    sv_field_hsv_at(hue, x, y, RECT, SV_FIELD_COLS, SV_FIELD_ROWS),
+                    Some(field_cell_hsv(hue, col, row, SV_FIELD_COLS, SV_FIELD_ROWS))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sv_field_clamps_out_of_bounds_edges() {
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x - 24.0,
+                RECT.origin_y - 12.0,
+                RECT,
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            Some((0, 0))
+        );
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x + RECT.width + 24.0,
+                RECT.origin_y + RECT.height + 12.0,
+                RECT,
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            Some((SV_FIELD_COLS - 1, SV_FIELD_ROWS - 1))
+        );
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x - 1.0,
+                RECT.origin_y + RECT.height * 0.5,
+                RECT,
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            Some((0, SV_FIELD_ROWS / 2))
+        );
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x + RECT.width + 1.0,
+                RECT.origin_y + RECT.height * 0.5,
+                RECT,
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            Some((SV_FIELD_COLS - 1, SV_FIELD_ROWS / 2))
+        );
+    }
+
+    #[test]
+    fn sv_field_rejects_degenerate_and_non_finite_inputs() {
+        assert_eq!(
+            sv_field_cell_at(RECT.origin_x, RECT.origin_y, RECT, 0, SV_FIELD_ROWS),
+            None
+        );
+        assert_eq!(
+            sv_field_cell_at(RECT.origin_x, RECT.origin_y, RECT, SV_FIELD_COLS, 0),
+            None
+        );
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x,
+                RECT.origin_y,
+                SvFieldRect { width: 0.0, ..RECT },
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            None
+        );
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x,
+                RECT.origin_y,
+                SvFieldRect {
+                    height: -4.0,
+                    ..RECT
+                },
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS,
+            ),
+            None
+        );
+        assert_eq!(
+            sv_field_cell_at(f32::NAN, RECT.origin_y, RECT, SV_FIELD_COLS, SV_FIELD_ROWS),
+            None
+        );
+        assert_eq!(
+            sv_field_cell_at(
+                RECT.origin_x,
+                f32::INFINITY,
+                RECT,
+                SV_FIELD_COLS,
+                SV_FIELD_ROWS
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn sv_field_hue_preserves_hue_in_gray_and_black_tones() {
+        let hue = 210.0;
+        let black = Hsv::new(hue, 0.75, 0.0);
+        assert_eq!(sv_field_hue(black, black.to_rgba(255)), hue);
+
+        let white = Hsv::new(hue, 0.0, 1.0);
+        assert_eq!(sv_field_hue(white, white.to_rgba(255)), hue);
+
+        let gray = Hsv::new(hue, 0.0, 0.5);
+        assert_eq!(sv_field_hue(gray, gray.to_rgba(255)), hue);
+
+        let dark_cell = field_cell_hsv(hue, 0, SV_FIELD_ROWS - 1, SV_FIELD_COLS, SV_FIELD_ROWS);
+        assert_eq!(sv_field_hue(dark_cell, dark_cell.to_rgba(255)), hue);
+
+        // Unsynced chromatic gradient stop uses the stop's hue; achromatic keeps brush_hsv.h.
+        let green_stop = Rgba::from_rgb(0x10, 0xB9, 0x81);
+        assert_eq!(sv_field_hue(black, green_stop), Hsv::from(green_stop).h);
+        let gray_stop = Rgba::from_rgb(0x80, 0x80, 0x80);
+        assert_eq!(sv_field_hue(black, gray_stop), hue);
     }
 }
