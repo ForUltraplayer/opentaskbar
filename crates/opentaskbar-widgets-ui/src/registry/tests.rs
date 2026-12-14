@@ -243,3 +243,40 @@ fn netspeed_compact_uses_one_decision_for_switch_and_density() {
     assert!(netspeed_compact(&settings));
     assert!(netspeed_width_dips(netspeed_compact(&settings)) < 110.0);
 }
+
+#[test]
+fn social_chip_widths_stay_compact_and_within_bounds() {
+    assert_eq!(
+        widget_descriptor("social_youtube").unwrap().width_dips,
+        112.0
+    );
+    assert_eq!(
+        widget_descriptor("social_twitch").unwrap().width_dips,
+        112.0
+    );
+    assert_eq!(widget_descriptor("social_kick").unwrap().width_dips, 112.0);
+    assert_eq!(
+        widget_descriptor("social_instagram").unwrap().width_dips,
+        124.0
+    );
+    assert_eq!(widget_descriptor("social_x").unwrap().width_dips, 124.0);
+
+    // Single-column bounds: 96.0..=128.0 DIP.
+    assert_eq!(social_chip_width_dips("", "—", false), 96.0);
+    assert_eq!(social_chip_width_dips("@x", "42", false), 96.0);
+    let mid_single = social_chip_width_dips("@denizplays", "48,2B", false);
+    assert!((96.0..=128.0).contains(&mid_single));
+    assert_eq!(
+        social_chip_width_dips("@very_long_creator_handle_name", "1,2Mn", false),
+        128.0
+    );
+
+    // Dual-column bounds: 104.0..=136.0 DIP (never the legacy 196.0 DIP).
+    assert_eq!(social_chip_width_dips("", "—  |  —", true), 104.0);
+    assert_eq!(social_chip_width_dips("@x", "12  |  48", true), 104.0);
+    let mid_dual = social_chip_width_dips("@arda.dev", "312  |  18,9B", true);
+    assert!((104.0..=136.0).contains(&mid_dual));
+    let long_dual = social_chip_width_dips("@opentaskbar_dev", "1,2Mn  |  48,2B", true);
+    assert!((104.0..=136.0).contains(&long_dual));
+    assert!(long_dual <= 136.0);
+}

@@ -2636,7 +2636,13 @@ impl WidgetRuntime {
                     )
                 } else {
                     let status_key = if !configured {
-                        "SocialStatusConfigure"
+                        if telemetry::normalize_social_handle(&settings.youtube_channel_id)
+                            .is_some()
+                        {
+                            "SocialStatusApiKeyRequired"
+                        } else {
+                            "SocialStatusConfigure"
+                        }
                     } else if snap.loading {
                         "AiUsageStatusLoading"
                     } else {
@@ -2673,7 +2679,7 @@ impl WidgetRuntime {
                     }
                 };
                 let handle = telemetry::format_social_handle(raw_handle);
-                let configured = !handle.is_empty();
+                let configured = telemetry::social_is_configured(platform.widget_id(), raw_handle);
                 let snap = self
                     .social
                     .lock()
@@ -2715,7 +2721,11 @@ impl WidgetRuntime {
                     )
                 } else {
                     let status_key = if !configured {
-                        "SocialSetupHint"
+                        if handle.is_empty() {
+                            "SocialSetupHint"
+                        } else {
+                            "SocialStatusApiKeyRequired"
+                        }
                     } else if snap.loading {
                         "AiUsageStatusLoading"
                     } else {

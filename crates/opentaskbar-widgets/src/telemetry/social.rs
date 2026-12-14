@@ -129,6 +129,7 @@ pub const SOCIAL_AUTH_ERROR_RETRY_SECS: u64 = 600;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SocialError {
     NotConfigured,
+    ApiKeyRequired,
     Unauthorized,
     NotFound,
     RateLimited { retry_after_secs: Option<u32> },
@@ -141,6 +142,7 @@ impl SocialError {
     pub const fn status_key(self) -> &'static str {
         match self {
             Self::NotConfigured => "SocialStatusConfigure",
+            Self::ApiKeyRequired => "SocialStatusApiKeyRequired",
             Self::Unauthorized => "SocialStatusAuthError",
             Self::NotFound => "SocialStatusNotFound",
             Self::RateLimited { .. } => "SocialStatusRateLimited",
@@ -169,6 +171,7 @@ pub struct SocialWidgetSnapshot<T> {
     pub retry_at: Option<Instant>,
     pub target_id: String,
     pub generation: u64,
+    pub had_secret: bool,
 }
 
 impl<T> Default for SocialWidgetSnapshot<T> {
@@ -181,6 +184,7 @@ impl<T> Default for SocialWidgetSnapshot<T> {
             retry_at: None,
             target_id: String::new(),
             generation: 0,
+            had_secret: false,
         }
     }
 }
@@ -329,9 +333,21 @@ pub fn format_grouped_count_for_locale(count: u64, lang: &str) -> String {
     out
 }
 
-/// True when the widget has both a non-empty target ID/handle and a stored DPAPI secret.
+/// True when the widget has a valid target ID/handle and, for token-gated platforms
+/// (YouTube, Instagram, X), a stored DPAPI secret. Twitch and Kick work without an API key.
 pub fn social_is_configured(widget_id: &str, target_id: &str) -> bool {
-    !target_id.trim().is_empty() && social_secret_key(widget_id).is_some_and(has_dpapi_secret)
+    if normalize_social_handle(target_id).is_none() {
+        return false;
+    }
+    match SocialFollowerPlatform::from_widget_id(widget_id) {
+        Some(SocialFollowerPlatform::Twitch | SocialFollowerPlatform::Kick) => true,
+        Some(
+            SocialFollowerPlatform::YouTube
+            | SocialFollowerPlatform::Instagram
+            | SocialFollowerPlatform::X,
+        )
+        | None => social_secret_key(widget_id).is_some_and(has_dpapi_secret),
+    }
 }
 
 /// Formats a follower/subscriber/view count in compact chip form (e.g. `950`, `12.4K`, `1.2M`, `3.4B`).
@@ -502,9 +518,10 @@ pub fn social_retry_delay(error: SocialError) -> Duration {
             .map_or(SOCIAL_RATE_LIMIT_DEFAULT_SECS, |s| {
                 u64::from(s).clamp(SOCIAL_RATE_LIMIT_MIN_SECS, SOCIAL_RATE_LIMIT_MAX_SECS)
             }),
-        SocialError::Unauthorized | SocialError::NotFound | SocialError::NotConfigured => {
-            SOCIAL_AUTH_ERROR_RETRY_SECS
-        }
+        SocialError::Unauthorized
+        | SocialError::NotFound
+        | SocialError::NotConfigured
+        | SocialError::ApiKeyRequired => SOCIAL_AUTH_ERROR_RETRY_SECS,
         SocialError::Network | SocialError::InvalidResponse => SOCIAL_TRANSIENT_RETRY_SECS,
     };
     Duration::from_secs(secs)
@@ -537,20 +554,27 @@ fn prepare_refresh<T>(
 ) -> Option<u64> {
     let trimmed = target_id.trim();
     if trimmed.is_empty() || !has_secret {
+        let expected_err = if trimmed.is_empty() {
+            SocialError::NotConfigured
+        } else {
+            SocialError::ApiKeyRequired
+        };
         if slot.target_id != trimmed
             || slot.data.is_some()
-            || slot.error != Some(SocialError::NotConfigured)
+            || slot.error != Some(expected_err)
+            || slot.had_secret != has_secret
         {
             slot.generation = slot.generation.wrapping_add(1);
             trimmed.clone_into(&mut slot.target_id);
             slot.data = None;
-            slot.error = Some(SocialError::NotConfigured);
+            slot.error = Some(expected_err);
             slot.loading = false;
             slot.retry_at = None;
+            slot.had_secret = has_secret;
         }
         return None;
     }
-    if slot.target_id != trimmed {
+    if slot.target_id != trimmed || !slot.had_secret {
         slot.generation = slot.generation.wrapping_add(1);
         trimmed.clone_into(&mut slot.target_id);
         slot.data = None;
@@ -558,6 +582,7 @@ fn prepare_refresh<T>(
         slot.last_fetch = None;
         slot.retry_at = None;
         slot.loading = false;
+        slot.had_secret = true;
     }
     if slot.loading {
         return None;
@@ -603,7 +628,10 @@ fn apply_refresh_result<T>(
         Err(err) => {
             if matches!(
                 err,
-                SocialError::NotConfigured | SocialError::Unauthorized | SocialError::NotFound
+                SocialError::NotConfigured
+                    | SocialError::ApiKeyRequired
+                    | SocialError::Unauthorized
+                    | SocialError::NotFound
             ) {
                 slot.data = None;
             }
@@ -645,7 +673,7 @@ pub fn refresh_youtube_with_notify(
         .spawn(move || {
             let result = match read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) {
                 Some(key) => fetch_youtube_stats(&target, &key),
-                None => Err(SocialError::NotConfigured),
+                None => Err(SocialError::ApiKeyRequired),
             };
             if let Ok(mut guard) = cache_ref.lock() {
                 if let Ok(ref stats) = result
@@ -675,8 +703,11 @@ pub fn refresh_youtube_with_notify(
 pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String) {
     match widget_id {
         SOCIAL_YOUTUBE_ID => {
-            let Some(key) = read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) else {
+            if normalize_social_handle(target_id).is_none() {
                 return (false, loc::t("SocialStatusConfigure"));
+            }
+            let Some(key) = read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) else {
+                return (false, loc::t("SocialStatusApiKeyRequired"));
             };
             match fetch_youtube_stats(target_id, &key) {
                 Ok(stats) => {
@@ -686,6 +717,38 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
                         format_social_compact_count(stats.subscriber_count)
                     };
                     (true, format!("{} · {count}", stats.title))
+                }
+                Err(err) => (false, loc::t(err.status_key())),
+            }
+        }
+        SOCIAL_X_ID => {
+            if normalize_social_handle(target_id).is_none() {
+                return (false, loc::t("SocialStatusConfigure"));
+            }
+            let Some(token) = read_dpapi_secret(SOCIAL_X_SECRET_KEY) else {
+                return (false, loc::t("SocialStatusApiKeyRequired"));
+            };
+            match fetch_social_x_followers(target_id, &token) {
+                Ok(stats) => {
+                    let count =
+                        format_social_compact_count_for_locale(stats.followers, loc::language());
+                    (true, format!("{} · {count}", stats.handle))
+                }
+                Err(err) => (false, loc::t(err.status_key())),
+            }
+        }
+        SOCIAL_INSTAGRAM_ID => {
+            if normalize_social_handle(target_id).is_none() {
+                return (false, loc::t("SocialStatusConfigure"));
+            }
+            let Some(token) = read_dpapi_secret(SOCIAL_INSTAGRAM_SECRET_KEY) else {
+                return (false, loc::t("SocialStatusApiKeyRequired"));
+            };
+            match fetch_social_instagram_followers(target_id, &token) {
+                Ok(stats) => {
+                    let count =
+                        format_social_compact_count_for_locale(stats.followers, loc::language());
+                    (true, format!("{} · {count}", stats.handle))
                 }
                 Err(err) => (false, loc::t(err.status_key())),
             }
@@ -945,12 +1008,12 @@ pub fn refresh_social_follower(
                 SocialFollowerPlatform::Instagram => {
                     match read_dpapi_secret(SOCIAL_INSTAGRAM_SECRET_KEY) {
                         Some(tok) => fetch_social_instagram_followers(&target, &tok),
-                        None => Err(SocialError::NotConfigured),
+                        None => Err(SocialError::ApiKeyRequired),
                     }
                 }
                 SocialFollowerPlatform::X => match read_dpapi_secret(SOCIAL_X_SECRET_KEY) {
                     Some(tok) => fetch_social_x_followers(&target, &tok),
-                    None => Err(SocialError::NotConfigured),
+                    None => Err(SocialError::ApiKeyRequired),
                 },
                 SocialFollowerPlatform::YouTube => Err(SocialError::NotConfigured),
             };

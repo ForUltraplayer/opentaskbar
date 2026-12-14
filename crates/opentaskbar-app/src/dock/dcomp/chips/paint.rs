@@ -5594,6 +5594,33 @@ mod vertical_icon_tests {
         assert!(github_pr_issues_show_logo(126.0));
         assert!(github_pr_issues_show_logo(148.0));
     }
+
+    #[test]
+    fn social_chip_width_matches_paint_chrome_with_zero_overflow() {
+        // Matches paint.rs Social / SocialFollowers layout: tx = 39.0, right inset = 8.0.
+        const TX: f32 = 39.0;
+        const RIGHT_INSET: f32 = 8.0;
+        assert_eq!(TX + RIGHT_INSET, crate::widgets::SOCIAL_CHIP_CHROME_DIPS);
+
+        for (handle, value, dual, min_w, max_w) in [
+            ("@x", "12  |  48", true, 104.0, 136.0),
+            ("@opentaskbar_dev", "1,2Mn  |  48,2B", true, 104.0, 136.0),
+            ("", "—  |  —", true, 104.0, 136.0),
+            ("@denizplays", "48,2B", false, 96.0, 128.0),
+            ("", "—", false, 96.0, 128.0),
+        ] {
+            let width = crate::widgets::social_chip_width_dips(handle, value, dual);
+            assert!(
+                (min_w..=max_w).contains(&width),
+                "social width {width} out of [{min_w}, {max_w}] for {handle}/{value}"
+            );
+            let text_right = width - RIGHT_INSET;
+            assert!(
+                text_right > TX,
+                "social chip text rect must have positive width for {handle}/{value}"
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

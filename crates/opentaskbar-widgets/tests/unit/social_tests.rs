@@ -177,11 +177,15 @@ fn refresh_gate_enforces_ten_minute_poll_backoff_and_config_requirement() {
     let mut slot = SocialWidgetSnapshot::<YouTubeStats>::default();
     let t0 = Instant::now();
 
-    // Unconfigured: never schedules a fetch.
+    // Unconfigured: empty handle -> NotConfigured; handle without secret -> ApiKeyRequired.
     assert!(prepare_refresh(&mut slot, "", true, false, t0).is_none());
     assert_eq!(slot.error, Some(SocialError::NotConfigured));
     assert!(prepare_refresh(&mut slot, "@demo", false, false, t0).is_none());
-    assert_eq!(slot.error, Some(SocialError::NotConfigured));
+    assert_eq!(slot.error, Some(SocialError::ApiKeyRequired));
+    assert_eq!(
+        SocialError::ApiKeyRequired.status_key(),
+        "SocialStatusApiKeyRequired"
+    );
 
     // Configured: first refresh runs and marks loading.
     let gen1 = prepare_refresh(&mut slot, "@demo", true, false, t0).expect("first fetch");
@@ -370,4 +374,95 @@ fn parses_x_and_instagram_follower_responses() {
     assert_eq!(ig_stats.handle, "@arda.dev");
     assert_eq!(ig_stats.followers, 18940);
     assert_eq!(ig_stats.following, Some(312));
+}
+
+#[test]
+fn saving_secret_resets_backoff_and_triggers_immediate_fetch() {
+    let mut slot = SocialWidgetSnapshot::<SocialFollowerStats>::default();
+    let t0 = Instant::now();
+
+    // Handle saved without API token -> ApiKeyRequired, had_secret = false.
+    assert!(prepare_refresh(&mut slot, "@kspinf", false, false, t0).is_none());
+    assert_eq!(slot.error, Some(SocialError::ApiKeyRequired));
+    assert!(!slot.had_secret);
+    let gen_before_secret = slot.generation;
+
+    // Even if a stale retry_at/last_fetch was present, transitioning had_secret false -> true
+    // bumps generation, clears error/backoff, and schedules an immediate fetch with force=false.
+    slot.retry_at = Some(t0 + Duration::from_mins(10));
+    slot.last_fetch = Some(t0);
+    let gen1 = prepare_refresh(
+        &mut slot,
+        "@kspinf",
+        true,
+        false,
+        t0 + Duration::from_secs(1),
+    )
+    .expect("immediate fetch after saving token");
+    assert!(gen1 > gen_before_secret);
+    assert!(slot.had_secret);
+    assert!(slot.loading);
+    assert!(slot.error.is_none());
+    assert!(slot.retry_at.is_none());
+    assert!(slot.last_fetch.is_none());
+
+    // Simulate 401 Unauthorized backoff, then clearing & re-saving token resets backoff immediately.
+    apply_refresh_result(
+        &mut slot,
+        gen1,
+        Err(SocialError::Unauthorized),
+        t0 + Duration::from_secs(2),
+    );
+    assert!(slot.retry_at.is_some());
+    assert!(
+        prepare_refresh(
+            &mut slot,
+            "@kspinf",
+            true,
+            false,
+            t0 + Duration::from_secs(5)
+        )
+        .is_none()
+    );
+    assert!(
+        prepare_refresh(
+            &mut slot,
+            "@kspinf",
+            false,
+            false,
+            t0 + Duration::from_secs(6)
+        )
+        .is_none()
+    );
+    assert_eq!(slot.error, Some(SocialError::ApiKeyRequired));
+    assert!(!slot.had_secret);
+    let gen2 = prepare_refresh(
+        &mut slot,
+        "@kspinf",
+        true,
+        false,
+        t0 + Duration::from_secs(7),
+    )
+    .expect("immediate fetch after re-saving token");
+    assert!(gen2 > gen1);
+    assert!(slot.had_secret);
+    assert!(slot.error.is_none());
+}
+
+#[test]
+fn social_is_configured_distinguishes_keyless_and_token_platforms() {
+    // Twitch and Kick work without any API key once a valid handle is entered.
+    assert!(social_is_configured(SOCIAL_TWITCH_ID, "denizplays"));
+    assert!(social_is_configured(SOCIAL_TWITCH_ID, "@denizplays"));
+    assert!(social_is_configured(SOCIAL_KICK_ID, "eceatolye"));
+    assert!(!social_is_configured(SOCIAL_TWITCH_ID, ""));
+    assert!(!social_is_configured(SOCIAL_TWITCH_ID, "   "));
+    assert!(!social_is_configured(SOCIAL_KICK_ID, "@"));
+    assert!(!social_is_configured(SOCIAL_KICK_ID, "bad handle"));
+
+    // Blank handles are never configured on any platform.
+    assert!(!social_is_configured(SOCIAL_YOUTUBE_ID, ""));
+    assert!(!social_is_configured(SOCIAL_INSTAGRAM_ID, "   "));
+    assert!(!social_is_configured(SOCIAL_X_ID, "@"));
+    assert!(!social_is_configured("unknown_social", "@demo"));
 }

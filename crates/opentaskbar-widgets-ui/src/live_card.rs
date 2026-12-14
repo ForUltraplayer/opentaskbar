@@ -497,12 +497,12 @@ pub fn youtube_live_detail(
 ) -> IslandLiveDetail {
     let brand = loc::t("WidgetSocialYouTube");
     if !configured {
-        return status_card(
-            LivePlatform::YouTube,
-            brand,
-            loc::t("SocialStatusConfigure"),
-            None,
-        );
+        let status_key = if snap.error == Some(telemetry::SocialError::ApiKeyRequired) {
+            "SocialStatusApiKeyRequired"
+        } else {
+            "SocialStatusConfigure"
+        };
+        return status_card(LivePlatform::YouTube, brand, loc::t(status_key), None);
     }
     let link = youtube_channel_link(channel_id);
     let Some(stats) = snap.data.as_ref() else {

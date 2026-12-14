@@ -784,7 +784,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Twitch Followers",
         "WidgetSocialTwitch",
         "Productivity",
-        148.0,
+        112.0,
         true,
         true,
         HardwareNeed::None,
@@ -795,7 +795,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Kick Followers",
         "WidgetSocialKick",
         "Productivity",
-        148.0,
+        112.0,
         true,
         true,
         HardwareNeed::None,
@@ -806,7 +806,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Instagram Followers",
         "WidgetSocialInstagram",
         "Productivity",
-        196.0,
+        124.0,
         true,
         true,
         HardwareNeed::None,
@@ -817,7 +817,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "X Followers",
         "WidgetSocialX",
         "Productivity",
-        196.0,
+        124.0,
         true,
         true,
         HardwareNeed::None,
@@ -1572,6 +1572,41 @@ pub fn stats_row_layout(height_dips: f32, text_scale: f32) -> StatsRowLayout {
         bar_y,
         bar_h,
         divider_h: (height - 12.0).clamp(14.0, 20.0).min(height),
+    }
+}
+
+/// Horizontal chrome reserved by `paint.rs` for social chips:
+/// left brand badge + divider + gap (`tx = 39.0`) plus right inset (`8.0`).
+pub const SOCIAL_CHIP_CHROME_DIPS: f32 = 47.0;
+
+fn estimate_social_text_width(text: &str, size_pt: f32) -> f32 {
+    let em: f32 = text
+        .chars()
+        .map(|c| match c {
+            '\u{2E80}'.. => 1.0,
+            ' ' | '.' | ',' | ':' | '|' | 'i' | 'l' | 'j' | 'I' => 0.3,
+            'm' | 'w' | 'M' | 'W' => 0.85,
+            c if c.is_uppercase() => 0.68,
+            _ => 0.55,
+        })
+        .sum();
+    em * size_pt
+}
+
+/// Content-aware compact chip width for social widgets (`social_youtube`, `social_twitch`,
+/// `social_kick`, `social_instagram`, `social_x`), aligned with `paint.rs` (`47.0 DIP` chrome).
+///
+/// Single-column chips clamp to `96.0..=128.0` DIP; dual-column chips (`social_x`,
+/// `social_instagram`) clamp to `104.0..=136.0` DIP.
+#[must_use]
+pub fn social_chip_width_dips(handle: &str, value_display: &str, dual_column: bool) -> f32 {
+    let text_w = estimate_social_text_width(handle.trim(), 10.0)
+        .max(estimate_social_text_width(value_display.trim(), 12.0));
+    let raw = (SOCIAL_CHIP_CHROME_DIPS + text_w).ceil();
+    if dual_column {
+        raw.clamp(104.0, 136.0)
+    } else {
+        raw.clamp(96.0, 128.0)
     }
 }
 

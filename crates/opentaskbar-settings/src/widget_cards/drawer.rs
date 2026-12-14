@@ -2298,12 +2298,14 @@ impl SettingsView {
                 "social_x" => "SocialHandleLabelX",
                 _ => "SocialHandleLabelX",
             };
+            let handle_desc = matches!(wid, "social_twitch" | "social_kick")
+                .then(|| loc::t("SocialSetupNoKeyHint").into());
             rows.push(self.setting_row(
                 Some(row_id),
                 t,
                 Some("\u{E77B}"),
                 loc::t("SocialHandleLabel"),
-                None,
+                handle_desc,
                 id_controls,
                 SettingRowLayout::Inline,
             ));
@@ -2342,14 +2344,17 @@ impl SettingsView {
             widgets::telemetry::SOCIAL_X_ID => self.settings.social_x_handle.trim(),
             _ => "",
         };
+        let has_target = widgets::telemetry::normalize_social_handle(saved_target).is_some();
         let has_secret = widgets::telemetry::has_dpapi_secret(secret_key);
-        let configured = !saved_target.is_empty() && has_secret;
+        let configured = has_target && has_secret;
         let is_testing = self.social_testing.contains(wid);
 
         let mut rows: Vec<AnyElement> = Vec::new();
 
         let status_label = if configured {
             loc::t("SocialStatusConnected")
+        } else if has_target {
+            loc::t("SocialStatusApiKeyRequired")
         } else {
             loc::t("SocialStatusConfigure")
         };
@@ -2360,38 +2365,47 @@ impl SettingsView {
             .justify_end()
             .gap(px(6.0))
             .child(badge(t, status_label, configured))
-            .when(is_youtube, |controls| {
-                controls.child(button_with_state(
-                    SharedString::from(format!("social-test-{wid}")),
-                    t,
-                    loc::t("AiUsageTestConnection"),
-                    ButtonVariant::Secondary,
-                    configured && !is_testing,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.social_testing.contains(wid) {
-                            return;
+            .child(button_with_state(
+                SharedString::from(format!("social-test-{wid}")),
+                t,
+                loc::t("AiUsageTestConnection"),
+                ButtonVariant::Secondary,
+                configured && !is_testing,
+                cx.listener(move |this, _, _, cx| {
+                    if this.social_testing.contains(wid) {
+                        return;
+                    }
+                    let target = match wid {
+                        widgets::telemetry::SOCIAL_YOUTUBE_ID => {
+                            this.settings.youtube_channel_id.trim().to_owned()
                         }
-                        let target = this.settings.youtube_channel_id.trim().to_owned();
-                        this.social_testing.insert(wid);
-                        this.social_test_status.remove(wid);
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            let result = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    widgets::telemetry::test_social_connection(wid, &target)
-                                })
-                                .await;
-                            let _ = this.update(cx, |view, cx| {
-                                view.social_testing.remove(wid);
-                                view.social_test_status.insert(wid, result);
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    }),
-                ))
-            });
+                        widgets::telemetry::SOCIAL_INSTAGRAM_ID => {
+                            this.settings.social_instagram_handle.trim().to_owned()
+                        }
+                        widgets::telemetry::SOCIAL_X_ID => {
+                            this.settings.social_x_handle.trim().to_owned()
+                        }
+                        _ => String::new(),
+                    };
+                    this.social_testing.insert(wid);
+                    this.social_test_status.remove(wid);
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                widgets::telemetry::test_social_connection(wid, &target)
+                            })
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.social_testing.remove(wid);
+                            view.social_test_status.insert(wid, result);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }),
+            ));
         rows.push(
             self.setting_row(
                 None,
@@ -2657,8 +2671,19 @@ impl SettingsView {
                             this.social_secret_selections.remove(wid);
                             this.social_test_status.remove(wid);
                             notify_docks_reload();
-                            let target = this.settings.youtube_channel_id.trim().to_owned();
-                            if is_youtube && !target.is_empty() {
+                            let target = match wid {
+                                widgets::telemetry::SOCIAL_YOUTUBE_ID => {
+                                    this.settings.youtube_channel_id.trim().to_owned()
+                                }
+                                widgets::telemetry::SOCIAL_INSTAGRAM_ID => {
+                                    this.settings.social_instagram_handle.trim().to_owned()
+                                }
+                                widgets::telemetry::SOCIAL_X_ID => {
+                                    this.settings.social_x_handle.trim().to_owned()
+                                }
+                                _ => String::new(),
+                            };
+                            if !target.is_empty() {
                                 this.social_testing.insert(wid);
                                 cx.notify();
                                 cx.spawn(async move |this, cx| {
@@ -2711,7 +2736,7 @@ impl SettingsView {
                 } else {
                     "SocialFollowerTokenLabel"
                 }),
-                None,
+                Some(loc::t("SocialSetupTokenHint").into()),
                 secret_controls,
                 SettingRowLayout::Inline,
             ));

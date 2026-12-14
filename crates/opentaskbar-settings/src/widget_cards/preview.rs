@@ -104,10 +104,23 @@ fn preview_width_for_spec(
             return if *show_percent { w } else { w.max(48.0) };
         }
         WidgetChipSpec::Media { .. } => return default_width,
-        WidgetChipSpec::WorldClock { .. }
-        | WidgetChipSpec::Analytics { .. }
-        | WidgetChipSpec::Social { .. }
-        | WidgetChipSpec::SocialFollowers { .. } => default_width,
+        WidgetChipSpec::WorldClock { .. } | WidgetChipSpec::Analytics { .. } => default_width,
+        WidgetChipSpec::Social {
+            label, value_text, ..
+        } => widgets::social_chip_width_dips(label, value_text, false),
+        WidgetChipSpec::SocialFollowers {
+            handle,
+            primary_count,
+            secondary_count,
+            platform,
+            ..
+        } => {
+            let value_display = match secondary_count {
+                Some(sec) => format!("{sec}  |  {primary_count}"),
+                None => primary_count.clone(),
+            };
+            widgets::social_chip_width_dips(handle, &value_display, platform.has_following())
+        }
         _ => return default_width,
     };
     let semantic_compact = match spec {
