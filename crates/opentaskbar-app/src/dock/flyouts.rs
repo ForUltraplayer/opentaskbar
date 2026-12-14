@@ -1603,6 +1603,9 @@ impl DockState {
 
         self.frame_scratch = scratch;
         self.dcomp.commit_if_dirty();
+        if let Some(glass) = self.spatial_glass.as_ref() {
+            glass.commit_if_dirty();
+        }
         self.sync_input_region();
     }
 

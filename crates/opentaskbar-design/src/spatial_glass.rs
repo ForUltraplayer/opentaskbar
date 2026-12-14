@@ -933,6 +933,8 @@ mod imp {
         last_pointer: Option<(f32, f32, f32)>,
         /// Last successfully committed root opacity.
         last_opacity: f32,
+        /// Pending visual mutations that should be committed synchronously with the foreground tree.
+        dirty: Cell<bool>,
     }
 
     impl Drop for SpatialGlassHost {
@@ -1076,6 +1078,7 @@ mod imp {
                 last_root_offset: Cell::new(None),
                 last_pointer: Some((-1000.0, -1000.0, 58.0)),
                 last_opacity: 1.0,
+                dirty: Cell::new(true),
             })
         }
 
@@ -1092,6 +1095,7 @@ mod imp {
             }
             if self.root.SetOpacity(a).is_ok() {
                 self.last_opacity = a;
+                self.dirty.set(true);
                 true
             } else {
                 false
@@ -1108,6 +1112,7 @@ mod imp {
             }
             self.config = config;
             self.brush_dirty = true;
+            self.dirty.set(true);
             let _ = self.root.SetIsVisible(config.enabled);
             self.primary.apply_config(config);
             if let Some(segment) = &mut self.secondary {
@@ -1136,6 +1141,7 @@ mod imp {
                     .is_ok()
             {
                 self.last_pointer = Some((x, y, z));
+                self.dirty.set(true);
             }
         }
         pub fn clear_pointer(&mut self) {
@@ -1148,6 +1154,23 @@ mod imp {
                 && self.root.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 }).is_ok()
             {
                 self.last_root_offset.set(Some((x, y)));
+                self.dirty.set(true);
+            }
+        }
+
+        /// Flushes pending WinRT Composition mutations synchronously so the glass backdrop
+        /// presents on the same DWM frame as a sibling `IDCompositionDevice::Commit()`.
+        pub fn commit_if_dirty(&self) {
+            if !self.dirty.replace(false) {
+                return;
+            }
+            if let Ok(dcomp_device) =
+                self.compositor
+                    .cast::<windows::Win32::Graphics::DirectComposition::IDCompositionDevice>()
+            {
+                unsafe {
+                    let _ = dcomp_device.Commit();
+                }
             }
         }
         /// Synchronizes glass capsule geometry and root slide offset (`offset_x_px`, `offset_y_px`).
