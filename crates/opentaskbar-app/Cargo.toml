@@ -17,9 +17,6 @@ doctest = false
 [[bin]]
 name = "OpenTaskBar"
 path = "src/main.rs"
-# Thin wrapper (`opentaskbar_app::run()` only, zero tests); `cargo build` and
-# `cargo clippy --workspace --all-targets` still compile and lint `src/main.rs`.
-test = false
 
 [lints]
 workspace = true
@@ -87,6 +84,7 @@ windows = { workspace = true, features = [
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_Storage_FileSystem",
+  "Win32_System_Console",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",

@@ -1,4 +1,4 @@
-//! GPU snapshot and per-application audio mixer data providers (data layer only, no UI).
+//! HID collection diagnostics, GPU snapshot and per-application audio mixer data providers (data layer only, no UI).
 //!
 //! GPU utilization, engine name and temperature come from `telemetry`; this module only assembles
 //! them into `GpuSnapshot` for the stats flyout. Application audio sessions are enumerated through
@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use opentaskbar_core::i18n as loc;
+pub use opentaskbar_platform::wireless_battery::request_hid_collection_dump;
 
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::{

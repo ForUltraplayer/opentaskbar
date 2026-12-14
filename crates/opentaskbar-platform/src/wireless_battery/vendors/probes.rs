@@ -847,6 +847,56 @@ pub fn paired_feature_exchange(
     None
 }
 
+pub(crate) fn wlmouse_shape(device: &HidDevice) -> Result<(), &'static str> {
+    if device.vid != crate::wireless_vendors_ext::WLMOUSE_VID {
+        Err("vid")
+    } else if !matches!(device.usage_page, 0xFFFF | 0xFF00..=0xFF02) {
+        Err("usage_page")
+    } else if device.feature_len < 64 {
+        Err("feature_len<64")
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CompxShape {
+    Compx17,
+    Atk1k,
+    Nordic64,
+}
+
+pub(crate) fn compx_shape(device: &HidDevice) -> Result<CompxShape, &'static str> {
+    use crate::wireless_vendors_ext::{KEYCHRON_VENDOR_USAGE_PAGE, KEYCHRON_VID};
+
+    if !is_compx_vendor(device.vid) {
+        return Err("vid");
+    }
+    if device.usage_page == 0xFF02
+        && usize::from(device.input_len) == COMPX_REPORT_LEN
+        && usize::from(device.output_len) == COMPX_REPORT_LEN
+    {
+        return Ok(CompxShape::Compx17);
+    }
+    if device.vid == 0x373B && device.pid == 0x10F0 && device.usage_page == 0xFF10 {
+        return if device.feature_len >= 9 && device.input_len >= 10 {
+            Ok(CompxShape::Atk1k)
+        } else {
+            Err("atk1k_feature_or_input_len")
+        };
+    }
+    if !(matches!(device.usage_page, 0xFF02 | 0xFF00)
+        || (device.vid == KEYCHRON_VID && device.usage_page == KEYCHRON_VENDOR_USAGE_PAGE))
+    {
+        return Err("usage_page");
+    }
+    if matches!(device.input_len, 64 | 65) && matches!(device.output_len, 64 | 65) {
+        Ok(CompxShape::Nordic64)
+    } else {
+        Err("input_or_output_len")
+    }
+}
+
 pub fn probe_compx_and_mice(
     devices: &[HidDevice],
     cancel: &AtomicBool,
@@ -854,16 +904,16 @@ pub fn probe_compx_and_mice(
 ) -> Vec<WirelessReading> {
     use crate::wireless_vendors_ext::{
         ENDGAME_GEAR_FEATURE_USAGE_PAGE, ENDGAME_GEAR_INPUT_USAGE_PAGE, ENDGAME_GEAR_VID,
-        FINALMOUSE_VID, KEYCHRON_VENDOR_USAGE_PAGE, KEYCHRON_VID, NUPHY_VID, WLMOUSE_VID,
-        ZowieProtocol, build_endgame_gear_feature_request, build_endgame_gear_request,
-        build_finalmouse_request, build_glorious_request, build_wlmouse_request,
-        build_zowie_dw_feature_request, build_zowie_ec_cw_request, build_zowie_request,
-        compx_default_model_name, endgame_gear_model_name, finalmouse_model_name,
-        is_endgame_gear_input_frame, is_glorious_device, is_glorious_keyboard,
-        is_keychron_keyboard, is_valid_endgame_gear_reply, is_valid_finalmouse_reply,
-        is_valid_zowie_reply, parse_endgame_gear_battery_input, parse_endgame_gear_link_input,
-        parse_endgame_gear_reply, parse_finalmouse_reply, parse_glorious_reply,
-        parse_wlmouse_reply, parse_zowie_reply, zowie_model_name, zowie_protocol,
+        FINALMOUSE_VID, NUPHY_VID, ZowieProtocol, build_endgame_gear_feature_request,
+        build_endgame_gear_request, build_finalmouse_request, build_glorious_request,
+        build_wlmouse_request, build_zowie_dw_feature_request, build_zowie_ec_cw_request,
+        build_zowie_request, compx_default_model_name, endgame_gear_model_name,
+        finalmouse_model_name, is_endgame_gear_input_frame, is_glorious_device,
+        is_glorious_keyboard, is_keychron_keyboard, is_valid_endgame_gear_reply,
+        is_valid_finalmouse_reply, is_valid_zowie_reply, parse_endgame_gear_battery_input,
+        parse_endgame_gear_link_input, parse_endgame_gear_reply, parse_finalmouse_reply,
+        parse_glorious_reply, parse_wlmouse_reply, parse_zowie_reply, zowie_model_name,
+        zowie_protocol,
     };
 
     if !policy.allows_source(BatterySource::CompxAtkVxe) {
@@ -955,9 +1005,7 @@ pub fn probe_compx_and_mice(
 
         // 0. WLMouse wireless mice (0x36A7: Beast X / Sword X / Strider / YING / Miao):
         // 65-byte HID Feature Report with command 0x83 at offset 6, battery at offset 8.
-        if device.vid == WLMOUSE_VID
-            && matches!(device.usage_page, 0xFFFF | 0xFF00..=0xFF02)
-            && device.feature_len >= 64
+        if wlmouse_shape(device).is_ok()
             && let Some(session) = HidSession::open(&device.path, true)
         {
             let feat_len = (device.feature_len as usize).max(65);
@@ -1151,25 +1199,9 @@ pub fn probe_compx_and_mice(
         }
 
         // 5. All COMPX_VENDORS (ATK / VXE / VGN / MCHOSE / Scyrox / WLMouse / Lamzu / Ninjutso / Ajazz / Attack Shark / Darmoshark / Zaopin / Incott / Keychron / Dareu / Rapoo)
-        if !is_compx_vendor(device.vid) {
+        let Ok(shape) = compx_shape(device) else {
             continue;
-        }
-        let is_compx17 = device.usage_page == 0xFF02
-            && device.input_len as usize == COMPX_REPORT_LEN
-            && device.output_len as usize == COMPX_REPORT_LEN;
-        let is_atk1k = device.vid == 0x373B
-            && device.pid == 0x10F0
-            && device.usage_page == 0xFF10
-            && device.feature_len >= 9
-            && device.input_len >= 10;
-        let is_nordic64 = (matches!(device.usage_page, 0xFF02 | 0xFF00)
-            || (device.vid == KEYCHRON_VID && device.usage_page == KEYCHRON_VENDOR_USAGE_PAGE))
-            && matches!(device.input_len, 64 | 65)
-            && matches!(device.output_len, 64 | 65);
-        if !is_compx17 && !is_atk1k && !is_nordic64 {
-            continue;
-        }
-
+        };
         let Some(session) = HidSession::open(&device.path, false) else {
             continue;
         };
@@ -1179,7 +1211,7 @@ pub fn probe_compx_and_mice(
             device.product.trim().to_owned()
         };
 
-        let parsed = if is_compx17 {
+        let parsed = if shape == CompxShape::Compx17 {
             let req = build_compx_request();
             let mut resp = [0u8; COMPX_REPORT_LEN];
             session
@@ -1191,7 +1223,7 @@ pub fn probe_compx_and_mice(
                     cancel,
                 )
                 .and_then(|bytes| parse_compx17(&resp[..bytes], &id, &name))
-        } else if is_atk1k {
+        } else if shape == CompxShape::Atk1k {
             let feat_len = (device.feature_len as usize).max(9);
             let sent = session.set_feature(&build_atk1k_feature_request(feat_len, true))
                 || session.set_feature(&build_atk1k_feature_request(feat_len, false));
