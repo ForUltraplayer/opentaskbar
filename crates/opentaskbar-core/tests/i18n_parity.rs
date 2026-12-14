@@ -384,6 +384,11 @@ const C3_NEW_KEYS: &[&str] = &[
     "PeriodProgressChipModeBoth",
     "PeriodProgressChipModeBar",
     "PeriodProgressChipModePercent",
+    // Stopwatch flyout state captions and lap counter.
+    "StopwatchStateReady",
+    "StopwatchStateRunning",
+    "StopwatchStatePaused",
+    "StopwatchLapCount",
 ];
 
 #[test]

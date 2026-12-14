@@ -53,8 +53,9 @@ pub struct FlyoutState<'a> {
     /// Whether this live flyout's widget expects `LiveEvent::Update` ticks.
     pub(crate) tick_enabled: bool,
     /// Currently armed `TIMER_LIVE` interval; re-armed when the live spec
-    /// switches between the 1 s cadence and the sub-second stopwatch cadence.
-    pub(crate) live_tick_ms: u32,
+    /// switches between the 1 s cadence and the sub-second stopwatch cadence,
+    /// and `None` while the timer is disarmed (idle or paused stopwatch).
+    pub(crate) live_tick_ms: Option<u32>,
     pub(crate) border: BorderStyle,
     /// Clear Crystal optical glass host (`topmost = false`) + DComp foreground (`topmost = true`),
     /// active strictly when `border.glass_config.enabled` is true.

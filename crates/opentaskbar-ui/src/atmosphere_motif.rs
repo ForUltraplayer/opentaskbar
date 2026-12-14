@@ -1816,6 +1816,378 @@ pub(crate) unsafe fn draw_caffeine_motif(
     }
 }
 
+/// Hand positions of the stopwatch header dial as fractions of a turn: the
+/// sweep hand laps once per minute and the minute sub-dial once per 30 minutes.
+#[must_use]
+pub(crate) fn stopwatch_hand_turns(elapsed_cs: u64) -> (f32, f32) {
+    let seconds = (elapsed_cs % 6_000) as f32 / 6_000.0;
+    let minutes = (elapsed_cs % 180_000) as f32 / 180_000.0;
+    (seconds, minutes)
+}
+
+/// Clean-room stopwatch header dial for the Stopwatch flyout, drawn at
+/// `radius` (case radius, physical pixels) around `(cx, cy)`: mood glow, crown
+/// pusher and angled side button, brushed case and bezel, 60 fine + 12 bold
+/// ticks, elapsed sweep arc, inner minute sub-dial, sweep hand placed from
+/// `elapsed_cs`, and a glass reflection arc.
+///
+/// Idle reads as deep midnight blue, Running as a turquoise rim glow and
+/// Paused as warm amber frost. The dial is a pure function of its inputs, so
+/// an idle or paused flyout (which no longer ticks) never repaints it.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dc` must be between `BeginDraw` and `EndDraw`.
+pub(crate) unsafe fn draw_stopwatch_motif(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    (cx, cy): (f32, f32),
+    radius: f32,
+    mood: TimerMood,
+    elapsed_cs: u64,
+    pal: AmbientPalette,
+    is_dark: bool,
+) -> Result<()> {
+    let r = radius.max(8.0);
+    let pt = |x: f32, y: f32| Vector2 { X: x, Y: y };
+    let polar = |rad: f32, angle: f32| pt(cx + rad * angle.cos(), cy + rad * angle.sin());
+    // 12 o'clock is -90 degrees in screen space; turns advance clockwise.
+    let hand_angle = |turn: f32| -std::f32::consts::FRAC_PI_2 + TAU * turn;
+    let accent = pal.accent;
+    let (sweep_turn, minute_turn) = stopwatch_hand_turns(elapsed_cs);
+
+    // Mood palette: face gradient (center, edge), glow strength and ink.
+    let (face_hi, face_lo): (Rgb, Rgb) = match mood {
+        TimerMood::Idle => ((0x1b, 0x2a, 0x52), (0x07, 0x0d, 0x22)),
+        TimerMood::Running => ((0x0c, 0x4a, 0x4c), (0x03, 0x17, 0x1c)),
+        TimerMood::Paused => ((0x4f, 0x33, 0x12), (0x1c, 0x10, 0x05)),
+    };
+    let glow_alpha = match (mood, is_dark) {
+        (TimerMood::Running, true) => 0.5,
+        (TimerMood::Running, false) => 0.36,
+        (TimerMood::Paused, true) => 0.3,
+        (TimerMood::Paused, false) => 0.22,
+        (TimerMood::Idle, true) => 0.2,
+        (TimerMood::Idle, false) => 0.14,
+    };
+    let ink: Rgb = (0xec, 0xf2, 0xfb);
+    let metal_hi: Rgb = if is_dark {
+        (0xe9, 0xee, 0xf5)
+    } else {
+        (0xff, 0xff, 0xff)
+    };
+    let metal_lo: Rgb = if is_dark {
+        (0x7d, 0x87, 0x98)
+    } else {
+        (0xb4, 0xbd, 0xca)
+    };
+    let hand_rgb: Rgb = match mood {
+        TimerMood::Idle => ink,
+        TimerMood::Running | TimerMood::Paused => accent,
+    };
+
+    // SAFETY: every brush, geometry and stroke style below is created from and used on the
+    // caller's live render target; nothing outlives this call.
+    unsafe {
+        let stop_collection = |stops: &[Stop]| {
+            let stops: Vec<D2D1_GRADIENT_STOP> = stops
+                .iter()
+                .map(|&(position, rgb, alpha)| D2D1_GRADIENT_STOP {
+                    position,
+                    color: color_rgba(rgb.0, rgb.1, rgb.2, alpha),
+                })
+                .collect();
+            dc.CreateGradientStopCollection(
+                &stops,
+                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+        };
+        let linear = |stops: &[Stop], from: Vector2, to: Vector2| -> Result<ID2D1Brush> {
+            let collection = stop_collection(stops)?;
+            Ok(dc
+                .CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: from,
+                        endPoint: to,
+                    },
+                    None,
+                    &collection,
+                )?
+                .into())
+        };
+        let radial = |stops: &[Stop], center: Vector2, rad: f32| -> Result<ID2D1Brush> {
+            let collection = stop_collection(stops)?;
+            Ok(dc
+                .CreateRadialGradientBrush(
+                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center,
+                        gradientOriginOffset: pt(0.0, 0.0),
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    None,
+                    &collection,
+                )?
+                .into())
+        };
+        let solid = |rgb: Rgb, alpha: f32| -> Result<ID2D1Brush> {
+            Ok(dc
+                .CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, alpha), None)?
+                .into())
+        };
+        let circle = |x: f32, y: f32, rad: f32| D2D1_ELLIPSE {
+            point: pt(x, y),
+            radiusX: rad,
+            radiusY: rad,
+        };
+        let arc = |rad: f32, start: f32, sweep: f32| -> Result<ID2D1PathGeometry> {
+            let end = start + sweep;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(polar(rad, start), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: polar(rad, end),
+                size: D2D_SIZE_F {
+                    width: rad,
+                    height: rad,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if sweep > PI {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            Ok(path.into())
+        };
+        let round: ID2D1StrokeStyle = factory
+            .CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES1 {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.0,
+                    ..Default::default()
+                },
+                None,
+            )?
+            .into();
+
+        // 1. Mood atmosphere glow behind the whole instrument.
+        let glow = radial(
+            &[
+                (0.0, accent, glow_alpha),
+                (0.62, accent, glow_alpha * 0.45),
+                (1.0, accent, 0.0),
+            ],
+            pt(cx, cy),
+            r * 1.42,
+        )?;
+        dc.FillEllipse(&circle(cx, cy, r * 1.42), &glow);
+
+        // 2. Crown pusher (stem + cap) and the angled side button, in brushed metal.
+        let metal = linear(
+            &[(0.0, metal_hi, 0.96), (1.0, metal_lo, 0.96)],
+            pt(cx - r, cy - r),
+            pt(cx + r, cy + r),
+        )?;
+        let metal_edge = solid(
+            if is_dark {
+                (0x2a, 0x30, 0x3c)
+            } else {
+                metal_lo
+            },
+            if is_dark { 0.9 } else { 0.85 },
+        )?;
+        let crown = -std::f32::consts::FRAC_PI_2;
+        dc.DrawLine(
+            polar(r * 0.94, crown),
+            polar(r * 1.12, crown),
+            &metal,
+            r * 0.15,
+            None,
+        );
+        let cap = rrect(
+            cx - r * 0.2,
+            cy - r * 1.27,
+            cx + r * 0.2,
+            cy - r * 1.1,
+            r * 0.06,
+        );
+        dc.FillRoundedRectangle(&raw const cap, &metal);
+        dc.DrawRoundedRectangle(&raw const cap, &metal_edge, (r * 0.025).max(0.6), None);
+        let side = -std::f32::consts::FRAC_PI_2 + PI / 3.6;
+        dc.DrawLine(
+            polar(r * 0.96, side),
+            polar(r * 1.15, side),
+            &metal_edge,
+            r * 0.13,
+            Some(&round),
+        );
+        dc.DrawLine(
+            polar(r * 0.96, side),
+            polar(r * 1.13, side),
+            &metal,
+            r * 0.09,
+            Some(&round),
+        );
+
+        // 3. Running rim glow: a soft turquoise halo hugging the case.
+        if mood == TimerMood::Running {
+            let rim_glow = solid(accent, if is_dark { 0.38 } else { 0.3 })?;
+            dc.DrawEllipse(&circle(cx, cy, r * 1.02), &rim_glow, r * 0.16, None);
+        }
+
+        // 4. Case and bezel.
+        dc.FillEllipse(&circle(cx, cy, r), &metal);
+        dc.DrawEllipse(&circle(cx, cy, r), &metal_edge, (r * 0.03).max(0.7), None);
+        let bezel = solid(accent, if is_dark { 0.72 } else { 0.85 })?;
+        dc.DrawEllipse(&circle(cx, cy, r * 0.93), &bezel, r * 0.035, None);
+
+        // 5. Mood face: radial depth from a slightly raised center.
+        let face_r = r * 0.9;
+        let face = radial(
+            &[(0.0, face_hi, 1.0), (1.0, face_lo, 1.0)],
+            pt(cx - r * 0.12, cy - r * 0.16),
+            face_r * 1.12,
+        )?;
+        dc.FillEllipse(&circle(cx, cy, face_r), &face);
+
+        // 6. Elapsed sweep arc along the chapter ring (frozen while paused).
+        if mood != TimerMood::Idle && sweep_turn > 0.002 {
+            let track = arc(face_r * 0.95, hand_angle(0.0), TAU * sweep_turn.min(0.9995))?;
+            let sweep = solid(accent, 0.85)?;
+            dc.DrawGeometry(&track, &sweep, r * 0.05, Some(&round));
+        }
+
+        // 7. 60 fine + 12 bold ticks; the 12 o'clock index carries the accent.
+        let fine = solid(ink, 0.42)?;
+        let bold = solid(ink, 0.92)?;
+        let index = solid(accent, 1.0)?;
+        let fine_w = (r * 0.016).max(0.55);
+        let bold_w = (r * 0.04).max(1.0);
+        for tick in 0..60_u8 {
+            let angle = hand_angle(f32::from(tick) / 60.0);
+            if tick % 5 == 0 {
+                let brush = if tick == 0 { &index } else { &bold };
+                dc.DrawLine(
+                    polar(face_r * 0.72, angle),
+                    polar(face_r * 0.88, angle),
+                    brush,
+                    bold_w,
+                    Some(&round),
+                );
+            } else {
+                dc.DrawLine(
+                    polar(face_r * 0.8, angle),
+                    polar(face_r * 0.88, angle),
+                    &fine,
+                    fine_w,
+                    None,
+                );
+            }
+        }
+
+        // 8. Inner minute sub-dial (30-minute register) below the pinion.
+        let (sx, sy, sr) = (cx, cy + face_r * 0.38, face_r * 0.22);
+        let sub_face = solid(face_lo, 0.85)?;
+        dc.FillEllipse(&circle(sx, sy, sr), &sub_face);
+        let sub_ring = solid(ink, 0.36)?;
+        dc.DrawEllipse(&circle(sx, sy, sr), &sub_ring, (r * 0.014).max(0.5), None);
+        for step in 0..6_u8 {
+            let angle = hand_angle(f32::from(step) / 6.0);
+            let (cos, sin) = (angle.cos(), angle.sin());
+            dc.DrawLine(
+                pt(sx + sr * 0.68 * cos, sy + sr * 0.68 * sin),
+                pt(sx + sr * 0.9 * cos, sy + sr * 0.9 * sin),
+                &sub_ring,
+                (r * 0.014).max(0.5),
+                None,
+            );
+        }
+        let minute_angle = hand_angle(minute_turn);
+        let minute_hand = solid(hand_rgb, 0.95)?;
+        dc.DrawLine(
+            pt(sx, sy),
+            pt(
+                sx + sr * 0.78 * minute_angle.cos(),
+                sy + sr * 0.78 * minute_angle.sin(),
+            ),
+            &minute_hand,
+            (r * 0.03).max(0.8),
+            Some(&round),
+        );
+        dc.FillEllipse(&circle(sx, sy, (r * 0.03).max(0.8)), &minute_hand);
+
+        // 9. Sweep hand with counterweight tail and a jewelled pinion.
+        let sweep_angle = hand_angle(sweep_turn);
+        let hand = solid(hand_rgb, 1.0)?;
+        let hand_shadow = solid((0x00, 0x00, 0x00), if is_dark { 0.35 } else { 0.22 })?;
+        let shadow = r * 0.025;
+        dc.DrawLine(
+            pt(
+                cx - face_r * 0.2 * sweep_angle.cos() + shadow,
+                cy - face_r * 0.2 * sweep_angle.sin() + shadow,
+            ),
+            pt(
+                cx + face_r * 0.84 * sweep_angle.cos() + shadow,
+                cy + face_r * 0.84 * sweep_angle.sin() + shadow,
+            ),
+            &hand_shadow,
+            (r * 0.032).max(0.8),
+            Some(&round),
+        );
+        dc.DrawLine(
+            pt(
+                cx - face_r * 0.2 * sweep_angle.cos(),
+                cy - face_r * 0.2 * sweep_angle.sin(),
+            ),
+            polar(face_r * 0.84, sweep_angle),
+            &hand,
+            (r * 0.032).max(0.8),
+            Some(&round),
+        );
+        dc.FillEllipse(
+            &circle(
+                cx - face_r * 0.16 * sweep_angle.cos(),
+                cy - face_r * 0.16 * sweep_angle.sin(),
+                r * 0.05,
+            ),
+            &hand,
+        );
+        dc.FillEllipse(&circle(cx, cy, r * 0.07), &hand);
+        let jewel = solid(face_lo, 1.0)?;
+        dc.FillEllipse(&circle(cx, cy, r * 0.03), &jewel);
+
+        // 10. Paused frost: a cool-to-amber veil that reads as "held".
+        if mood == TimerMood::Paused {
+            let frost = radial(
+                &[
+                    (0.0, (0xff, 0xf4, 0xde), 0.0),
+                    (0.7, (0xff, 0xe9, 0xc2), 0.08),
+                    (1.0, accent, 0.26),
+                ],
+                pt(cx, cy),
+                face_r,
+            )?;
+            dc.FillEllipse(&circle(cx, cy, face_r), &frost);
+        }
+
+        // 11. Glass reflection: a bright upper-left arc plus a faint echo.
+        let glass = arc(face_r * 0.8, PI * 1.08, PI * 0.36)?;
+        let glass_brush = solid((0xff, 0xff, 0xff), if is_dark { 0.3 } else { 0.42 })?;
+        dc.DrawGeometry(&glass, &glass_brush, r * 0.06, Some(&round));
+        let echo = arc(face_r * 0.66, PI * 1.14, PI * 0.18)?;
+        let echo_brush = solid((0xff, 0xff, 0xff), if is_dark { 0.14 } else { 0.22 })?;
+        dc.DrawGeometry(&echo, &echo_brush, r * 0.035, Some(&round));
+        Ok(())
+    }
+}
+
 /// Bernoulli lemniscate (`∞`) with a soft copper glow, woven into the halo ring.
 unsafe fn draw_infinity_emblem(
     factory: &ID2D1Factory1,
@@ -2378,5 +2750,22 @@ pub unsafe fn draw_sky_horizon_motif(
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stopwatch_dial_tests {
+    use super::stopwatch_hand_turns;
+
+    #[test]
+    fn sweep_hand_laps_each_minute_and_sub_dial_each_half_hour() {
+        assert_eq!(stopwatch_hand_turns(0), (0.0, 0.0));
+        assert_eq!(stopwatch_hand_turns(3_000), (0.5, 3_000.0 / 180_000.0));
+        // A full minute returns the sweep hand to 12 while the sub-dial advances.
+        assert_eq!(stopwatch_hand_turns(6_000), (0.0, 6_000.0 / 180_000.0));
+        // Thirty minutes wrap the sub-dial too.
+        assert_eq!(stopwatch_hand_turns(180_000), (0.0, 0.0));
+        let (sweep, minute) = stopwatch_hand_turns(359_999);
+        assert!(sweep < 1.0 && minute < 1.0);
     }
 }

@@ -1143,21 +1143,44 @@ impl WidgetRuntime {
     }
 
     pub fn build_stopwatch_spec(&self) -> FlyoutSpec {
+        let mood = TimerMood::from_stopwatch(
+            self.stopwatch_running,
+            self.stopwatch_secs > 0 || self.stopwatch_cs > 0,
+        );
+        // The header dial carries the atmosphere; the hero is a left-aligned
+        // `mm:ss.cc` readout whose caption names the stopwatch state.
+        let state_caption = loc::t(match mood {
+            TimerMood::Idle => "StopwatchStateReady",
+            TimerMood::Running => "StopwatchStateRunning",
+            TimerMood::Paused => "StopwatchStatePaused",
+        });
+        let (toggle_label, toggle_glyph) = if self.stopwatch_running {
+            (loc::t("TimedWidgetPause"), 0xE769)
+        } else {
+            (loc::t("TimedWidgetStart"), 0xE768)
+        };
         let mut blocks = vec![
             FlyoutBlock::Hero {
                 value: format_mm_ss_cs(self.stopwatch_secs, self.stopwatch_cs),
-                caption: Some(loc::t("StopwatchQuickAction")),
-                centered: true,
+                caption: Some(state_caption),
+                centered: false,
                 large: true,
                 right_meta: None,
             },
             FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(1, toggle_label, true).with_glyph(toggle_glyph),
                 FlyoutButton::new(3, loc::t("StopwatchLap"), false).with_glyph(0xE916),
+                FlyoutButton::new(2, loc::t("Reset"), false).with_glyph(0xE777),
             ]),
+            FlyoutBlock::Separator,
         ];
         if self.stopwatch_laps.is_empty() {
             blocks.push(FlyoutBlock::Note(loc::t("StopwatchNoLaps")));
         } else {
+            blocks.push(FlyoutBlock::Note(loc::t_fmt(
+                "StopwatchLapCount",
+                &[&self.stopwatch_laps.len().to_string()],
+            )));
             for (i, &(lap_secs, lap_cs)) in self.stopwatch_laps.iter().rev().take(6).enumerate() {
                 let num = self.stopwatch_laps.len() - i;
                 blocks.push(FlyoutBlock::StatRow {
@@ -1166,32 +1189,11 @@ impl WidgetRuntime {
                 });
             }
         }
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(
-                1,
-                if self.stopwatch_running {
-                    loc::t("TimedWidgetPause")
-                } else {
-                    loc::t("TimedWidgetStart")
-                },
-                true,
-            )
-            .with_glyph(if self.stopwatch_running {
-                0xE769
-            } else {
-                0xE768
-            }),
-            FlyoutButton::new(2, loc::t("Reset"), false).with_glyph(0xE777),
-        ]));
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Stopwatch(TimerMood::from_stopwatch(
-                self.stopwatch_running,
-                self.stopwatch_secs > 0 || self.stopwatch_cs > 0,
-            ))),
+            atmosphere: Some(SurfaceAtmosphere::Stopwatch(mood)),
             title: loc::t("WidgetStopwatch"),
             subtitle: None,
-            width_dips: 300.0,
+            width_dips: 336.0,
             blocks,
         }
     }
