@@ -566,7 +566,7 @@ pub fn clipboard_history_spec(
     } else {
         blocks.push(FlyoutBlock::TextInput {
             id: CLIPBOARD_SEARCH_ID,
-            label: loc::t("DropdownSearchPlaceholder"),
+            label: format!("\u{E721}{}", loc::t("DropdownSearchPlaceholder")),
             value: view.search.clone(),
             numeric: false,
             password: false,
@@ -623,7 +623,22 @@ pub fn clipboard_history_spec(
                     })
                     .collect();
                 drop(cache);
+                blocks.push(FlyoutBlock::Note(format!(
+                    "{} ({})",
+                    loc::t("ClipboardImage"),
+                    image_entries.len()
+                )));
                 blocks.push(FlyoutBlock::ImageStrip(strip_items));
+            }
+            if !text_entries.is_empty() {
+                if !image_entries.is_empty() {
+                    blocks.push(FlyoutBlock::Separator);
+                }
+                blocks.push(FlyoutBlock::Note(format!(
+                    "{} ({})",
+                    loc::t("WidgetClipboard"),
+                    text_entries.len()
+                )));
             }
             for (index, entry) in text_entries.iter().enumerate() {
                 blocks.push(FlyoutBlock::AppRow {

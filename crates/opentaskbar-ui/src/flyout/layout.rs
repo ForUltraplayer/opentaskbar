@@ -966,7 +966,13 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::ButtonBar(_) => s(BUTTON_BAR_HEIGHT_DIPS) + s(6.0),
         FlyoutBlock::TransportBar(_) => s(TRANSPORT_BAR_HEIGHT_DIPS),
         FlyoutBlock::SeekSlider { .. } => s(44.0),
-        FlyoutBlock::TextInput { .. } => s(56.0),
+        FlyoutBlock::TextInput { label, .. } => {
+            if label.starts_with('\u{E721}') {
+                s(38.0)
+            } else {
+                s(56.0)
+            }
+        }
         FlyoutBlock::TextArea { value, .. } => text_area_height_px(value, dpi, content_w),
         FlyoutBlock::DropZone { .. } => s(78.0),
         FlyoutBlock::FileReferenceRow { .. } => s(33.0),
@@ -1487,13 +1493,14 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ));
                 y += s(44.0);
             }
-            FlyoutBlock::TextInput { id, .. } => {
-                let box_top = y + s(18.0);
+            FlyoutBlock::TextInput { id, label, .. } => {
+                let inline_search = label.starts_with('\u{E721}');
+                let box_top = y + if inline_search { s(2.0) } else { s(18.0) };
                 targets.push(HitTarget::text(
                     *id,
                     rect_i32(pad, box_top, pad + content_w, box_top + s(32.0)),
                 ));
-                y += s(56.0);
+                y += if inline_search { s(38.0) } else { s(56.0) };
             }
             FlyoutBlock::TextArea { id, value, .. } => {
                 let height = text_area_height_px(value, dpi, content_w);
