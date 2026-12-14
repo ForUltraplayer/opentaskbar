@@ -16,8 +16,18 @@ pub const CRYPTO_PIN_ID_BASE: u32 = 200;
 /// Deterministic 12-color clean-room palette for crypto monogram disks.
 /// Every swatch is saturated and dark enough for crisp white monogram text in both light and dark themes.
 pub const CRYPTO_MONOGRAM_PALETTE: [u32; 12] = [
-    0xC2590A, 0x3B5BDB, 0x0F766E, 0x7C3AED, 0xB91C1C, 0x0369A1, 0x15803D, 0xA21CAF, 0xB45309,
-    0x4338CA, 0x0E7490, 0x9F1239,
+    0x00C2_590A,
+    0x003B_5BDB,
+    0x000F_766E,
+    0x007C_3AED,
+    0x00B9_1C1C,
+    0x0003_69A1,
+    0x0015_803D,
+    0x00A2_1CAF,
+    0x00B4_5309,
+    0x0043_38CA,
+    0x000E_7490,
+    0x009F_1239,
 ];
 
 /// Returns 1–2 uppercase alphanumeric initials for a clean-room coin monogram disk.
@@ -174,9 +184,7 @@ fn build_crypto_display(
         .crypto_symbol_for_widget("crypto")
         .or_else(|| selected_watchlist.first().cloned())
         .unwrap_or_else(|| "BTC".to_owned());
-    let symbol = target_symbol
-        .map(str::to_owned)
-        .unwrap_or_else(|| pinned_symbol.clone());
+    let symbol = target_symbol.map_or_else(|| pinned_symbol.clone(), str::to_owned);
     let pair = format!("{symbol}/{quote}");
     let primary =
         snapshot.and_then(|snapshot| snapshot.assets.iter().find(|asset| asset.symbol == symbol));

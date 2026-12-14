@@ -1455,7 +1455,7 @@ fn quote_row_targets_separate_body_and_pin_hit_rects() {
             id: 100,
             pin_id: 200,
             monogram: "BT".to_owned(),
-            color_rgb: 0xC2590A,
+            color_rgb: 0x00C2_590A,
             name: "Bitcoin".to_owned(),
             ticker: "BTC/USD".to_owned(),
             price: "$92,480".to_owned(),
