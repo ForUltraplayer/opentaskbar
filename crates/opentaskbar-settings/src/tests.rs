@@ -1549,8 +1549,9 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     // (2) Non-blocking native window signal coalesces independent changes and exits on close.
     use crate::window_chrome::{
         DeepLink, WindowChanges, clear_window_change_subscriber, next_window_change,
-        notify_window_change, reset_window_change_signal,
+        notify_window_change, reset_window_change_signal, settings_view_test_guard,
     };
+    let _window_guard = settings_view_test_guard();
     reset_window_change_signal();
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -2763,6 +2764,7 @@ fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
     use crate::components::UiTheme;
 
     const SLIDER_ID: &str = "test-slider-kb";
+    let _window_guard = crate::window_chrome::settings_view_test_guard();
 
     struct SliderHost {
         view: Entity<SettingsView>,
@@ -3422,4 +3424,308 @@ fn closing_theme_studio_restores_focus_to_the_opener(cx: &mut gpui::TestAppConte
         });
     });
     assert!(cx.update(|window, _| dialog.is_focused(window)));
+}
+
+#[gpui::test]
+fn typing_anywhere_starts_centered_search_filters_and_escape_restores_page(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::SettingsView;
+    let _window_guard = crate::window_chrome::settings_view_test_guard();
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let settings = DockSettings {
+            animations_enabled: true,
+            ..Default::default()
+        };
+        let mut view = SettingsView::new_with_recovery(
+            settings,
+            None,
+            gpui::size(px(WIN_W), px(WIN_H)),
+            window,
+            cx,
+        );
+        view.page = SettingsPage::Preferences;
+        view
+    });
+    cx.run_until_parked();
+
+    // Typing a printable character anywhere in the settings window starts centered search.
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    let started = cx.update(|window, app| {
+        let state = view.read(app);
+        assert!(
+            state.search_transition.active,
+            "typing a printable character must activate centered search"
+        );
+        assert_eq!(state.search_text, "a");
+        assert!(
+            state.search_focus.is_focused(window),
+            "search input must take focus on type-anywhere trigger"
+        );
+        assert!(
+            !state.current_search_matches().is_empty(),
+            "live filtering must return matches for 'a'"
+        );
+        state.search_transition.started
+    });
+
+    // Subsequent keystrokes filter live without restarting the transition clock.
+    for ch in ["u", "t", "o"] {
+        cx.simulate_keystrokes(ch);
+        cx.run_until_parked();
+    }
+    let filtered_count = cx.update(|_, app| {
+        let state = view.read(app);
+        assert_eq!(state.search_text, "auto");
+        assert!(
+            state.search_transition.started.is_none() || state.search_transition.started == started,
+            "typing more characters must not restart the search transition"
+        );
+        let matches = state.current_search_matches();
+        assert!(!matches.is_empty(), "'auto' must match settings entries");
+        assert!(
+            matches.iter().any(|entry| entry.row_id == "AutoHide"),
+            "'auto' must include AutoHide in filtered results"
+        );
+        matches.len()
+    });
+
+    // Down/Up move keyboard selection within the filtered results.
+    if filtered_count > 1 {
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, app| view.read(app).search_selected_index), 1);
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, app| view.read(app).search_selected_index), 0);
+    }
+
+    // Escape clears search, animates back, and keeps the previous page intact.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        let state = view.read(app);
+        assert_eq!(state.search_text, "");
+        assert!(!state.search_transition.active);
+        assert_eq!(state.page, SettingsPage::Preferences);
+        assert!(
+            !state.search_focus.is_focused(window),
+            "Escape must return focus out of the search input"
+        );
+    });
+
+    crate::window_chrome::reset_window_change_signal();
+}
+
+#[gpui::test]
+fn deleting_all_search_text_restores_page_and_enter_opens_selected_result(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::SettingsView;
+    let _window_guard = crate::window_chrome::settings_view_test_guard();
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = SettingsView::new_with_recovery(
+            DockSettings::default(),
+            None,
+            gpui::size(px(WIN_W), px(WIN_H)),
+            window,
+            cx,
+        );
+        view.page = SettingsPage::About;
+        view
+    });
+    cx.run_until_parked();
+
+    // Typing starts search; deleting the only character via Backspace animates it back.
+    cx.simulate_keystrokes("d");
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| view.read(app).search_transition.active));
+
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let state = view.read(app);
+        assert_eq!(state.search_text, "");
+        assert!(
+            !state.search_transition.active,
+            "deleting all search text must close centered search"
+        );
+        assert_eq!(
+            state.page,
+            SettingsPage::About,
+            "previous page must remain active after clearing search"
+        );
+    });
+
+    // Typing a query and pressing Enter opens the selected result and closes search.
+    for ch in ["a", "u", "t", "o"] {
+        cx.simulate_keystrokes(ch);
+        cx.run_until_parked();
+    }
+    let expected_page = cx.update(|_, app| {
+        let state = view.read(app);
+        let matches = state.current_search_matches();
+        assert!(!matches.is_empty(), "'auto' must match a setting");
+        matches[0].page
+    });
+
+    let enter = gpui::Keystroke {
+        key: "enter".into(),
+        ..Default::default()
+    };
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+    cx.run_until_parked();
+
+    cx.update(|_, app| {
+        let state = view.read(app);
+        assert_eq!(state.page, expected_page);
+        assert_eq!(state.search_text, "");
+        assert!(!state.search_transition.active);
+    });
+
+    crate::window_chrome::reset_window_change_signal();
+}
+
+#[gpui::test]
+fn type_to_search_ignores_shortcuts_sliders_other_inputs_and_dialogs(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::SettingsView;
+    let _window_guard = crate::window_chrome::settings_view_test_guard();
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let settings = DockSettings {
+            dock_width_mode: opentaskbar_core::settings::DockWidthMode::Pixels,
+            ..Default::default()
+        };
+        SettingsView::new_with_recovery(
+            settings,
+            None,
+            gpui::size(px(WIN_W), px(WIN_H)),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    // Modified shortcuts and Space must not start search.
+    for keystroke in [
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control: true,
+                ..gpui::Modifiers::none()
+            },
+            key: "c".into(),
+            key_char: Some("c".into()),
+        },
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                alt: true,
+                ..gpui::Modifiers::none()
+            },
+            key: "a".into(),
+            key_char: Some("a".into()),
+        },
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers::none(),
+            key: "space".into(),
+            key_char: Some(" ".into()),
+        },
+    ] {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let state = view.read(app);
+            assert!(!state.search_transition.active);
+            assert_eq!(state.search_text, "");
+        });
+    }
+
+    // Focusing a slider on the Dock page prevents type-to-search from stealing keys.
+    let slider_focus = cx.update(|_, app| {
+        view.read(app)
+            .switch_focus
+            .borrow()
+            .iter()
+            .find_map(|(id, handle)| {
+                matches!(id, gpui::ElementId::Name(name) if name.ends_with("-slider"))
+                    .then(|| handle.clone())
+            })
+            .expect("Dock page renders at least one slider")
+    });
+    cx.update(|window, app| window.focus(&slider_focus, app));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("d");
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let state = view.read(app);
+        assert!(!state.search_transition.active);
+        assert_eq!(state.search_text, "");
+    });
+
+    // Focusing another mounted text input (an active stepper edit) prevents
+    // type-to-search from stealing keys.
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.begin_stepper_edit(
+                crate::StepperEdit {
+                    id: "dock-width-value",
+                    value: this.settings.dock_width_pixels.to_string(),
+                    selection: 0..0,
+                    min: 72,
+                    max: 5000,
+                    suffix: " px".to_owned(),
+                    read: std::rc::Rc::new(|s| s.dock_width_pixels),
+                    write: std::rc::Rc::new(|s, v| s.dock_width_pixels = v),
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let state = view.read(app);
+        assert!(!state.search_transition.active);
+        assert_eq!(state.search_text, "");
+    });
+    cx.update(|_, app| {
+        view.update(app, SettingsView::cancel_stepper_edit);
+    });
+    cx.run_until_parked();
+
+    // Open dialogs/overlays block type-to-search even when root is focused.
+    let root_focus = cx.update(|_, app| view.read(app).focus.clone());
+    cx.update(|window, app| {
+        view.update(app, |this, cx| {
+            this.brush_picker_open = true;
+            cx.notify();
+        });
+        window.focus(&root_focus, app);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("z");
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let state = view.read(app);
+        assert!(!state.search_transition.active);
+        assert_eq!(state.search_text, "");
+    });
+
+    crate::window_chrome::reset_window_change_signal();
 }

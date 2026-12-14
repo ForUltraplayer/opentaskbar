@@ -556,6 +556,8 @@ impl SettingsView {
             let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
             // `configure_host_backdrop_window` just reset the DWM frame margins: re-apply the
             // rounded chrome on top (idempotent; the NC subclass is installed only once).
+            // GPUI test windows have no HWND or Common Controls v6 activation context.
+            #[cfg(not(test))]
             window_chrome::apply_window_chrome(hwnd);
             hwnd
         } else {
@@ -995,6 +997,7 @@ mod switch_keyboard_tests {
 
     #[gpui::test]
     fn bool_switch_is_a_stable_tab_stop_toggled_by_space_and_enter(cx: &mut TestAppContext) {
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
         cx.update(|app| app.bind_keys([KeyBinding::new("tab", TabNext, None)]));
         let (host, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {

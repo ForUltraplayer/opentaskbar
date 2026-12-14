@@ -295,6 +295,29 @@ pub(crate) fn reset_window_change_signal() {
     }
 }
 
+/// Serializes tests that touch the process-wide `WINDOW_CHANGE_STATE` waker (including
+/// any GPUI test constructing `SettingsView`) so parallel `TestScheduler`s never drop
+/// each other's wakers across threads.
+#[cfg(test)]
+pub(crate) struct WindowChangeTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for WindowChangeTestGuard {
+    fn drop(&mut self) {
+        reset_window_change_signal();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn settings_view_test_guard() -> WindowChangeTestGuard {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reset_window_change_signal();
+    WindowChangeTestGuard(guard)
+}
+
 /// Resolves with accumulated changes or None once the Settings window closes.
 pub(crate) fn next_window_change() -> impl Future<Output = Option<WindowChanges>> {
     struct NextWindowChange;

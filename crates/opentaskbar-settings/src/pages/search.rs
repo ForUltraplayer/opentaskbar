@@ -32,6 +32,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_hotkey_recording(0, cx);
+        self.search_return_focus = None;
         self.clear_search();
         self.open_dropdown = None;
         self.finish_stepper_edit(cx);
@@ -116,6 +117,8 @@ impl SettingsView {
     pub(crate) fn render_search_results(
         &self,
         query: &str,
+        selected_index: usize,
+        search_focused: bool,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -139,6 +142,7 @@ impl SettingsView {
             ];
         }
 
+        let clamped_selected = selected_index.min(matches.len().saturating_sub(1));
         let mut blocks: Vec<AnyElement> = vec![
             div()
                 .w_full()
@@ -157,7 +161,22 @@ impl SettingsView {
 
         let hover_bg = t.surface_hover;
         let hover_border = t.line_strong;
-        for entry in matches {
+        for (index, entry) in matches.into_iter().enumerate() {
+            let is_selected = index == clamped_selected;
+            let row_bg = if is_selected {
+                t.accent_soft
+            } else {
+                t.surface
+            };
+            let row_border = if is_selected {
+                if search_focused || t.focus_visible {
+                    t.focus_indicator
+                } else {
+                    t.line_strong
+                }
+            } else {
+                t.border
+            };
             let target = entry.clone();
             let key_target = entry.clone();
             let title = entry.title.clone();
@@ -183,9 +202,9 @@ impl SettingsView {
                             .px(14.0)
                             .py(11.0)
                             .rounded(10.0)
-                            .bg(control_paint(t.surface))
+                            .bg(control_paint(row_bg))
                             .border_width(1.0)
-                            .border_color(control_paint(t.border)),
+                            .border_color(control_paint(row_border)),
                     )
                     .hover_style(
                         Style::new()
@@ -197,18 +216,21 @@ impl SettingsView {
                         if t.focus_visible {
                             t.focus_indicator
                         } else {
-                            t.border
+                            row_border
                         },
                     )))
                     .customize(|el| el.flex_col().items_stretch().min_w_0())
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        // Enter is handled below. GPUI also turns that key into a click on
-                        // key-up; accepting both would open the result twice.
-                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                            return;
-                        }
-                        this.open_search_result(target.clone(), cx);
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            // Enter is handled below. GPUI also turns that key into a click on
+                            // key-up; accepting both would open the result twice.
+                            if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                return;
+                            }
+                            this.open_search_result(target.clone(), cx);
+                            this.focus.focus(window, cx);
+                        }),
+                    )
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                         if !focus_key.is_focused(window) || this.search_focus.is_focused(window) {
                             return;
@@ -230,6 +252,7 @@ impl SettingsView {
                             return;
                         }
                         this.open_search_result(key_target.clone(), cx);
+                        this.focus.focus(window, cx);
                         cx.stop_propagation();
                     }))
                     .content(
@@ -254,7 +277,15 @@ impl SettingsView {
                                     )
                                     .child(Typography::caption(location)),
                             )
-                            .child(icon_glyph("\u{E76B}", 12.0, t.text_secondary)),
+                            .child(icon_glyph(
+                                "\u{E76B}",
+                                12.0,
+                                if is_selected {
+                                    t.text_primary
+                                } else {
+                                    t.text_secondary
+                                },
+                            )),
                     )
                     .into_any_element(),
             );

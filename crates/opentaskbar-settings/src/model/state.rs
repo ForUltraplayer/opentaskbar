@@ -348,6 +348,10 @@ impl SettingsView {
             search_text: String::new(),
             search_selection: 0..0,
             search_focus: cx.focus_handle(),
+            search_transition: SearchTransition::idle(),
+            search_selected_index: 0,
+            search_results_scroll: ScrollHandle::new(),
+            search_return_focus: None,
             ime_marked: None,
             stepper_edit: None,
             stepper_edit_focus: cx.focus_handle(),
@@ -960,6 +964,9 @@ impl SettingsView {
             // Any edit means the user is searching again; the previous jump marker is stale.
             self.highlight_row = None;
             self.scroll_anchor = None;
+            self.search_selected_index = 0;
+            self.search_results_scroll
+                .set_offset(gpui::point(px(0.0), px(0.0)));
         }
     }
 
@@ -1104,6 +1111,33 @@ impl SettingsView {
                 return true;
             }
         }
+        if field == ActiveTextField::Search && matches!(key, "left" | "right" | "home" | "end") {
+            let len = self.search_text.encode_utf16().count();
+            let selection = self.search_selection.clone();
+            let cursor = match key {
+                "left" if selection.start != selection.end => selection.start,
+                "left" => selection.start.saturating_sub(1),
+                "right" if selection.start != selection.end => selection.end,
+                "right" => selection.end.saturating_add(1).min(len),
+                "home" => 0,
+                "end" => len,
+                _ => selection.end,
+            };
+            self.search_selection = if event.keystroke.modifiers.shift {
+                let anchor = if selection.start == selection.end {
+                    selection.start
+                } else if cursor < selection.start {
+                    selection.end
+                } else {
+                    selection.start
+                };
+                anchor.min(cursor)..anchor.max(cursor)
+            } else {
+                cursor..cursor
+            };
+            cx.notify();
+            return true;
+        }
         if let ActiveTextField::Stepper(id) = field
             && matches!(key, "left" | "right" | "home" | "end")
         {
@@ -1204,6 +1238,198 @@ impl SettingsView {
     pub(crate) fn clear_search(&mut self) {
         self.search_text.clear();
         self.search_selection = 0..0;
+        self.search_selected_index = 0;
+        self.search_results_scroll
+            .set_offset(gpui::point(px(0.0), px(0.0)));
+        if self.search_transition.active {
+            let reduced = self.settings_motion_reduced();
+            self.search_transition
+                .set_active(false, std::time::Instant::now(), reduced);
+        }
+    }
+
+    /// True while a modal, popover, widget drawer, or hotkey capture owns keyboard input.
+    pub(crate) fn has_blocking_search_overlay(&self) -> bool {
+        self.recording_hotkey.is_some()
+            || self.open_dropdown.is_some()
+            || self.brush_picker_open
+            || self.theme_studio_open
+            || self.email_consent_open
+            || self.widget_panel.is_some()
+            || self.close_confirm_pending
+    }
+
+    /// True when any editable text field other than the main Settings search holds focus.
+    pub(crate) fn has_other_text_input_focused(&self, window: &Window) -> bool {
+        (self.stepper_edit.is_some() && self.stepper_edit_focus.is_focused(window))
+            || self.custom_theme_name_focus.is_focused(window)
+            || self.plausible_site_id_focus.is_focused(window)
+            || self.stock_market_secret_focus.is_focused(window)
+            || self.github_activity_secret_focus.is_focused(window)
+            || self.brush_hex_focus.is_focused(window)
+            || self.font_picker_focus.is_focused(window)
+            || self.country_picker_focus.is_focused(window)
+            || self.city_picker_focus.is_focused(window)
+            || self.place_picker_focus.is_focused(window)
+            || self.prayer_country_picker_focus.is_focused(window)
+            || self.prayer_city_picker_focus.is_focused(window)
+            || self
+                .widget_input_focus
+                .values()
+                .any(|handle| handle.is_focused(window))
+            || self
+                .analytics_secret_focus
+                .values()
+                .any(|handle| handle.is_focused(window))
+            || self
+                .social_id_focus
+                .values()
+                .any(|handle| handle.is_focused(window))
+            || self
+                .social_secret_focus
+                .values()
+                .any(|handle| handle.is_focused(window))
+    }
+
+    /// True when a settings slider holds keyboard focus.
+    pub(crate) fn is_slider_focused(&self, window: &Window) -> bool {
+        self.switch_focus.borrow().iter().any(|(id, handle)| {
+            matches!(id, gpui::ElementId::Name(name) if name.ends_with("-slider"))
+                && handle.is_focused(window)
+        })
+    }
+
+    /// True when typing a printable character anywhere in the settings window should
+    /// start (or continue) the centered settings search without stealing keys from
+    /// another text field, slider, dropdown, hotkey recorder, or modal dialog.
+    pub(crate) fn can_start_type_to_search(&self, window: &Window) -> bool {
+        !self.has_blocking_search_overlay()
+            && !self.search_focus.is_focused(window)
+            && !self.has_other_text_input_focused(window)
+            && !self.is_slider_focused(window)
+    }
+
+    /// Opens the centered search overlay and focuses the search input without altering
+    /// any existing query text.
+    pub(crate) fn activate_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_blocking_search_overlay() {
+            return;
+        }
+        if !self.search_transition.active
+            && self.search_return_focus.is_none()
+            && let Some(focused) = window.focused(cx)
+            && !self.search_focus.is_focused(window)
+        {
+            self.search_return_focus = Some(focused);
+        }
+        let reduced = self.settings_motion_reduced();
+        self.search_transition
+            .set_active(true, std::time::Instant::now(), reduced);
+        self.search_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Starts centered search with `text` (or appends `text` if centered search is
+    /// already active while focus moved onto a result row).
+    pub(crate) fn start_search_with_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_blocking_search_overlay() {
+            return;
+        }
+        let already_active = self.search_transition.active;
+        self.activate_search(window, cx);
+        if already_active {
+            let end = self.search_text.encode_utf16().count();
+            self.replace_text_field_range(ActiveTextField::Search, end..end, text);
+        } else {
+            let end = self.search_text.encode_utf16().count();
+            self.replace_text_field_range(ActiveTextField::Search, 0..end, text);
+        }
+        cx.notify();
+    }
+
+    /// Clears the query, animates the search field back to its rest position, and
+    /// restores focus so the user returns cleanly to the previous page.
+    pub(crate) fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_search();
+        self.highlight_row = None;
+        self.scroll_anchor = None;
+        if let Some(previous) = self.search_return_focus.take() {
+            previous.focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Live search matches for the current query, reusing the shared catalog and matcher.
+    pub(crate) fn current_search_matches(&self) -> Vec<SettingsSearchEntry> {
+        let query = self.search_text.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let catalog = self.search_catalog();
+        let results = if self.page == SettingsPage::Widgets && !self.search_transition.active {
+            settings_search::search_widgets(&catalog, query)
+        } else {
+            settings_search::search(&catalog, query)
+        };
+        results.into_iter().cloned().collect()
+    }
+
+    /// Moves the keyboard selection in the centered search results list by `delta`.
+    pub(crate) fn move_search_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.current_search_matches().len();
+        if count == 0 {
+            self.search_selected_index = 0;
+            return;
+        }
+        let next = (self.search_selected_index as isize + delta)
+            .clamp(0, count.saturating_sub(1) as isize) as usize;
+        self.search_selected_index = next;
+        let viewport_h = f32::from(self.search_results_scroll.bounds().size.height);
+        if viewport_h > 0.0 {
+            const HEADER_H: f32 = 34.0;
+            const ROW_STRIDE: f32 = 70.0;
+            const ROW_H: f32 = 62.0;
+            let row_top = HEADER_H + (next as f32) * ROW_STRIDE;
+            let row_bottom = row_top + ROW_H;
+            let current = -f32::from(self.search_results_scroll.offset().y);
+            let max_offset = f32::from(self.search_results_scroll.max_offset().y).max(0.0);
+            if row_top < current {
+                let offset = (row_top - 8.0).clamp(0.0, max_offset);
+                self.search_results_scroll
+                    .set_offset(gpui::point(px(0.0), px(-offset)));
+            } else if row_bottom > current + viewport_h {
+                let offset = (row_bottom - viewport_h + 8.0).clamp(0.0, max_offset);
+                self.search_results_scroll
+                    .set_offset(gpui::point(px(0.0), px(-offset)));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens the currently selected search result (or the first result) on Enter.
+    pub(crate) fn open_selected_search_result(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let results = self.current_search_matches();
+        if results.is_empty() {
+            return false;
+        }
+        let idx = self.search_selected_index.min(results.len() - 1);
+        if let Some(entry) = results.into_iter().nth(idx) {
+            self.open_search_result(entry, cx);
+            self.focus.focus(window, cx);
+            return true;
+        }
+        false
     }
 
     /// The single setting-row entry point for every Settings page and widget card.

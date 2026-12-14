@@ -2,6 +2,24 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 use crate::*;
 
+// GPUI test windows have no HWND or Common Controls v6 activation context, so
+// static `comctl32.dll` v6 subclass imports must stay out of test binaries.
+#[cfg(not(test))]
+fn begin_hotkey_capture_hwnd(hwnd: isize) {
+    hotkey_capture::begin(hwnd);
+}
+
+#[cfg(test)]
+fn begin_hotkey_capture_hwnd(_hwnd: isize) {}
+
+#[cfg(not(test))]
+fn end_hotkey_capture_hwnd(hwnd: isize) {
+    hotkey_capture::end(hwnd);
+}
+
+#[cfg(test)]
+fn end_hotkey_capture_hwnd(_hwnd: isize) {}
+
 impl SettingsView {
     // ---- Settings feature panels --------------------------------------------
     pub(crate) fn window_hwnd(window: &Window) -> usize {
@@ -132,7 +150,7 @@ impl SettingsView {
             modifiers: 0,
             generation,
         });
-        hotkey_capture::begin(hwnd);
+        begin_hotkey_capture_hwnd(hwnd);
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -165,7 +183,7 @@ impl SettingsView {
         if self.recording_hotkey.take().is_some() {
             self.recording_generation = self.recording_generation.wrapping_add(1);
             self.hotkey_error = None;
-            hotkey_capture::end(hwnd);
+            end_hotkey_capture_hwnd(hwnd);
             cx.notify();
         }
     }
@@ -200,7 +218,7 @@ impl SettingsView {
                 CaptureEvent::Cancel => {
                     self.recording_hotkey = None;
                     self.hotkey_error = None;
-                    hotkey_capture::end(hwnd);
+                    end_hotkey_capture_hwnd(hwnd);
                     cx.notify();
                     return false;
                 }
@@ -209,7 +227,7 @@ impl SettingsView {
                     if vk == 0x1B && modifiers == 0 {
                         self.recording_hotkey = None;
                         self.hotkey_error = None;
-                        hotkey_capture::end(hwnd);
+                        end_hotkey_capture_hwnd(hwnd);
                         cx.notify();
                         return false;
                     }
@@ -220,7 +238,7 @@ impl SettingsView {
                             .set_value(&mut self.settings, "Disabled".to_owned());
                         self.recording_hotkey = None;
                         self.hotkey_error = None;
-                        hotkey_capture::end(hwnd);
+                        end_hotkey_capture_hwnd(hwnd);
                         self.auto_save(cx);
                         return false;
                     }
@@ -256,7 +274,7 @@ impl SettingsView {
                                 rec.slot.set_value(&mut self.settings, binding.display);
                                 self.recording_hotkey = None;
                                 self.hotkey_error = None;
-                                hotkey_capture::end(hwnd);
+                                end_hotkey_capture_hwnd(hwnd);
                                 self.auto_save(cx);
                                 return false;
                             }
