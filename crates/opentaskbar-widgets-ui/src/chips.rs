@@ -1261,7 +1261,11 @@ impl WidgetRuntime {
                         .unwrap_or_default();
                     let live_count = cache.live_count();
                     let label = twitch_primary_label(&configured_channels, &cache);
-                    let detail = twitch_live_detail(&configured_channels, &cache, unix_now());
+                    let detail = twitch_live_detail(
+                        &configured_channels,
+                        &cache,
+                        telemetry::unix_now_secs_i64(),
+                    );
                     (live_count, label, live_channel_pill(&detail))
                 };
                 WidgetChipSpec::Twitch {
@@ -1278,7 +1282,8 @@ impl WidgetRuntime {
                 let (live_count, primary_viewers, primary_followers, live) =
                     self.kick.lock().map_or((0, 0, None, None), |cache| {
                         let primary = cache.primary_channel();
-                        let detail = kick_live_detail(&channels, &cache, unix_now());
+                        let detail =
+                            kick_live_detail(&channels, &cache, telemetry::unix_now_secs_i64());
                         (
                             cache.live_count(),
                             primary.map_or(0, |ch| ch.viewers),

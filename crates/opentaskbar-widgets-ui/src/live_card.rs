@@ -577,13 +577,6 @@ pub fn video_playback_pill(detail: &IslandLiveDetail) -> Option<VideoPlaybackPil
     })
 }
 
-/// Current UTC Unix time in seconds (0 if the system clock predates the epoch).
-pub fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 impl WidgetRuntime {
     /// Expanded live card for `id`, or `None` for other widgets.
     pub fn island_live_detail(
@@ -594,11 +587,19 @@ impl WidgetRuntime {
         Some(match LivePlatform::from_widget_id(id)? {
             LivePlatform::Twitch => {
                 let cache = self.twitch.lock().map(|g| g.clone()).unwrap_or_default();
-                twitch_live_detail(&twitch_channels(settings), &cache, unix_now())
+                twitch_live_detail(
+                    &twitch_channels(settings),
+                    &cache,
+                    telemetry::unix_now_secs_i64(),
+                )
             }
             LivePlatform::Kick => {
                 let cache = self.kick.lock().map(|g| g.clone()).unwrap_or_default();
-                kick_live_detail(&kick_channels(settings), &cache, unix_now())
+                kick_live_detail(
+                    &kick_channels(settings),
+                    &cache,
+                    telemetry::unix_now_secs_i64(),
+                )
             }
             LivePlatform::YouTube => {
                 let configured = telemetry::social_is_configured(

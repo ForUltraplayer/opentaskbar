@@ -240,12 +240,7 @@ pub fn refresh_email_activity(
             force,
         },
         fetch_email_snapshot,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     );
 }
 
@@ -688,7 +683,7 @@ fn fetch_email_snapshot(
     google_client_id: String,
     previous: Option<EmailActivitySnapshot>,
 ) -> Result<EmailActivitySnapshot, EmailFetchError> {
-    let now_unix = unix_now();
+    let now_unix = unix_now_secs();
     let mut accounts: Vec<EmailAccountSnapshot> = Vec::new();
     let mut client_changed = false;
     let gmail_vault_peek = read_gmail_vault().map_err(|_| EmailFetchError::Failed)?;
@@ -1115,12 +1110,6 @@ fn write_gmail_vault(vault: &GmailCredentialVault) -> Result<(), ()> {
         return Err(());
     }
     Ok(())
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
 }
 
 #[cfg(test)]

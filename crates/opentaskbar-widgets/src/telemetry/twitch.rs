@@ -318,12 +318,7 @@ fn twitch_cache_key(channels: &[String]) -> String {
 /// network) while disabled/unconfigured, cooling down after a failure, or before the
 /// three-minute polling interval elapses.
 pub fn refresh_twitch(cache: &Arc<Mutex<TwitchCache>>, channels: &[String], force: bool) {
-    refresh_twitch_with_spawner(cache, channels, force, |name, work| {
-        std::thread::Builder::new()
-            .name(name)
-            .spawn(work)
-            .map(|_| ())
-    });
+    refresh_twitch_with_spawner(cache, channels, force, spawn_named);
 }
 
 pub(crate) fn refresh_twitch_with_spawner<S>(

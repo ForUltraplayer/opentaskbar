@@ -17,24 +17,31 @@ pub struct HttpCfg<'a> {
     method: &'a str,
     host: &'a str,
     path: &'a str,
+    port: u16,
     headers: &'a [(&'a str, &'a str)],
     body: Option<&'a str>,
     timeouts: (i32, i32, i32, i32),
     /// Only AI full-detail requests need `Retry-After`; weather calls skip the extra query.
     retry_after: bool,
     follow_redirects: bool,
+    max_response_bytes: usize,
+    /// Conditional GET tag sent as `If-None-Match` (blank counts as absent).
+    etag: Option<&'a str>,
+    /// Capture the response `ETag` (calendar feeds); implies reading `Retry-After`.
+    capture_etag: bool,
 }
 
 pub struct HttpReply {
     pub(crate) status: u32,
     pub(crate) body: String,
     pub(crate) retry_after: Option<u32>,
+    pub(crate) etag: Option<String>,
 }
 
 /// One HTTPS request pipeline shared by `winhttp_get` and `winhttp_json`.
 pub fn winhttp_request(cfg: &HttpCfg<'_>) -> Option<HttpReply> {
     let mut http_cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
-    http_cfg.port = HTTPS_PORT;
+    http_cfg.port = cfg.port;
     http_cfg.follow_redirects = cfg.follow_redirects;
     http_cfg.timeouts = [
         cfg.timeouts.0 as u32,
@@ -47,26 +54,46 @@ pub fn winhttp_request(cfg: &HttpCfg<'_>) -> Option<HttpReply> {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    if let Some(tag) = cfg.etag.map(str::trim).filter(|tag| !tag.is_empty()) {
+        http_cfg
+            .headers
+            .push(("If-None-Match".to_owned(), tag.to_owned()));
+    }
     if let Some(body) = cfg.body {
         http_cfg.body = body.as_bytes().to_vec();
     }
-    http_cfg.max_response_bytes = Some(HTTP_MAX_BODY_BYTES);
+    http_cfg.max_response_bytes = Some(cfg.max_response_bytes);
     let mut raw = Vec::new();
-    let (status, retry_after) = opentaskbar_platform::http::request_with_meta(
-        &http_cfg,
-        cfg.host,
-        cfg.path,
-        cfg.method,
-        cfg.retry_after,
-        |chunk| {
-            raw.extend_from_slice(chunk);
-            true
-        },
-    )?;
+    let (status, retry_after, etag) = if cfg.capture_etag {
+        opentaskbar_platform::http::request_with_etag(
+            &http_cfg,
+            cfg.host,
+            cfg.path,
+            cfg.method,
+            |chunk| {
+                raw.extend_from_slice(chunk);
+                true
+            },
+        )?
+    } else {
+        let (status, retry_after) = opentaskbar_platform::http::request_with_meta(
+            &http_cfg,
+            cfg.host,
+            cfg.path,
+            cfg.method,
+            cfg.retry_after,
+            |chunk| {
+                raw.extend_from_slice(chunk);
+                true
+            },
+        )?;
+        (status, retry_after, None)
+    };
     Some(HttpReply {
         status,
         body: String::from_utf8_lossy(&raw).into_owned(),
         retry_after,
+        etag,
     })
 }
 
@@ -79,33 +106,21 @@ pub fn winhttp_get_catalog(
     path: &str,
     extra_headers: &[(&str, &str)],
 ) -> Option<(u32, String)> {
-    let mut http_cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
-    http_cfg.port = HTTPS_PORT;
-    http_cfg.follow_redirects = true;
-    http_cfg.timeouts = [
-        HTTP_TIMEOUTS_AI.0 as u32,
-        HTTP_TIMEOUTS_AI.1 as u32,
-        HTTP_TIMEOUTS_AI.2 as u32,
-        HTTP_TIMEOUTS_AI.3 as u32,
-    ];
-    http_cfg.headers = extra_headers
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    http_cfg.max_response_bytes = Some(CATALOG_MAX_BODY_BYTES);
-    let mut raw = Vec::new();
-    let (status, _) = opentaskbar_platform::http::request_with_meta(
-        &http_cfg,
+    winhttp_request(&HttpCfg {
+        method: "GET",
         host,
         path,
-        "GET",
-        false,
-        |chunk| {
-            raw.extend_from_slice(chunk);
-            true
-        },
-    )?;
-    Some((status, String::from_utf8_lossy(&raw).into_owned()))
+        port: HTTPS_PORT,
+        headers: extra_headers,
+        body: None,
+        timeouts: HTTP_TIMEOUTS_AI,
+        retry_after: false,
+        follow_redirects: true,
+        max_response_bytes: CATALOG_MAX_BODY_BYTES,
+        etag: None,
+        capture_etag: false,
+    })
+    .map(|reply| (reply.status, reply.body))
 }
 
 /// Fast GET (weather / CLI snapshots). No `Retry-After` query, 4/4/5/6 s timeouts.
@@ -118,11 +133,15 @@ pub fn winhttp_get(
         method: "GET",
         host,
         path,
+        port: HTTPS_PORT,
         headers: extra_headers,
         body: None,
         timeouts: HTTP_TIMEOUTS_FAST,
         retry_after: false,
         follow_redirects: true,
+        max_response_bytes: HTTP_MAX_BODY_BYTES,
+        etag: None,
+        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body))
 }
@@ -139,11 +158,15 @@ pub fn winhttp_json(
         method,
         host,
         path,
+        port: HTTPS_PORT,
         headers,
         body,
         timeouts: HTTP_TIMEOUTS_AI,
         retry_after: true,
         follow_redirects: true,
+        max_response_bytes: HTTP_MAX_BODY_BYTES,
+        etag: None,
+        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body, reply.retry_after))
 }
@@ -159,11 +182,15 @@ pub(super) fn winhttp_developer_json(
         method: if body.is_some() { "POST" } else { "GET" },
         host,
         path,
+        port: HTTPS_PORT,
         headers,
         body,
         timeouts: HTTP_TIMEOUTS_FAST,
         retry_after: true,
         follow_redirects: false,
+        max_response_bytes: HTTP_MAX_BODY_BYTES,
+        etag: None,
+        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body, reply.retry_after))
 }
@@ -179,38 +206,21 @@ pub(super) fn winhttp_calendar_ics(
     path: &str,
     etag: Option<&str>,
 ) -> Option<(u32, String, Option<u32>, Option<String>)> {
-    let mut http_cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
-    http_cfg.port = port;
-    http_cfg.secure = true;
-    http_cfg.follow_redirects = true;
-    http_cfg.timeouts = [
-        HTTP_TIMEOUTS_AI.0 as u32,
-        HTTP_TIMEOUTS_AI.1 as u32,
-        HTTP_TIMEOUTS_AI.2 as u32,
-        HTTP_TIMEOUTS_AI.3 as u32,
-    ];
-    http_cfg.headers.push((
-        "Accept".to_owned(),
-        "text/calendar, text/plain;q=0.9".to_owned(),
-    ));
-    if let Some(tag) = etag.map(str::trim).filter(|t| !t.is_empty()) {
-        http_cfg
-            .headers
-            .push(("If-None-Match".to_owned(), tag.to_owned()));
-    }
-    http_cfg.max_response_bytes = Some(CALENDAR_MAX_BODY_BYTES);
-    let mut raw = Vec::new();
-    let (status, retry_after, next_etag) =
-        opentaskbar_platform::http::request_with_etag(&http_cfg, host, path, "GET", |chunk| {
-            raw.extend_from_slice(chunk);
-            true
-        })?;
-    Some((
-        status,
-        String::from_utf8_lossy(&raw).into_owned(),
-        retry_after,
-        next_etag,
-    ))
+    let reply = winhttp_request(&HttpCfg {
+        method: "GET",
+        host,
+        path,
+        port,
+        headers: &[("Accept", "text/calendar, text/plain;q=0.9")],
+        body: None,
+        timeouts: HTTP_TIMEOUTS_AI,
+        retry_after: true,
+        follow_redirects: true,
+        max_response_bytes: CALENDAR_MAX_BODY_BYTES,
+        etag,
+        capture_etag: true,
+    })?;
+    Some((reply.status, reply.body, reply.retry_after, reply.etag))
 }
 
 // --- ISO-8601 parsing (Howard Hinnant's Gregorian algorithm) ---

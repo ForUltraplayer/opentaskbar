@@ -117,12 +117,7 @@ pub fn refresh_crypto(
         move |list, quote, hours| {
             fetch_kraken_crypto_snapshot(list, quote, hours, include_day_change)
         },
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     );
 }
 
@@ -273,9 +268,9 @@ fn complete_crypto_fetch(
                 .filter(|asset| asset.status == CryptoAssetStatus::Available);
             let stale_after = period_interval_seconds(period_hours).saturating_mul(2);
             let stale = available.clone().any(|asset| {
-                asset.last_closed_at_unix.is_some_and(|closed| {
-                    current_unix_seconds().saturating_sub(closed) > stale_after
-                })
+                asset
+                    .last_closed_at_unix
+                    .is_some_and(|closed| unix_now_secs().saturating_sub(closed) > stale_after)
             });
             guard.status = if available.count() == 0 {
                 CryptoStatus::Unavailable
@@ -380,7 +375,7 @@ fn fetch_kraken_crypto_snapshot(
         watchlist: watchlist.to_vec(),
         quote: quote.to_owned(),
         period_hours,
-        retrieved_at_unix_ms: current_unix_millis(),
+        retrieved_at_unix_ms: unix_now_millis(),
         assets,
     }))
 }
@@ -601,28 +596,36 @@ pub fn reload_crypto_catalog() {
 }
 
 fn spawn_crypto_catalog_worker(lock: &'static Mutex<CryptoCatalogState>) {
-    let _ = std::thread::Builder::new()
-        .name("otb-crypto-catalog".to_owned())
-        .spawn(move || {
-            let parsed = winhttp_get_catalog(
+    ensure_catalog_worker(
+        lock,
+        "otb-crypto-catalog",
+        || {
+            winhttp_get_catalog(
                 KRAKEN_HOST,
                 "/0/public/AssetPairs",
                 &[("Accept", "application/json")],
             )
             .filter(|(status, _)| *status == 200)
-            .and_then(|(_, body)| parse_kraken_asset_pairs(&body));
+            .and_then(|(_, body)| parse_kraken_asset_pairs(&body))
+        },
+        |lock, catalog| {
+            if catalog.quotes.is_empty() {
+                return false;
+            }
             let mut guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(catalog) = parsed
-                && !catalog.quotes.is_empty()
-            {
-                guard.catalog = catalog;
-                guard.status = SymbolCatalogStatus::Ready;
-            } else {
-                guard.status = SymbolCatalogStatus::Failed;
-            }
-        });
+            guard.catalog = catalog;
+            guard.status = SymbolCatalogStatus::Ready;
+            true
+        },
+    );
+}
+
+impl CatalogStatusState for CryptoCatalogState {
+    fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus {
+        &mut self.status
+    }
 }
 
 fn normalize_kraken_ticker(raw: &str) -> String {
@@ -683,18 +686,4 @@ fn crypto_period_config(period_hours: u32) -> Option<(u32, usize)> {
 
 fn period_interval_seconds(period_hours: u32) -> u64 {
     crypto_period_config(period_hours).map_or(0, |(interval, _)| u64::from(interval) * 60)
-}
-
-fn current_unix_seconds() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
-}
-
-fn current_unix_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| {
-            duration.as_millis().min(u128::from(u64::MAX)) as u64
-        })
 }

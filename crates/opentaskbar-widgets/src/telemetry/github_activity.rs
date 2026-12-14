@@ -137,12 +137,7 @@ pub fn refresh_github_activity(
             force,
         },
         fetch_github_activity,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     );
 }
 

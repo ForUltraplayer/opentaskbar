@@ -843,12 +843,7 @@ pub fn refresh_weather(
     place: Option<&opentaskbar_core::settings::WeatherPlace>,
     force: bool,
 ) {
-    refresh_weather_with_spawner(cache, city, place, force, |name, work| {
-        std::thread::Builder::new()
-            .name(name)
-            .spawn(work)
-            .map(|_| ())
-    });
+    refresh_weather_with_spawner(cache, city, place, force, spawn_named);
 }
 
 /// Clears the weather `loading` flag when the worker exits without reaching

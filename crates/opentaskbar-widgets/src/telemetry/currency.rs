@@ -604,7 +604,7 @@ pub(super) fn build_yahoo_fx_snapshot(
         quote,
         published_on: current.0.clone(),
         latest_reference_date: current.0.clone(),
-        retrieved_at_unix_ms: current_unix_millis(),
+        retrieved_at_unix_ms: unix_now_millis(),
         rate: current.1,
         change_percent,
         history,
@@ -700,7 +700,7 @@ pub(super) fn build_open_er_snapshot(
         quote,
         published_on: fx.date.clone(),
         latest_reference_date: fx.date.clone(),
-        retrieved_at_unix_ms: current_unix_millis(),
+        retrieved_at_unix_ms: unix_now_millis(),
         rate,
         change_percent: None,
         history: vec![CurrencyRatePoint {
@@ -872,37 +872,53 @@ pub fn reload_currency_catalog() {
     spawn_currency_catalog_worker(lock);
 }
 
+enum CurrencyCatalogFetch {
+    OpenErCodes(Vec<String>),
+    // ECB rates were already recorded (which locks and sets Ready itself).
+    RecordedFromEcb,
+}
+
 fn spawn_currency_catalog_worker(lock: &'static Mutex<CurrencyCatalogState>) {
-    let _ = std::thread::Builder::new()
-        .name("otb-currency-catalog".to_owned())
-        .spawn(move || {
+    ensure_catalog_worker(
+        lock,
+        "otb-currency-catalog",
+        || {
             if let Ok(fx) = fetch_open_er_snapshot() {
                 let codes: Vec<String> = fx.rates.keys().cloned().collect();
                 if !codes.is_empty() {
-                    let mut guard = lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.codes = codes;
-                    guard.status = SymbolCatalogStatus::Ready;
-                    drop(guard);
-                    return;
+                    return Some(CurrencyCatalogFetch::OpenErCodes(codes));
                 }
             }
             let parsed =
                 winhttp_get_catalog(ECB_HOST, ecb_catalog_path(), &[("Accept", "text/csv")])
                     .filter(|(status, _)| *status == 200)
                     .and_then(|(_, body)| parse_ecb_rates_csv(&body).ok());
-            if let Some(rates) = parsed
-                && !rates.is_empty()
-            {
-                record_currency_catalog_from_rates(&rates);
-                return;
+            match parsed {
+                Some(rates) if !rates.is_empty() => {
+                    record_currency_catalog_from_rates(&rates);
+                    Some(CurrencyCatalogFetch::RecordedFromEcb)
+                }
+                _ => None,
             }
-            let mut guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.status = SymbolCatalogStatus::Failed;
-        });
+        },
+        |lock, fetched| match fetched {
+            CurrencyCatalogFetch::OpenErCodes(codes) => {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.codes = codes;
+                guard.status = SymbolCatalogStatus::Ready;
+                true
+            }
+            CurrencyCatalogFetch::RecordedFromEcb => true,
+        },
+    );
+}
+
+impl CatalogStatusState for CurrencyCatalogState {
+    fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus {
+        &mut self.status
+    }
 }
 
 pub(super) fn parse_ecb_rates_csv(body: &str) -> Result<EcbRates, String> {
@@ -1052,7 +1068,7 @@ pub(super) fn build_currency_snapshot(
         quote,
         published_on: current.0.to_owned(),
         latest_reference_date,
-        retrieved_at_unix_ms: current_unix_millis(),
+        retrieved_at_unix_ms: unix_now_millis(),
         rate: current.1,
         change_percent,
         history,
@@ -1074,14 +1090,6 @@ fn rate_on_date(series: Option<&BTreeMap<String, f64>>, code: &str, date: &str) 
     } else {
         series?.get(date).copied()
     }
-}
-
-fn current_unix_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| {
-            duration.as_millis().min(u128::from(u64::MAX)) as u64
-        })
 }
 
 #[cfg(test)]

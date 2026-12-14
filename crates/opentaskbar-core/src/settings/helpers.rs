@@ -69,6 +69,109 @@ where
 // `JsonStringEnumConverter` writes `[Flags]` enums as "None", "All" or "A, B"; older files
 // sometimes carry raw integers. Both representations must round-trip.
 
+macro_rules! bool_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> bool {
+                self.extra_bool($key, $default)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: bool) {
+                self.set_extra_bool($key, $param);
+            }
+        )+
+    };
+}
+
+macro_rules! u32_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr, $min:expr, $max:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> u32 {
+                self.extra_u32_clamped($key, $default, $min, $max)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: u32) {
+                self.set_extra_u32_clamped($key, $param, $min, $max);
+            }
+        )+
+    };
+}
+
+macro_rules! usize_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr, $min:expr, $max:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> usize {
+                self.extra_usize_clamped($key, $default, $min, $max)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: usize) {
+                self.set_extra_usize_clamped($key, $param, $min, $max);
+            }
+        )+
+    };
+}
+
+macro_rules! string_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> String {
+                self.extra_string($key)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: String) {
+                self.set_extra_string($key, $param);
+            }
+        )+
+    };
+}
+
+macro_rules! string_list_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> Vec<String> {
+                self.extra_string_list($key)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: Vec<String>) {
+                self.set_extra_string_list($key, $param);
+            }
+        )+
+    };
+}
+
+macro_rules! currency_settings {
+    ($( $(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $key:literal, $default:expr );+ $(;)?) => {
+        $(
+            $(#[doc = $gdoc])*
+            pub fn $get(&self) -> String {
+                self.currency_code($key, $default)
+            }
+            $(#[doc = $sdoc])*
+            pub fn $set(&mut self, $param: String) {
+                self.set_currency_code($key, &$param);
+            }
+        )+
+    };
+}
+
+macro_rules! enum_setting {
+    ($(#[doc = $gdoc:expr])* $get:ident, $(#[doc = $sdoc:expr])* $set:ident, $param:ident, $ty:path, $key:literal, $default:expr, [$(($variant:expr, $name:literal)),+ $(,)?]) => {
+        $(#[doc = $gdoc])*
+        pub fn $get(&self) -> $ty {
+            self.extra_enum($key, $default, &[$(( $variant, $name )),+])
+        }
+        $(#[doc = $sdoc])*
+        pub fn $set(&mut self, $param: $ty) {
+            self.set_extra_enum($key, $param, &[$(( $variant, $name )),+])
+        }
+    };
+}
+
 impl DockSettings {
     /// Effective launcher hotkey: custom text wins over the persisted enum choice.
     /// `"Disabled"`, `"Backspace"`, `"Esc"` and `"Escape"` are explicit opt-outs and never
@@ -99,92 +202,46 @@ impl DockSettings {
         (digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(raw)
     }
 
-    pub fn dynamic_island_style(&self) -> DynamicIslandStyle {
-        match self
-            .extra
-            .get("DynamicIslandStyle")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Floating") => DynamicIslandStyle::Floating,
-            _ => DynamicIslandStyle::Notch,
-        }
-    }
+    enum_setting!(
+        dynamic_island_style,
+        set_dynamic_island_style,
+        style,
+        DynamicIslandStyle,
+        "DynamicIslandStyle",
+        DynamicIslandStyle::Notch,
+        [
+            (DynamicIslandStyle::Notch, "Notch"),
+            (DynamicIslandStyle::Floating, "Floating")
+        ]
+    );
 
-    pub fn set_dynamic_island_style(&mut self, style: DynamicIslandStyle) {
-        let value = match style {
-            DynamicIslandStyle::Notch => "Notch",
-            DynamicIslandStyle::Floating => "Floating",
-        };
-        self.extra.insert(
-            "DynamicIslandStyle".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
+    enum_setting!(
+        dynamic_island_layout,
+        set_dynamic_island_layout,
+        layout,
+        DynamicIslandLayout,
+        "DynamicIslandLayout",
+        DynamicIslandLayout::Paged,
+        [
+            (DynamicIslandLayout::Paged, "Paged"),
+            (DynamicIslandLayout::Strip, "Strip")
+        ]
+    );
 
-    pub fn dynamic_island_layout(&self) -> DynamicIslandLayout {
-        match self
-            .extra
-            .get("DynamicIslandLayout")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Strip") => DynamicIslandLayout::Strip,
-            _ => DynamicIslandLayout::Paged,
-        }
-    }
-
-    pub fn set_dynamic_island_layout(&mut self, layout: DynamicIslandLayout) {
-        let value = match layout {
-            DynamicIslandLayout::Paged => "Paged",
-            DynamicIslandLayout::Strip => "Strip",
-        };
-        self.extra.insert(
-            "DynamicIslandLayout".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
-
-    pub fn dynamic_island_show_focus_widgets(&self) -> bool {
-        self.extra
-            .get("DynamicIslandShowFocusWidgets")
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
-    }
-
-    pub fn set_dynamic_island_show_focus_widgets(&mut self, enabled: bool) {
-        self.extra.insert(
-            "DynamicIslandShowFocusWidgets".to_owned(),
-            Value::Bool(enabled),
-        );
+    bool_settings! {
+        dynamic_island_show_focus_widgets, set_dynamic_island_show_focus_widgets, enabled, "DynamicIslandShowFocusWidgets", true;
     }
 
     pub fn shrink_priority_bias(&self) -> i32 {
-        self.extra
-            .get("ShrinkPriority")
-            .and_then(Value::as_i64)
-            .map_or(0, |value| value.clamp(-10, 10) as i32)
+        self.extra_i32_clamped("ShrinkPriority", 0, -10, 10)
     }
 
     pub fn set_shrink_priority_bias(&mut self, value: i32) {
-        self.extra.insert(
-            "ShrinkPriority".to_owned(),
-            Value::from(value.clamp(-10, 10)),
-        );
+        self.set_extra_i32_clamped("ShrinkPriority", value, -10, 10);
     }
 
-    pub fn countdown_default_minutes(&self) -> u32 {
-        self.extra
-            .get("CountdownDefaultMinutes")
-            .and_then(Value::as_i64)
-            .map_or(15, |value| value.clamp(1, 180) as u32)
-    }
-
-    pub fn set_countdown_default_minutes(&mut self, minutes: u32) {
-        self.extra.insert(
-            "CountdownDefaultMinutes".to_owned(),
-            Value::from(minutes.clamp(1, 180)),
-        );
+    u32_settings! {
+        countdown_default_minutes, set_countdown_default_minutes, minutes, "CountdownDefaultMinutes", 15, 1, 180;
     }
 
     pub(crate) fn extra_bool(&self, key: &str, default: bool) -> bool {
@@ -304,105 +361,96 @@ impl DockSettings {
         }
     }
 
+    pub(crate) fn extra_i32_clamped(&self, key: &str, default: i32, min: i32, max: i32) -> i32 {
+        self.extra
+            .get(key)
+            .and_then(Value::as_i64)
+            .map_or(default, |value| {
+                value.clamp(i64::from(min), i64::from(max)) as i32
+            })
+    }
+
+    pub(crate) fn set_extra_i32_clamped(&mut self, key: &str, value: i32, min: i32, max: i32) {
+        self.extra
+            .insert(key.to_owned(), Value::from(value.clamp(min, max)));
+    }
+
+    pub(crate) fn extra_enum<E: Copy + PartialEq>(
+        &self,
+        key: &str,
+        default: E,
+        variants: &[(E, &str)],
+    ) -> E {
+        let raw = self.extra.get(key).and_then(Value::as_str).map(str::trim);
+        variants
+            .iter()
+            .find(|(_, name)| raw.is_some_and(|value| value.eq_ignore_ascii_case(name)))
+            .map_or(default, |(variant, _)| *variant)
+    }
+
+    pub(crate) fn set_extra_enum<E: Copy + PartialEq>(
+        &mut self,
+        key: &str,
+        value: E,
+        variants: &[(E, &str)],
+    ) {
+        // Variant tables cover every variant of their enum; an unknown value
+        // removes the key, which reads back as the default.
+        match variants.iter().find(|(variant, _)| *variant == value) {
+            Some((_, name)) => {
+                self.extra
+                    .insert(key.to_owned(), Value::String((*name).to_owned()));
+            }
+            None => {
+                self.extra.remove(key);
+            }
+        }
+    }
+
     // ---- N4 Dynamic Island Smart Behavior ----
 
-    pub fn dynamic_island_idle_mode(&self) -> DynamicIslandIdleMode {
-        match self
-            .extra
-            .get("DynamicIslandIdleMode")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Minimal") => DynamicIslandIdleMode::Minimal,
-            Some(value) if value.eq_ignore_ascii_case("Closed") => DynamicIslandIdleMode::Closed,
-            _ => DynamicIslandIdleMode::Full,
-        }
+    enum_setting!(
+        dynamic_island_idle_mode,
+        set_dynamic_island_idle_mode,
+        v,
+        DynamicIslandIdleMode,
+        "DynamicIslandIdleMode",
+        DynamicIslandIdleMode::Full,
+        [
+            (DynamicIslandIdleMode::Full, "Full"),
+            (DynamicIslandIdleMode::Minimal, "Minimal"),
+            (DynamicIslandIdleMode::Closed, "Closed")
+        ]
+    );
+
+    enum_setting!(
+        dynamic_island_closed_display,
+        set_dynamic_island_closed_display,
+        v,
+        DynamicIslandClosedDisplay,
+        "DynamicIslandClosedDisplay",
+        DynamicIslandClosedDisplay::MinimalLine,
+        [
+            (DynamicIslandClosedDisplay::MinimalLine, "MinimalLine"),
+            (DynamicIslandClosedDisplay::Clock, "Clock"),
+            (DynamicIslandClosedDisplay::Music, "Music"),
+            (DynamicIslandClosedDisplay::AiUsage, "AiUsage"),
+            (DynamicIslandClosedDisplay::Hidden, "Hidden")
+        ]
+    );
+
+    bool_settings! {
+        dynamic_island_hover_expand, set_dynamic_island_hover_expand, enabled, "DynamicIslandHoverExpand", false;
     }
 
-    pub fn set_dynamic_island_idle_mode(&mut self, v: DynamicIslandIdleMode) {
-        let value = match v {
-            DynamicIslandIdleMode::Full => "Full",
-            DynamicIslandIdleMode::Minimal => "Minimal",
-            DynamicIslandIdleMode::Closed => "Closed",
-        };
-        self.extra.insert(
-            "DynamicIslandIdleMode".to_owned(),
-            Value::String(value.to_owned()),
-        );
+    u32_settings! {
+        dynamic_island_hover_delay_ms, set_dynamic_island_hover_delay_ms, ms, "DynamicIslandHoverDelayMs", 220, 80, 1000;
+        dynamic_island_auto_close_secs, set_dynamic_island_auto_close_secs, secs, "DynamicIslandAutoCloseSecs", 12, 0, 120;
     }
 
-    pub fn dynamic_island_closed_display(&self) -> DynamicIslandClosedDisplay {
-        match self
-            .extra
-            .get("DynamicIslandClosedDisplay")
-            .and_then(Value::as_str)
-            .map(str::trim)
-        {
-            Some(value) if value.eq_ignore_ascii_case("Clock") => DynamicIslandClosedDisplay::Clock,
-            Some(value) if value.eq_ignore_ascii_case("Music") => DynamicIslandClosedDisplay::Music,
-            Some(value) if value.eq_ignore_ascii_case("AiUsage") => {
-                DynamicIslandClosedDisplay::AiUsage
-            }
-            Some(value) if value.eq_ignore_ascii_case("Hidden") => {
-                DynamicIslandClosedDisplay::Hidden
-            }
-            _ => DynamicIslandClosedDisplay::MinimalLine,
-        }
-    }
-
-    pub fn set_dynamic_island_closed_display(&mut self, v: DynamicIslandClosedDisplay) {
-        let value = match v {
-            DynamicIslandClosedDisplay::MinimalLine => "MinimalLine",
-            DynamicIslandClosedDisplay::Clock => "Clock",
-            DynamicIslandClosedDisplay::Music => "Music",
-            DynamicIslandClosedDisplay::AiUsage => "AiUsage",
-            DynamicIslandClosedDisplay::Hidden => "Hidden",
-        };
-        self.extra.insert(
-            "DynamicIslandClosedDisplay".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
-
-    pub fn dynamic_island_hover_expand(&self) -> bool {
-        self.extra_bool("DynamicIslandHoverExpand", false)
-    }
-
-    pub fn set_dynamic_island_hover_expand(&mut self, enabled: bool) {
-        self.set_extra_bool("DynamicIslandHoverExpand", enabled);
-    }
-
-    pub fn dynamic_island_hover_delay_ms(&self) -> u32 {
-        self.extra_u32_clamped("DynamicIslandHoverDelayMs", 220, 80, 1000)
-    }
-
-    pub fn set_dynamic_island_hover_delay_ms(&mut self, ms: u32) {
-        self.set_extra_u32_clamped("DynamicIslandHoverDelayMs", ms, 80, 1000);
-    }
-
-    pub fn dynamic_island_auto_close_secs(&self) -> u32 {
-        self.extra_u32_clamped("DynamicIslandAutoCloseSecs", 12, 0, 120)
-    }
-
-    pub fn set_dynamic_island_auto_close_secs(&mut self, secs: u32) {
-        self.set_extra_u32_clamped("DynamicIslandAutoCloseSecs", secs, 0, 120);
-    }
-
-    pub fn dynamic_island_follow_mouse(&self) -> bool {
-        self.extra_bool("DynamicIslandFollowMouse", false)
-    }
-
-    pub fn set_dynamic_island_follow_mouse(&mut self, enabled: bool) {
-        self.set_extra_bool("DynamicIslandFollowMouse", enabled);
-    }
-
-    /// Persisted Dynamic Island pin toggle so pinned state survives app restarts.
-    pub fn dynamic_island_pinned(&self) -> bool {
-        self.extra_bool("DynamicIslandPinned", false)
-    }
-
-    pub fn set_dynamic_island_pinned(&mut self, pinned: bool) {
-        self.set_extra_bool("DynamicIslandPinned", pinned);
+    bool_settings! {
+        dynamic_island_follow_mouse, set_dynamic_island_follow_mouse, enabled, "DynamicIslandFollowMouse", false;
+        #[doc = " Persisted Dynamic Island pin toggle so pinned state survives app restarts."] dynamic_island_pinned, set_dynamic_island_pinned, pinned, "DynamicIslandPinned", false;
     }
 
     /// Per-display Dynamic Island enable/disable override (`Some(true)` = explicitly
@@ -634,154 +682,61 @@ impl DockSettings {
 
     // ---- N1 System HUDs ----
 
-    pub fn hud_volume_enabled(&self) -> bool {
-        self.extra_bool("HudVolumeEnabled", true)
+    bool_settings! {
+        hud_volume_enabled, set_hud_volume_enabled, enabled, "HudVolumeEnabled", true;
+        hud_brightness_enabled, set_hud_brightness_enabled, enabled, "HudBrightnessEnabled", true;
+        hud_capslock_enabled, set_hud_capslock_enabled, enabled, "HudCapsLockEnabled", true;
+        hud_keyboard_lang_enabled, set_hud_keyboard_lang_enabled, enabled, "HudKeyboardLangEnabled", true;
+        hud_power_enabled, set_hud_power_enabled, enabled, "HudPowerEnabled", true;
+        hud_network_enabled, set_hud_network_enabled, enabled, "HudNetworkEnabled", true;
+        hud_bluetooth_enabled, set_hud_bluetooth_enabled, enabled, "HudBluetoothEnabled", true;
     }
 
-    pub fn set_hud_volume_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudVolumeEnabled", enabled);
-    }
-
-    pub fn hud_brightness_enabled(&self) -> bool {
-        self.extra_bool("HudBrightnessEnabled", true)
-    }
-
-    pub fn set_hud_brightness_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudBrightnessEnabled", enabled);
-    }
-
-    pub fn hud_capslock_enabled(&self) -> bool {
-        self.extra_bool("HudCapsLockEnabled", true)
-    }
-
-    pub fn set_hud_capslock_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudCapsLockEnabled", enabled);
-    }
-
-    pub fn hud_keyboard_lang_enabled(&self) -> bool {
-        self.extra_bool("HudKeyboardLangEnabled", true)
-    }
-
-    pub fn set_hud_keyboard_lang_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudKeyboardLangEnabled", enabled);
-    }
-
-    pub fn hud_power_enabled(&self) -> bool {
-        self.extra_bool("HudPowerEnabled", true)
-    }
-
-    pub fn set_hud_power_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudPowerEnabled", enabled);
-    }
-
-    pub fn hud_network_enabled(&self) -> bool {
-        self.extra_bool("HudNetworkEnabled", true)
-    }
-
-    pub fn set_hud_network_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudNetworkEnabled", enabled);
-    }
-
-    pub fn hud_bluetooth_enabled(&self) -> bool {
-        self.extra_bool("HudBluetoothEnabled", true)
-    }
-
-    pub fn set_hud_bluetooth_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("HudBluetoothEnabled", enabled);
-    }
-
-    pub fn hud_duration_ms(&self) -> u32 {
-        self.extra_u32_clamped("HudDurationMs", 1600, 600, 6000)
-    }
-
-    pub fn set_hud_duration_ms(&mut self, ms: u32) {
-        self.set_extra_u32_clamped("HudDurationMs", ms, 600, 6000);
+    u32_settings! {
+        hud_duration_ms, set_hud_duration_ms, ms, "HudDurationMs", 1600, 600, 6000;
     }
 
     // ---- O5 Windows Notification Mirroring ----
 
-    pub fn island_notifications_enabled(&self) -> bool {
-        self.extra_bool("IslandNotificationsEnabled", true)
+    bool_settings! {
+        island_notifications_enabled, set_island_notifications_enabled, enabled, "IslandNotificationsEnabled", true;
     }
 
-    pub fn set_island_notifications_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("IslandNotificationsEnabled", enabled);
+    u32_settings! {
+        island_notifications_duration_ms, set_island_notifications_duration_ms, ms, "IslandNotificationsDurationMs", 4500, 1500, 12000;
     }
 
-    pub fn island_notifications_duration_ms(&self) -> u32 {
-        self.extra_u32_clamped("IslandNotificationsDurationMs", 4500, 1500, 12000)
+    bool_settings! {
+        island_notifications_respect_focus, set_island_notifications_respect_focus, enabled, "IslandNotificationsRespectFocus", true;
     }
 
-    pub fn set_island_notifications_duration_ms(&mut self, ms: u32) {
-        self.set_extra_u32_clamped("IslandNotificationsDurationMs", ms, 1500, 12000);
-    }
-
-    pub fn island_notifications_respect_focus(&self) -> bool {
-        self.extra_bool("IslandNotificationsRespectFocus", true)
-    }
-
-    pub fn set_island_notifications_respect_focus(&mut self, enabled: bool) {
-        self.set_extra_bool("IslandNotificationsRespectFocus", enabled);
-    }
-
-    pub fn island_notifications_muted_apps(&self) -> Vec<String> {
-        self.extra_string_list("IslandNotificationsMutedApps")
-    }
-
-    pub fn set_island_notifications_muted_apps(&mut self, apps: Vec<String>) {
-        self.set_extra_string_list("IslandNotificationsMutedApps", apps);
+    string_list_settings! {
+        island_notifications_muted_apps, set_island_notifications_muted_apps, apps, "IslandNotificationsMutedApps";
     }
 
     // ---- N2 File Shelf ----
 
-    pub fn shelf_max_items(&self) -> usize {
-        self.extra_usize_clamped("ShelfMaxItems", 16, 4, 32)
+    usize_settings! {
+        shelf_max_items, set_shelf_max_items, max_items, "ShelfMaxItems", 16, 4, 32;
     }
 
-    pub fn set_shelf_max_items(&mut self, max_items: usize) {
-        self.set_extra_usize_clamped("ShelfMaxItems", max_items, 4, 32);
-    }
-
-    pub fn shelf_confirm_clear(&self) -> bool {
-        self.extra_bool("ShelfConfirmClear", true)
-    }
-
-    pub fn set_shelf_confirm_clear(&mut self, enabled: bool) {
-        self.set_extra_bool("ShelfConfirmClear", enabled);
+    bool_settings! {
+        shelf_confirm_clear, set_shelf_confirm_clear, enabled, "ShelfConfirmClear", true;
     }
 
     // ---- Currency reference widget ----
 
-    pub fn currency_base(&self) -> String {
-        self.currency_code("CurrencyBase", "USD")
+    currency_settings! {
+        currency_base, set_currency_base, code, "CurrencyBase", "USD";
+        currency_quote, set_currency_quote, code, "CurrencyQuote", "TRY";
     }
 
-    pub fn set_currency_base(&mut self, code: String) {
-        self.set_currency_code("CurrencyBase", &code);
+    u32_settings! {
+        currency_refresh_minutes, set_currency_refresh_minutes, minutes, "CurrencyRefreshMinutes", 30, 15, 120;
     }
 
-    pub fn currency_quote(&self) -> String {
-        self.currency_code("CurrencyQuote", "TRY")
-    }
-
-    pub fn set_currency_quote(&mut self, code: String) {
-        self.set_currency_code("CurrencyQuote", &code);
-    }
-
-    pub fn currency_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("CurrencyRefreshMinutes", 30, 15, 120)
-    }
-
-    pub fn set_currency_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("CurrencyRefreshMinutes", minutes, 15, 120);
-    }
-
-    pub fn currency_show_change(&self) -> bool {
-        self.extra_bool("CurrencyShowChange", true)
-    }
-
-    pub fn set_currency_show_change(&mut self, enabled: bool) {
-        self.set_extra_bool("CurrencyShowChange", enabled);
+    bool_settings! {
+        currency_show_change, set_currency_show_change, enabled, "CurrencyShowChange", true;
     }
 
     /// Additional currency pairs, each shown as its own dock chip next to the primary one.
@@ -1267,12 +1222,8 @@ impl DockSettings {
         );
     }
 
-    pub fn crypto_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("CryptoRefreshMinutes", 5, 5, 60)
-    }
-
-    pub fn set_crypto_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("CryptoRefreshMinutes", minutes, 5, 60);
+    u32_settings! {
+        crypto_refresh_minutes, set_crypto_refresh_minutes, minutes, "CryptoRefreshMinutes", 5, 5, 60;
     }
 
     pub fn crypto_period_hours(&self) -> u32 {
@@ -1409,12 +1360,8 @@ impl DockSettings {
         );
     }
 
-    pub fn stock_market_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("StockMarketRefreshMinutes", 15, 15, 60)
-    }
-
-    pub fn set_stock_market_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("StockMarketRefreshMinutes", minutes, 15, 60);
+    u32_settings! {
+        stock_market_refresh_minutes, set_stock_market_refresh_minutes, minutes, "StockMarketRefreshMinutes", 15, 15, 60;
     }
 
     pub fn stock_market_period(&self) -> StockMarketPeriod {
@@ -1442,36 +1389,17 @@ impl DockSettings {
 
     // ---- Git Status widget ----
 
-    pub fn git_status_repo_path(&self) -> String {
-        self.extra_string("GitStatusRepoPath")
+    string_settings! {
+        git_status_repo_path, set_git_status_repo_path, path, "GitStatusRepoPath";
     }
 
-    pub fn set_git_status_repo_path(&mut self, path: String) {
-        self.set_extra_string("GitStatusRepoPath", path);
+    u32_settings! {
+        git_status_refresh_seconds, set_git_status_refresh_seconds, seconds, "GitStatusRefreshSeconds", 30, 15, 300;
     }
 
-    pub fn git_status_refresh_seconds(&self) -> u32 {
-        self.extra_u32_clamped("GitStatusRefreshSeconds", 30, 15, 300)
-    }
-
-    pub fn set_git_status_refresh_seconds(&mut self, seconds: u32) {
-        self.set_extra_u32_clamped("GitStatusRefreshSeconds", seconds, 15, 300);
-    }
-
-    pub fn git_status_show_branch(&self) -> bool {
-        self.extra_bool("GitStatusShowBranch", true)
-    }
-
-    pub fn set_git_status_show_branch(&mut self, show: bool) {
-        self.set_extra_bool("GitStatusShowBranch", show);
-    }
-
-    pub fn git_status_show_changes(&self) -> bool {
-        self.extra_bool("GitStatusShowChanges", true)
-    }
-
-    pub fn set_git_status_show_changes(&mut self, show: bool) {
-        self.set_extra_bool("GitStatusShowChanges", show);
+    bool_settings! {
+        git_status_show_branch, set_git_status_show_branch, show, "GitStatusShowBranch", true;
+        git_status_show_changes, set_git_status_show_changes, show, "GitStatusShowChanges", true;
     }
 
     /// Additional repositories, each shown as its own `gitstatus:<n>` chip
@@ -1599,20 +1527,12 @@ impl DockSettings {
         true
     }
 
-    pub fn github_activity_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("GitHubActivityRefreshMinutes", 5, 5, 60)
+    u32_settings! {
+        github_activity_refresh_minutes, set_github_activity_refresh_minutes, minutes, "GitHubActivityRefreshMinutes", 5, 5, 60;
     }
 
-    pub fn set_github_activity_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("GitHubActivityRefreshMinutes", minutes, 5, 60);
-    }
-
-    pub fn github_activity_review_alerts(&self) -> bool {
-        self.extra_bool("GitHubActivityReviewAlerts", true)
-    }
-
-    pub fn set_github_activity_review_alerts(&mut self, enabled: bool) {
-        self.set_extra_bool("GitHubActivityReviewAlerts", enabled);
+    bool_settings! {
+        github_activity_review_alerts, set_github_activity_review_alerts, enabled, "GitHubActivityReviewAlerts", true;
     }
 
     pub fn github_activity_credential_revision(&self) -> u32 {
@@ -1662,12 +1582,8 @@ impl DockSettings {
         self.extra.remove("GoogleClientId");
     }
 
-    pub fn email_refresh_minutes(&self) -> u32 {
-        self.extra_u32_clamped("EmailRefreshMinutes", 5, 5, 60)
-    }
-
-    pub fn set_email_refresh_minutes(&mut self, minutes: u32) {
-        self.set_extra_u32_clamped("EmailRefreshMinutes", minutes, 5, 60);
+    u32_settings! {
+        email_refresh_minutes, set_email_refresh_minutes, minutes, "EmailRefreshMinutes", 5, 5, 60;
     }
 
     pub fn email_credential_revision(&self) -> u32 {
@@ -1693,39 +1609,22 @@ impl DockSettings {
     // way for the user to disable deep-link activation. Registration and
     // enablement are separate concepts; this flag controls enablement.
 
-    /// Whether `opentaskbar://` deep links are honoured. Default: enabled.
-    pub fn uri_protocol_enabled(&self) -> bool {
-        self.extra_bool("UriProtocolEnabled", true)
-    }
-
-    pub fn set_uri_protocol_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("UriProtocolEnabled", enabled);
+    bool_settings! {
+        #[doc = " Whether `opentaskbar://` deep links are honoured. Default: enabled."] uri_protocol_enabled, set_uri_protocol_enabled, enabled, "UriProtocolEnabled", true;
     }
 
     // ---- N3 Clipboard History ----
 
-    pub fn clipboard_history_enabled(&self) -> bool {
-        self.extra_bool("ClipboardHistoryEnabled", false)
+    bool_settings! {
+        clipboard_history_enabled, set_clipboard_history_enabled, enabled, "ClipboardHistoryEnabled", false;
     }
 
-    pub fn set_clipboard_history_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("ClipboardHistoryEnabled", enabled);
+    usize_settings! {
+        clipboard_max_items, set_clipboard_max_items, max_items, "ClipboardMaxItems", 50, 5, 50;
     }
 
-    pub fn clipboard_max_items(&self) -> usize {
-        self.extra_usize_clamped("ClipboardMaxItems", 50, 5, 50)
-    }
-
-    pub fn set_clipboard_max_items(&mut self, max_items: usize) {
-        self.set_extra_usize_clamped("ClipboardMaxItems", max_items, 5, 50);
-    }
-
-    pub fn clipboard_retention_days(&self) -> u32 {
-        self.extra_u32_clamped("ClipboardRetentionDays", 7, 1, 30)
-    }
-
-    pub fn set_clipboard_retention_days(&mut self, days: u32) {
-        self.set_extra_u32_clamped("ClipboardRetentionDays", days, 1, 30);
+    u32_settings! {
+        clipboard_retention_days, set_clipboard_retention_days, days, "ClipboardRetentionDays", 7, 1, 30;
     }
 
     pub fn clipboard_excluded_apps(&self) -> Vec<String> {
@@ -1748,28 +1647,10 @@ impl DockSettings {
 
     // ---- N6 Media Waveform & Lyrics ----
 
-    pub fn media_waveform_enabled(&self) -> bool {
-        self.extra_bool("MediaWaveformEnabled", true)
-    }
-
-    pub fn set_media_waveform_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaWaveformEnabled", enabled);
-    }
-
-    pub fn media_lyrics_enabled(&self) -> bool {
-        self.extra_bool("MediaLyricsEnabled", false)
-    }
-
-    pub fn set_media_lyrics_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaLyricsEnabled", enabled);
-    }
-
-    pub fn media_lyrics_pill_enabled(&self) -> bool {
-        self.extra_bool("MediaLyricsPillEnabled", true)
-    }
-
-    pub fn set_media_lyrics_pill_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaLyricsPillEnabled", enabled);
+    bool_settings! {
+        media_waveform_enabled, set_media_waveform_enabled, enabled, "MediaWaveformEnabled", true;
+        media_lyrics_enabled, set_media_lyrics_enabled, enabled, "MediaLyricsEnabled", false;
+        media_lyrics_pill_enabled, set_media_lyrics_pill_enabled, enabled, "MediaLyricsPillEnabled", true;
     }
 
     // ---- Media Adaptive Ambient Background ----
@@ -1813,20 +1694,9 @@ impl DockSettings {
         )
     }
 
-    pub fn media_adaptive_background_enabled(&self) -> bool {
-        self.extra_bool("MediaAdaptiveBackgroundEnabled", true)
-    }
-
-    pub fn set_media_adaptive_background_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaAdaptiveBackgroundEnabled", enabled);
-    }
-
-    pub fn media_animated_gradient_enabled(&self) -> bool {
-        self.extra_bool("MediaAnimatedGradientEnabled", true)
-    }
-
-    pub fn set_media_animated_gradient_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("MediaAnimatedGradientEnabled", enabled);
+    bool_settings! {
+        media_adaptive_background_enabled, set_media_adaptive_background_enabled, enabled, "MediaAdaptiveBackgroundEnabled", true;
+        media_animated_gradient_enabled, set_media_animated_gradient_enabled, enabled, "MediaAnimatedGradientEnabled", true;
     }
 
     pub fn media_animation_speed(&self) -> f64 {
@@ -1889,12 +1759,8 @@ impl DockSettings {
         );
     }
 
-    pub fn media_pause_animation_when_idle(&self) -> bool {
-        self.extra_bool("MediaPauseAnimationWhenIdle", true)
-    }
-
-    pub fn set_media_pause_animation_when_idle(&mut self, pause: bool) {
-        self.set_extra_bool("MediaPauseAnimationWhenIdle", pause);
+    bool_settings! {
+        media_pause_animation_when_idle, set_media_pause_animation_when_idle, pause, "MediaPauseAnimationWhenIdle", true;
     }
 
     /// Resets Media widget adaptive ambient background preferences to their factory defaults
@@ -1910,20 +1776,9 @@ impl DockSettings {
 
     // ---- N9 Privacy Dots, Quick Power & Multi-Hotkey Conflict Detection ----
 
-    pub fn privacy_indicators_enabled(&self) -> bool {
-        self.extra_bool("PrivacyIndicatorsEnabled", true)
-    }
-
-    pub fn set_privacy_indicators_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("PrivacyIndicatorsEnabled", enabled);
-    }
-
-    pub fn quick_power_actions_enabled(&self) -> bool {
-        self.extra_bool("QuickPowerActionsEnabled", true)
-    }
-
-    pub fn set_quick_power_actions_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("QuickPowerActionsEnabled", enabled);
+    bool_settings! {
+        privacy_indicators_enabled, set_privacy_indicators_enabled, enabled, "PrivacyIndicatorsEnabled", true;
+        quick_power_actions_enabled, set_quick_power_actions_enabled, enabled, "QuickPowerActionsEnabled", true;
     }
 
     /// Whether each widget keeps its own density instead of inheriting the global mode.
@@ -1940,12 +1795,8 @@ impl DockSettings {
         self.set_extra_bool("WidgetDensityPerWidget", enabled);
     }
 
-    pub fn island_toggle_hotkey(&self) -> String {
-        self.extra_string("IslandToggleHotkey")
-    }
-
-    pub fn set_island_toggle_hotkey(&mut self, hotkey: String) {
-        self.set_extra_string("IslandToggleHotkey", hotkey);
+    string_settings! {
+        island_toggle_hotkey, set_island_toggle_hotkey, hotkey, "IslandToggleHotkey";
     }
 
     pub fn extra_hotkey_binding(&self, key: &str) -> Option<crate::hotkey::HotkeyBinding> {
@@ -1978,20 +1829,12 @@ impl DockSettings {
 
     // ---- Expanded Wireless Battery Controls ----
 
-    pub fn wireless_multi_brand_enabled(&self) -> bool {
-        self.extra_bool("WirelessMultiBrandEnabled", true)
+    bool_settings! {
+        wireless_multi_brand_enabled, set_wireless_multi_brand_enabled, enabled, "WirelessMultiBrandEnabled", true;
     }
 
-    pub fn set_wireless_multi_brand_enabled(&mut self, enabled: bool) {
-        self.set_extra_bool("WirelessMultiBrandEnabled", enabled);
-    }
-
-    pub fn wireless_disabled_vendors(&self) -> Vec<String> {
-        self.extra_string_list("WirelessDisabledVendors")
-    }
-
-    pub fn set_wireless_disabled_vendors(&mut self, v: Vec<String>) {
-        self.set_extra_string_list("WirelessDisabledVendors", v);
+    string_list_settings! {
+        wireless_disabled_vendors, set_wireless_disabled_vendors, v, "WirelessDisabledVendors";
     }
 
     // ---- Brightness Widget (Monitorian-style multi-monitor brightness) ----

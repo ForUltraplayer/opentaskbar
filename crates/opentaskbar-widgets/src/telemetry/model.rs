@@ -12,6 +12,79 @@ pub const HTTP_MAX_BODY_BYTES: usize = 1024 * 1024;
 /// DNS / connect / send / receive budgets: short for weather, generous for AI full payloads.
 pub const HTTP_TIMEOUTS_FAST: (i32, i32, i32, i32) = (4_000, 4_000, 5_000, 6_000);
 pub const HTTP_TIMEOUTS_AI: (i32, i32, i32, i32) = (15_000, 15_000, 15_000, 15_000);
+
+/// Spawns `work` on a named thread, discarding the join handle (fire-and-forget workers).
+pub fn spawn_named(name: String, work: Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(work)
+        .map(|_| ())
+}
+
+/// Seconds since the Unix epoch (0 if the system clock predates the epoch).
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// Milliseconds since the Unix epoch (0 if the system clock predates the epoch).
+pub fn unix_now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            duration.as_millis().min(u128::from(u64::MAX)) as u64
+        })
+}
+
+/// Milliseconds since the Unix epoch as `i64` (saturates at `i64::MAX`).
+pub fn unix_now_millis_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Seconds since the Unix epoch as `i64` (saturates at `i64::MAX`).
+pub fn unix_now_secs_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Catalog caches whose load state lockstep with [`SymbolCatalogStatus`].
+pub(crate) trait CatalogStatusState {
+    fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus;
+}
+
+/// Runs one catalog fetch on a named worker thread: `apply` stores a fetched value
+/// (`true` = applied, leaving the status it set; `false` or no value marks `Failed`).
+pub(crate) fn ensure_catalog_worker<S, V, F, A>(
+    lock: &'static Mutex<S>,
+    thread_name: &str,
+    fetch: F,
+    apply: A,
+) where
+    S: CatalogStatusState + Send + 'static,
+    V: Send + 'static,
+    F: FnOnce() -> Option<V> + Send + 'static,
+    A: FnOnce(&'static Mutex<S>, V) -> bool + Send + 'static,
+{
+    let _ = std::thread::Builder::new()
+        .name(thread_name.to_owned())
+        .spawn(move || {
+            let applied = fetch().is_some_and(|value| apply(lock, value));
+            if !applied {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *guard.catalog_status_mut() = SymbolCatalogStatus::Failed;
+            }
+        });
+}
 /// `LOCALE_IFIRSTDAYOFWEEK`: 0 = Monday .. 6 = Sunday.
 pub const LOCALE_IFIRSTDAYOFWEEK: u32 = 0x0000_100C;
 pub const LOCALE_USER_DEFAULT: u32 = 0x0400;
@@ -711,12 +784,7 @@ pub fn is_recycle_bin_non_empty() -> bool {
         &RECYCLE_BIN_QUERYING,
         &RECYCLE_BIN_LAST_QUERY_MS,
         query_recycle_bin_os,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     )
 }
 

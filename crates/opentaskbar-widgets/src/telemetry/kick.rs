@@ -276,12 +276,7 @@ pub fn refresh_kick_with_notify<N>(
         cache,
         channels,
         force,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
         fetch_kick_channel_http,
         on_complete,
     );

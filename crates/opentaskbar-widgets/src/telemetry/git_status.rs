@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::os::windows::process::CommandExt;
 
 use super::CREATE_NO_WINDOW;
+use super::spawn_named;
 
 const MAX_GIT_STATUS_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -100,12 +101,7 @@ pub fn refresh_git_status(
             force,
         },
         fetch_git_status,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     );
 }
 

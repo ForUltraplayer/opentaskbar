@@ -172,12 +172,7 @@ pub fn refresh_stock_market(
         move |symbol, exchange, period| {
             fetch_stock_market_snapshot(symbol, exchange, period, include_list)
         },
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
     );
 }
 
@@ -450,7 +445,7 @@ fn parse_yahoo_stock_chart_json(
     let updated_unix = meta
         .get("regularMarketTime")
         .and_then(Value::as_u64)
-        .unwrap_or_else(current_unix_seconds);
+        .unwrap_or_else(unix_now_secs);
 
     let mut candles = Vec::new();
     if let (Some(timestamps), Some(quote)) = (
@@ -504,7 +499,7 @@ fn parse_yahoo_stock_chart_json(
         last_trade: Some(price),
         last_trade_updated_unix: Some(updated_unix),
         candles,
-        retrieved_at_unix: current_unix_seconds(),
+        retrieved_at_unix: unix_now_secs(),
     })
 }
 
@@ -544,7 +539,7 @@ fn fetch_stock_market_snapshot(
         last_trade: quote.last,
         last_trade_updated_unix: quote.updated_unix,
         candles,
-        retrieved_at_unix: current_unix_seconds(),
+        retrieved_at_unix: unix_now_secs(),
     })
 }
 
@@ -741,7 +736,7 @@ fn json_u64(value: &Value) -> Option<u64> {
 }
 
 fn stock_candle_path(symbol: &str, period: StockMarketPeriod) -> String {
-    let now = current_unix_seconds();
+    let now = unix_now_secs();
     let (range_seconds, resolution, adjustment) = match period {
         StockMarketPeriod::Day => (86_400, "15", ""),
         StockMarketPeriod::Week => (7 * 86_400, "60", ""),
@@ -760,13 +755,6 @@ fn normalize_stock_symbol(value: &str) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
     .then_some(symbol)
-}
-
-fn current_unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// Curated zero-network BIST (Borsa Istanbul) ticker catalog.
@@ -929,10 +917,11 @@ pub fn reload_stock_symbol_catalog() {
 }
 
 fn spawn_stock_catalog_worker(lock: &'static Mutex<StockSymbolCatalogState>) {
-    let _ = std::thread::Builder::new()
-        .name("otb-stock-catalog".to_owned())
-        .spawn(move || {
-            let entries = winhttp_get_catalog(
+    ensure_catalog_worker(
+        lock,
+        "otb-stock-catalog",
+        || {
+            winhttp_get_catalog(
                 SEC_TICKERS_HOST,
                 SEC_TICKERS_PATH,
                 &[("User-Agent", SEC_USER_AGENT)],
@@ -940,17 +929,25 @@ fn spawn_stock_catalog_worker(lock: &'static Mutex<StockSymbolCatalogState>) {
             .filter(|(status, _)| *status == 200)
             .and_then(|(_, body)| serde_json::from_str::<Value>(&body).ok())
             .map(|value| parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES))
-            .unwrap_or_default();
+        },
+        |lock, entries| {
+            if entries.is_empty() {
+                return false;
+            }
             let mut guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if entries.is_empty() {
-                guard.status = SymbolCatalogStatus::Failed;
-            } else {
-                guard.entries = entries;
-                guard.status = SymbolCatalogStatus::Ready;
-            }
-        });
+            guard.entries = entries;
+            guard.status = SymbolCatalogStatus::Ready;
+            true
+        },
+    );
+}
+
+impl CatalogStatusState for StockSymbolCatalogState {
+    fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus {
+        &mut self.status
+    }
 }
 
 fn parse_sec_company_tickers(value: &Value, limit: usize) -> Vec<StockSymbolEntry> {

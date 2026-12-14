@@ -1232,11 +1232,7 @@ pub fn gh_cli_token() -> Option<String> {
 
 /// Milliseconds since the Unix epoch, the unit of Claude's `expiresAt`.
 pub fn unix_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
+    unix_now_millis_i64()
 }
 
 /// True when a Claude OAuth `expiresAt` (ms) has passed or ends within a minute.
@@ -2037,12 +2033,7 @@ pub fn refresh_ai_provider(
     provider_id: &'static str,
     force: bool,
 ) {
-    refresh_ai_provider_with_spawner(cache, provider_id, force, |name, work| {
-        std::thread::Builder::new()
-            .name(name)
-            .spawn(work)
-            .map(|_| ())
-    });
+    refresh_ai_provider_with_spawner(cache, provider_id, force, spawn_named);
 }
 
 pub(crate) fn refresh_ai_provider_with_spawner<S>(
