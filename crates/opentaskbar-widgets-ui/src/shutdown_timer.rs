@@ -240,6 +240,21 @@ impl ShutdownTimer {
     }
 }
 
+/// Opens Windows' own shutdown dialog (`shutdown /i`) without a console
+/// window. `shutdown.exe` is a console program, so the usual shell launch
+/// leaves its terminal visible for as long as the dialog is open. The child
+/// is not waited on: the dialog runs until the user closes it, and dropping
+/// its handle does not terminate it.
+pub fn open_shutdown_dialog() {
+    if let Err(error) = Command::new("shutdown.exe")
+        .arg("/i")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        log::warn(format!("shutdown.exe /i did not start: {error}"));
+    }
+}
+
 /// Runs `shutdown.exe` without a console window; `None` when it did not start.
 pub fn run_shutdown_exe(args: &[&str]) -> Option<i32> {
     match Command::new("shutdown.exe")

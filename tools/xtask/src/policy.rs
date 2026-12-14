@@ -614,7 +614,7 @@ fn check_store_compliance(root: &Path, errors: &mut Vec<String>) {
                     "crates/opentaskbar-widgets/src/telemetry/git_status.rs",
                     "git"
                 ) | (
-                    "crates/opentaskbar-app/src/widgets/shutdown_timer.rs",
+                    "crates/opentaskbar-widgets-ui/src/shutdown_timer.rs",
                     "shutdown.exe"
                 )
             );
