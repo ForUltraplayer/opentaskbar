@@ -144,6 +144,25 @@ pub(crate) fn chip_preview_renderer() -> Option<std::sync::Arc<dyn ChipPreviewRe
     CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow().clone())
 }
 
+/// Drops the thread-local chip preview renderer so its `DockChipPreviewRenderer`
+/// and `DcompEngine` are released before D2D/spatial glass teardown and never
+/// survive until process TLS teardown (`LdrShutdownProcess`).
+pub(crate) fn release_chip_preview_renderer() {
+    let renderer = CHIP_PREVIEW_RENDERER.with(|slot| slot.borrow_mut().take());
+    drop(renderer);
+}
+
+struct SettingsTeardownGuard;
+
+impl Drop for SettingsTeardownGuard {
+    fn drop(&mut self) {
+        release_chip_preview_renderer();
+        opentaskbar_design::d2d::release_thread_resources();
+        opentaskbar_design::spatial_glass::release_thread_resources();
+        opentaskbar_design::spatial_glass::release_shared_resources();
+    }
+}
+
 /// Widget rows for the search catalog, built from the widget registry.
 pub(crate) fn search_widget_refs() -> Vec<opentaskbar_ui::settings_search::SearchWidgetRef> {
     opentaskbar_widgets_ui::catalog_widgets()
@@ -243,6 +262,7 @@ fn settings_window_options_for(
 }
 
 pub fn run_settings_window() {
+    let _teardown_guard = SettingsTeardownGuard;
     // Single-instance Settings even for external launches: a second `--settings` process
     // focuses the existing window and exits. The lock lives until this function returns.
     opentaskbar_core::log::info("Settings: startup requested");
@@ -330,9 +350,6 @@ pub fn run_settings_window() {
             })
             .detach();
         });
-    opentaskbar_design::d2d::release_thread_resources();
-    opentaskbar_design::spatial_glass::release_thread_resources();
-    opentaskbar_design::spatial_glass::release_shared_resources();
 }
 
 #[cfg(test)]

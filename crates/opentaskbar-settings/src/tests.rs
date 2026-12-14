@@ -2018,3 +2018,71 @@ fn catalog_matches_rendered_rows() {
     assert_eq!(fps.len(), 1, "exactly one FPS catalog entry may exist");
     assert!(matches!(fps[0].page, SettingsPage::Themes));
 }
+
+#[test]
+fn chip_preview_renderer_is_dropped_before_d2d_and_spatial_glass_teardown() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct MockChipPreviewRenderer {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for MockChipPreviewRenderer {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl super::ChipPreviewRenderer for MockChipPreviewRenderer {
+        fn paint_widget_chip(
+            &self,
+            _spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+            _data: &opentaskbar_ui::chip_spec::ChipPaintData,
+            _width: f32,
+            _height: f32,
+            _scale: f32,
+            _is_dark: bool,
+            _border_color: Option<opentaskbar_design::Rgb>,
+            _border_thickness: f32,
+            _chrome: opentaskbar_ui::chip_spec::ChipChrome,
+        ) -> windows::core::Result<image::RgbaImage> {
+            Ok(image::RgbaImage::new(1, 1))
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    super::install_chip_preview_renderer(Arc::new(MockChipPreviewRenderer {
+        dropped: Arc::clone(&dropped),
+    }));
+    assert!(super::chip_preview_renderer().is_some());
+
+    super::release_chip_preview_renderer();
+    assert!(super::chip_preview_renderer().is_none());
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "chip preview renderer must be dropped immediately on release"
+    );
+
+    let lib_source = include_str!("lib.rs");
+    let drop_pos = lib_source.find("impl Drop for SettingsTeardownGuard");
+    assert!(drop_pos.is_some());
+    if let Some(start) = drop_pos {
+        let drop_body = &lib_source[start..];
+        let renderer_pos = drop_body.find("release_chip_preview_renderer();");
+        let d2d_pos = drop_body.find("opentaskbar_design::d2d::release_thread_resources();");
+        let glass_thread_pos =
+            drop_body.find("opentaskbar_design::spatial_glass::release_thread_resources();");
+        let glass_shared_pos =
+            drop_body.find("opentaskbar_design::spatial_glass::release_shared_resources();");
+        assert!(renderer_pos.is_some() && d2d_pos.is_some());
+        assert!(glass_thread_pos.is_some() && glass_shared_pos.is_some());
+        assert!(renderer_pos < d2d_pos);
+        assert!(d2d_pos < glass_thread_pos);
+        assert!(glass_thread_pos < glass_shared_pos);
+    }
+    assert!(
+        lib_source.contains("let _teardown_guard = SettingsTeardownGuard;"),
+        "run_settings_window must arm SettingsTeardownGuard"
+    );
+}
