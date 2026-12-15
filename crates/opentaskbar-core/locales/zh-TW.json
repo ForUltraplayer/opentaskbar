@@ -1593,6 +1593,8 @@
     "BatteryPluggedIn": "已接通電源 {0}%",
     "BatteryRemainingHours": "{0}% · {1}小時 {2}分鐘",
     "BatteryRemainingMinutes": "{0}% · {1}分鐘",
+    "BatteryFull": "已充飽電",
+    "BatteryDischargingTime": "使用電池 · 剩餘 {0}",
     "BatterySaver": "電池節省模式",
     "BatteryUnavailable": "電池不可用",
     "BatteryOnAcPower": "交流電源",

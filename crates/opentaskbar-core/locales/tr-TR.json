@@ -1593,6 +1593,8 @@
     "BatteryPluggedIn": "Prize takılı %{0}",
     "BatteryRemainingHours": "%{0} · {1} sa {2} dk",
     "BatteryRemainingMinutes": "%{0} · {1} dk",
+    "BatteryFull": "Tam dolu",
+    "BatteryDischargingTime": "Pilde · {0} kaldı",
     "BatterySaver": "Batarya tasarrufu",
     "BatteryUnavailable": "Batarya mevcut değil",
     "BatteryOnAcPower": "Prize bağlı",

@@ -667,6 +667,7 @@ fn live_timer_is_separate_from_animation_and_dismiss() {
         "clock",
         "stats",
         "focus",
+        "battery",
         "stopwatch",
         "countdown",
         "netspeed",

@@ -256,6 +256,7 @@ pub fn show_flyout_impl<'a>(
         live_update,
         tick_enabled,
         live_tick_ms,
+        last_battery_sample: Instant::now(),
         border,
         spatial_glass,
         dcomp_fg,

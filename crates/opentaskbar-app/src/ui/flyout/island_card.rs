@@ -142,6 +142,7 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
             | "clipboardhistory"
             | "audio"
             | "brightness"
+            | "battery"
             | "storage"
             | "stats"
             | "netspeed"
@@ -2551,6 +2552,16 @@ mod tests {
     }
 
     #[test]
+    fn battery_chip_opens_the_dedicated_cell_flyout() {
+        for id in ["battery", "Battery"] {
+            assert!(registry::widget_has_flyout(id));
+            assert!(!registry::widget_opens_no_dock_popup(id));
+            assert!(keeps_dock_flyout(id));
+            assert!(!opens_island_card(id));
+        }
+    }
+
+    #[test]
     fn bluetooth_battery_opens_no_popup_at_all() {
         assert!(!opens_island_card("bluetoothbattery"));
         assert!(!keeps_dock_flyout("bluetoothbattery"));
@@ -2577,7 +2588,6 @@ mod tests {
             "clock",
             "weather",
             "prayer",
-            "battery",
             "focus",
             "stopwatch",
             "countdown",

@@ -1593,6 +1593,8 @@
     "BatteryPluggedIn": "Collegato {0}%",
     "BatteryRemainingHours": "{0}% · {1} h {2} min",
     "BatteryRemainingMinutes": "{0}% · {1} min",
+    "BatteryFull": "Carica completa",
+    "BatteryDischargingTime": "A batteria · autonomia {0}",
     "BatterySaver": "Risparmio batteria",
     "BatteryUnavailable": "Batteria non disponibile",
     "BatteryOnAcPower": "Alimentazione da rete",

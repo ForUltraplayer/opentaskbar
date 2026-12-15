@@ -1593,6 +1593,8 @@
     "BatteryPluggedIn": "Aangesloten {0}%",
     "BatteryRemainingHours": "{0}% · {1} u {2} min",
     "BatteryRemainingMinutes": "{0}% · {1} min",
+    "BatteryFull": "Volledig opgeladen",
+    "BatteryDischargingTime": "Op accu · nog {0}",
     "BatterySaver": "Batterijbesparing",
     "BatteryUnavailable": "Batterij niet beschikbaar",
     "BatteryOnAcPower": "Op netstroom",

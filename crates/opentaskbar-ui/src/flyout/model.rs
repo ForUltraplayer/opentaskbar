@@ -80,9 +80,7 @@ pub fn run_background_tick() {
 pub const LIVE_TICK_MS: u32 = 1000;
 /// One-minute cadence for slow period-progress flyouts that never need 1 s ticks.
 pub const LIVE_MINUTE_TICK_MS: u32 = 60_000;
-/// Sub-second live tick used only while a running centisecond display (an
-/// active stopwatch `mm:ss.cc` hero) is on screen, so the hundredths column
-/// stays live without speeding up every other live flyout.
+/// Sub-second cadence for live centiseconds and the charging cell's flow.
 pub const LIVE_FAST_TICK_MS: u32 = 100;
 pub const DISMISS_POLL_MS: u32 = 45;
 pub const HOVER_LEAVE_GRACE: Duration = Duration::from_millis(240);
@@ -381,6 +379,7 @@ pub fn live_tick_tag(tag: &str) -> bool {
             "clock"
                 | "stats"
                 | "focus"
+                | "battery"
                 | "stopwatch"
                 | "countdown"
                 | "netspeed"
@@ -471,13 +470,21 @@ fn spec_timer_is_stopped(spec: &FlyoutSpec) -> bool {
 /// [`LIVE_FAST_TICK_MS`] so the hundredths stay live; an idle or paused
 /// stopwatch shows a frozen readout, so it disarms the timer entirely (0-FPS
 /// idle) until Start/Resume re-arms it. Day-progress flyouts tick once per
-/// minute; every other live flyout keeps the 1 s cadence. Pure spec-driven
+/// minute. The charging cell repaints at the fast cadence while flowing.
+/// Other live flyouts keep the 1 s cadence. Pure spec-driven
 /// policy, so the `FlyoutSpec` contract stays unchanged.
 #[must_use]
 pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> Option<u32> {
     use crate::atmosphere::{SurfaceAtmosphere, TimerMood};
     if let Some(SurfaceAtmosphere::DayProgress(_)) = spec.atmosphere {
         return Some(LIVE_MINUTE_TICK_MS);
+    }
+    if let Some(SurfaceAtmosphere::Battery { flowing, .. }) = spec.atmosphere {
+        return Some(if flowing {
+            LIVE_FAST_TICK_MS
+        } else {
+            LIVE_TICK_MS
+        });
     }
     if let Some(SurfaceAtmosphere::Stopwatch(mood)) = spec.atmosphere {
         return (mood == TimerMood::Running).then_some(LIVE_FAST_TICK_MS);

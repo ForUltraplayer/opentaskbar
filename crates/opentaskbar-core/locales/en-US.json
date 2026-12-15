@@ -1593,6 +1593,8 @@
     "BatteryPluggedIn": "Plugged in {0}%",
     "BatteryRemainingHours": "{0}% · {1}h {2}m",
     "BatteryRemainingMinutes": "{0}% · {1}m",
+    "BatteryFull": "Fully charged",
+    "BatteryDischargingTime": "On battery · {0} left",
     "BatterySaver": "Battery saver",
     "BatteryUnavailable": "Battery unavailable",
     "BatteryOnAcPower": "On AC power",

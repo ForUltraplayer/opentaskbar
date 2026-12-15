@@ -2894,6 +2894,17 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Update(build(self)),
                 });
             }
+            "battery" => {
+                let init = self.live_spec(id, settings, is_dark);
+                show_live!("battery", init, |ev| match ev {
+                    LiveEvent::Click(1) => {
+                        self.handle_island_detail_action(id, "power_settings", settings);
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Update => LiveOutcome::Update(self.live_spec(id, settings, is_dark)),
+                    _ => LiveOutcome::KeepOpen,
+                });
+            }
             // Exact `TimedWidgetPanel.xaml` Stopwatch (live Lap / Start / Pause / Reset)
             "stopwatch" => {
                 self.tick_timers(settings);

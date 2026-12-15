@@ -1593,6 +1593,8 @@
     "BatteryPluggedIn": "Angeschlossen {0}%",
     "BatteryRemainingHours": "{0}% · {1} Std. {2} Min.",
     "BatteryRemainingMinutes": "{0}% · {1} Min.",
+    "BatteryFull": "Vollständig geladen",
+    "BatteryDischargingTime": "Akkubetrieb · noch {0}",
     "BatterySaver": "Akku-Sparmodus",
     "BatteryUnavailable": "Akku nicht verfügbar",
     "BatteryOnAcPower": "Netzbetrieb",
