@@ -65,11 +65,25 @@ pub(crate) fn drag_reorder_target_centers(
     }
     let last = spans.len() - 1;
     let from = from.min(last);
+    let dragged_width = spans[from].1;
     // The neighbour that changes sides between targets `t` and `t + 1`. Items
     // past the dragged one keep their measured place until it passes them.
+    // Narrow utility items (such as the 24 DIP tray chevron) otherwise sit
+    // completely buried under a wide chip before the chip's center crosses them,
+    // so shift their crossing boundary symmetrically by half the width excess.
     let crossing = |t: usize| {
         let (start, width) = spans[if t >= from { t + 1 } else { t }];
-        (start + width * 0.5, (width * ratio).max(DRAG_THRESHOLD_PX))
+        let excess = if width <= 36.0 && dragged_width > width {
+            (dragged_width - width) * 0.5
+        } else {
+            0.0
+        };
+        let boundary = if t < from {
+            start + width * 0.5 + excess
+        } else {
+            start + width * 0.5 - excess
+        };
+        (boundary, (width * ratio).max(DRAG_THRESHOLD_PX))
     };
     let mut target = current.min(last);
     while target < last {
@@ -2116,6 +2130,18 @@ mod drag_reorder_tests {
         // Released jitter around the swap point never flips the order back.
         assert_eq!(target(&spans, 170.0, 0, 1), 1);
         assert_eq!(target(&spans, 163.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn wide_widget_crosses_narrow_tray_without_overshooting_neighbor() {
+        // [worldclock 70] [gap 6] [tray 24] [gap 6] [gitstatus 110]
+        let spans = [(100.0, 70.0), (176.0, 24.0), (206.0, 110.0)];
+        // Dragging gitstatus left so its left edge crosses tray (center 261 -> 224, left edge 169).
+        assert_eq!(target(&spans, 224.0, 2, 2), 1);
+        // Moving back right slightly within hysteresis stays at 1 (no ping-pong).
+        assert_eq!(target(&spans, 232.0, 2, 1), 1);
+        // Moving back right past the symmetric boundary restores 2.
+        assert_eq!(target(&spans, 240.0, 2, 1), 2);
     }
 
     #[test]

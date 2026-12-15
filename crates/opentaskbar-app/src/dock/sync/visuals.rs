@@ -736,10 +736,10 @@ impl DockState {
                 .widget_visuals
                 .get_mut(index)
                 .map(|widget| (&mut widget.slide_x, &mut widget.slide_vel_x)),
-            layout::ContentItem::Tray if self.edit.active() => {
+            layout::ContentItem::Tray => {
                 Some((&mut self.edit.tray_slide, &mut self.edit.tray_velocity))
             }
-            layout::ContentItem::Start | layout::ContentItem::Tray => None,
+            layout::ContentItem::Start => None,
         }
     }
 
