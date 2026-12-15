@@ -2383,8 +2383,6 @@ impl WidgetRuntime {
                         self.dispatch_media_command(vk);
                         DirectClickOutcome::Handled
                     }
-                    // The player flyout is opt-in; otherwise the body is handled in place.
-                    None if media_player_flyout_enabled(settings) => DirectClickOutcome::OpenFlyout,
                     None => DirectClickOutcome::Handled,
                 }
             }
@@ -2793,13 +2791,6 @@ mod chip_behavior_tests {
             runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
             DirectClickOutcome::Handled
         );
-        // Opt-in: the body opens the player flyout instead.
-        set_setting(&mut settings, MEDIA_PLAYER_FLYOUT_SETTING, true.into());
-        assert_eq!(
-            runtime.handle_direct_click("media", 20.0, 244.0, &mut settings),
-            DirectClickOutcome::OpenFlyout
-        );
-        set_setting(&mut settings, MEDIA_PLAYER_FLYOUT_SETTING, false.into());
         // Capture the URI without opening Windows Settings during tests.
         let launched = std::cell::RefCell::new(Vec::new());
         assert_eq!(

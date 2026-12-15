@@ -41,7 +41,6 @@ pub mod custom_widgets;
 pub mod focus_break;
 mod local_store;
 pub mod local_widgets;
-mod media_flyout;
 pub mod registry;
 pub mod reminders;
 pub mod shutdown_timer;
@@ -55,7 +54,6 @@ pub use opentaskbar_widgets::{
 };
 
 pub mod media_ext {
-    pub use super::media_flyout::{build_media_flyout, media_cover_atmosphere};
     pub use opentaskbar_widgets::media_ext::*;
 }
 
@@ -141,11 +139,10 @@ use telemetry::{BluetoothBatteryDevice, BluetoothDeviceKind};
 pub use awake::CaffeineMood;
 pub use catalog_ops::{
     AUDIO_WHEEL_VOLUME_SETTING, KICK_CHANNELS_SETTING, MEDIA_HIDE_WHEN_IDLE_SETTING,
-    MEDIA_PLAYER_FLYOUT_SETTING, TWITCH_CHANNELS_SETTING, VOLUME_WHEEL_STEP_MAX,
-    VOLUME_WHEEL_STEP_SETTING, audio_wheel_volume_enabled, catalog, compact_id, kick_channels,
-    kick_chip_label, media_hide_when_idle, media_player_flyout_enabled, set_setting, setting_bool,
-    setting_i64, setting_str, setting_string_list, setting_value, setting_value_from,
-    twitch_channels, volume_wheel_step,
+    TWITCH_CHANNELS_SETTING, VOLUME_WHEEL_STEP_MAX, VOLUME_WHEEL_STEP_SETTING,
+    audio_wheel_volume_enabled, catalog, compact_id, kick_channels, kick_chip_label,
+    media_hide_when_idle, set_setting, setting_bool, setting_i64, setting_str, setting_string_list,
+    setting_value, setting_value_from, twitch_channels, volume_wheel_step,
 };
 pub use focus_break::{
     FocusEvent, FocusPhase, FocusSession, SharedFocusSession, format_mm_secs, play_break_chime,

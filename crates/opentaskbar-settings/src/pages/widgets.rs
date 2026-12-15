@@ -142,7 +142,6 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
                 "MediaWaveformEnabled",
                 "MediaLyricsEnabled",
                 "MediaLyricsPillEnabled",
-                widgets::MEDIA_PLAYER_FLYOUT_SETTING,
                 widgets::MEDIA_HIDE_WHEN_IDLE_SETTING,
             ]
         }

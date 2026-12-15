@@ -1218,12 +1218,20 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
 }
 
 #[test]
-fn media_flyout_open_paths_are_all_gated_off() {
+fn media_and_wireless_flyout_open_paths_are_all_gated_off() {
     // Pure regression: both public open paths bail out at `widget_has_flyout`, so
-    // no Media flyout can be created regardless of id casing or edge anchor.
+    // neither Media nor Wireless Battery can open a dock flyout regardless of id casing,
+    // alias, or edge anchor.
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
-    for id in ["media", "Media", "MEDIA"] {
+    for id in [
+        "media",
+        "Media",
+        "MEDIA",
+        "bluetoothbattery",
+        "BluetoothBattery",
+        "btbattery",
+    ] {
         assert!(!widget_has_flyout(id), "{id} must not expose a flyout");
         assert!(
             !runtime.open_widget_flyout_on_edge(

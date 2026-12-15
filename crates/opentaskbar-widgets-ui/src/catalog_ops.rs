@@ -261,15 +261,6 @@ pub fn volume_wheel_step(settings: &DockSettings) -> u32 {
     u32::try_from(step).unwrap_or(VOLUME_WHEEL_STEP_DEFAULT)
 }
 
-/// Settings key of the opt-in player flyout opened by clicking the Media widget body.
-pub const MEDIA_PLAYER_FLYOUT_SETTING: &str = "MediaPlayerFlyout";
-
-/// Whether clicking the Media widget outside its transport buttons opens the player flyout
-/// (off by default: the chip stays a click-through mini player).
-pub fn media_player_flyout_enabled(settings: &DockSettings) -> bool {
-    setting_bool(settings, MEDIA_PLAYER_FLYOUT_SETTING, false)
-}
-
 /// Settings key of the opt-in "hide the Media widget while nothing is playing or paused".
 pub const MEDIA_HIDE_WHEN_IDLE_SETTING: &str = "MediaHideWhenIdle";
 

@@ -932,24 +932,6 @@ impl SettingsView {
                     self.setting_row(
                         None,
                         t,
-                        Some("\u{E8A7}"),
-                        loc::t("MediaPlayerFlyout"),
-                        Some(loc::t("MediaPlayerFlyoutDescription").into()),
-                        self.bool_switch(
-                            "sw-media-player-flyout",
-                            t,
-                            BoolSwitchBinding::Extra {
-                                key: widgets::MEDIA_PLAYER_FLYOUT_SETTING.into(),
-                                default: false,
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
-                    self.setting_row(
-                        None,
-                        t,
                         Some("\u{ED1A}"),
                         loc::t("MediaHideWhenIdle"),
                         Some(loc::t("MediaHideWhenIdleDescription").into()),
