@@ -133,6 +133,7 @@ thread_local! {
 }
 
 /// Dock widgets whose flyout stays the existing dock flyout.
+#[cfg(test)]
 #[must_use]
 pub fn keeps_dock_flyout(widget_id: &str) -> bool {
     let canonical = registry::canonical_widget_id(widget_id);
@@ -154,16 +155,11 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
     )
 }
 
-/// `true` when a dock click on `widget_id` opens the 1:1 island card popup.
+/// All dock widget clicks now open the unified Dock Flyout (`open_dock_widget_flyout_at`);
+/// Dynamic Island keeps its own inline expanded cards inside the notch.
 #[must_use]
-pub fn opens_island_card(widget_id: &str) -> bool {
-    let canonical = registry::canonical_widget_id(widget_id);
-    if keeps_dock_flyout(canonical) || registry::widget_opens_no_dock_popup(canonical) {
-        return false;
-    }
-    registry::BUILTINS
-        .iter()
-        .any(|w| w.catalog && w.id == canonical)
+pub fn opens_island_card(_widget_id: &str) -> bool {
+    false
 }
 
 /// How the card popup ended.
@@ -2621,14 +2617,16 @@ mod tests {
             "social_x",
             "calendar",
         ] {
-            assert!(opens_island_card(id), "{id} should open the island card");
+            assert!(
+                !opens_island_card(id),
+                "{id} should use the unified dock flyout"
+            );
         }
         for catalog in registry::BUILTINS.iter().filter(|w| w.catalog) {
             let id = catalog.id;
-            assert_eq!(
-                opens_island_card(id),
-                !keeps_dock_flyout(id) && !registry::widget_opens_no_dock_popup(id),
-                "dispatch mismatch for {id}"
+            assert!(
+                !opens_island_card(id),
+                "all catalog widgets should use the unified dock flyout: {id}"
             );
         }
     }

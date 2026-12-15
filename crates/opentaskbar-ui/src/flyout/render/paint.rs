@@ -257,11 +257,11 @@ impl FlyoutState<'_> {
             let content_w = (w - pad - right_pad).max(s(120.0));
             let content_wf = content_w as f32;
             if let Some(glass) = spatial_glass {
-                glass.sync_rect(0.0, 0.0, wf, h as f32, sf(8.0).round(), dpi, 0.0, 0.0);
+                glass.sync_rect(0.0, 0.0, wf, h as f32, sf(14.0).round(), dpi, 0.0, 0.0);
             }
             if use_spatial_glass {
                 d2d.clear(d2d_rgba((0, 0, 0), 0.0));
-                d2d.fill_rrect(0.0, 0.0, wf, h as f32, sf(8.0), surface_c);
+                d2d.fill_rrect(0.0, 0.0, wf, h as f32, sf(14.0), surface_c);
             } else {
                 d2d.clear(surface_c);
             }
