@@ -668,7 +668,7 @@ impl Drop for Capture {
 /// Checks whether a captured texture has at least one non-zero pixel by sampling
 /// a small 4x4 grid into a staging texture. Used for offscreen DWM thumbnail
 /// captures so an unpopulated minimized thumbnail never animates as a blank box.
-fn snapshot_has_visible_pixels(gpu: &Gpu, snapshot: &Snapshot) -> bool {
+pub(super) fn snapshot_has_visible_pixels(gpu: &Gpu, snapshot: &Snapshot) -> bool {
     let (w, h) = snapshot.size;
     if w <= 0 || h <= 0 {
         return false;
@@ -871,11 +871,10 @@ pub(super) fn capture_window_thumbnail(
     }
     let capture = Capture::start(gpu, host.0)?;
     while Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
-        if let Some(snapshot) = capture.snapshot(gpu)? {
-            if snapshot_has_visible_pixels(gpu, &snapshot) {
-                return Ok(Some(snapshot));
-            }
-            return Ok(None);
+        if let Some(snapshot) = capture.snapshot(gpu)?
+            && snapshot_has_visible_pixels(gpu, &snapshot)
+        {
+            return Ok(Some(snapshot));
         }
         capture.wait_frame(cancel, deadline);
     }

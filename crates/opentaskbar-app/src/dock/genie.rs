@@ -1430,10 +1430,38 @@ fn start_restore_thumbnail_capture(
                 {
                     return Ok(None);
                 }
-                let Some(snapshot) =
-                    gpu::capture_window_thumbnail(&gpu, window.hwnd(), &worker_cancel, deadline)?
-                else {
-                    return Ok(None);
+                let direct = if action == GenieAction::Switch {
+                    let direct_deadline =
+                        (Instant::now() + Duration::from_millis(120)).min(deadline);
+                    Capture::start(&gpu, window.hwnd())
+                        .ok()
+                        .and_then(|capture| {
+                            while Instant::now() < direct_deadline
+                                && !worker_cancel.load(Ordering::Acquire)
+                            {
+                                if let Ok(Some(snapshot)) = capture.snapshot(&gpu)
+                                    && gpu::snapshot_has_visible_pixels(&gpu, &snapshot)
+                                {
+                                    return Some(snapshot);
+                                }
+                                capture.wait_frame(&worker_cancel, direct_deadline);
+                            }
+                            None
+                        })
+                } else {
+                    None
+                };
+                let snapshot = match direct {
+                    Some(snapshot) => snapshot,
+                    None => match gpu::capture_window_thumbnail(
+                        &gpu,
+                        window.hwnd(),
+                        &worker_cancel,
+                        deadline,
+                    )? {
+                        Some(snapshot) => snapshot,
+                        None => return Ok(None),
+                    },
                 };
                 Ok(Some(Image {
                     gpu: Arc::clone(&gpu),

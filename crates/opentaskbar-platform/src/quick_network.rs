@@ -74,6 +74,39 @@ impl WifiSecurity {
     }
 }
 
+/// Maps a WLAN AutoConfig signal quality percentage (`0..=100`) to `0..=5` bars.
+#[must_use]
+const fn wifi_signal_bars_from_quality(quality: u32) -> u8 {
+    let clamped = if quality > 100 { 100 } else { quality };
+    clamped.div_ceil(20) as u8
+}
+
+/// Maps a Win32 `DOT11_AUTH_ALGORITHM` value into a [`WifiSecurity`].
+#[must_use]
+const fn wifi_security_from_dot11_auth(
+    auth: windows_sys::Win32::NetworkManagement::WiFi::DOT11_AUTH_ALGORITHM,
+) -> WifiSecurity {
+    use windows_sys::Win32::NetworkManagement::WiFi::{
+        DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_OWE, DOT11_AUTH_ALGO_RSNA,
+        DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA_NONE,
+        DOT11_AUTH_ALGO_WPA_PSK, DOT11_AUTH_ALGO_WPA3, DOT11_AUTH_ALGO_WPA3_ENT,
+        DOT11_AUTH_ALGO_WPA3_SAE,
+    };
+    match auth {
+        DOT11_AUTH_ALGO_80211_OPEN => WifiSecurity::Open,
+        DOT11_AUTH_ALGO_WPA | DOT11_AUTH_ALGO_WPA_PSK | DOT11_AUTH_ALGO_WPA_NONE => {
+            WifiSecurity::Wpa
+        }
+        DOT11_AUTH_ALGO_RSNA | DOT11_AUTH_ALGO_RSNA_PSK => WifiSecurity::Wpa2,
+        // `DOT11_AUTH_ALGO_WPA3_ENT_192` shares value 8 with `DOT11_AUTH_ALGO_WPA3`.
+        DOT11_AUTH_ALGO_WPA3
+        | DOT11_AUTH_ALGO_WPA3_SAE
+        | DOT11_AUTH_ALGO_OWE
+        | DOT11_AUTH_ALGO_WPA3_ENT => WifiSecurity::Wpa3,
+        _ => WifiSecurity::Secured,
+    }
+}
+
 /// Collapses the detailed WinRT authentication type into a [`WifiSecurity`].
 ///
 /// `Wpa3` and `Wpa3Enterprise192Bits` share the value `10` in the WinRT enum, so
@@ -243,11 +276,161 @@ fn wait_for_available_networks(adapter: &WiFiAdapter) -> Vec<WiFiAvailableNetwor
     }
 }
 
-/// Scans every available Wi-Fi network once. Hidden networks (empty SSID)
-/// are kept as `hidden` rows, keyed by BSSID so distinct hidden APs do not
-/// collapse into one entry.
-#[must_use]
-pub fn scan_wifi() -> WifiScan {
+fn sort_wifi_networks(rows: &mut [WifiNetwork]) {
+    rows.sort_by(|a, b| {
+        b.signal_bars
+            .cmp(&a.signal_bars)
+            .then_with(|| a.hidden.cmp(&b.hidden))
+            .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
+    });
+}
+
+struct WlanHandle(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for WlanHandle {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is a live handle opened by `WlanOpenHandle`.
+        unsafe {
+            windows_sys::Win32::NetworkManagement::WiFi::WlanCloseHandle(self.0, std::ptr::null());
+        }
+    }
+}
+
+struct WlanMemory<T>(*mut T);
+
+impl<T> Drop for WlanMemory<T> {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by a `Wlan*` API and is freed once.
+            unsafe {
+                windows_sys::Win32::NetworkManagement::WiFi::WlanFreeMemory(self.0.cast());
+            }
+        }
+    }
+}
+
+/// Fallback Wi-Fi enumeration via Win32 `wlanapi.dll` for unpackaged Windows 11
+/// sessions where WinRT `WiFiAdapter` reports `Unavailable` or an empty list.
+fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
+    use std::collections::HashMap;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+    use windows_sys::Win32::NetworkManagement::WiFi::{
+        WLAN_AVAILABLE_NETWORK_CONNECTED,
+        WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES, WLAN_AVAILABLE_NETWORK_LIST,
+        WLAN_INTERFACE_INFO_LIST, WlanEnumInterfaces, WlanGetAvailableNetworkList, WlanOpenHandle,
+    };
+
+    let mut negotiated_version: u32 = 0;
+    let mut raw_handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: out pointers are valid and properly aligned; handle is owned by `WlanHandle`.
+    let status = unsafe {
+        WlanOpenHandle(
+            2,
+            std::ptr::null(),
+            &raw mut negotiated_version,
+            &raw mut raw_handle,
+        )
+    };
+    if status != ERROR_SUCCESS || raw_handle.is_null() {
+        return Vec::new();
+    }
+    let handle = WlanHandle(raw_handle);
+
+    let mut raw_ifaces: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+    // SAFETY: `handle.0` is live; returned buffer is freed by `WlanMemory`.
+    let status = unsafe { WlanEnumInterfaces(handle.0, std::ptr::null(), &raw mut raw_ifaces) };
+    if status != ERROR_SUCCESS || raw_ifaces.is_null() {
+        return Vec::new();
+    }
+    let ifaces = WlanMemory(raw_ifaces);
+
+    // SAFETY: `ifaces.0` is non-null and initialized by `WlanEnumInterfaces`;
+    // `InterfaceInfo` is a flexible array of `dwNumberOfItems` elements.
+    let iface_slice = unsafe {
+        let count = (*ifaces.0).dwNumberOfItems as usize;
+        std::slice::from_raw_parts((*ifaces.0).InterfaceInfo.as_ptr(), count)
+    };
+
+    let mut rows: Vec<WifiNetwork> = Vec::new();
+    let mut ssid_index: HashMap<String, usize> = HashMap::new();
+    let mut saw_hidden = false;
+
+    for iface in iface_slice {
+        let mut raw_list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
+        // SAFETY: `handle.0` and `iface.InterfaceGuid` are valid; buffer freed by `WlanMemory`.
+        let status = unsafe {
+            WlanGetAvailableNetworkList(
+                handle.0,
+                &raw const iface.InterfaceGuid,
+                WLAN_AVAILABLE_NETWORK_INCLUDE_ALL_MANUAL_HIDDEN_PROFILES,
+                std::ptr::null(),
+                &raw mut raw_list,
+            )
+        };
+        if status != ERROR_SUCCESS || raw_list.is_null() {
+            continue;
+        }
+        let list = WlanMemory(raw_list);
+        // SAFETY: `list.0` is non-null and initialized by `WlanGetAvailableNetworkList`;
+        // `Network` is a flexible array of `dwNumberOfItems` elements.
+        let networks = unsafe {
+            let count = (*list.0).dwNumberOfItems as usize;
+            std::slice::from_raw_parts((*list.0).Network.as_ptr(), count)
+        };
+
+        for network in networks {
+            let ssid_len =
+                (network.dot11Ssid.uSSIDLength as usize).min(network.dot11Ssid.ucSSID.len());
+            let ssid = String::from_utf8_lossy(&network.dot11Ssid.ucSSID[..ssid_len]).into_owned();
+            let hidden = ssid.trim().is_empty();
+            let signal_bars = wifi_signal_bars_from_quality(network.wlanSignalQuality);
+            let security = wifi_security_from_dot11_auth(network.dot11DefaultAuthAlgorithm);
+            let secured = network.bSecurityEnabled != 0 || security != WifiSecurity::Open;
+            let connected = (network.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
+
+            if hidden {
+                if saw_hidden {
+                    continue;
+                }
+                saw_hidden = true;
+                rows.push(WifiNetwork {
+                    ssid,
+                    signal_bars,
+                    secured,
+                    connected,
+                    hidden: true,
+                    band: None,
+                    security,
+                });
+                continue;
+            }
+
+            if let Some(&idx) = ssid_index.get(&ssid) {
+                let existing = &mut rows[idx];
+                existing.connected |= connected;
+                existing.signal_bars = existing.signal_bars.max(signal_bars);
+                continue;
+            }
+
+            let idx = rows.len();
+            ssid_index.insert(ssid.clone(), idx);
+            rows.push(WifiNetwork {
+                ssid,
+                signal_bars,
+                secured,
+                connected,
+                hidden: false,
+                band: None,
+                security,
+            });
+        }
+    }
+
+    sort_wifi_networks(&mut rows);
+    rows
+}
+
+fn scan_wifi_winrt() -> WifiScan {
     let Some(_com) = com_apartment() else {
         return WifiScan {
             access: WifiAccess::Unavailable,
@@ -327,16 +510,30 @@ pub fn scan_wifi() -> WifiScan {
             }
         }
     }
-    rows.sort_by(|a, b| {
-        b.signal_bars
-            .cmp(&a.signal_bars)
-            .then_with(|| a.hidden.cmp(&b.hidden))
-            .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
-    });
+    sort_wifi_networks(&mut rows);
     WifiScan {
         access: WifiAccess::Allowed,
         networks: rows,
     }
+}
+
+/// Scans every available Wi-Fi network once. Hidden networks (empty SSID)
+/// are kept as `hidden` rows, keyed by BSSID so distinct hidden APs do not
+/// collapse into one entry.
+#[must_use]
+pub fn scan_wifi() -> WifiScan {
+    let winrt = scan_wifi_winrt();
+    if winrt.access == WifiAccess::Denied || !winrt.networks.is_empty() {
+        return winrt;
+    }
+    let fallback = scan_wifi_wlanapi();
+    if !fallback.is_empty() {
+        return WifiScan {
+            access: WifiAccess::Allowed,
+            networks: fallback,
+        };
+    }
+    winrt
 }
 
 /// Attempts to join one visible network, supplying `password` through
@@ -696,5 +893,79 @@ mod tests {
         assert_eq!(WifiSecurity::Wpa2.short_label(), Some("WPA2"));
         assert_eq!(WifiSecurity::Wpa3.short_label(), Some("WPA3"));
         assert_eq!(WifiSecurity::Secured.short_label(), Some("WPA2"));
+    }
+
+    #[test]
+    fn wifi_signal_quality_maps_to_bars() {
+        assert_eq!(wifi_signal_bars_from_quality(0), 0);
+        assert_eq!(wifi_signal_bars_from_quality(1), 1);
+        assert_eq!(wifi_signal_bars_from_quality(20), 1);
+        assert_eq!(wifi_signal_bars_from_quality(21), 2);
+        assert_eq!(wifi_signal_bars_from_quality(40), 2);
+        assert_eq!(wifi_signal_bars_from_quality(41), 3);
+        assert_eq!(wifi_signal_bars_from_quality(60), 3);
+        assert_eq!(wifi_signal_bars_from_quality(61), 4);
+        assert_eq!(wifi_signal_bars_from_quality(80), 4);
+        assert_eq!(wifi_signal_bars_from_quality(81), 5);
+        assert_eq!(wifi_signal_bars_from_quality(100), 5);
+        assert_eq!(wifi_signal_bars_from_quality(250), 5);
+    }
+
+    #[test]
+    fn wifi_dot11_auth_maps_to_security() {
+        use windows_sys::Win32::NetworkManagement::WiFi::{
+            DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_80211_SHARED_KEY, DOT11_AUTH_ALGO_OWE,
+            DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA,
+            DOT11_AUTH_ALGO_WPA_NONE, DOT11_AUTH_ALGO_WPA_PSK, DOT11_AUTH_ALGO_WPA3,
+            DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_ENT_192, DOT11_AUTH_ALGO_WPA3_SAE,
+        };
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_80211_OPEN),
+            WifiSecurity::Open
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA),
+            WifiSecurity::Wpa
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA_PSK),
+            WifiSecurity::Wpa
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA_NONE),
+            WifiSecurity::Wpa
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_RSNA),
+            WifiSecurity::Wpa2
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_RSNA_PSK),
+            WifiSecurity::Wpa2
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA3),
+            WifiSecurity::Wpa3
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA3_ENT_192),
+            WifiSecurity::Wpa3
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA3_SAE),
+            WifiSecurity::Wpa3
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_OWE),
+            WifiSecurity::Wpa3
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_WPA3_ENT),
+            WifiSecurity::Wpa3
+        );
+        assert_eq!(
+            wifi_security_from_dot11_auth(DOT11_AUTH_ALGO_80211_SHARED_KEY),
+            WifiSecurity::Secured
+        );
     }
 }
