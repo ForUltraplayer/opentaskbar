@@ -1035,6 +1035,37 @@ pub struct BarChartPoint {
     pub display_value: String,
 }
 
+/// One tile of a [`FlyoutBlock::QuickSettingsGrid`]: a Fluent icon above a short
+/// label. `more_id` opens the detailed sub-surface via a split chevron half.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickTile {
+    pub id: u32,
+    pub more_id: Option<u32>,
+    pub glyph: u16,
+    pub label: String,
+    pub active: bool,
+}
+
+/// Leading visual and secondary line of a [`FlyoutBlock::ClipboardItemRow`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardItemKind {
+    Text,
+    Color {
+        r: u8,
+        g: u8,
+        b: u8,
+    },
+    Link {
+        domain: String,
+    },
+    FilePath {
+        filename: String,
+        directory: String,
+        glyph: u16,
+    },
+    Code,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlyoutBlock {
     /// Prominent hero metric (Clock 28px, Focus 44px, Weather 24px) with optional right metadata.
@@ -1189,7 +1220,7 @@ pub enum FlyoutBlock {
         subtitle: Option<String>,
         badge: Option<String>,
     },
-    /// Flat Windows 11 style Wi-Fi row: leading signal arcs, SSID, optional lock
+    /// Flat Wi-Fi row: leading signal bars, SSID, optional lock
     /// and a trailing chevron. Rows share one list surface instead of cards.
     WifiNetworkRow {
         id: u32,
@@ -1197,6 +1228,10 @@ pub enum FlyoutBlock {
         signal_bars: u8,
         secured: bool,
         connected: bool,
+        /// Secondary line (band / security) shown beneath the SSID.
+        detail: Option<String>,
+        /// Expanded row shows a subtle highlight and an up chevron.
+        expanded: bool,
     },
     /// Flat paired-Bluetooth row matching the Wi-Fi list.
     BluetoothPeerRow {
@@ -1204,6 +1239,54 @@ pub enum FlyoutBlock {
         name: String,
         battery: Option<u8>,
         glyph: u16,
+        /// Device kind subtitle (e.g. "Mouse") shown beneath the name.
+        device_type: Option<String>,
+        /// Connected peers tint their leading glyph with the accent.
+        connected: bool,
+        /// Expanded row shows a subtle highlight and an up chevron.
+        expanded: bool,
+    },
+    /// 3-column quick-settings tile grid with optional split "more" halves.
+    QuickSettingsGrid(Vec<QuickTile>),
+    /// Unboxed labeled slider row: top spread (`label` left, tabular `value_text` right),
+    /// bottom row (`glyph` left + interactive slider track).
+    InlineSlider {
+        id: u32,
+        glyph: u16,
+        label: String,
+        value_text: String,
+        ratio: f32,
+        enabled: bool,
+    },
+    /// Detail-view header: optional back button, tinted glyph + title, and a
+    /// trailing pill toggle switch.
+    RadioHeader {
+        back_id: Option<u32>,
+        glyph: u16,
+        glyph_color: Rgb,
+        title: String,
+        toggle_id: u32,
+        enabled: bool,
+        accent: Rgb,
+    },
+    /// Centered glyph + label (+ optional detail line) empty-state panel.
+    EmptyState {
+        glyph: u16,
+        label: String,
+        detail: Option<String>,
+    },
+    /// One clipboard-history entry with a kind-specific leading visual and
+    /// trailing open / pin / delete action pills.
+    ClipboardItemRow {
+        id: u32,
+        pin_id: u32,
+        delete_id: u32,
+        open_id: Option<u32>,
+        kind: ClipboardItemKind,
+        text: String,
+        meta: Option<String>,
+        pinned: bool,
+        copied_feedback: bool,
     },
     StatRow {
         label: String,
@@ -1263,6 +1346,12 @@ pub enum FlyoutBlock {
     },
     /// Horizontal row of buttons, each with an optional leading icon.
     ButtonBar(Vec<FlyoutButton>),
+    /// Full-width action button spanning the entire flyout content width (36 DIP).
+    FullWidthButton {
+        id: u32,
+        label: String,
+        primary: bool,
+    },
     /// Centered round icon buttons, like a music player's transport row:
     /// `(id, Segoe Fluent glyph, primary)`. A primary button is a larger filled circle.
     TransportBar(Vec<(u32, u16, bool)>),
@@ -1307,6 +1396,10 @@ pub enum FlyoutBlock {
         id: u32,
         remove_id: u32,
         title: String,
+        /// Formatted file size shown beneath the name when known.
+        size_label: Option<String>,
+        /// Text shown on the trailing remove pill; a glyph is drawn when absent.
+        remove_label: Option<String>,
     },
     /// Multi-series sparkline/area chart: `(series_name, samples)` with an accent color.
     Chart {

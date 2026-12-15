@@ -201,12 +201,14 @@ fn file_drop_specs_use_only_saved_references_and_enforce_configured_limits() {
     let empty = file_drop_spec(&store, &FileDropView::default(), true);
     assert!(empty.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::DropZone { label, .. } if label == &opentaskbar_core::i18n::t("FileDropDropHere")
+        FlyoutBlock::DropZone { label, .. } if label == &opentaskbar_core::i18n::t("FileDropDropOrChoose")
     )));
-    assert!(empty.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::Note(text) if text == &opentaskbar_core::i18n::t("FileDropEmpty")
-    )));
+    assert!(
+        !empty
+            .blocks
+            .iter()
+            .any(|block| matches!(block, FlyoutBlock::FileReferenceRow { .. }))
+    );
 
     let summary = add_file_drop_references(
         &mut store,
@@ -292,11 +294,11 @@ fn clipboard_history_requires_consent_and_filters_saved_entries() {
     let filtered = clipboard_history_spec(&store, &view, true, true);
     assert!(filtered.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::AppRow { title, .. } if title == "Rust project notes"
+        FlyoutBlock::ClipboardItemRow { text, .. } if text == "Rust project notes"
     )));
     assert!(!filtered.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::AppRow { title, .. } if title == "Dinner recipe"
+        FlyoutBlock::ClipboardItemRow { text, .. } if text == "Dinner recipe"
     )));
 
     view.confirm_clear = true;
@@ -376,7 +378,7 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
     let first_text_pos = spec
         .blocks
         .iter()
-        .position(|block| matches!(block, FlyoutBlock::AppRow { .. }));
+        .position(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }));
     assert!(strip_pos.is_some());
     assert!(first_text_pos.is_some());
     if let (Some(sp), Some(tp)) = (strip_pos, first_text_pos) {
@@ -403,15 +405,14 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
     let text_rows: Vec<_> = spec
         .blocks
         .iter()
-        .filter(|block| matches!(block, FlyoutBlock::AppRow { .. }))
+        .filter(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }))
         .collect();
     assert_eq!(text_rows.len(), 15);
     assert!(text_rows.iter().enumerate().all(|(idx, block)| matches!(
         block,
-        FlyoutBlock::AppRow { id, close_id, icon, .. }
+        FlyoutBlock::ClipboardItemRow { id, delete_id, .. }
             if *id == CLIPBOARD_COPY_BASE + idx as u32
-                && *close_id == Some(CLIPBOARD_DELETE_BASE + idx as u32)
-                && icon.is_none()
+                && *delete_id == CLIPBOARD_DELETE_BASE + idx as u32
     )));
     assert_eq!(view.cached_image_count(), 2);
     assert!(view.cached_image_bytes() > 0);
@@ -443,7 +444,7 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
     let remaining_text = after_text_del
         .blocks
         .iter()
-        .filter(|block| matches!(block, FlyoutBlock::AppRow { .. }))
+        .filter(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }))
         .count();
     assert_eq!(remaining_text, 14);
 
@@ -455,4 +456,92 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
     if let Some(parent) = path.parent() {
         let _ = fs::remove_dir_all(parent);
     }
+}
+
+#[test]
+fn clipboard_text_classifier_detects_colors_links_paths_code_and_text() {
+    assert_eq!(
+        classify_clipboard_text("#A6CBFF"),
+        ClipboardItemKind::Color {
+            r: 0xA6,
+            g: 0xCB,
+            b: 0xFF
+        }
+    );
+    assert_eq!(
+        classify_clipboard_text("#f80"),
+        ClipboardItemKind::Color {
+            r: 0xFF,
+            g: 0x88,
+            b: 0x00
+        }
+    );
+    assert_eq!(
+        classify_clipboard_text("rgb(116, 226, 196)"),
+        ClipboardItemKind::Color {
+            r: 116,
+            g: 226,
+            b: 196
+        }
+    );
+    assert_eq!(
+        classify_clipboard_text("https://example.org/docs/guide"),
+        ClipboardItemKind::Link {
+            domain: "example.org".to_owned()
+        }
+    );
+    assert!(matches!(
+        classify_clipboard_text(r"C:\Users\demo\Documents\report.pdf"),
+        ClipboardItemKind::FilePath { ref filename, .. } if filename == "report.pdf"
+    ));
+    assert_eq!(
+        classify_clipboard_text("cargo fmt --all -- --check"),
+        ClipboardItemKind::Code
+    );
+    assert_eq!(
+        classify_clipboard_text("fn add(a: i32, b: i32) -> i32 { a + b }"),
+        ClipboardItemKind::Code
+    );
+    assert_eq!(
+        classify_clipboard_text("Review keyboard shortcuts before release"),
+        ClipboardItemKind::Text
+    );
+}
+
+#[test]
+fn removing_file_drop_entry_never_deletes_real_file_on_disk() {
+    let path = temp_store_path();
+    let dir = path.parent().expect("temp dir").to_path_buf();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let real_file = dir.join("important-document.txt");
+    fs::write(&real_file, b"keep intact").expect("write real file");
+    let real_file_str = real_file.to_string_lossy().into_owned();
+
+    let mut store = LocalWidgetStore::at(path.clone());
+    store.ensure_loaded();
+    let added = add_file_drop_references(&mut store, &[real_file_str], 10).expect("add ref");
+    assert_eq!(added.added, 1);
+
+    let entry_id = store
+        .data()
+        .expect("data")
+        .file_drop_entries()
+        .first()
+        .expect("entry")
+        .id;
+    store
+        .transact(|data| data.delete_file_reference(entry_id))
+        .expect("remove ref");
+
+    assert_eq!(store.data().expect("data").file_drop_entries().len(), 0);
+    assert!(
+        real_file.exists(),
+        "real file on disk must never be deleted"
+    );
+    assert_eq!(
+        fs::read(&real_file).expect("read back"),
+        b"keep intact".to_vec()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

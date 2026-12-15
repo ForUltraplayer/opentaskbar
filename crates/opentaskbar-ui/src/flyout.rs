@@ -14,7 +14,7 @@
 use opentaskbar_core::i18n as loc;
 use opentaskbar_design::d2d::{
     D2dIconBitmapCache, DcD2d, DibBuffer, TextAlign, d2d_color as d2d_rgba, d2d_rect,
-    paint_buffered_d2d,
+    paint_buffered_d2d, render_offscreen_d2d,
 };
 use opentaskbar_platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
 

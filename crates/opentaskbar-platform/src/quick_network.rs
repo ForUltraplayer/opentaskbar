@@ -21,6 +21,75 @@ const WIFI_TIMEOUT: Duration = Duration::from_secs(6);
 const BLUETOOTH_TIMEOUT: Duration = Duration::from_secs(4);
 const POLL: Duration = Duration::from_millis(8);
 
+/// Radio band a Wi-Fi network advertises, derived from its center frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiBand {
+    Band2_4Ghz,
+    Band5Ghz,
+    Band6Ghz,
+}
+
+impl WifiBand {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Band2_4Ghz => "2.4 GHz",
+            Self::Band5Ghz => "5 GHz",
+            Self::Band6Ghz => "6 GHz",
+        }
+    }
+}
+
+/// Maps a Wi-Fi center frequency in kilohertz to its radio band.
+#[must_use]
+pub const fn wifi_band_from_khz(freq_khz: i32) -> Option<WifiBand> {
+    match freq_khz {
+        2_400_000..=2_500_000 => Some(WifiBand::Band2_4Ghz),
+        4_900_000..5_925_000 => Some(WifiBand::Band5Ghz),
+        5_925_000..=7_200_000 => Some(WifiBand::Band6Ghz),
+        _ => None,
+    }
+}
+
+/// Coarse security classification shown as a short badge in the picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiSecurity {
+    Open,
+    Wpa,
+    Wpa2,
+    Wpa3,
+    Secured,
+}
+
+impl WifiSecurity {
+    #[must_use]
+    pub const fn short_label(self) -> Option<&'static str> {
+        match self {
+            Self::Open => None,
+            Self::Wpa => Some("WPA"),
+            Self::Wpa2 => Some("WPA2"),
+            Self::Wpa3 => Some("WPA3"),
+            Self::Secured => Some("WPA2"),
+        }
+    }
+}
+
+/// Collapses the detailed WinRT authentication type into a [`WifiSecurity`].
+///
+/// `Wpa3` and `Wpa3Enterprise192Bits` share the value `10` in the WinRT enum, so
+/// only `Wpa3` is matched to avoid an unreachable arm.
+fn wifi_security_from_auth(auth: NetworkAuthenticationType) -> WifiSecurity {
+    match auth {
+        NetworkAuthenticationType::Open80211 => WifiSecurity::Open,
+        NetworkAuthenticationType::Wpa | NetworkAuthenticationType::WpaPsk => WifiSecurity::Wpa,
+        NetworkAuthenticationType::Rsna | NetworkAuthenticationType::RsnaPsk => WifiSecurity::Wpa2,
+        NetworkAuthenticationType::Wpa3
+        | NetworkAuthenticationType::Wpa3Sae
+        | NetworkAuthenticationType::Wpa3Enterprise => WifiSecurity::Wpa3,
+        _ => WifiSecurity::Secured,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WifiNetwork {
     pub ssid: String,
@@ -29,8 +98,12 @@ pub struct WifiNetwork {
     pub connected: bool,
     /// True for a broadcast-hidden network (empty SSID). The picker shows it
     /// as a localized "hidden network" row instead of dropping it, matching
-    /// what `netsh wlan show networks` reports.
+    /// what a saved-profile scan reports.
     pub hidden: bool,
+    /// Radio band from the center frequency, when the driver reports one.
+    pub band: Option<WifiBand>,
+    /// Coarse security class from the network authentication type.
+    pub security: WifiSecurity,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +113,8 @@ pub struct BluetoothPeer {
     /// stable MAC identity so consumers can match battery rows by `bt:<MAC12>` instead
     /// of by friendly name.
     pub instance_id: String,
+    /// Whether the device currently reports `DEVPKEY_Device_IsConnected`.
+    pub connected: bool,
 }
 
 /// Dedupe identity for one enumerated peer: the canonical Bluetooth MAC when the
@@ -223,10 +298,16 @@ pub fn scan_wifi() -> WifiScan {
                     continue;
                 }
                 let signal_bars = network.SignalBars().unwrap_or(0).min(5);
-                let secured = network
+                let auth = network
                     .SecuritySettings()
                     .and_then(|settings| settings.NetworkAuthenticationType())
-                    != Ok(NetworkAuthenticationType::Open80211);
+                    .unwrap_or(NetworkAuthenticationType::Unknown);
+                let security = wifi_security_from_auth(auth);
+                let secured = auth != NetworkAuthenticationType::Open80211;
+                let band = network
+                    .ChannelCenterFrequencyInKilohertz()
+                    .ok()
+                    .and_then(wifi_band_from_khz);
                 let connected = !hidden
                     && connected_ssid
                         .as_deref()
@@ -237,6 +318,8 @@ pub fn scan_wifi() -> WifiScan {
                     secured,
                     connected,
                     hidden,
+                    band,
+                    security,
                 });
             }
             if rows.len() == before {
@@ -363,6 +446,88 @@ pub fn connect_wifi_hidden(ssid: &str, password: &str) -> bool {
     false
 }
 
+/// Disconnects every Wi-Fi adapter from its current network.
+///
+/// Returns `true` when at least one adapter disconnected successfully.
+#[must_use]
+pub fn disconnect_wifi() -> bool {
+    let Some(_com) = com_apartment() else {
+        return false;
+    };
+    let Ok(adapters) = wifi_adapters() else {
+        return false;
+    };
+    let mut disconnected = false;
+    for adapter in &adapters {
+        if adapter.Disconnect().is_ok() {
+            disconnected = true;
+        }
+    }
+    disconnected
+}
+
+/// Device property key struct for `SetupDiGetDevicePropertyW`.
+#[repr(C)]
+struct DevPropKey {
+    fmtid: windows_sys::core::GUID,
+    pid: u32,
+}
+
+#[link(name = "setupapi")]
+unsafe extern "system" {
+    fn SetupDiGetDevicePropertyW(
+        device_info_set: isize,
+        device_info_data: *const windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+        property_key: *const DevPropKey,
+        property_type: *mut u32,
+        property_buffer: *mut u8,
+        property_buffer_size: u32,
+        required_size: *mut u32,
+        flags: u32,
+    ) -> i32;
+}
+
+/// `DEVPROP_TYPE_BOOLEAN` discriminator value.
+const DEVPROP_TYPE_BOOLEAN: u32 = 17;
+
+/// Reads `DEVPKEY_Device_IsConnected` for one device node synchronously.
+///
+/// Defaults to `false` on any error (missing property, unsupported type, or
+/// a failed call), so a scan never treats an unreadable device as connected.
+fn device_is_connected(
+    set: isize,
+    data: &windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+) -> bool {
+    // DEVPKEY_Device_IsConnected = { 83da6326-97a6-4088-9453-a1923f573b29 }, 15.
+    let key = DevPropKey {
+        fmtid: windows_sys::core::GUID {
+            data1: 0x83da_6326,
+            data2: 0x97a6,
+            data3: 0x4088,
+            data4: [0x94, 0x53, 0xa1, 0x92, 0x3f, 0x57, 0x3b, 0x29],
+        },
+        pid: 15,
+    };
+    let mut prop_type: u32 = 0;
+    let mut buf = [0u8; 1];
+    let mut required: u32 = 0;
+    // SAFETY: `set` and `data` are live handles from SetupAPI; `buf` is a
+    // 1-byte out buffer large enough for a boolean property value.
+    let ok = unsafe {
+        SetupDiGetDevicePropertyW(
+            set,
+            data,
+            &raw const key,
+            &raw mut prop_type,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &raw mut required,
+            0,
+        )
+    };
+    ok != 0 && prop_type == DEVPROP_TYPE_BOOLEAN && buf[0] != 0
+}
+
 /// Enumerates paired Bluetooth devices (classic and LE) without connecting.
 ///
 /// Uses SetupAPI over the Bluetooth device class instead of WinRT
@@ -457,7 +622,12 @@ pub fn bluetooth_peers() -> Vec<BluetoothPeer> {
             .trim()
             .to_owned();
         if !name.is_empty() && seen.insert(bluetooth_peer_dedupe_key(&instance_id, &name)) {
-            rows.push(BluetoothPeer { name, instance_id });
+            let connected = device_is_connected(set, &data);
+            rows.push(BluetoothPeer {
+                name,
+                instance_id,
+                connected,
+            });
         }
     }
     // SAFETY: `set` came from SetupDiGetClassDevsW above.
@@ -494,5 +664,37 @@ mod tests {
             bluetooth_peer_dedupe_key("", "Buds Pro"),
             bluetooth_peer_dedupe_key("  ", "buds pro")
         );
+    }
+
+    #[test]
+    fn wifi_band_maps_center_frequencies() {
+        assert_eq!(wifi_band_from_khz(2_412_000), Some(WifiBand::Band2_4Ghz));
+        assert_eq!(wifi_band_from_khz(2_400_000), Some(WifiBand::Band2_4Ghz));
+        assert_eq!(wifi_band_from_khz(2_500_000), Some(WifiBand::Band2_4Ghz));
+        assert_eq!(wifi_band_from_khz(5_180_000), Some(WifiBand::Band5Ghz));
+        assert_eq!(wifi_band_from_khz(4_900_000), Some(WifiBand::Band5Ghz));
+        assert_eq!(wifi_band_from_khz(5_924_999), Some(WifiBand::Band5Ghz));
+        assert_eq!(wifi_band_from_khz(5_925_000), Some(WifiBand::Band6Ghz));
+        assert_eq!(wifi_band_from_khz(6_115_000), Some(WifiBand::Band6Ghz));
+        assert_eq!(wifi_band_from_khz(7_200_000), Some(WifiBand::Band6Ghz));
+        assert_eq!(wifi_band_from_khz(0), None);
+        assert_eq!(wifi_band_from_khz(2_399_999), None);
+        assert_eq!(wifi_band_from_khz(7_200_001), None);
+    }
+
+    #[test]
+    fn wifi_band_labels_are_stable() {
+        assert_eq!(WifiBand::Band2_4Ghz.label(), "2.4 GHz");
+        assert_eq!(WifiBand::Band5Ghz.label(), "5 GHz");
+        assert_eq!(WifiBand::Band6Ghz.label(), "6 GHz");
+    }
+
+    #[test]
+    fn wifi_security_short_labels() {
+        assert_eq!(WifiSecurity::Open.short_label(), None);
+        assert_eq!(WifiSecurity::Wpa.short_label(), Some("WPA"));
+        assert_eq!(WifiSecurity::Wpa2.short_label(), Some("WPA2"));
+        assert_eq!(WifiSecurity::Wpa3.short_label(), Some("WPA3"));
+        assert_eq!(WifiSecurity::Secured.short_label(), Some("WPA2"));
     }
 }

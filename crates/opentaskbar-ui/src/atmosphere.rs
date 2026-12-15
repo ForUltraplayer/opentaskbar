@@ -154,6 +154,10 @@ pub enum SurfaceAtmosphere {
         night_light: bool,
         focus: bool,
     },
+    /// Quick Settings Wi-Fi detail surface: a cool teal wash with a mint accent.
+    QuickNetworkWifi,
+    /// Quick Settings Bluetooth detail surface: a deep indigo wash with a blue accent.
+    QuickNetworkBluetooth,
     Brightness(BrightnessMood),
     Developer(DevAtmosphereKind),
     /// Static analytics brand header: a single-draw wash plus a bespoke vector motif,
@@ -949,6 +953,8 @@ impl SurfaceAtmosphere {
                 night_light: true, ..
             } => [0x002b_1b0e, 0x00b4_5309, 0x00fb_bf24],
             ControlCenter { .. } => [0x000f_172a, 0x001e_3a8a, 0x0038_bdf8],
+            Self::QuickNetworkWifi => [0x001d_242c, 0x0020_3847, 0x0074_e2c4],
+            Self::QuickNetworkBluetooth => [0x001d_212a, 0x0024_2c45, 0x00a6_cbff],
             Brightness(BrightnessMood::Dim) => [0x0011_132b, 0x0031_2e81, 0x0081_8cf8],
             Brightness(BrightnessMood::Balanced) => [0x002b_1e0a, 0x00b4_5309, 0x00fb_bf24],
             Brightness(BrightnessMood::Bright) => [0x000c_2d52, 0x0002_84c7, 0x00fd_e047],
@@ -1076,6 +1082,8 @@ mod tests {
                 night_light: true,
                 focus: true,
             },
+            SurfaceAtmosphere::QuickNetworkWifi,
+            SurfaceAtmosphere::QuickNetworkBluetooth,
             Brightness(BrightnessMood::Dim),
             Brightness(BrightnessMood::Balanced),
             Brightness(BrightnessMood::Bright),

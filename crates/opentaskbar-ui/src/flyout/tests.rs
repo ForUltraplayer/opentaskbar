@@ -1857,3 +1857,101 @@ fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
         assert_eq!(bgra.len(), (w as usize) * (h as usize) * 4);
     }
 }
+
+#[test]
+fn quick_settings_grid_split_tiles_emit_distinct_toggle_and_more_targets() {
+    use super::{ClipboardItemKind, QuickTile, render_flyout_spec_bgra};
+
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 360.0,
+        blocks: vec![
+            FlyoutBlock::PanelHeader {
+                glyph: 0xE713,
+                glyph_color: (0xa6, 0xcb, 0xff),
+                title: "Quick settings".to_owned(),
+                subtitle: None,
+                action_id: None,
+                action_glyph: None,
+                action_active: false,
+            },
+            FlyoutBlock::QuickSettingsGrid(vec![
+                QuickTile {
+                    id: 100,
+                    more_id: Some(150),
+                    glyph: 0xE701,
+                    label: "Wi-Fi".to_owned(),
+                    active: true,
+                },
+                QuickTile {
+                    id: 101,
+                    more_id: Some(151),
+                    glyph: 0xE702,
+                    label: "Bluetooth".to_owned(),
+                    active: false,
+                },
+                QuickTile {
+                    id: 102,
+                    more_id: None,
+                    glyph: 0xE708,
+                    label: "Night light".to_owned(),
+                    active: false,
+                },
+            ]),
+            FlyoutBlock::InlineSlider {
+                id: 10,
+                glyph: 0xE706,
+                label: "Brightness".to_owned(),
+                value_text: "100%".to_owned(),
+                ratio: 1.0,
+                enabled: true,
+            },
+            FlyoutBlock::DropZone {
+                id: 50,
+                label: "Drop files or choose".to_owned(),
+            },
+            FlyoutBlock::ClipboardItemRow {
+                id: 200,
+                pin_id: 201,
+                delete_id: 202,
+                open_id: Some(203),
+                kind: ClipboardItemKind::Link {
+                    domain: "example.org".to_owned(),
+                },
+                text: "https://example.org/docs".to_owned(),
+                meta: None,
+                pinned: false,
+                copied_feedback: false,
+            },
+        ],
+    };
+
+    let (_, _, targets) = layout_flyout(&spec, 360, 1.0);
+    let wifi_main = targets.iter().find(|t| t.id == 100).expect("wifi toggle");
+    let wifi_more = targets.iter().find(|t| t.id == 150).expect("wifi more");
+    assert_eq!(wifi_main.rect.right, wifi_more.rect.left);
+    assert!(wifi_more.rect.right > wifi_more.rect.left);
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.id == 10 && t.is_slider && !t.is_seek)
+    );
+    assert!(targets.iter().any(|t| t.id == 50 && !t.is_slider));
+    for id in [200, 201, 202, 203] {
+        assert!(
+            targets.iter().any(|t| t.id == id),
+            "missing clipboard target {id}"
+        );
+    }
+
+    let rendered = render_flyout_spec_bgra(&spec, true, 1.0);
+    assert!(rendered.is_some());
+    if let Some((w, h, pixels)) = rendered {
+        assert_eq!(w, 360);
+        assert!(h > 100);
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        assert!(pixels.iter().any(|&b| b != 0));
+    }
+}

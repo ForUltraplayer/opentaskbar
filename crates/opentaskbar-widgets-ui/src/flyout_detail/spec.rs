@@ -1221,11 +1221,20 @@ impl WidgetRuntime {
             telemetry::default_audio_device_name(true).unwrap_or_else(|| loc::t("NoMicDevice"));
 
         let mut blocks = vec![
+            FlyoutBlock::PanelHeader {
+                glyph: 0xE767,
+                glyph_color: (0xa6, 0xcb, 0xff),
+                title: loc::t("WidgetAudio"),
+                subtitle: None,
+                action_id: None,
+                action_glyph: None,
+                action_active: false,
+            },
             FlyoutBlock::AudioSliderSection {
                 label: loc::t("AudioOutput"),
                 device_name: out_name.clone(),
                 value_text: if out_muted {
-                    format_percent(0)
+                    loc::t("AudioMuted")
                 } else {
                     format_percent(out_vol)
                 },
@@ -1236,64 +1245,52 @@ impl WidgetRuntime {
                 icon: None,
                 compact: false,
             },
-            FlyoutBlock::AudioSliderSection {
-                label: loc::t("AudioInput"),
-                device_name: in_name.clone(),
-                value_text: if mic.is_none() {
-                    "-".to_owned()
-                } else if in_muted {
-                    format_percent(0)
-                } else {
-                    format_percent(in_vol)
-                },
-                ratio: if mic.is_some() {
-                    in_vol as f32 / 100.0
-                } else {
-                    0.0
-                },
-                muted: in_muted || mic.is_none(),
-                mute_id: 3,
-                slider_id: 4,
-                icon: None,
-                compact: false,
-            },
         ];
-        if let Some(input) = picker {
-            let (devices, base, glyph, active, heading_key) = if input {
-                (
-                    audio_input_devices(),
-                    300,
-                    "\u{E720}",
-                    &in_name,
-                    "AudioInputDevices",
-                )
-            } else {
-                (
-                    audio_output_devices(),
-                    200,
-                    "\u{E7F5}",
-                    &out_name,
-                    "AudioOutputDevices",
-                )
-            };
-            // Place the picker below both main Output/Input sliders so opening it
-            // never shifts the primary volume controls out from under the cursor.
-            blocks.push(FlyoutBlock::Separator);
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t(heading_key),
-                value: String::new(),
-            });
+        if picker == Some(false) {
+            let devices = audio_output_devices();
             blocks.extend(devices.iter().take(100).enumerate().map(|(i, (_, name))| {
                 FlyoutBlock::BadgeRow {
-                    id: base + i as u32,
-                    code: glyph.to_owned(),
+                    id: 200 + i as u32,
+                    code: "\u{E7F5}".to_owned(),
                     title: name.clone(),
-                    active: name.eq_ignore_ascii_case(active),
+                    active: name.eq_ignore_ascii_case(&out_name),
                 }
             }));
         }
-        // Per-app rows are deduplicated in `diagnostics` and rendered as compact cards with real
-        // process icons under a single section header.
+        blocks.push(FlyoutBlock::AudioSliderSection {
+            label: loc::t("AudioInput"),
+            device_name: in_name.clone(),
+            value_text: if mic.is_none() {
+                "—".to_owned()
+            } else if in_muted {
+                loc::t("AudioMuted")
+            } else {
+                format_percent(in_vol)
+            },
+            ratio: if mic.is_some() {
+                in_vol as f32 / 100.0
+            } else {
+                0.0
+            },
+            muted: in_muted || mic.is_none(),
+            mute_id: 3,
+            slider_id: 4,
+            icon: None,
+            compact: false,
+        });
+        if picker == Some(true) {
+            let devices = audio_input_devices();
+            blocks.extend(devices.iter().take(100).enumerate().map(|(i, (_, name))| {
+                FlyoutBlock::BadgeRow {
+                    id: 300 + i as u32,
+                    code: "\u{E720}".to_owned(),
+                    title: name.clone(),
+                    active: name.eq_ignore_ascii_case(&in_name),
+                }
+            }));
+        }
+        // Per-app rows are deduplicated in `diagnostics` and rendered as compact single-line
+        // mixer rows with real process icons under the Applications heading.
         let sessions = media_ext::list_app_sessions();
         if !sessions.is_empty() {
             blocks.push(FlyoutBlock::Separator);
@@ -1335,9 +1332,9 @@ impl WidgetRuntime {
             atmosphere: Some(SurfaceAtmosphere::Audio(AudioMood::from_output(
                 out_vol, out_muted,
             ))),
-            title: loc::t("WidgetAudio"),
+            title: String::new(),
             subtitle: None,
-            width_dips: 314.0,
+            width_dips: 360.0,
             blocks,
         }
     }

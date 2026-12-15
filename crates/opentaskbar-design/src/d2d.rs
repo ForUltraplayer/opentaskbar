@@ -91,7 +91,7 @@ pub fn d2d_color_channels(
 #[cfg(windows)]
 pub use dc_renderer::{
     D2dIconBitmapCache, DcD2d, DibBuffer, TextAlign, d2d_rect, paint_buffered_d2d, paint_dib_d2d,
-    release_thread_resources, release_transient_covers,
+    release_thread_resources, release_transient_covers, render_offscreen_d2d,
 };
 
 #[cfg(windows)]
@@ -106,11 +106,12 @@ mod dc_renderer {
     };
     use windows::Win32::Graphics::Direct2D::{
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-        D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+        D2D1_BITMAP_PROPERTIES, D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
         D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-        D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory1, ID2D1SolidColorBrush,
+        D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+        D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
+        ID2D1Factory, ID2D1Factory1, ID2D1SolidColorBrush,
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
@@ -125,7 +126,7 @@ mod dc_renderer {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
-    use windows::core::HSTRING;
+    use windows::core::{HSTRING, Interface};
     use windows_numerics::Vector2;
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -265,15 +266,29 @@ mod dc_renderer {
             weight: DWRITE_FONT_WEIGHT,
             align: TextAlign,
         ) -> Option<IDWriteTextFormat> {
+            self.text_format_with_family(fluent, None, size_px, weight, align)
+        }
+
+        /// Shared cache/setup behind [`Self::text_format`]. `family_override` forces an
+        /// explicit font family (e.g. a monospace face) while every other property
+        /// (`fluent` sizing, weight, alignment, trimming) is unchanged.
+        fn text_format_with_family(
+            &mut self,
+            fluent: bool,
+            family_override: Option<&str>,
+            size_px: f32,
+            weight: DWRITE_FONT_WEIGHT,
+            align: TextAlign,
+        ) -> Option<IDWriteTextFormat> {
             let eff_size = if fluent {
                 size_px.max(9.0)
             } else {
                 fonts::scaled_size(size_px).max(9.0)
             };
-            let family = if fluent {
-                icons::icon_font_family().to_owned()
-            } else {
-                fonts::dwrite_ui_family_for_weight(weight.0 as u16)
+            let family = match family_override {
+                Some(family) => family.to_owned(),
+                None if fluent => icons::icon_font_family().to_owned(),
+                None => fonts::dwrite_ui_family_for_weight(weight.0 as u16),
             };
             let key = (
                 fluent,
@@ -378,6 +393,56 @@ mod dc_renderer {
                     self.target
                         .DrawRoundedRectangle(&rr, &brush, stroke_w, None);
                 }
+            }
+        }
+
+        /// Strokes a dashed rounded rectangle using a custom `[4, 3]` dash pattern.
+        ///
+        /// Falls back to a solid stroke when the stroke style cannot be created so
+        /// the outline never silently disappears.
+        #[allow(clippy::too_many_arguments)]
+        pub fn stroke_dashed_rrect(
+            &self,
+            l: f32,
+            t: f32,
+            r: f32,
+            b: f32,
+            rad: f32,
+            color: D2D1_COLOR_F,
+            width: f32,
+        ) {
+            if width <= 0.0 || r <= l || b <= t {
+                return;
+            }
+            let Some(brush) = self.brush(color) else {
+                return;
+            };
+            let inset = width * 0.5;
+            let rr = D2D1_ROUNDED_RECT {
+                rect: d2d_rect(l + inset, t + inset, r - inset, b - inset),
+                radiusX: (rad - inset).max(0.0),
+                radiusY: (rad - inset).max(0.0),
+            };
+            let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
+                dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                ..Default::default()
+            };
+            let dashes = [4.0f32, 3.0];
+            let stroke_style = self
+                ._factory
+                .cast::<ID2D1Factory>()
+                .ok()
+                .and_then(|factory| {
+                    // SAFETY: `factory` is the live factory that owns this render target.
+                    unsafe {
+                        factory
+                            .CreateStrokeStyle(&stroke_props, Some(&dashes[..]))
+                            .ok()
+                    }
+                });
+            unsafe {
+                self.target
+                    .DrawRoundedRectangle(&rr, &brush, width, stroke_style.as_ref());
             }
         }
 
@@ -495,6 +560,50 @@ mod dc_renderer {
                             },
                         );
                     }
+                    self.target.DrawTextLayout(
+                        Vector2 {
+                            X: rect.left,
+                            Y: rect.top,
+                        },
+                        &layout,
+                        &brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                }
+            }
+        }
+
+        /// Draws single-line, ellipsized monospace text (`Consolas`) inside `rect`,
+        /// matching [`Self::draw_text`] geometry and trimming.
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_mono_text(
+            &mut self,
+            text: &str,
+            rect: D2D_RECT_F,
+            size_px: f32,
+            weight: DWRITE_FONT_WEIGHT,
+            align: TextAlign,
+            color: D2D1_COLOR_F,
+        ) {
+            if text.is_empty() || rect.right <= rect.left || rect.bottom <= rect.top {
+                return;
+            }
+            let Some(fmt) =
+                self.text_format_with_family(false, Some("Consolas"), size_px, weight, align)
+            else {
+                return;
+            };
+            let Some(brush) = self.brush(color) else {
+                return;
+            };
+            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
+                if let Ok(layout) = self.dwrite.CreateTextLayout(
+                    &wtxt,
+                    &fmt,
+                    (rect.right - rect.left).max(1.0),
+                    (rect.bottom - rect.top).max(1.0),
+                ) {
                     self.target.DrawTextLayout(
                         Vector2 {
                             X: rect.left,
@@ -1178,6 +1287,56 @@ mod dc_renderer {
                 BitBlt(screen_hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
             }
         }
+    }
+
+    /// Renders `draw` offscreen into a `cw`×`ch` 32-bit BGRA DIB buffer through
+    /// the thread-local Direct2D DC renderer without creating any Win32 window.
+    #[must_use]
+    pub fn render_offscreen_d2d(
+        cw: i32,
+        ch: i32,
+        draw: impl FnOnce(&mut DcD2d, i32, i32),
+    ) -> Option<Vec<u8>> {
+        if cw <= 0 || ch <= 0 {
+            return None;
+        }
+        // SAFETY: null screen DC creates a memory DC compatible with the primary display.
+        let buffer = unsafe { DibBuffer::new(std::ptr::null_mut(), cw, ch) }?;
+        let mem_dc = buffer.dc;
+        let ok = DC_D2D.with(|slot| {
+            let Ok(mut guard) = slot.try_borrow_mut() else {
+                return false;
+            };
+            if guard.is_none() {
+                *guard = DcD2d::create();
+            }
+            let Some(d2d) = guard.as_mut() else {
+                return false;
+            };
+            let win_rc = WinRect {
+                left: 0,
+                top: 0,
+                right: cw,
+                bottom: ch,
+            };
+            if unsafe { d2d.target.BindDC(WinHdc(mem_dc as _), &win_rc) }.is_err() {
+                *guard = None;
+                return false;
+            }
+            unsafe { d2d.target.BeginDraw() };
+            draw(d2d, cw, ch);
+            if unsafe { d2d.target.EndDraw(None, None) }.is_err() {
+                *guard = None;
+                return false;
+            }
+            true
+        });
+        if !ok {
+            return None;
+        }
+        // SAFETY: `buffer` owns `buffer.bytes` readable BGRA bytes for its lifetime.
+        let slice = unsafe { std::slice::from_raw_parts(buffer.bits.cast::<u8>(), buffer.bytes) };
+        Some(slice.to_vec())
     }
 }
 

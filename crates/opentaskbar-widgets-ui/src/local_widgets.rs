@@ -7,8 +7,7 @@ use opentaskbar_core::local_widget_data::{
     TodoTask, load_from, update_from,
 };
 
-use opentaskbar_ui::flyout::FlyoutButton;
-use opentaskbar_ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
+use opentaskbar_ui::flyout::{BarTone, ClipboardItemKind, FlyoutBlock, FlyoutButton, FlyoutSpec};
 
 pub const NOTE_NEW_ID: u32 = 1;
 pub const NOTE_TITLE_ID: u32 = 2;
@@ -44,11 +43,14 @@ pub const CLIPBOARD_CONFIRM_CLEAR_ID: u32 = 3;
 pub const CLIPBOARD_CANCEL_CLEAR_ID: u32 = 4;
 pub const CLIPBOARD_SEARCH_ID: u32 = 5;
 pub const CLIPBOARD_RETRY_ID: u32 = 6;
+pub const CLIPBOARD_ENLARGED_COPY_ID: u32 = 7;
+pub const CLIPBOARD_ENLARGED_CLOSE_ID: u32 = 8;
 pub const CLIPBOARD_COPY_BASE: u32 = 1_000;
 pub const CLIPBOARD_PIN_BASE: u32 = 2_000;
 pub const CLIPBOARD_DELETE_BASE: u32 = 3_000;
 pub const CLIPBOARD_IMAGE_COPY_BASE: u32 = 4_000;
 pub const CLIPBOARD_IMAGE_DELETE_BASE: u32 = 5_000;
+pub const CLIPBOARD_OPEN_BASE: u32 = 6_000;
 pub const CLIPBOARD_ACTION_STRIDE: u32 = 1_000;
 
 #[derive(Default)]
@@ -175,6 +177,10 @@ pub struct ClipboardHistoryView {
     pub search: String,
     pub confirm_clear: bool,
     pub message_key: Option<&'static str>,
+    /// Currently expanded image entry id when the user clicks a thumbnail in the strip.
+    pub enlarged_image_id: Option<u64>,
+    /// Entry id briefly highlighted as copied.
+    pub copied_entry_id: Option<u64>,
     /// Bounded per-flyout-session RAM-limited thumbnail cache; dropped on flyout close
     /// and cleared immediately on delete/clear/disable.
     thumb_cache: std::cell::RefCell<crate::clipboard_cache::ClipboardThumbnailCache>,
@@ -442,36 +448,66 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
     }
 }
 
+fn format_file_drop_size(path: &str) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.is_dir() {
+        return None;
+    }
+    let bytes = meta.len();
+    if bytes < 1024 {
+        Some(format!("{bytes} B"))
+    } else if bytes < 1024 * 1024 {
+        Some(format!("{:.1} KB", bytes as f64 / 1024.0))
+    } else if bytes < 1024 * 1024 * 1024 {
+        Some(format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)))
+    } else {
+        Some(format!(
+            "{:.2} GB",
+            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        ))
+    }
+}
+
 pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bool) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetFileDrop", FILE_DROP_RETRY_ID);
     }
     let data = store.data();
     let entries = data.map(ordered_file_drop_entries).unwrap_or_default();
-    let count_label = localized_count(entries.len(), "FileDropCountOne", "FileDropCountMany");
-    let mut blocks = vec![FlyoutBlock::HeroHeader {
-        glyph: 0xE8B7,
-        glyph_color: opentaskbar_design::active_palette(is_dark).widget_accent,
-        title: loc::t("WidgetFileDrop"),
-        subtitle: Some(count_label),
-        right_value: None,
-    }];
-    blocks.push(FlyoutBlock::DropZone {
-        id: FILE_DROP_ZONE_ID,
-        label: loc::t("FileDropDropHere"),
-    });
-    if entries.is_empty() {
-        blocks.push(FlyoutBlock::Note(loc::t("FileDropEmpty")));
+    let blue = if is_dark {
+        (0xa6, 0xcb, 0xff)
     } else {
+        opentaskbar_design::active_palette(false).widget_blue
+    };
+    let mut blocks = vec![
+        FlyoutBlock::PanelHeader {
+            glyph: 0xE8B7,
+            glyph_color: blue,
+            title: loc::t("WidgetFileDrop"),
+            subtitle: None,
+            action_id: None,
+            action_glyph: None,
+            action_active: false,
+        },
+        FlyoutBlock::DropZone {
+            id: FILE_DROP_ZONE_ID,
+            label: loc::t("FileDropDropOrChoose"),
+        },
+    ];
+    if !entries.is_empty() {
+        blocks.push(FlyoutBlock::Spacer(6.0));
+        let remove_label = loc::t("FileDropRemove");
         for (index, entry) in entries.iter().enumerate() {
             blocks.push(FlyoutBlock::FileReferenceRow {
                 entry: (**entry).clone(),
                 id: FILE_DROP_ROW_BASE + index as u32,
                 remove_id: FILE_DROP_REMOVE_BASE + index as u32,
                 title: file_drop_display_name(&entry.path),
+                size_label: format_file_drop_size(&entry.path),
+                remove_label: Some(remove_label.clone()),
             });
         }
-        blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::Spacer(8.0));
         if view.confirm_clear {
             blocks.push(FlyoutBlock::Note(loc::t("FileDropClearConfirm")));
             blocks.push(FlyoutBlock::ButtonBar(vec![
@@ -504,9 +540,256 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
         atmosphere: None,
         title: String::new(),
         subtitle: None,
-        width_dips: 440.0,
+        width_dips: 360.0,
         blocks,
     }
+}
+
+fn parse_hex_color(raw: &str) -> Option<(u8, u8, u8)> {
+    let hex = raw.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 | 4 => {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()?;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()?;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()?;
+            Some((r * 17, g * 17, b * 17))
+        }
+        6 | 8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some((r, g, b))
+        }
+        _ => None,
+    }
+}
+
+fn parse_rgb_color(raw: &str) -> Option<(u8, u8, u8)> {
+    let lower = raw.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("rgb(")
+        .or_else(|| lower.strip_prefix("rgba("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner
+        .split([',', '/', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let r: u8 = parts[0].parse().ok()?;
+    let g: u8 = parts[1].parse().ok()?;
+    let b: u8 = parts[2].parse().ok()?;
+    Some((r, g, b))
+}
+
+fn parse_hsl_color(raw: &str) -> Option<(u8, u8, u8)> {
+    let lower = raw.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("hsl(")
+        .or_else(|| lower.strip_prefix("hsla("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner
+        .split([',', '/', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let h: f32 = parts[0].trim_end_matches("deg").parse().ok()?;
+    let s: f32 = parts[1].strip_suffix('%')?.parse().ok()?;
+    let l: f32 = parts[2].strip_suffix('%')?.parse().ok()?;
+    if !h.is_finite() || !(0.0..=100.0).contains(&s) || !(0.0..=100.0).contains(&l) {
+        return None;
+    }
+    let h = h.rem_euclid(360.0);
+    let s = s / 100.0;
+    let l = l / 100.0;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r1, g1, b1) = match h as u32 {
+        0..=59 => (c, x, 0.0),
+        60..=119 => (x, c, 0.0),
+        120..=179 => (0.0, c, x),
+        180..=239 => (0.0, x, c),
+        240..=299 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Some((
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ))
+}
+
+fn extract_link_domain(raw: &str) -> Option<String> {
+    if raw.contains(char::is_whitespace) {
+        return None;
+    }
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))?;
+    let host_port = rest.split(['/', '?', '#']).next()?;
+    let host = host_port.split('@').next_back()?.split(':').next()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    (!host.is_empty() && host.contains('.')).then(|| host.to_owned())
+}
+
+fn file_path_glyph(path: &str) -> u16 {
+    if path.ends_with('\\') || path.ends_with('/') {
+        return 0xE8B7;
+    }
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico") => 0xE91B,
+        Some(
+            "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "json" | "toml" | "yaml" | "yml" | "html"
+            | "css" | "c" | "cpp" | "h" | "cs" | "go" | "java" | "sh" | "ps1" | "sql",
+        ) => 0xE943,
+        Some("mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac") => 0xE8D6,
+        Some("mp4" | "mkv" | "mov" | "avi" | "webm") => 0xE714,
+        Some("zip" | "7z" | "rar" | "tar" | "gz") => 0xF012,
+        None => 0xE8B7,
+        _ => 0xE8A5,
+    }
+}
+
+fn parse_file_path(raw: &str) -> Option<(String, String, u16)> {
+    if raw.contains('\n') || raw.contains('\r') || raw.len() > 260 {
+        return None;
+    }
+    let trimmed = raw.trim().trim_matches('"');
+    let bytes = trimmed.as_bytes();
+    let is_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let is_unc = trimmed.starts_with(r"\\") && trimmed.len() > 4 && trimmed[2..].contains('\\');
+    if !is_drive && !is_unc {
+        return None;
+    }
+    let p = std::path::Path::new(trimmed);
+    let filename = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| trimmed.to_owned());
+    let directory = p
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some((filename, directory, file_path_glyph(trimmed)))
+}
+
+fn looks_like_code(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const CLI_PREFIXES: &[&str] = &[
+        "cargo ",
+        "git ",
+        "npm ",
+        "pnpm ",
+        "yarn ",
+        "npx ",
+        "docker ",
+        "kubectl ",
+        "rustc ",
+        "rustup ",
+        "python ",
+        "pytest ",
+        "pip ",
+        "curl ",
+        "pwsh ",
+        "powershell ",
+        "dotnet ",
+        "cmake ",
+        "make ",
+        "ssh ",
+    ];
+    if CLI_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    const CODE_PREFIXES: &[&str] = &[
+        "fn ",
+        "pub fn ",
+        "pub(crate) fn ",
+        "struct ",
+        "pub struct ",
+        "enum ",
+        "impl ",
+        "let ",
+        "const ",
+        "import ",
+        "export ",
+        "function ",
+        "async function ",
+        "class ",
+        "def ",
+        "select ",
+        "from ",
+        "use ",
+    ];
+    if CODE_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.contains("</"))
+    {
+        return true;
+    }
+    if trimmed.contains("=>")
+        || trimmed.contains("::")
+        || trimmed.contains("();")
+        || trimmed.contains(" != ")
+        || trimmed.contains(" == ")
+    {
+        return true;
+    }
+    trimmed.lines().count() >= 2
+        && trimmed
+            .lines()
+            .any(|line| line.starts_with("  ") || line.starts_with('\t'))
+        && trimmed.contains(['{', '}', ';', '='])
+}
+
+/// Classifies a clipboard text entry for content-type rendering (color swatch,
+/// link domain, file path, monospace code snippet, or plain text).
+#[must_use]
+pub fn classify_clipboard_text(text: &str) -> ClipboardItemKind {
+    let trimmed = text.trim();
+    if let Some((r, g, b)) = parse_hex_color(trimmed)
+        .or_else(|| parse_rgb_color(trimmed))
+        .or_else(|| parse_hsl_color(trimmed))
+    {
+        return ClipboardItemKind::Color { r, g, b };
+    }
+    if let Some(domain) = extract_link_domain(trimmed) {
+        return ClipboardItemKind::Link { domain };
+    }
+    if let Some((filename, directory, glyph)) = parse_file_path(trimmed) {
+        return ClipboardItemKind::FilePath {
+            filename,
+            directory,
+            glyph,
+        };
+    }
+    if looks_like_code(trimmed) {
+        return ClipboardItemKind::Code;
+    }
+    ClipboardItemKind::Text
 }
 
 fn clean_source_app_label(source_app: Option<&str>) -> String {
@@ -524,12 +807,17 @@ pub fn clipboard_history_spec(
     store: &LocalWidgetStore,
     view: &ClipboardHistoryView,
     collection_enabled: bool,
-    _is_dark: bool,
+    is_dark: bool,
 ) -> FlyoutSpec {
     if store.failed() {
         view.clear_cache();
         return failed_store_spec("WidgetClipboard", CLIPBOARD_RETRY_ID);
     }
+    let blue = if is_dark {
+        (0xa6, 0xcb, 0xff)
+    } else {
+        opentaskbar_design::active_palette(false).widget_blue
+    };
     let entries = store
         .data()
         .map(ordered_clipboard_entries)
@@ -556,6 +844,15 @@ pub fn clipboard_history_spec(
             blocks,
         };
     }
+    blocks.push(FlyoutBlock::PanelHeader {
+        glyph: 0xE77F,
+        glyph_color: blue,
+        title: loc::t("WidgetClipboard"),
+        subtitle: None,
+        action_id: None,
+        action_glyph: None,
+        action_active: false,
+    });
     if view.confirm_clear {
         blocks.push(FlyoutBlock::Note(loc::t("ClipboardClearConfirm")));
         blocks.push(FlyoutBlock::ButtonBar(vec![
@@ -596,12 +893,16 @@ pub fn clipboard_history_spec(
             if has_entries && !view.search.trim().is_empty() {
                 blocks.push(FlyoutBlock::Note(loc::t("SearchNoResults")));
             } else {
-                blocks.push(FlyoutBlock::Note(loc::t("DetailClipboardNoHistory")));
-                blocks.push(FlyoutBlock::Paragraph(loc::t("DetailClipboardCopyHint")));
+                blocks.push(FlyoutBlock::EmptyState {
+                    glyph: 0xE77F,
+                    label: loc::t("DetailClipboardNoHistory"),
+                    detail: Some(loc::t("DetailClipboardCopyHint")),
+                });
             }
         } else {
             if !image_entries.is_empty() {
                 let mut cache = view.thumb_cache.borrow_mut();
+                let mut enlarged_pixels = None;
                 let strip_items = image_entries
                     .iter()
                     .enumerate()
@@ -609,10 +910,19 @@ pub fn clipboard_history_spec(
                         let source = clean_source_app_label(entry.source_app.as_deref());
                         let decoded = cache.get_or_decode(entry.id, b64);
                         let (label, thumbnail) = match decoded {
-                            Some(thumb) => (
-                                format!("{source} · {}×{}", thumb.orig_w, thumb.orig_h),
-                                Some(thumb.icon),
-                            ),
+                            Some(thumb) => {
+                                if view.enlarged_image_id == Some(entry.id) {
+                                    enlarged_pixels = Some(std::sync::Arc::new((
+                                        thumb.icon.width,
+                                        thumb.icon.height,
+                                        thumb.icon.bgra.clone(),
+                                    )));
+                                }
+                                (
+                                    format!("{source} · {}×{}", thumb.orig_w, thumb.orig_h),
+                                    Some(thumb.icon),
+                                )
+                            }
                             None => (format!("{source} · {}", loc::t("ClipboardImage")), None),
                         };
                         opentaskbar_ui::flyout::ImageStripItem {
@@ -630,32 +940,66 @@ pub fn clipboard_history_spec(
                     image_entries.len()
                 )));
                 blocks.push(FlyoutBlock::ImageStrip(strip_items));
+                if let Some(pixels) = enlarged_pixels {
+                    blocks.push(FlyoutBlock::Image {
+                        glyph: 0xE91B,
+                        path: None,
+                        pixels: Some(pixels),
+                        size_dips: 160.0,
+                        centered: true,
+                    });
+                    blocks.push(FlyoutBlock::ButtonBar(vec![
+                        FlyoutButton::new(
+                            CLIPBOARD_ENLARGED_COPY_ID,
+                            loc::t("ClipboardCopyImage"),
+                            true,
+                        )
+                        .with_glyph(0xE8C8),
+                        FlyoutButton::new(CLIPBOARD_ENLARGED_CLOSE_ID, loc::t("Cancel"), false),
+                    ]));
+                }
             }
             if !text_entries.is_empty() {
                 if !image_entries.is_empty() {
-                    blocks.push(FlyoutBlock::Separator);
+                    blocks.push(FlyoutBlock::Spacer(6.0));
                 }
                 blocks.push(FlyoutBlock::Note(format!(
                     "{} ({})",
-                    loc::t("WidgetClipboard"),
+                    loc::t("ClipboardText"),
                     text_entries.len()
                 )));
             }
             for (index, entry) in text_entries.iter().enumerate() {
-                blocks.push(FlyoutBlock::AppRow {
+                let raw_text = match &entry.content {
+                    ClipboardEntryContent::Text(t) => t.as_str(),
+                    ClipboardEntryContent::PngBase64(_) => "",
+                };
+                let kind = classify_clipboard_text(raw_text);
+                let open_id = matches!(
+                    kind,
+                    ClipboardItemKind::Link { .. } | ClipboardItemKind::FilePath { .. }
+                )
+                .then_some(CLIPBOARD_OPEN_BASE + index as u32);
+                let copied = view.copied_entry_id == Some(entry.id);
+                blocks.push(FlyoutBlock::ClipboardItemRow {
                     id: CLIPBOARD_COPY_BASE + index as u32,
-                    identity: None,
-                    title: clipboard_entry_preview(entry),
-                    icon: None,
                     pin_id: CLIPBOARD_PIN_BASE + index as u32,
+                    delete_id: CLIPBOARD_DELETE_BASE + index as u32,
+                    open_id,
+                    kind,
+                    text: if copied {
+                        loc::t("ClipboardCopied")
+                    } else {
+                        clipboard_entry_preview(entry)
+                    },
+                    meta: None,
                     pinned: entry.pinned,
-                    stop_id: None,
-                    close_id: Some(CLIPBOARD_DELETE_BASE + index as u32),
+                    copied_feedback: copied,
                 });
             }
         }
         if has_entries {
-            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::Spacer(8.0));
             blocks.push(FlyoutBlock::ButtonBar(vec![
                 FlyoutButton::new(CLIPBOARD_CLEAR_ID, loc::t("ClipboardClear"), false)
                     .with_glyph(0xE74D),
@@ -667,8 +1011,8 @@ pub fn clipboard_history_spec(
     }
     FlyoutSpec {
         atmosphere: None,
-        title: loc::t("WidgetClipboard"),
-        subtitle: Some(count_label),
+        title: String::new(),
+        subtitle: None,
         width_dips: 360.0,
         blocks,
     }
@@ -749,6 +1093,20 @@ pub fn clipboard_image_entry_at(
         })
         .nth(index)
         .map(|entry| (entry.id, entry.content.clone(), entry.pinned))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))
+}
+
+pub fn clipboard_entry_by_id(
+    store: &LocalWidgetStore,
+    entry_id: u64,
+) -> io::Result<ClipboardEntryContent> {
+    let data = store
+        .data()
+        .ok_or_else(|| io::Error::other("local widget data is unavailable"))?;
+    data.clipboard_history_entries()
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .map(|entry| entry.content.clone())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "clipboard_entry_not_found"))
 }
 

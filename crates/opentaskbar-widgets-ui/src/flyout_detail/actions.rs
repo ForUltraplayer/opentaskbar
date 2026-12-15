@@ -6,7 +6,8 @@
 )]
 use crate::*;
 use opentaskbar_platform::quick_network;
-use opentaskbar_ui::flyout::FlyoutButton;
+use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
+use opentaskbar_ui::flyout::{FlyoutButton, QuickTile};
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -194,6 +195,36 @@ struct QuickBluetoothRow {
     name: String,
     battery: Option<u8>,
     glyph: u16,
+    device_type_key: &'static str,
+    connected: bool,
+}
+
+const fn bluetooth_device_type_key(kind: telemetry::BluetoothDeviceKind) -> &'static str {
+    match kind {
+        telemetry::BluetoothDeviceKind::Headphones => "BluetoothTypeHeadphones",
+        telemetry::BluetoothDeviceKind::Mouse => "BluetoothTypeMouse",
+        telemetry::BluetoothDeviceKind::Keyboard => "BluetoothTypeKeyboard",
+        telemetry::BluetoothDeviceKind::Speaker => "BluetoothTypeSpeaker",
+        telemetry::BluetoothDeviceKind::Watch => "BluetoothTypeWatch",
+        telemetry::BluetoothDeviceKind::Phone => "BluetoothTypePhone",
+        telemetry::BluetoothDeviceKind::Gamepad => "BluetoothTypeGamepad",
+        telemetry::BluetoothDeviceKind::Generic => "BluetoothTypeDevice",
+    }
+}
+
+fn wifi_network_detail_label(network: &quick_network::WifiNetwork) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if network.connected {
+        parts.push(loc::t("QuickConnected"));
+    }
+    if let Some(band) = network.band {
+        parts.push(band.label().to_owned());
+    }
+    match network.security.short_label() {
+        Some(sec) => parts.push(sec.to_owned()),
+        None => parts.push(loc::t("QuickWifiOpen")),
+    }
+    parts.join(" · ")
 }
 
 #[derive(Default)]
@@ -207,10 +238,14 @@ struct QuickNetworkSnapshot {
     message: Option<String>,
     update: Option<flyout::LiveUpdateHandle>,
     scanned: bool,
+    /// Currently expanded Wi-Fi row key (`ssid` or `"__hidden__"`).
+    expanded_wifi: Option<String>,
+    /// Currently expanded Bluetooth row name.
+    expanded_bluetooth: Option<String>,
     /// SSID awaiting a password entry in the picker (secured-network click).
     wifi_password_target: Option<String>,
     /// Last committed password text for `wifi_password_target`; the inline
-    /// Bağlan button connects with it (Enter/click-away only store it).
+    /// Connect button connects with it (Enter/click-away only store it).
     wifi_password_value: String,
     /// Committed SSID text for a hidden-network prompt (empty-SSID target).
     wifi_hidden_ssid_value: String,
@@ -263,12 +298,15 @@ fn quick_bluetooth_rows(
                 || telemetry::classify_bluetooth_device(&peer.name, &peer.instance_id),
                 |device| device.kind,
             );
+            let live_battery = meta
+                .filter(|device| device.is_live())
+                .map(|device| device.percent.min(100) as u8);
             QuickBluetoothRow {
                 name: peer.name,
-                battery: meta
-                    .filter(|device| device.is_live())
-                    .map(|device| device.percent.min(100) as u8),
+                battery: live_battery,
                 glyph: kind.fluent_glyph_u16(),
+                device_type_key: bluetooth_device_type_key(kind),
+                connected: peer.connected || live_battery.is_some(),
             }
         })
         .collect()
@@ -490,117 +528,297 @@ fn start_quick_wifi_connect(
         .ok();
 }
 
+fn start_quick_wifi_disconnect(
+    update: flyout::LiveUpdateHandle,
+    wifi_on: bool,
+    bluetooth_on: bool,
+) {
+    {
+        let mut state = quick_network_snapshot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.message = None;
+        state.expanded_wifi = None;
+        state.update = Some(update);
+    }
+    std::thread::Builder::new()
+        .name("opentaskbar-quick-wifi-disc".to_owned())
+        .spawn(move || {
+            let disconnected = quick_network::disconnect_wifi();
+            let scan = quick_network::scan_wifi();
+            let update = {
+                let mut state = quick_network_snapshot()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.wifi = scan.networks;
+                state.wifi_access_denied = scan.access == quick_network::WifiAccess::Denied;
+                state.loading = false;
+                state.scanned = true;
+                state.refreshed = Some(Instant::now());
+                state.radios = (wifi_on, bluetooth_on);
+                if !disconnected {
+                    state.message = Some(loc::t("QuickChangeFailed"));
+                }
+                state.update.take()
+            };
+            if let Some(update) = update {
+                update.notify();
+            }
+        })
+        .ok();
+}
+
 impl WidgetRuntime {
-    fn build_quick_network_spec(&self, is_dark: bool, focus: NetworkPickerFocus) -> FlyoutSpec {
-        let _ = is_dark;
+    fn build_quick_network_spec(
+        &self,
+        is_dark: bool,
+        focus: NetworkPickerFocus,
+        show_back: bool,
+    ) -> FlyoutSpec {
         let state = quick_network_snapshot()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let wifi_focus = focus == NetworkPickerFocus::Wifi;
         let password_target = state.wifi_password_target.clone();
-        let mut blocks = Vec::new();
+        let expanded_wifi = state.expanded_wifi.clone();
+        let expanded_bt = state.expanded_bluetooth.clone();
+        let tone_rgb = if wifi_focus {
+            if is_dark {
+                (0x74, 0xe2, 0xc4)
+            } else {
+                (0x0f, 0x76, 0x6e)
+            }
+        } else if is_dark {
+            (0xa6, 0xcb, 0xff)
+        } else {
+            (0x1d, 0x66, 0xd7)
+        };
+        let mut blocks = vec![FlyoutBlock::RadioHeader {
+            back_id: show_back.then_some(10),
+            glyph: if wifi_focus { 0xE701 } else { 0xE702 },
+            glyph_color: tone_rgb,
+            title: loc::t(if wifi_focus { "WiFi" } else { "Bluetooth" }),
+            toggle_id: if wifi_focus { 1 } else { 2 },
+            enabled: if wifi_focus {
+                self.wifi_on
+            } else {
+                self.bluetooth_on
+            },
+            accent: tone_rgb,
+        }];
         let mut location_button = false;
         if wifi_focus {
-            if state.loading {
+            if !self.wifi_on {
+                blocks.push(FlyoutBlock::EmptyState {
+                    glyph: 0xE701,
+                    label: loc::t("QuickWifiOff"),
+                    detail: None,
+                });
+            } else if state.loading && state.wifi.is_empty() {
                 blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
-            } else if state.scanned && !state.radios.0 {
-                // A switched-off radio is the real blocker; Windows may also report the
-                // access request as denied then, which would wrongly blame location.
-                blocks.push(FlyoutBlock::Note(loc::t("QuickWifiOff")));
             } else if state.wifi.is_empty() {
                 if state.wifi_access_denied {
                     blocks.push(FlyoutBlock::Note(loc::t("QuickWifiLocationRequired")));
                     location_button = true;
                 } else {
-                    blocks.push(FlyoutBlock::Note(loc::t("QuickNoNetworks")));
+                    blocks.push(FlyoutBlock::EmptyState {
+                        glyph: 0xE701,
+                        label: loc::t("QuickNoNetworks"),
+                        detail: None,
+                    });
                 }
             } else {
-                let mut prompt_shown = false;
-                for (index, network) in state.wifi.iter().enumerate() {
+                let connected_indices: Vec<usize> = state
+                    .wifi
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, n)| n.connected.then_some(i))
+                    .collect();
+                let other_indices: Vec<usize> = state
+                    .wifi
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, n)| (!n.connected).then_some(i))
+                    .collect();
+                for index in connected_indices {
+                    let network = &state.wifi[index];
+                    let row_key = network.ssid.as_str();
+                    let is_expanded = expanded_wifi.as_deref() == Some(row_key);
                     blocks.push(FlyoutBlock::WifiNetworkRow {
                         id: 100 + index as u32,
-                        ssid: if network.hidden {
-                            loc::t("QuickHiddenNetwork")
-                        } else {
-                            network.ssid.clone()
-                        },
+                        ssid: network.ssid.clone(),
                         signal_bars: network.signal_bars,
                         secured: network.secured,
-                        connected: network.connected,
+                        connected: true,
+                        detail: Some(wifi_network_detail_label(network)),
+                        expanded: is_expanded,
                     });
-                    // The password field expands inline under the clicked
-                    // network card; the list stays in place. Hidden networks
-                    // also need their real SSID entered first.
-                    if !prompt_shown && password_target.as_deref() == Some(network.ssid.as_str()) {
-                        prompt_shown = true;
-                        if network.hidden {
-                            blocks.push(FlyoutBlock::TextInput {
-                                id: 401,
-                                label: loc::t("QuickWiFiSsidLabel"),
-                                value: state.wifi_hidden_ssid_value.clone(),
-                                numeric: false,
-                                password: false,
-                                min: 0.0,
-                                max: 0.0,
-                            });
-                        }
-                        blocks.push(FlyoutBlock::TextInput {
-                            id: 400,
-                            label: String::new(),
-                            value: state.wifi_password_value.clone(),
-                            numeric: false,
-                            password: true,
-                            min: 0.0,
-                            max: 0.0,
-                        });
+                    if is_expanded {
+                        blocks.push(FlyoutBlock::Spacer(4.0));
                         blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(303, loc::t("QuickWiFiConnect"), true),
-                            FlyoutButton::new(304, loc::t("Cancel"), false).with_glyph(0xE711),
+                            FlyoutButton::new(304, loc::t("Cancel"), false),
+                            FlyoutButton::new(305, loc::t("QuickDisconnect"), true),
+                        ]));
+                    }
+                }
+                if !other_indices.is_empty() {
+                    blocks.push(FlyoutBlock::Spacer(4.0));
+                    blocks.push(FlyoutBlock::Note(loc::t("QuickAvailableNetworks")));
+                    let mut prompt_shown = false;
+                    for index in other_indices {
+                        let network = &state.wifi[index];
+                        let row_key = network.ssid.as_str();
+                        let is_expanded = expanded_wifi.as_deref() == Some(row_key)
+                            || password_target.as_deref() == Some(row_key);
+                        blocks.push(FlyoutBlock::WifiNetworkRow {
+                            id: 100 + index as u32,
+                            ssid: if network.hidden {
+                                loc::t("QuickHiddenNetwork")
+                            } else {
+                                network.ssid.clone()
+                            },
+                            signal_bars: network.signal_bars,
+                            secured: network.secured,
+                            connected: false,
+                            detail: Some(wifi_network_detail_label(network)),
+                            expanded: is_expanded,
+                        });
+                        if !prompt_shown && is_expanded {
+                            prompt_shown = true;
+                            if network.hidden {
+                                blocks.push(FlyoutBlock::TextInput {
+                                    id: 401,
+                                    label: loc::t("QuickWiFiSsidLabel"),
+                                    value: state.wifi_hidden_ssid_value.clone(),
+                                    numeric: false,
+                                    password: false,
+                                    min: 0.0,
+                                    max: 0.0,
+                                });
+                            }
+                            if network.hidden || network.secured {
+                                blocks.push(FlyoutBlock::TextInput {
+                                    id: 400,
+                                    label: String::new(),
+                                    value: state.wifi_password_value.clone(),
+                                    numeric: false,
+                                    password: true,
+                                    min: 0.0,
+                                    max: 0.0,
+                                });
+                            }
+                            blocks.push(FlyoutBlock::Spacer(4.0));
+                            blocks.push(FlyoutBlock::ButtonBar(vec![
+                                FlyoutButton::new(304, loc::t("Cancel"), false),
+                                FlyoutButton::new(303, loc::t("QuickWiFiConnect"), true),
+                            ]));
+                        }
+                    }
+                }
+            }
+        } else if !self.bluetooth_on {
+            blocks.push(FlyoutBlock::EmptyState {
+                glyph: 0xE702,
+                label: loc::t("QuickBluetoothOff"),
+                detail: None,
+            });
+        } else if state.bluetooth_loading && state.bluetooth.is_empty() {
+            blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
+        } else if state.bluetooth.is_empty() {
+            blocks.push(FlyoutBlock::EmptyState {
+                glyph: 0xE702,
+                label: loc::t("BluetoothNoDevices"),
+                detail: None,
+            });
+        } else {
+            let connected: Vec<(usize, &QuickBluetoothRow)> = state
+                .bluetooth
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.connected)
+                .collect();
+            let paired: Vec<(usize, &QuickBluetoothRow)> = state
+                .bluetooth
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !p.connected)
+                .collect();
+            if !connected.is_empty() {
+                blocks.push(FlyoutBlock::Note(loc::t("QuickBluetoothConnectedDevices")));
+                for (index, peer) in connected {
+                    let is_expanded = expanded_bt.as_deref() == Some(peer.name.as_str());
+                    blocks.push(FlyoutBlock::BluetoothPeerRow {
+                        id: 200 + index as u32,
+                        name: peer.name.clone(),
+                        battery: peer.battery,
+                        glyph: peer.glyph,
+                        device_type: Some(loc::t(peer.device_type_key)),
+                        connected: true,
+                        expanded: is_expanded,
+                    });
+                    if is_expanded {
+                        blocks.push(FlyoutBlock::Spacer(4.0));
+                        blocks.push(FlyoutBlock::ButtonBar(vec![
+                            FlyoutButton::new(304, loc::t("Cancel"), false),
+                            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true),
                         ]));
                     }
                 }
             }
-        } else if state.bluetooth_loading {
-            blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
-        } else if state.bluetooth.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t("BluetoothNoDevices")));
-        } else {
-            for (index, peer) in state.bluetooth.iter().enumerate() {
-                blocks.push(FlyoutBlock::BluetoothPeerRow {
-                    id: 200 + index as u32,
-                    name: peer.name.clone(),
-                    battery: peer.battery,
-                    glyph: peer.glyph,
-                });
+            if !paired.is_empty() {
+                if !blocks.is_empty() {
+                    blocks.push(FlyoutBlock::Spacer(4.0));
+                }
+                blocks.push(FlyoutBlock::Note(loc::t("BluetoothDevices")));
+                for (index, peer) in paired {
+                    let is_expanded = expanded_bt.as_deref() == Some(peer.name.as_str());
+                    blocks.push(FlyoutBlock::BluetoothPeerRow {
+                        id: 200 + index as u32,
+                        name: peer.name.clone(),
+                        battery: None,
+                        glyph: peer.glyph,
+                        device_type: Some(loc::t(peer.device_type_key)),
+                        connected: false,
+                        expanded: is_expanded,
+                    });
+                    if is_expanded {
+                        blocks.push(FlyoutBlock::Spacer(4.0));
+                        blocks.push(FlyoutBlock::ButtonBar(vec![
+                            FlyoutButton::new(304, loc::t("Cancel"), false),
+                            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true),
+                        ]));
+                    }
+                }
             }
         }
         if let Some(message) = &state.message {
             blocks.push(FlyoutBlock::Note(message.clone()));
         }
         drop(state);
-        let buttons = if location_button {
-            // One full-width action: the location page is the actual blocker, and
-            // two half-width buttons truncate even short localizations.
-            vec![
-                FlyoutButton::new(301, loc::t("QuickOpenLocationSettings"), true)
-                    .with_glyph(0xE707),
-            ]
-        } else if wifi_focus {
-            vec![FlyoutButton::new(300, loc::t("NetworkSettings"), false).with_glyph(0xE701)]
-        } else {
-            vec![FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), false).with_glyph(0xE702)]
-        };
-        blocks.push(FlyoutBlock::Spacer(10.0));
-        blocks.push(FlyoutBlock::ButtonBar(buttons));
+        if location_button {
+            blocks.push(FlyoutBlock::Spacer(8.0));
+            blocks.push(FlyoutBlock::FullWidthButton {
+                id: 301,
+                label: loc::t("QuickOpenLocationSettings"),
+                primary: true,
+            });
+        } else if !wifi_focus && self.bluetooth_on {
+            blocks.push(FlyoutBlock::Spacer(8.0));
+            blocks.push(FlyoutBlock::FullWidthButton {
+                id: 302,
+                label: loc::t("QuickBluetoothAddDevice"),
+                primary: false,
+            });
+        }
         FlyoutSpec {
-            atmosphere: None,
-            title: if wifi_focus {
-                loc::t("WiFi")
+            atmosphere: Some(if wifi_focus {
+                SurfaceAtmosphere::QuickNetworkWifi
             } else {
-                loc::t("Bluetooth")
-            },
+                SurfaceAtmosphere::QuickNetworkBluetooth
+            }),
+            title: String::new(),
             subtitle: None,
-            width_dips: 320.0,
+            width_dips: 360.0,
             blocks,
         }
     }
@@ -1576,16 +1794,50 @@ impl WidgetRuntime {
                             .contains(&id) =>
                     {
                         let index = (id - local_widgets::CLIPBOARD_IMAGE_COPY_BASE) as usize;
-                        let content = self
-                            .local_widget_store
-                            .lock()
-                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
-                            .and_then(|store| {
-                                local_widgets::clipboard_image_entry_at(&store, index, &view.search)
-                                    .map(|(_, content, _)| content)
-                            });
+                        let clicked_id = self.local_widget_store.lock().ok().and_then(|store| {
+                            local_widgets::clipboard_image_entry_at(&store, index, &view.search)
+                                .ok()
+                                .map(|(entry_id, _, _)| entry_id)
+                        });
+                        if let Some(entry_id) = clicked_id {
+                            view.enlarged_image_id = if view.enlarged_image_id == Some(entry_id) {
+                                None
+                            } else {
+                                Some(entry_id)
+                            };
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::clipboard_history_spec(
+                                &store,
+                                &view,
+                                settings.clipboard_history_enabled(),
+                                is_dark,
+                            )
+                        } else {
+                            unavailable()
+                        })
+                    }
+                    LiveEvent::Click(local_widgets::CLIPBOARD_ENLARGED_CLOSE_ID) => {
+                        view.enlarged_image_id = None;
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::clipboard_history_spec(
+                                &store,
+                                &view,
+                                settings.clipboard_history_enabled(),
+                                is_dark,
+                            )
+                        } else {
+                            unavailable()
+                        })
+                    }
+                    LiveEvent::Click(local_widgets::CLIPBOARD_ENLARGED_COPY_ID) => {
+                        let content = view.enlarged_image_id.and_then(|entry_id| {
+                            self.local_widget_store.lock().ok().and_then(|store| {
+                                local_widgets::clipboard_entry_by_id(&store, entry_id).ok()
+                            })
+                        });
                         let owner = owner_hwnd as _;
-                        if content.is_ok_and(|content| {
+                        if content.is_some_and(|content| {
                             // SAFETY: `owner` is the live flyout window on this UI thread.
                             unsafe {
                                 opentaskbar_platform::clipboard_history::write_clipboard_entry(
@@ -1607,6 +1859,38 @@ impl WidgetRuntime {
                                 unavailable()
                             })
                         }
+                    }
+                    LiveEvent::Click(id)
+                        if (local_widgets::CLIPBOARD_OPEN_BASE
+                            ..local_widgets::CLIPBOARD_OPEN_BASE
+                                + local_widgets::CLIPBOARD_ACTION_STRIDE)
+                            .contains(&id) =>
+                    {
+                        let index = (id - local_widgets::CLIPBOARD_OPEN_BASE) as usize;
+                        let target = self.local_widget_store.lock().ok().and_then(|store| {
+                            let (_, content, _) =
+                                local_widgets::clipboard_text_entry_at(&store, index, &view.search)
+                                    .ok()?;
+                            match content {
+                                opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
+                                    t,
+                                ) => Some(t),
+                                opentaskbar_core::local_widget_data::ClipboardEntryContent::PngBase64(_) => {
+                                    None
+                                }
+                            }
+                        });
+                        if let Some(raw) = target {
+                            let trimmed = raw.trim().trim_matches('"');
+                            if trimmed.starts_with("https://")
+                                || trimmed.starts_with("http://")
+                                || std::fs::metadata(trimmed).is_ok()
+                            {
+                                pins::launch(trimmed.to_owned());
+                                return LiveOutcome::Close;
+                            }
+                        }
+                        LiveOutcome::KeepOpen
                     }
                     LiveEvent::Click(id)
                         if (local_widgets::CLIPBOARD_COPY_BASE
@@ -1688,6 +1972,44 @@ impl WidgetRuntime {
                     }
                 };
                 show_live!("filedrop", init.clone(), |ev| match ev {
+                    LiveEvent::Click(local_widgets::FILE_DROP_ZONE_ID) => {
+                        let paths = opentaskbar_platform::file_dialog::pick_files(owner_hwnd);
+                        if !paths.is_empty() {
+                            let result = self
+                                .local_widget_store
+                                .lock()
+                                .map_err(|_| {
+                                    std::io::Error::other("local widget data lock poisoned")
+                                })
+                                .and_then(|mut store| {
+                                    local_widgets::add_file_drop_references(
+                                        &mut store,
+                                        &paths,
+                                        settings.shelf_max_items(),
+                                    )
+                                });
+                            view.message = match result {
+                                Ok(summary) if summary.limit_reached => {
+                                    Some(loc::t("FileDropLimitReached"))
+                                }
+                                Ok(summary) if summary.added > 0 => {
+                                    Some(loc::t_fmt("FileDropAdded", &[&summary.added.to_string()]))
+                                }
+                                Ok(summary) if summary.duplicates > 0 => {
+                                    Some(loc::t("FileDropAlreadyPresent"))
+                                }
+                                Ok(_) => Some(loc::t("FileDropNothingToAdd")),
+                                Err(error) => {
+                                    Some(loc::t(local_widgets::file_drop_data_error_key(&error)))
+                                }
+                            };
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::file_drop_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
                     LiveEvent::DropFiles {
                         id: local_widgets::FILE_DROP_ZONE_ID,
                         paths,
@@ -2227,69 +2549,119 @@ impl WidgetRuntime {
             "audio" => {
                 let mut picker = None;
                 let init = self.build_audio_mixer_spec();
-                show_live!("audio", init, |ev| match ev {
-                    LiveEvent::Click(1) => {
-                        toggle_audio_mute();
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::Slider { id: 2, ratio } => {
-                        set_audio_volume((ratio * 100.0).round() as u32);
-                        (self.audio_vol, self.audio_muted) = get_audio_state();
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::SliderEnd { id: 2 } => {
-                        play_volume_feedback();
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::Click(3) => {
-                        telemetry::toggle_mic_mute();
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::Slider { id: 4, ratio } => {
-                        telemetry::set_mic_volume((ratio * 100.0).round() as u32);
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::Click(id @ (6 | 7)) => {
-                        let input = id == 7;
-                        picker = if picker == Some(input) {
-                            None
-                        } else {
-                            Some(input)
-                        };
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::Click(5) => {
-                        pins::launch("ms-settings:sound".to_owned());
-                        LiveOutcome::Close
-                    }
-                    // Per-app mixers from diagnostics (ids 100..199).
-                    LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
-                        toggle_app_mute(((id - 100) / 2) as usize);
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
-                        set_app_vol(((id - 101) / 2) as usize, ratio);
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    LiveEvent::SliderEnd { id } if id == 4 || is_app_slider(id, 101..200) => {
-                        LiveOutcome::KeepOpen
-                    }
-                    // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
-                    LiveEvent::Click(id @ 200..=399) => {
-                        let (devices, base) = if id < 300 {
-                            (audio_output_devices(), 200)
-                        } else {
-                            (audio_input_devices(), 300)
-                        };
-                        if let Some((device_id, _)) = devices.get((id - base) as usize) {
-                            opentaskbar_platform::core_audio::set_default_device(device_id);
+                let audio_options = options.with_wheel_any_slider(0.05).with_background_events();
+                flyout::show_flyout_live_with_options(
+                    "audio",
+                    owner_hwnd,
+                    is_dark,
+                    anchor_x,
+                    anchor_y,
+                    init,
+                    border,
+                    audio_options,
+                    |ev| match ev {
+                        LiveEvent::Background => {
+                            self.background_refresh(background_id, settings, is_dark, refresh_all);
+                            LiveOutcome::Unchanged
                         }
-                        picker = None;
-                        LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                    }
-                    _ => LiveOutcome::Close,
-                });
+                        LiveEvent::Click(1) => {
+                            toggle_audio_mute();
+                            (self.audio_vol, self.audio_muted) = get_audio_state();
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Slider { id: 2, ratio } => {
+                            set_audio_volume((ratio * 100.0).round() as u32);
+                            (self.audio_vol, self.audio_muted) = get_audio_state();
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::SliderEnd { id: 2 } => {
+                            play_volume_feedback();
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Click(3) => {
+                            telemetry::toggle_mic_mute();
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Slider { id: 4, ratio } => {
+                            telemetry::set_mic_volume((ratio * 100.0).round() as u32);
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Wheel { id, step, delta } => {
+                            if id == 2 {
+                                let (volume, _) = get_audio_state();
+                                if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                    volume as f32 / 100.0,
+                                    step,
+                                    delta,
+                                ) {
+                                    set_audio_volume((next * 100.0).round() as u32);
+                                    (self.audio_vol, self.audio_muted) = get_audio_state();
+                                }
+                            } else if id == 4 {
+                                if let Some((volume, _)) = telemetry::get_mic_state()
+                                    && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                        volume as f32 / 100.0,
+                                        step,
+                                        delta,
+                                    )
+                                {
+                                    telemetry::set_mic_volume((next * 100.0).round() as u32);
+                                }
+                            } else if is_app_slider(id, 101..200) {
+                                let idx = ((id - 101) / 2) as usize;
+                                if let Some(session) = media_ext::list_app_sessions().get(idx)
+                                    && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                        session.volume as f32 / 100.0,
+                                        step,
+                                        delta,
+                                    )
+                                {
+                                    set_app_vol(idx, next);
+                                }
+                            }
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Click(id @ (6 | 7)) => {
+                            let input = id == 7;
+                            picker = if picker == Some(input) {
+                                None
+                            } else {
+                                Some(input)
+                            };
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Click(5) => {
+                            pins::launch("ms-settings:sound".to_owned());
+                            LiveOutcome::Close
+                        }
+                        // Per-app mixers from diagnostics (ids 100..199).
+                        LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
+                            toggle_app_mute(((id - 100) / 2) as usize);
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
+                            set_app_vol(((id - 101) / 2) as usize, ratio);
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        LiveEvent::SliderEnd { id } if id == 4 || is_app_slider(id, 101..200) => {
+                            LiveOutcome::KeepOpen
+                        }
+                        // C4 `platform::core_audio::set_default_device` — output (200..=299) & input (300..=399).
+                        LiveEvent::Click(id @ 200..=399) => {
+                            let (devices, base) = if id < 300 {
+                                (audio_output_devices(), 200)
+                            } else {
+                                (audio_input_devices(), 300)
+                            };
+                            if let Some((device_id, _)) = devices.get((id - base) as usize) {
+                                opentaskbar_platform::core_audio::set_default_device(device_id);
+                            }
+                            picker = None;
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
+                        _ => LiveOutcome::Close,
+                    },
+                );
                 (self.audio_vol, self.audio_muted) = get_audio_state();
             }
             // Tokenless Twitch Live: live and offline channel rows open the channel in the browser.
@@ -3155,9 +3527,6 @@ impl WidgetRuntime {
                 };
                 let update = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(update.clone()));
-                // Live Wireless Battery widget rows travel with the scan so the worker
-                // can prefer them over its own snapshots; the lock is only held here,
-                // never on the worker.
                 let bt_live_battery = self.bt_battery.lock().map_or_else(
                     |poisoned| poisoned.into_inner().devices.clone(),
                     |cache| cache.devices.clone(),
@@ -3168,7 +3537,7 @@ impl WidgetRuntime {
                     self.bluetooth_on,
                     bt_live_battery,
                 );
-                let init = self.build_quick_network_spec(is_dark, focus);
+                let init = self.build_quick_network_spec(is_dark, focus, false);
                 let connect_update = update.clone();
                 show_live!(id, init, |ev| match ev {
                     LiveEvent::Click(1) => {
@@ -3177,15 +3546,46 @@ impl WidgetRuntime {
                             let mut state = quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            state.expanded_wifi = None;
                             state.wifi_password_target = None;
                             state.wifi_password_value.clear();
                             state.wifi_hidden_ssid_value.clear();
                         }
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        if self.wifi_on {
+                            let bt_live = self.bt_battery.lock().map_or_else(
+                                |p| p.into_inner().devices.clone(),
+                                |c| c.devices.clone(),
+                            );
+                            start_quick_network_scan(
+                                connect_update.clone(),
+                                self.wifi_on,
+                                self.bluetooth_on,
+                                bt_live,
+                            );
+                        }
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(2) => {
                         self.toggle_radio("bluetooth");
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        {
+                            let mut state = quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            state.expanded_bluetooth = None;
+                        }
+                        if self.bluetooth_on {
+                            let bt_live = self.bt_battery.lock().map_or_else(
+                                |p| p.into_inner().devices.clone(),
+                                |c| c.devices.clone(),
+                            );
+                            start_quick_network_scan(
+                                connect_update.clone(),
+                                self.wifi_on,
+                                self.bluetooth_on,
+                                bt_live,
+                            );
+                        }
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(id @ 100..=199) => {
                         let network = quick_network_snapshot()
@@ -3194,46 +3594,41 @@ impl WidgetRuntime {
                             .wifi
                             .get((id - 100) as usize)
                             .cloned();
-                        match network {
-                            Some(network) if network.connected => {
-                                LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
-                            }
-                            Some(network) if network.hidden || network.secured => {
-                                // Expand the inline prompt under this row: password
-                                // entry (plus SSID entry for hidden networks).
-                                {
-                                    let mut state = quick_network_snapshot()
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    if state.wifi_password_target.as_deref()
-                                        != Some(network.ssid.as_str())
-                                    {
-                                        state.wifi_password_value.clear();
-                                        state.wifi_hidden_ssid_value.clear();
-                                    }
-                                    state.wifi_password_target = Some(network.ssid);
-                                }
-                                LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
-                            }
-                            Some(network) => {
-                                start_quick_wifi_connect(
-                                    network.ssid,
-                                    None,
-                                    false,
-                                    connect_update.clone(),
-                                    self.wifi_on,
-                                    self.bluetooth_on,
-                                );
-                                LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
-                            }
-                            None => {
-                                LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        if let Some(network) = network {
+                            let mut state = quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if state.expanded_wifi.as_deref() == Some(network.ssid.as_str()) {
+                                state.expanded_wifi = None;
+                                state.wifi_password_target = None;
+                                state.wifi_password_value.clear();
+                                state.wifi_hidden_ssid_value.clear();
+                            } else {
+                                state.expanded_wifi = Some(network.ssid.clone());
+                                state.wifi_password_value.clear();
+                                state.wifi_hidden_ssid_value.clear();
+                                state.wifi_password_target = (!network.connected
+                                    && (network.hidden || network.secured))
+                                    .then_some(network.ssid);
                             }
                         }
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
-                    LiveEvent::Click(200..=299) => {
-                        pins::launch("ms-settings:bluetooth".to_owned());
-                        LiveOutcome::Close
+                    LiveEvent::Click(id @ 200..=299) => {
+                        let mut state = quick_network_snapshot()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(peer) = state.bluetooth.get((id - 200) as usize) {
+                            let name = peer.name.clone();
+                            state.expanded_bluetooth =
+                                if state.expanded_bluetooth.as_deref() == Some(name.as_str()) {
+                                    None
+                                } else {
+                                    Some(name)
+                                };
+                        }
+                        drop(state);
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(300) => {
                         pins::launch("ms-settings:network".to_owned());
@@ -3248,19 +3643,19 @@ impl WidgetRuntime {
                         LiveOutcome::Close
                     }
                     LiveEvent::Click(303) => {
-                        let (target, password, hidden_ssid) = {
+                        let (target, expanded, password, hidden_ssid) = {
                             let mut state = quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             (
                                 state.wifi_password_target.take(),
+                                state.expanded_wifi.take(),
                                 std::mem::take(&mut state.wifi_password_value),
                                 std::mem::take(&mut state.wifi_hidden_ssid_value),
                             )
                         };
                         if let Some(target) = target {
                             if target.is_empty() {
-                                // Hidden network: join by the entered SSID.
                                 if !hidden_ssid.is_empty() && !password.is_empty() {
                                     start_quick_wifi_connect(
                                         hidden_ssid,
@@ -3281,127 +3676,233 @@ impl WidgetRuntime {
                                     self.bluetooth_on,
                                 );
                             }
+                        } else if let Some(ssid) = expanded
+                            && !ssid.is_empty()
+                        {
+                            start_quick_wifi_connect(
+                                ssid,
+                                None,
+                                false,
+                                connect_update.clone(),
+                                self.wifi_on,
+                                self.bluetooth_on,
+                            );
                         }
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Click(304) => {
                         {
                             let mut state = quick_network_snapshot()
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            state.expanded_wifi = None;
+                            state.expanded_bluetooth = None;
                             state.wifi_password_target = None;
                             state.wifi_password_value.clear();
                             state.wifi_hidden_ssid_value.clear();
                         }
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
-                    // Enter / click-away only stores the typed text; the inline
-                    // Bağlan button performs the connect (so Vazgeç can discard).
+                    LiveEvent::Click(305) => {
+                        start_quick_wifi_disconnect(
+                            connect_update.clone(),
+                            self.wifi_on,
+                            self.bluetooth_on,
+                        );
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
+                    }
                     LiveEvent::TextCommit { id: 400, text } => {
                         quick_network_snapshot()
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .wifi_password_value = text;
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::TextCommit { id: 401, text } => {
                         quick_network_snapshot()
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .wifi_hidden_ssid_value = text;
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     LiveEvent::Update => {
-                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus))
+                        LiveOutcome::Update(self.build_quick_network_spec(is_dark, focus, false))
                     }
                     _ => LiveOutcome::Close,
                 });
                 return false;
             }
             "quicksettings" => {
-                let build_qs_spec =
-                    |runtime: &Self, qs_settings: &DockSettings, output_picker_open: bool| {
-                        let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
-                        let (out_vol, out_muted) = get_audio_state();
-                        let out_name = telemetry::default_audio_device_name(false)
-                            .unwrap_or_else(|| loc::t("Speakers"));
-                        let mut blocks = vec![
-                            FlyoutBlock::IconBar {
-                                // One compact 3x3 grid: each control appears exactly once.
-                                buttons: vec![
-                                    (100, loc::t("WiFi"), 0xE701, runtime.wifi_on),
-                                    (101, loc::t("Bluetooth"), 0xE702, runtime.bluetooth_on),
-                                    (102, loc::t("NightLight"), 0xE708, runtime.night_light_on),
-                                    (103, loc::t("QuickAirplaneMode"), 0xF71D, false),
-                                    (110, loc::t("Focus"), 0xE7ED, false),
-                                    (114, loc::t("QuickMobileHotspot"), 0xE704, false),
-                                    (113, loc::t("QuickProject"), 0xEC15, false),
-                                    (115, loc::t("QuickAccessibility"), 0xE776, false),
-                                    (120, loc::t("Microphone"), 0xE720, mic_muted),
-                                ],
-                                columns: 3,
-                            },
-                            FlyoutBlock::Separator,
-                            FlyoutBlock::AudioSliderSection {
-                                label: loc::t("AudioOutput"),
-                                device_name: out_name.clone(),
-                                value_text: if out_muted {
-                                    format_percent(0)
-                                } else {
-                                    format_percent(out_vol)
-                                },
-                                ratio: out_vol.min(100) as f32 / 100.0,
-                                muted: out_muted,
-                                mute_id: 1,
-                                slider_id: 2,
-                                icon: None,
-                                compact: false,
-                            },
-                        ];
-                        let devices = audio_output_devices();
-                        if output_picker_open && devices.len() > 1 {
-                            blocks.push(FlyoutBlock::StatRow {
-                                label: loc::t("AudioOutputDevices"),
-                                value: String::new(),
-                            });
-                            for (index, (_, name)) in devices.iter().take(6).enumerate() {
-                                blocks.push(FlyoutBlock::BadgeRow {
-                                    id: 200 + index as u32,
-                                    code: "\u{E7F5}".to_owned(),
-                                    title: name.clone(),
-                                    active: name.eq_ignore_ascii_case(&out_name),
-                                });
-                            }
-                        }
-                        if qs_settings.quick_power_actions_enabled()
-                            && runtime
-                                .shutdown_timer
-                                .show_in_quick_settings(Instant::now())
-                        {
-                            blocks.push(FlyoutBlock::Separator);
-                            blocks.extend(runtime.shutdown_timer.blocks(
-                                telemetry::local_seconds_of_day(),
-                                Instant::now(),
-                                qs_settings.clock_24_hour,
-                                is_dark,
-                            ));
-                        }
-                        FlyoutSpec {
-                            atmosphere: Some(
-                                opentaskbar_ui::atmosphere::SurfaceAtmosphere::ControlCenter {
-                                    night_light: runtime.night_light_on,
-                                    focus: qs_settings.focus_mode,
-                                },
-                            ),
-                            title: loc::t("WidgetQuickSettings"),
-                            subtitle: runtime.radio_loading.then(|| loc::t("QuickLoading")),
-                            width_dips: 320.0,
-                            blocks,
-                        }
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum QsView {
+                    Home,
+                    Wifi,
+                    Bluetooth,
+                    Audio,
+                }
+                let update = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(update.clone()));
+                let brightness_update = update.clone();
+                self.brightness.refresh_async(
+                    false,
+                    Some(std::sync::Arc::new(move || {
+                        brightness_update.notify();
+                    })),
+                );
+                let build_qs_home = |runtime: &Self, qs_settings: &DockSettings| {
+                    let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
+                    let blue = if is_dark {
+                        (0xa6, 0xcb, 0xff)
+                    } else {
+                        opentaskbar_design::active_palette(false).widget_blue
                     };
-                let mut output_picker_open = false;
-                let init = build_qs_spec(self, settings, output_picker_open);
-                let qs_options = options.with_wheel_slider(2, 0.05).with_background_events();
+                    let snap = runtime.brightness.snapshot();
+                    let primary_mon = snap
+                        .monitors
+                        .iter()
+                        .find(|m| m.is_primary && m.is_supported())
+                        .or_else(|| snap.monitors.iter().find(|m| m.is_supported()));
+                    let (br_enabled, br_level) =
+                        primary_mon.map_or((false, 100u8), |m| (true, m.level.min(100)));
+                    let mut blocks = vec![
+                        FlyoutBlock::PanelHeader {
+                            glyph: 0xE713,
+                            glyph_color: blue,
+                            title: loc::t("WidgetQuickSettings"),
+                            subtitle: None,
+                            action_id: None,
+                            action_glyph: None,
+                            action_active: false,
+                        },
+                        FlyoutBlock::QuickSettingsGrid(vec![
+                            QuickTile {
+                                id: 100,
+                                more_id: Some(150),
+                                glyph: 0xE701,
+                                label: loc::t("WiFi"),
+                                active: runtime.wifi_on,
+                            },
+                            QuickTile {
+                                id: 101,
+                                more_id: Some(151),
+                                glyph: 0xE702,
+                                label: loc::t("Bluetooth"),
+                                active: runtime.bluetooth_on,
+                            },
+                            QuickTile {
+                                id: 102,
+                                more_id: None,
+                                glyph: 0xE708,
+                                label: loc::t("NightLight"),
+                                active: runtime.night_light_on,
+                            },
+                            QuickTile {
+                                id: 103,
+                                more_id: None,
+                                glyph: 0xE709,
+                                label: loc::t("QuickAirplaneMode"),
+                                active: false,
+                            },
+                            QuickTile {
+                                id: 110,
+                                more_id: None,
+                                glyph: 0xE7ED,
+                                label: loc::t("Focus"),
+                                active: qs_settings.focus_mode,
+                            },
+                            QuickTile {
+                                id: 114,
+                                more_id: None,
+                                glyph: 0xEC58,
+                                label: loc::t("QuickMobileHotspot"),
+                                active: false,
+                            },
+                            QuickTile {
+                                id: 113,
+                                more_id: None,
+                                glyph: 0xE7F4,
+                                label: loc::t("QuickProject"),
+                                active: false,
+                            },
+                            QuickTile {
+                                id: 115,
+                                more_id: None,
+                                glyph: 0xE776,
+                                label: loc::t("QuickAccessibility"),
+                                active: false,
+                            },
+                            QuickTile {
+                                id: 120,
+                                more_id: None,
+                                glyph: 0xE720,
+                                label: loc::t("Microphone"),
+                                active: mic_muted,
+                            },
+                        ]),
+                        FlyoutBlock::Spacer(4.0),
+                        FlyoutBlock::InlineSlider {
+                            id: 10,
+                            glyph: 0xE706,
+                            label: loc::t("QuickBrightness"),
+                            value_text: if br_enabled {
+                                format_percent(u32::from(br_level))
+                            } else {
+                                "—".to_owned()
+                            },
+                            ratio: f32::from(br_level) / 100.0,
+                            enabled: br_enabled,
+                        },
+                        FlyoutBlock::Spacer(4.0),
+                        FlyoutBlock::FullWidthButton {
+                            id: 30,
+                            label: loc::t("QuickOpenAudioMixer"),
+                            primary: false,
+                        },
+                    ];
+                    if qs_settings.quick_power_actions_enabled()
+                        && runtime
+                            .shutdown_timer
+                            .show_in_quick_settings(Instant::now())
+                    {
+                        blocks.push(FlyoutBlock::Separator);
+                        blocks.extend(runtime.shutdown_timer.blocks(
+                            telemetry::local_seconds_of_day(),
+                            Instant::now(),
+                            qs_settings.clock_24_hour,
+                            is_dark,
+                        ));
+                    }
+                    FlyoutSpec {
+                        atmosphere: None,
+                        title: String::new(),
+                        subtitle: None,
+                        width_dips: 360.0,
+                        blocks,
+                    }
+                };
+                let mut mode = QsView::Home;
+                let mut audio_picker: Option<bool> = None;
+                let init = build_qs_home(self, settings);
+                let qs_options = options.with_wheel_any_slider(0.05).with_background_events();
+                let connect_update = update.clone();
+                let build_for_mode =
+                    |runtime: &Self,
+                     qs_settings: &DockSettings,
+                     current_mode: QsView,
+                     picker: Option<bool>| match current_mode {
+                        QsView::Home => build_qs_home(runtime, qs_settings),
+                        QsView::Wifi => runtime.build_quick_network_spec(
+                            is_dark,
+                            NetworkPickerFocus::Wifi,
+                            true,
+                        ),
+                        QsView::Bluetooth => runtime.build_quick_network_spec(
+                            is_dark,
+                            NetworkPickerFocus::Bluetooth,
+                            true,
+                        ),
+                        QsView::Audio => runtime.build_audio_mixer_spec_with_picker(picker),
+                    };
                 flyout::show_flyout_live_with_options(
                     "quicksettings",
                     owner_hwnd,
@@ -3411,49 +3912,103 @@ impl WidgetRuntime {
                     init,
                     border,
                     qs_options,
-                    |ev| match ev {
-                        LiveEvent::Background => {
+                    |ev| match (mode, ev) {
+                        (_, LiveEvent::Background) => {
                             self.background_refresh(background_id, settings, is_dark, refresh_all);
                             LiveOutcome::Unchanged
                         }
-                        LiveEvent::Click(1) => {
-                            toggle_audio_mute();
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                        (_, LiveEvent::Update) => {
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }
-                        LiveEvent::Click(6) => {
-                            if audio_output_devices().len() > 1 {
-                                output_picker_open = !output_picker_open;
+                        // Home view actions
+                        (QsView::Home, LiveEvent::Click(100)) => {
+                            self.toggle_radio("wifi");
+                            LiveOutcome::Update(build_qs_home(self, settings))
+                        }
+                        (QsView::Home, LiveEvent::Click(101)) => {
+                            self.toggle_radio("bluetooth");
+                            LiveOutcome::Update(build_qs_home(self, settings))
+                        }
+                        (QsView::Home, LiveEvent::Click(150)) => {
+                            mode = QsView::Wifi;
+                            let bt_live = self.bt_battery.lock().map_or_else(
+                                |p| p.into_inner().devices.clone(),
+                                |c| c.devices.clone(),
+                            );
+                            start_quick_network_scan(
+                                connect_update.clone(),
+                                self.wifi_on,
+                                self.bluetooth_on,
+                                bt_live,
+                            );
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Home, LiveEvent::Click(151)) => {
+                            mode = QsView::Bluetooth;
+                            let bt_live = self.bt_battery.lock().map_or_else(
+                                |p| p.into_inner().devices.clone(),
+                                |c| c.devices.clone(),
+                            );
+                            start_quick_network_scan(
+                                connect_update.clone(),
+                                self.wifi_on,
+                                self.bluetooth_on,
+                                bt_live,
+                            );
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Home, LiveEvent::Click(30)) => {
+                            mode = QsView::Audio;
+                            audio_picker = None;
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Home, LiveEvent::Slider { id: 10, ratio }) => {
+                            let snap = self.brightness.snapshot();
+                            if let Some(mon) = snap
+                                .monitors
+                                .iter()
+                                .find(|m| m.is_primary && m.is_supported())
+                                .or_else(|| snap.monitors.iter().find(|m| m.is_supported()))
+                            {
+                                let level = (ratio.clamp(0.0, 1.0) * 100.0).round() as u8;
+                                let _ = self.brightness.set_monitor_brightness(
+                                    &mon.id,
+                                    level,
+                                    settings.brightness_unison(),
+                                );
                             }
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        LiveEvent::Slider { id: 2, ratio } => {
-                            set_audio_volume((ratio * 100.0).round() as u32);
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
-                        }
-                        LiveEvent::Click(id @ 200..=299) => {
-                            let devices = audio_output_devices();
-                            if let Some((device_id, _)) = devices.get((id - 200) as usize) {
-                                opentaskbar_platform::core_audio::set_default_device(device_id);
-                            }
-                            output_picker_open = false;
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
-                        }
-                        LiveEvent::SliderEnd { id: 2 } => {
-                            play_volume_feedback();
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
-                        }
-                        LiveEvent::Wheel { id: 2, step, delta } => {
-                            let (volume, _) = get_audio_state();
-                            if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
-                                volume as f32 / 100.0,
+                        (QsView::Home, LiveEvent::SliderEnd { id: 10 }) => LiveOutcome::KeepOpen,
+                        (
+                            QsView::Home,
+                            LiveEvent::Wheel {
+                                id: 10,
                                 step,
                                 delta,
-                            ) {
-                                set_audio_volume((next * 100.0).round() as u32);
+                            },
+                        ) => {
+                            let snap = self.brightness.snapshot();
+                            if let Some(mon) = snap
+                                .monitors
+                                .iter()
+                                .find(|m| m.is_primary && m.is_supported())
+                                .or_else(|| snap.monitors.iter().find(|m| m.is_supported()))
+                                && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                    f32::from(mon.level) / 100.0,
+                                    step,
+                                    delta,
+                                )
+                            {
+                                let _ = self.brightness.set_monitor_brightness(
+                                    &mon.id,
+                                    (next * 100.0).round() as u8,
+                                    settings.brightness_unison(),
+                                );
                             }
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        LiveEvent::Click(102) => {
+                        (QsView::Home, LiveEvent::Click(102)) => {
                             if telemetry::toggle_night_light() {
                                 self.night_light_on =
                                     telemetry::read_night_light().unwrap_or(!self.night_light_on);
@@ -3461,24 +4016,27 @@ impl WidgetRuntime {
                             } else {
                                 pins::launch("ms-settings:nightlight".to_owned());
                             }
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        LiveEvent::Click(120) => {
+                        (QsView::Home, LiveEvent::Click(120)) => {
                             telemetry::toggle_mic_mute();
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        LiveEvent::Click(id @ 100..=116) => {
+                        (QsView::Home, LiveEvent::Click(id @ 103..=116)) => {
                             pins::launch(shortcut_uri(id).to_owned());
                             LiveOutcome::Close
                         }
-                        LiveEvent::TextCommit {
-                            id: super::shutdown_timer::SHUTDOWN_TIME_ID,
-                            text,
-                        } => {
+                        (
+                            QsView::Home,
+                            LiveEvent::TextCommit {
+                                id: super::shutdown_timer::SHUTDOWN_TIME_ID,
+                                text,
+                            },
+                        ) => {
                             self.shutdown_timer.commit_time(&text);
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Update(build_qs_home(self, settings))
                         }
-                        LiveEvent::Click(id)
+                        (QsView::Home, LiveEvent::Click(id))
                             if super::shutdown_timer::SHUTDOWN_IDS.contains(&id) =>
                         {
                             self.shutdown_timer.click(
@@ -3487,7 +4045,239 @@ impl WidgetRuntime {
                                 Instant::now(),
                                 super::shutdown_timer::run_shutdown_exe,
                             );
-                            LiveOutcome::Update(build_qs_spec(self, settings, output_picker_open))
+                            LiveOutcome::Update(build_qs_home(self, settings))
+                        }
+                        // Wi-Fi / Bluetooth detail view actions
+                        (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(10)) => {
+                            mode = QsView::Home;
+                            LiveOutcome::Update(build_qs_home(self, settings))
+                        }
+                        (QsView::Wifi, LiveEvent::Click(1)) => {
+                            self.toggle_radio("wifi");
+                            if let Ok(mut state) = quick_network_snapshot().lock() {
+                                state.expanded_wifi = None;
+                                state.wifi_password_target = None;
+                                state.wifi_password_value.clear();
+                                state.wifi_hidden_ssid_value.clear();
+                            }
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Bluetooth, LiveEvent::Click(2)) => {
+                            self.toggle_radio("bluetooth");
+                            if let Ok(mut state) = quick_network_snapshot().lock() {
+                                state.expanded_bluetooth = None;
+                            }
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Wifi, LiveEvent::Click(id @ 100..=199)) => {
+                            let network = quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .wifi
+                                .get((id - 100) as usize)
+                                .cloned();
+                            if let Some(network) = network {
+                                let mut state = quick_network_snapshot()
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if state.expanded_wifi.as_deref() == Some(network.ssid.as_str()) {
+                                    state.expanded_wifi = None;
+                                    state.wifi_password_target = None;
+                                } else {
+                                    state.expanded_wifi = Some(network.ssid.clone());
+                                    state.wifi_password_value.clear();
+                                    state.wifi_hidden_ssid_value.clear();
+                                    state.wifi_password_target = (!network.connected
+                                        && (network.hidden || network.secured))
+                                        .then_some(network.ssid);
+                                }
+                            }
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Bluetooth, LiveEvent::Click(id @ 200..=299)) => {
+                            let mut state = quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if let Some(peer) = state.bluetooth.get((id - 200) as usize) {
+                                let name = peer.name.clone();
+                                state.expanded_bluetooth =
+                                    if state.expanded_bluetooth.as_deref() == Some(name.as_str()) {
+                                        None
+                                    } else {
+                                        Some(name)
+                                    };
+                            }
+                            drop(state);
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(300)) => {
+                            pins::launch("ms-settings:network".to_owned());
+                            LiveOutcome::Close
+                        }
+                        (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(301)) => {
+                            pins::launch("ms-settings:privacy-location".to_owned());
+                            LiveOutcome::Close
+                        }
+                        (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(302)) => {
+                            pins::launch("ms-settings:bluetooth".to_owned());
+                            LiveOutcome::Close
+                        }
+                        (QsView::Wifi, LiveEvent::Click(303)) => {
+                            let (target, expanded, password, hidden_ssid) = {
+                                let mut state = quick_network_snapshot()
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                (
+                                    state.wifi_password_target.take(),
+                                    state.expanded_wifi.take(),
+                                    std::mem::take(&mut state.wifi_password_value),
+                                    std::mem::take(&mut state.wifi_hidden_ssid_value),
+                                )
+                            };
+                            if let Some(target) = target {
+                                if target.is_empty() {
+                                    if !hidden_ssid.is_empty() && !password.is_empty() {
+                                        start_quick_wifi_connect(
+                                            hidden_ssid,
+                                            Some(password),
+                                            true,
+                                            connect_update.clone(),
+                                            self.wifi_on,
+                                            self.bluetooth_on,
+                                        );
+                                    }
+                                } else if !password.is_empty() {
+                                    start_quick_wifi_connect(
+                                        target,
+                                        Some(password),
+                                        false,
+                                        connect_update.clone(),
+                                        self.wifi_on,
+                                        self.bluetooth_on,
+                                    );
+                                }
+                            } else if let Some(ssid) = expanded
+                                && !ssid.is_empty()
+                            {
+                                start_quick_wifi_connect(
+                                    ssid,
+                                    None,
+                                    false,
+                                    connect_update.clone(),
+                                    self.wifi_on,
+                                    self.bluetooth_on,
+                                );
+                            }
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Wifi | QsView::Bluetooth, LiveEvent::Click(304)) => {
+                            if let Ok(mut state) = quick_network_snapshot().lock() {
+                                state.expanded_wifi = None;
+                                state.expanded_bluetooth = None;
+                                state.wifi_password_target = None;
+                                state.wifi_password_value.clear();
+                                state.wifi_hidden_ssid_value.clear();
+                            }
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Wifi, LiveEvent::Click(305)) => {
+                            start_quick_wifi_disconnect(
+                                connect_update.clone(),
+                                self.wifi_on,
+                                self.bluetooth_on,
+                            );
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Wifi, LiveEvent::TextCommit { id: 400, text }) => {
+                            quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .wifi_password_value = text;
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        (QsView::Wifi, LiveEvent::TextCommit { id: 401, text }) => {
+                            quick_network_snapshot()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .wifi_hidden_ssid_value = text;
+                            LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
+                        }
+                        // Audio view actions
+                        (QsView::Audio, LiveEvent::Click(1)) => {
+                            toggle_audio_mute();
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Slider { id: 2, ratio }) => {
+                            set_audio_volume((ratio * 100.0).round() as u32);
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::SliderEnd { id: 2 }) => {
+                            play_volume_feedback();
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Click(3)) => {
+                            telemetry::toggle_mic_mute();
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Slider { id: 4, ratio }) => {
+                            telemetry::set_mic_volume((ratio * 100.0).round() as u32);
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Click(id @ (6 | 7))) => {
+                            let input = id == 7;
+                            audio_picker = if audio_picker == Some(input) {
+                                None
+                            } else {
+                                Some(input)
+                            };
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Click(id))
+                            if (100..200).contains(&id) && id % 2 == 0 =>
+                        {
+                            toggle_app_mute(((id - 100) / 2) as usize);
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Slider { id, ratio })
+                            if is_app_slider(id, 101..200) =>
+                        {
+                            set_app_vol(((id - 101) / 2) as usize, ratio);
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::SliderEnd { id })
+                            if id == 4 || is_app_slider(id, 101..200) =>
+                        {
+                            LiveOutcome::KeepOpen
+                        }
+                        (QsView::Audio, LiveEvent::Click(id @ 200..=399)) => {
+                            let (devices, base) = if id < 300 {
+                                (audio_output_devices(), 200)
+                            } else {
+                                (audio_input_devices(), 300)
+                            };
+                            if let Some((device_id, _)) = devices.get((id - base) as usize) {
+                                opentaskbar_platform::core_audio::set_default_device(device_id);
+                            }
+                            audio_picker = None;
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                            )
                         }
                         _ => LiveOutcome::Close,
                     },
@@ -3508,6 +4298,7 @@ mod quick_bluetooth_tests {
         quick_network::BluetoothPeer {
             name: name.to_owned(),
             instance_id: instance_id.to_owned(),
+            connected: false,
         }
     }
 
