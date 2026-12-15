@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 
 use opentaskbar_core::settings::DockSettings;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
-    HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+    ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW,
+    GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -36,10 +36,10 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CMONITORS, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_THICKFRAME,
+    GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CMONITORS,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
 
@@ -525,16 +525,30 @@ pub fn is_window_on_monitor(hwnd_val: usize, monitor_handle: usize) -> bool {
     }
 }
 
+fn rect_covers_monitor_exact(rect: (i32, i32, i32, i32), monitor: &MonitorInfo) -> bool {
+    let (left, top, right, bottom) = rect;
+    right > left
+        && bottom > top
+        && left <= monitor.left
+        && top <= monitor.top
+        && right >= monitor.right
+        && bottom >= monitor.bottom
+}
+
 /// Pure fullscreen eligibility check: skips cloaked windows (other virtual desktops /
 /// hidden UWP shells) and excludes normal captioned or maximized resizable windows
 /// (`WS_CAPTION`, or `IsZoomed` with `WS_THICKFRAME`/`WS_CAPTION`) that naturally match
-/// `rcMonitor` whenever auto-hide removes the AppBar work-area reservation. Only
-/// genuinely borderless/exclusive fullscreen windows qualify.
+/// `rcMonitor` whenever auto-hide removes the AppBar work-area reservation.
+///
+/// Games that implement borderless fullscreen by keeping `WS_CAPTION` (without
+/// `WS_THICKFRAME` or `IsZoomed`) and pushing the title bar off-screen still qualify
+/// when their screen-space `client_rect` covers the entire monitor.
 pub fn is_borderless_fullscreen_candidate(
     style: u32,
     is_zoomed: bool,
     cloaked: bool,
     rect: (i32, i32, i32, i32),
+    client_rect: Option<(i32, i32, i32, i32)>,
     monitor: &MonitorInfo,
 ) -> bool {
     if cloaked {
@@ -542,11 +556,16 @@ pub fn is_borderless_fullscreen_candidate(
     }
     let has_caption = (style & WS_CAPTION) == WS_CAPTION;
     let has_thickframe = (style & WS_THICKFRAME) != 0;
-    if has_caption || (is_zoomed && has_thickframe) {
+    if has_caption {
+        if is_zoomed || has_thickframe {
+            return false;
+        }
+        return client_rect.is_some_and(|client| rect_covers_monitor_exact(client, monitor));
+    }
+    if is_zoomed && has_thickframe {
         return false;
     }
-    let (left, top, right, bottom) = rect;
-    left <= monitor.left && top <= monitor.top && right >= monitor.right && bottom >= monitor.bottom
+    rect_covers_monitor_exact(rect, monitor)
 }
 
 /// One step of the top-down z-order walk in [`is_any_fullscreen_on_monitor`] over
@@ -721,11 +740,41 @@ fn scan_fullscreen_tops() -> FullscreenTops {
             let Some(monitor) = scan.monitor_rect(hmon) else {
                 return 1;
             };
+            let client_rect =
+                if (style & WS_CAPTION) == WS_CAPTION && !is_zoomed && (style & WS_THICKFRAME) == 0
+                {
+                    let mut client: RECT = std::mem::zeroed();
+                    if GetClientRect(hwnd, &mut client) != 0
+                        && client.right > client.left
+                        && client.bottom > client.top
+                    {
+                        let mut top_left = POINT {
+                            x: client.left,
+                            y: client.top,
+                        };
+                        let mut bottom_right = POINT {
+                            x: client.right,
+                            y: client.bottom,
+                        };
+                        if ClientToScreen(hwnd, &mut top_left) != 0
+                            && ClientToScreen(hwnd, &mut bottom_right) != 0
+                        {
+                            Some((top_left.x, top_left.y, bottom_right.x, bottom_right.y))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
             let fullscreen = is_borderless_fullscreen_candidate(
                 style,
                 is_zoomed,
                 cloaked,
                 (rc.left, rc.top, rc.right, rc.bottom),
+                client_rect,
                 monitor,
             );
             record_fullscreen_step(

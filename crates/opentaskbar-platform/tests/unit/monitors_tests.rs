@@ -97,6 +97,7 @@ fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() 
         true,
         false,
         full_rect,
+        Some(full_rect),
         &mon,
     ));
     // Maximized frameless window that still keeps WS_THICKFRAME is not fullscreen.
@@ -105,15 +106,16 @@ fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() 
         true,
         false,
         full_rect,
+        None,
         &mon,
     ));
     // Cloaked UWP app on another virtual desktop is never fullscreen.
     assert!(!is_borderless_fullscreen_candidate(
-        0, false, true, full_rect, &mon,
+        0, false, true, full_rect, None, &mon,
     ));
     // Genuine borderless/exclusive fullscreen (game, video, F11) qualifies.
     assert!(is_borderless_fullscreen_candidate(
-        0, false, false, full_rect, &mon,
+        0, false, false, full_rect, None, &mon,
     ));
     // Non-covering borderless window does not qualify.
     assert!(!is_borderless_fullscreen_candidate(
@@ -121,6 +123,61 @@ fn borderless_fullscreen_filter_excludes_normal_maximized_and_cloaked_windows() 
         false,
         false,
         (0, 0, 1280, 720),
+        None,
+        &mon,
+    ));
+    // Borderless fullscreen game that keeps WS_CAPTION (no WS_THICKFRAME, not zoomed)
+    // and pushes the title bar off-screen so its client area covers the full monitor.
+    assert!(is_borderless_fullscreen_candidate(
+        WS_CAPTION,
+        false,
+        false,
+        (-1, -31, 1921, 1081),
+        Some(full_rect),
+        &mon,
+    ));
+    // Normal captioned window with a visible title bar has client_top > monitor.top.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION,
+        false,
+        false,
+        full_rect,
+        Some((0, 31, 1920, 1080)),
+        &mon,
+    ));
+    // Maximized captioned window without WS_THICKFRAME must still be excluded.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION,
+        true,
+        false,
+        full_rect,
+        Some(full_rect),
+        &mon,
+    ));
+    // Resizable custom-titlebar window (WS_CAPTION | WS_THICKFRAME) must be excluded.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION | WS_THICKFRAME,
+        false,
+        false,
+        full_rect,
+        Some(full_rect),
+        &mon,
+    ));
+    // Captioned window with missing or empty client rect must be excluded.
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION,
+        false,
+        false,
+        (-1, -31, 1921, 1081),
+        None,
+        &mon,
+    ));
+    assert!(!is_borderless_fullscreen_candidate(
+        WS_CAPTION,
+        false,
+        false,
+        (-1, -31, 1921, 1081),
+        Some((0, 0, 0, 0)),
         &mon,
     ));
 }
