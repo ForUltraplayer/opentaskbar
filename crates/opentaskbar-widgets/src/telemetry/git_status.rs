@@ -268,8 +268,39 @@ fn fetch_git_status(repo_path: String) -> Result<GitStatusSnapshot, GitStatusFet
     })
 }
 
+fn resolve_git_exe() -> &'static Path {
+    static GIT_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    GIT_EXE
+        .get_or_init(|| {
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    let candidate = dir.join("git.exe");
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+            let candidates = [
+                std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"Git\cmd\git.exe")),
+                std::env::var_os("ProgramFiles(x86)")
+                    .map(|p| PathBuf::from(p).join(r"Git\cmd\git.exe")),
+                std::env::var_os("LOCALAPPDATA")
+                    .map(|p| PathBuf::from(p).join(r"Programs\Git\cmd\git.exe")),
+                std::env::var_os("USERPROFILE")
+                    .map(|p| PathBuf::from(p).join(r"scoop\shims\git.exe")),
+            ];
+            for candidate in candidates.into_iter().flatten() {
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+            PathBuf::from("git")
+        })
+        .as_path()
+}
+
 fn run_git(path: &Path, args: &[&str]) -> Result<Output, GitStatusFetchError> {
-    let mut child = Command::new("git")
+    let mut child = Command::new(resolve_git_exe())
         .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(path)
         .args(args)

@@ -320,6 +320,99 @@ struct FlipLayout {
     colon_w: f32,
 }
 
+const FLIP_CLOCK_DURATION: std::time::Duration = std::time::Duration::from_millis(360);
+
+#[derive(Clone, Debug)]
+struct FlipClockAnim {
+    digits: [char; 4],
+    prev_digits: [char; 4],
+    started: [Option<std::time::Instant>; 4],
+}
+
+impl FlipClockAnim {
+    fn new(digits: [char; 4]) -> Self {
+        Self {
+            digits,
+            prev_digits: digits,
+            started: [None; 4],
+        }
+    }
+
+    fn update(&mut self, next: [char; 4], now: std::time::Instant) {
+        for i in 0..4 {
+            if next[i] != self.digits[i] {
+                self.prev_digits[i] = self.digits[i];
+                self.digits[i] = next[i];
+                self.started[i] = Some(now);
+            } else if let Some(t0) = self.started[i]
+                && now.saturating_duration_since(t0) >= FLIP_CLOCK_DURATION
+            {
+                self.started[i] = None;
+                self.prev_digits[i] = self.digits[i];
+            }
+        }
+    }
+
+    fn progress(&self, index: usize, now: std::time::Instant) -> Option<(char, f32)> {
+        let t0 = self.started[index]?;
+        let elapsed = now.saturating_duration_since(t0);
+        if elapsed >= FLIP_CLOCK_DURATION {
+            return None;
+        }
+        let raw = (elapsed.as_secs_f32() / FLIP_CLOCK_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        Some((self.prev_digits[index], flip_clock_ease(raw)))
+    }
+
+    fn is_active(&self, now: std::time::Instant) -> bool {
+        self.started
+            .iter()
+            .flatten()
+            .any(|&t0| now.saturating_duration_since(t0) < FLIP_CLOCK_DURATION)
+    }
+}
+
+fn flip_clock_ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+    }
+}
+
+thread_local! {
+    static FLIP_CLOCK_ANIMS: std::cell::RefCell<std::collections::HashMap<String, FlipClockAnim>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Returns `true` while any World Clock flip-clock digit is mid-fold.
+pub(crate) fn flip_clock_anim_active(now: std::time::Instant) -> bool {
+    FLIP_CLOCK_ANIMS.with(|map| map.borrow().values().any(|anim| anim.is_active(now)))
+}
+
+fn step_flip_clock_anim(
+    key: &str,
+    digits: [char; 4],
+    now: std::time::Instant,
+) -> [Option<(char, f32)>; 4] {
+    FLIP_CLOCK_ANIMS.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.len() > 32 && !map.contains_key(key) {
+            map.retain(|_, anim| anim.is_active(now));
+        }
+        let anim = map
+            .entry(key.to_owned())
+            .or_insert_with(|| FlipClockAnim::new(digits));
+        anim.update(digits, now);
+        [
+            anim.progress(0, now),
+            anim.progress(1, now),
+            anim.progress(2, now),
+            anim.progress(3, now),
+        ]
+    })
+}
+
 fn flip_layout(width: f32, height: f32) -> FlipLayout {
     let tile_h = if height <= 34.0 {
         ((height - 8.0).clamp(16.0, 22.0) * 0.5).floor() * 2.0
@@ -378,7 +471,11 @@ impl DcompEngine {
         // SAFETY: every call draws on the caller's live render target.
         unsafe {
             match chip {
-                ProductivityChip::FlipClock { hours, minutes, .. } => {
+                ProductivityChip::FlipClock {
+                    hours,
+                    minutes,
+                    tooltip,
+                } => {
                     let FlipLayout {
                         left: mut x,
                         tile_w,
@@ -407,8 +504,19 @@ impl DcompEngine {
                     let colon_brush = p.solid(p.ink.secondary, 0.85)?;
                     let hinge_brush = p.brush(hinge_col)?;
                     let bot_brush = p.brush(face_bot_shade)?;
+                    let mut chars = ['0'; 4];
+                    for (slot, ch) in chars
+                        .iter_mut()
+                        .zip(hours.chars().chain(minutes.chars()).take(4))
+                    {
+                        *slot = ch;
+                    }
+                    let flips = step_flip_clock_anim(tooltip, chars, std::time::Instant::now());
                     let mut digit_buf = [0u8; 4];
-                    for (index, digit) in hours.chars().chain(minutes.chars()).take(4).enumerate() {
+                    let mut old_buf = [0u8; 4];
+                    let mut prev_transform = windows_numerics::Matrix3x2::default();
+                    dc.GetTransform(&raw mut prev_transform);
+                    for (index, digit) in chars.into_iter().enumerate() {
                         if index == 2 {
                             // Draw two crisp symmetric colon dots centered in the colon slot.
                             let cx = x + colon_w * 0.5;
@@ -427,18 +535,95 @@ impl DcompEngine {
                             x += colon_w + gap;
                         }
                         let tile = (x, top, x + tile_w, top + tile_h);
-                        p.fill(tile, 4.0, face_top)?;
-                        dc.PushAxisAlignedClip(
-                            &rect(tile.0, mid, tile.2, tile.3),
-                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        );
-                        dc.FillRoundedRectangle(
-                            &rrect(tile.0, tile.1, tile.2, tile.3, 4.0),
-                            &bot_brush,
-                        );
-                        dc.PopAxisAlignedClip();
                         let digit_str = digit.encode_utf8(&mut digit_buf);
-                        p.text_aligned(digit_str, &fmt, tile, &ink, true)?;
+                        if let Some((old_digit, progress)) = flips[index] {
+                            let old_str = old_digit.encode_utf8(&mut old_buf);
+                            // Static top half reveals the incoming digit; static bottom half holds the outgoing digit.
+                            p.fill(tile, 4.0, face_top)?;
+                            dc.PushAxisAlignedClip(
+                                &rect(tile.0, tile.1, tile.2, mid),
+                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            );
+                            p.text_aligned(digit_str, &fmt, tile, &ink, true)?;
+                            dc.PopAxisAlignedClip();
+
+                            dc.PushAxisAlignedClip(
+                                &rect(tile.0, mid, tile.2, tile.3),
+                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            );
+                            dc.FillRoundedRectangle(
+                                &rrect(tile.0, tile.1, tile.2, tile.3, 4.0),
+                                &bot_brush,
+                            );
+                            p.text_aligned(old_str, &fmt, tile, &ink, true)?;
+                            dc.PopAxisAlignedClip();
+
+                            // Mechanical folding flap scaled vertically about the center hinge `mid`.
+                            let (is_top_flap, scale_y, shade_alpha, flap_str) = if progress < 0.5 {
+                                let phase = progress * 2.0;
+                                (true, (1.0 - phase).max(0.02), phase * 0.35, old_str)
+                            } else {
+                                let phase = (progress - 0.5) * 2.0;
+                                (false, phase.max(0.02), (1.0 - phase) * 0.28, digit_str)
+                            };
+                            let fold = windows_numerics::Matrix3x2 {
+                                M11: 1.0,
+                                M12: 0.0,
+                                M21: 0.0,
+                                M22: scale_y,
+                                M31: 0.0,
+                                M32: mid * (1.0 - scale_y),
+                            };
+                            let combined = windows_numerics::Matrix3x2 {
+                                M11: fold.M11 * prev_transform.M11 + fold.M12 * prev_transform.M21,
+                                M12: fold.M11 * prev_transform.M12 + fold.M12 * prev_transform.M22,
+                                M21: fold.M21 * prev_transform.M11 + fold.M22 * prev_transform.M21,
+                                M22: fold.M21 * prev_transform.M12 + fold.M22 * prev_transform.M22,
+                                M31: fold.M31 * prev_transform.M11
+                                    + fold.M32 * prev_transform.M21
+                                    + prev_transform.M31,
+                                M32: fold.M31 * prev_transform.M12
+                                    + fold.M32 * prev_transform.M22
+                                    + prev_transform.M32,
+                            };
+                            dc.SetTransform(&raw const combined);
+                            let clip = if is_top_flap {
+                                rect(tile.0, tile.1, tile.2, mid)
+                            } else {
+                                rect(tile.0, mid, tile.2, tile.3)
+                            };
+                            dc.PushAxisAlignedClip(
+                                &raw const clip,
+                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            );
+                            p.fill(tile, 4.0, face_top)?;
+                            if !is_top_flap {
+                                dc.FillRoundedRectangle(
+                                    &rrect(tile.0, tile.1, tile.2, tile.3, 4.0),
+                                    &bot_brush,
+                                );
+                            }
+                            p.text_aligned(flap_str, &fmt, tile, &ink, true)?;
+                            let fold_shade = p.brush(color_rgba(0, 0, 0, shade_alpha))?;
+                            dc.FillRoundedRectangle(
+                                &rrect(tile.0, tile.1, tile.2, tile.3, 4.0),
+                                &fold_shade,
+                            );
+                            dc.PopAxisAlignedClip();
+                            dc.SetTransform(&raw const prev_transform);
+                        } else {
+                            p.fill(tile, 4.0, face_top)?;
+                            dc.PushAxisAlignedClip(
+                                &rect(tile.0, mid, tile.2, tile.3),
+                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            );
+                            dc.FillRoundedRectangle(
+                                &rrect(tile.0, tile.1, tile.2, tile.3, 4.0),
+                                &bot_brush,
+                            );
+                            dc.PopAxisAlignedClip();
+                            p.text_aligned(digit_str, &fmt, tile, &ink, true)?;
+                        }
                         dc.FillRectangle(&rect(tile.0, mid, tile.2, mid + 1.0), &hinge_brush);
                         x += tile_w + gap;
                     }

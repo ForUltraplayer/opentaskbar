@@ -569,6 +569,17 @@ impl DockState {
             );
         }
         moving |= self.has_pending_hover_effect(now);
+        if dcomp::flip_clock_anim_active(now) {
+            for index in 0..self.widget_visuals.len() {
+                if crate::widgets::registry::canonical_widget_id(self.widget_visuals[index].id)
+                    == "worldclock"
+                {
+                    self.widget_visuals[index].last_key.clear();
+                    self.paint_dock_widget_chip(index);
+                    moving = true;
+                }
+            }
+        }
 
         // Keep resting geometry until both apps and folders have settled.
         let arch_active = self.slots.iter().any(|s| (s.scale - 1.0).abs() > 0.004)

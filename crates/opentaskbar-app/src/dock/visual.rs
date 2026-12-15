@@ -1083,13 +1083,22 @@ impl DockState {
         }
         let paint = self.chip_paint(&self.settings);
         let mut key = String::with_capacity(256);
-        paint.repaint(
+        let redrawn = paint.repaint(
             &self.dcomp,
             &mut self.widget_visuals[index],
             &spec,
             interaction,
             &mut key,
-        ) || mesh_changed
+        );
+        if redrawn
+            && self.animations_effective()
+            && crate::widgets::registry::canonical_widget_id(self.widget_visuals[index].id)
+                == "worldclock"
+            && dcomp::flip_clock_anim_active(Instant::now())
+        {
+            self.ensure_animation();
+        }
+        redrawn || mesh_changed
     }
 
     /// Live chip width before any ShrinkPriority overflow compaction.
