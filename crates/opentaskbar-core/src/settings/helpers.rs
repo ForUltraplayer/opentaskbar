@@ -1569,9 +1569,16 @@ impl DockSettings {
     // ---- Email widget ----
 
     pub fn email_client_id(&self) -> String {
+        self.custom_email_client_id()
+            .or_else(|| {
+                option_env!("OPENTASKBAR_MS_CLIENT_ID").and_then(normalized_microsoft_client_id)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn custom_email_client_id(&self) -> Option<String> {
         self.extra_str("EmailClientId")
             .and_then(normalized_microsoft_client_id)
-            .unwrap_or_default()
     }
 
     pub fn set_email_client_id(&mut self, client_id: String) {
@@ -1585,9 +1592,16 @@ impl DockSettings {
     }
 
     pub fn google_email_client_id(&self) -> String {
+        self.custom_google_email_client_id()
+            .or_else(|| {
+                option_env!("OPENTASKBAR_GOOGLE_CLIENT_ID").and_then(normalized_google_client_id)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn custom_google_email_client_id(&self) -> Option<String> {
         self.extra_str("GoogleClientId")
             .and_then(normalized_google_client_id)
-            .unwrap_or_default()
     }
 
     pub fn set_google_email_client_id(&mut self, client_id: String) {

@@ -7,8 +7,22 @@ use plainui::semantic::SemanticColor;
 use plainui::style::{Style, StyleColor};
 use plainui::tokens::Weight;
 
+use crate::components::ROW_INSET;
 use crate::plainui_theme::rgba_u32_to_hsla;
 use crate::*;
+
+fn email_disconnect_label_key(account_count: usize, client_id_changed: bool) -> &'static str {
+    if account_count == 1 && !client_id_changed {
+        "EmailDisconnectSingle"
+    } else {
+        "EmailDisconnect"
+    }
+}
+
+fn email_advanced_toggle_label(open: bool) -> String {
+    let arrow = if open { "▾" } else { "▸" };
+    format!("{arrow} {}", loc::t("ThemeSectionAdvanced"))
+}
 
 fn email_consent_button_height() -> f32 {
     fonts::control_min_height(48.0, TypeRole::Caption.spec().size_dip, 15.0)
@@ -85,10 +99,10 @@ impl SettingsView {
     }
 
     fn edit_email_client_id(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.settings_unreadable.is_some() {
+        if self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
-        let current = self.settings.email_client_id();
+        let current = self.settings.custom_email_client_id().unwrap_or_default();
         let title = loc::t("EmailClientId");
         let hint = loc::t("EmailClientIdDescription");
         let is_dark = self.is_dark();
@@ -102,7 +116,7 @@ impl SettingsView {
                 };
                 let value = entered.trim();
                 if value.is_empty() {
-                    if this.settings.email_client_id().is_empty() {
+                    if this.settings.custom_email_client_id().is_none() {
                         return;
                     }
                     this.settings.clear_email_client_id();
@@ -112,7 +126,7 @@ impl SettingsView {
                         cx.notify();
                         return;
                     };
-                    if client_id == this.settings.email_client_id() {
+                    if this.settings.custom_email_client_id().as_ref() == Some(&client_id) {
                         return;
                     }
                     this.settings.set_email_client_id(client_id);
@@ -127,10 +141,13 @@ impl SettingsView {
     }
 
     fn edit_google_email_client_id(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.settings_unreadable.is_some() {
+        if self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
-        let current = self.settings.google_email_client_id();
+        let current = self
+            .settings
+            .custom_google_email_client_id()
+            .unwrap_or_default();
         let title = loc::t("GoogleEmailClientId");
         let hint = loc::t("GoogleEmailClientIdDescription");
         let is_dark = self.is_dark();
@@ -144,7 +161,7 @@ impl SettingsView {
                 };
                 let value = entered.trim();
                 if value.is_empty() {
-                    if this.settings.google_email_client_id().is_empty() {
+                    if this.settings.custom_google_email_client_id().is_none() {
                         return;
                     }
                     this.settings.clear_google_email_client_id();
@@ -154,7 +171,7 @@ impl SettingsView {
                         cx.notify();
                         return;
                     };
-                    if client_id == this.settings.google_email_client_id() {
+                    if this.settings.custom_google_email_client_id().as_ref() == Some(&client_id) {
                         return;
                     }
                     this.settings.set_google_email_client_id(client_id);
@@ -300,88 +317,54 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let writable = self.settings_unreadable.is_none();
-        let client_id = self.settings.email_client_id();
-        let client_id_description = if client_id.is_empty() {
-            loc::t("EmailClientIdDescription")
-        } else {
-            loc::t("EmailClientIdConfigured")
-        };
-        let client_id_button = Button::with_id(
-            "email-client-id-configure",
-            loc::t("EmailConfigureClientId"),
-        )
-        .variant(PlainButtonVariant::Secondary)
-        .size(PlainButtonSize::Md)
-        .disabled(!writable)
-        .style_override(crate::plainui_theme::secondary_button_override(t))
-        .on_click(cx.listener(|this, _, window, cx| this.edit_email_client_id(window, cx)));
-        let google_client_id = self.settings.google_email_client_id();
-        let google_client_id_description = if google_client_id.is_empty() {
-            loc::t("GoogleEmailClientIdDescription")
-        } else {
-            loc::t("EmailClientIdConfigured")
-        };
-        let google_client_id_button = Button::with_id(
-            "google-email-client-id-configure",
-            loc::t("EmailConfigureClientId"),
-        )
-        .variant(PlainButtonVariant::Secondary)
-        .size(PlainButtonSize::Md)
-        .disabled(!writable)
-        .style_override(crate::plainui_theme::secondary_button_override(t))
-        .on_click(cx.listener(|this, _, window, cx| this.edit_google_email_client_id(window, cx)));
-        let gmail_connect_button = Button::with_id(
-            "gmail-account-connect",
-            if self.email_connecting {
-                loc::t("EmailConnecting")
-            } else {
-                loc::t("EmailConnectGmail")
-            },
-        )
-        .variant(PlainButtonVariant::Secondary)
-        .size(PlainButtonSize::Md)
-        .disabled(!writable || self.email_connecting)
-        .style_override(crate::plainui_theme::secondary_button_override(t))
-        .on_click(cx.listener(|this, _, window, cx| this.connect_gmail_account_flow(window, cx)));
-        let connect_enabled = writable && !self.email_connecting && !self.email_client_id_changed;
-        let connect_button = Button::with_id(
-            "email-account-connect",
-            if self.email_connecting {
-                loc::t("EmailConnecting")
-            } else {
-                loc::t("EmailConnect")
-            },
-        )
-        .variant(PlainButtonVariant::Solid)
-        .size(PlainButtonSize::Md)
-        .disabled(!connect_enabled)
-        .focus_handle(self.email_connect_focus.clone())
-        // PlainUI keeps a disabled button with an explicit focus handle in the
-        // tab order; drop it so Tab skips the inactive Connect button.
-        .customize(move |element| {
-            if connect_enabled {
-                element
-            } else {
-                element.tab_stop(false)
-            }
-        })
-        .on_click(cx.listener(|this, _, window, cx| this.begin_email_connection(window, cx)));
-        let disconnect_button =
-            Button::with_id("email-account-disconnect", loc::t("EmailDisconnect"))
+        let gmail_connect_button =
+            Button::with_id("gmail-account-connect", loc::t("EmailConnectGmail"))
                 .variant(PlainButtonVariant::Secondary)
                 .size(PlainButtonSize::Md)
-                .disabled(!(writable && self.email_credentials_present && !self.email_connecting))
+                .disabled(!writable || self.email_connecting)
                 .style_override(crate::plainui_theme::secondary_button_override(t))
-                .on_click(cx.listener(|this, _, _, cx| this.disconnect_email_accounts(cx)));
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.connect_gmail_account_flow(window, cx)),
+                );
+        let connect_enabled = writable && !self.email_connecting && !self.email_client_id_changed;
+        let connect_button = Button::with_id("email-account-connect", loc::t("EmailConnect"))
+            .variant(PlainButtonVariant::Solid)
+            .size(PlainButtonSize::Md)
+            .disabled(!connect_enabled)
+            .focus_handle(self.email_connect_focus.clone())
+            // PlainUI keeps a disabled button with an explicit focus handle in the
+            // tab order; drop it so Tab skips the inactive Connect button.
+            .customize(move |element| {
+                if connect_enabled {
+                    element
+                } else {
+                    element.tab_stop(false)
+                }
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.begin_email_connection(window, cx)));
+        let disconnect_button = Button::with_id(
+            "email-account-disconnect",
+            loc::t(email_disconnect_label_key(
+                self.email_accounts.len(),
+                self.email_client_id_changed,
+            )),
+        )
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .disabled(!(writable && self.email_credentials_present && !self.email_connecting))
+        .style_override(crate::plainui_theme::secondary_button_override(t))
+        .on_click(cx.listener(|this, _, _, cx| this.disconnect_email_accounts(cx)));
         let account_controls = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_end()
             .gap(px(6.0))
-            .child(connect_button)
             .child(gmail_connect_button)
-            .child(disconnect_button);
+            .child(connect_button)
+            .when(self.email_credentials_present, |row| {
+                row.child(disconnect_button)
+            });
         let account_description = if let Some(status) = &self.email_status {
             status.clone()
         } else if !self.email_accounts.is_empty() {
@@ -394,26 +377,6 @@ impl SettingsView {
         };
         let mut rows = if self.page == SettingsPage::AiAccounts {
             vec![
-                self.setting_row(
-                    None,
-                    t,
-                    Some("\u{E8D7}"),
-                    loc::t("EmailClientId"),
-                    Some(client_id_description.into()),
-                    client_id_button,
-                    SettingRowLayout::Inline,
-                )
-                .into_any_element(),
-                self.setting_row(
-                    None,
-                    t,
-                    Some("\u{E8D7}"),
-                    loc::t("GoogleEmailClientId"),
-                    Some(google_client_id_description.into()),
-                    google_client_id_button,
-                    SettingRowLayout::Inline,
-                )
-                .into_any_element(),
                 self.setting_row(
                     None,
                     t,
@@ -438,12 +401,90 @@ impl SettingsView {
                             t,
                             Some("\u{E715}"),
                             account.address.clone(),
-                            Some(loc::t("EmailAvailable").into()),
+                            None,
                             div(),
                             SettingRowLayout::Inline,
                         ))
                         .into_any_element(),
                 );
+            }
+            let advanced_toggle = Button::with_id(
+                "email-advanced",
+                email_advanced_toggle_label(self.email_advanced_open),
+            )
+            .variant(PlainButtonVariant::Secondary)
+            .size(PlainButtonSize::Md)
+            .style_override(crate::plainui_theme::secondary_button_override(t))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.email_advanced_open = !this.email_advanced_open;
+                cx.notify();
+            }));
+            rows.push(
+                div()
+                    .w_full()
+                    .px(px(ROW_INSET))
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .child(advanced_toggle)
+                    .into_any_element(),
+            );
+            if self.email_advanced_open {
+                let client_id = self.settings.custom_email_client_id();
+                let client_id_description = if client_id.is_none() {
+                    loc::t("EmailClientIdDescription")
+                } else {
+                    loc::t("EmailClientIdConfigured")
+                };
+                let client_id_button = Button::with_id(
+                    "email-client-id-configure",
+                    loc::t("EmailConfigureClientId"),
+                )
+                .variant(PlainButtonVariant::Secondary)
+                .size(PlainButtonSize::Md)
+                .disabled(!writable || self.email_connecting)
+                .style_override(crate::plainui_theme::secondary_button_override(t))
+                .on_click(cx.listener(|this, _, window, cx| this.edit_email_client_id(window, cx)));
+                let google_client_id = self.settings.custom_google_email_client_id();
+                let google_client_id_description = if google_client_id.is_none() {
+                    loc::t("GoogleEmailClientIdDescription")
+                } else {
+                    loc::t("EmailClientIdConfigured")
+                };
+                let google_client_id_button = Button::with_id(
+                    "google-email-client-id-configure",
+                    loc::t("EmailConfigureClientId"),
+                )
+                .variant(PlainButtonVariant::Secondary)
+                .size(PlainButtonSize::Md)
+                .disabled(!writable || self.email_connecting)
+                .style_override(crate::plainui_theme::secondary_button_override(t))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.edit_google_email_client_id(window, cx)),
+                );
+
+                rows.extend([
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E8D7}"),
+                        loc::t("EmailClientId"),
+                        Some(client_id_description.into()),
+                        client_id_button,
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E8D7}"),
+                        loc::t("GoogleEmailClientId"),
+                        Some(google_client_id_description.into()),
+                        google_client_id_button,
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                ]);
             }
         }
 
@@ -668,5 +709,24 @@ mod tests {
             theme.border
         );
         assert!(email_consent_button_height() >= 48.0);
+    }
+
+    #[test]
+    fn email_disconnect_label_uses_singular_for_one_valid_account() {
+        assert_eq!(
+            email_disconnect_label_key(1, false),
+            "EmailDisconnectSingle"
+        );
+        assert_eq!(email_disconnect_label_key(0, false), "EmailDisconnect");
+        assert_eq!(email_disconnect_label_key(2, false), "EmailDisconnect");
+        assert_eq!(email_disconnect_label_key(1, true), "EmailDisconnect");
+    }
+
+    #[test]
+    fn email_advanced_toggle_label_reflects_collapsed_and_expanded_state() {
+        let collapsed = email_advanced_toggle_label(false);
+        let expanded = email_advanced_toggle_label(true);
+        assert!(collapsed.starts_with('▸'));
+        assert!(expanded.starts_with('▾'));
     }
 }
