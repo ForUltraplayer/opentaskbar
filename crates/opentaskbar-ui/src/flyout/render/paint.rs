@@ -391,20 +391,6 @@ impl FlyoutState<'_> {
             } else {
                 0.0
             };
-            // Crisp top specular highlight along the upper flyout rim (legacy panels only).
-            if !is_team_b {
-                d2d.draw_line(
-                    sf(12.0),
-                    0.5,
-                    (wf - sf(12.0)).max(sf(12.0)),
-                    0.5,
-                    atmosphere.map_or_else(
-                        || d2d_rgba(pal.specular_top, if is_dark { 0.22 } else { 0.5 }),
-                        |(_, sky)| d2d_rgba(sky.accent, if is_dark { 0.38 } else { 0.48 }),
-                    ),
-                    1.0,
-                );
-            }
 
             // Header title + optional subtitle. Reserve a right-hand pocket only for
             // Prayer motifs (Clock and Weather render beside the hero).
