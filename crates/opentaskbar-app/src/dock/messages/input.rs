@@ -291,7 +291,7 @@ impl DockState {
 
         let over_scroll = self.hit_scroll_button(mx, my);
         if over_scroll != self.hovered_scroll {
-            let had_widget = self.hovered_widget.is_some();
+            let previous_widget = self.hovered_widget;
             self.hovered_scroll = over_scroll;
             if over_scroll.is_some() {
                 self.hovered_shell = None;
@@ -305,8 +305,8 @@ impl DockState {
                 self.hover_mouse_x = None;
                 self.hovered_idx = None;
                 self.sync_preview_hover();
-                if had_widget {
-                    self.refresh_widgets_throttled();
+                if previous_widget.is_some() {
+                    self.repaint_widget_interaction(previous_widget, self.pressed_widget);
                 }
             }
             self.ensure_animation();
@@ -384,14 +384,14 @@ impl DockState {
                 || self.hovered_bin
                 || self.hovered_widget.is_some()
             {
-                let had_widget = self.hovered_widget.is_some();
+                let previous_widget = self.hovered_widget;
                 self.hovered_tray = false;
                 self.hovered_tray_pin = None;
                 self.hovered_bin = false;
                 self.hovered_widget = None;
                 self.hovered_widget_sub = None;
-                if had_widget {
-                    self.refresh_widgets_throttled();
+                if previous_widget.is_some() {
+                    self.repaint_widget_interaction(previous_widget, self.pressed_widget);
                     // Lets a chip that was open close again.
                     self.ensure_animation();
                 }
@@ -448,6 +448,7 @@ impl DockState {
             || over_widget != self.hovered_widget
             || over_widget_sub != self.hovered_widget_sub
         {
+            let previous_widget = self.hovered_widget;
             let widget_changed =
                 over_widget != self.hovered_widget || over_widget_sub != self.hovered_widget_sub;
             self.hovered_tray = over_tray;
@@ -462,7 +463,7 @@ impl DockState {
                 self.sync_preview_hover();
             }
             if widget_changed {
-                self.refresh_widgets();
+                self.repaint_widget_interaction(previous_widget, self.pressed_widget);
             }
             self.ensure_animation();
             self.update_visuals();
@@ -623,7 +624,8 @@ impl DockState {
         }
         self.hover_mouse_x = None;
         self.hovered_idx = None;
-        let had_widget = self.hovered_widget.is_some() || self.pressed_widget.is_some();
+        let previous_widget = self.hovered_widget;
+        let previous_press = self.pressed_widget;
         self.hovered_shell = None;
         self.hovered_tray = false;
         self.hovered_tray_pin = None;
@@ -645,8 +647,8 @@ impl DockState {
         self.pressed_scroll = None;
         self.scroll_pan = None;
         self.pressed_idx = None;
-        if had_widget {
-            self.refresh_widgets();
+        if previous_widget.is_some() || previous_press.is_some() {
+            self.repaint_widget_interaction(previous_widget, previous_press);
         }
         self.schedule_preview_hide();
         self.evaluate_auto_hide();

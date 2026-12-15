@@ -2532,3 +2532,170 @@ fn horizontal_dock_origin_x_interpolates_and_clamps_inside_monitor() {
     }
     assert_eq!(horizontal_dock_origin_x(&mon, 1920, 12, 1.0), mon.left);
 }
+
+#[test]
+#[ignore = "manual timing probe for saved-order reflow and slide springs"]
+fn bench_widget_reflow() {
+    use std::hint::black_box;
+    for count in [4, 16, 32] {
+        let tokens: Vec<String> = (0..count).map(|i| format!("widget:instance-{i}")).collect();
+        let token_refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        let template: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                PlacedCell {
+                    item: ContentItem::Widget(i),
+                    rect: (left, 0.0, left + 80.0, 40.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = tokens.iter().rev().cloned().collect();
+        let mut slides = vec![(0.0, 0.0); count];
+        let mut cache = ContentOrderCache::default();
+        let mut placed = Vec::with_capacity(count);
+        let mut frame = |i: usize| {
+            if i.is_multiple_of(60) {
+                slides[i % count].0 = 84.0;
+            }
+            placed.clear();
+            placed.extend_from_slice(black_box(&template));
+            cache.place_placed(&mut placed, black_box(&token_refs), black_box(&saved));
+            for (x, v) in &mut slides {
+                if *x == 0.0 && *v == 0.0 {
+                    continue;
+                }
+                black_box(step_scalar_spring(x, v, 0.0, 1.0 / 120.0, SPRING_SLIDE));
+            }
+            black_box(placed.as_slice());
+        };
+        frame(0);
+        let start = Instant::now();
+        for i in 0..1000 {
+            frame(i);
+        }
+        eprintln!(
+            "after {count} widgets: {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual timing probe for saved-order reflow and slide springs"]
+fn bench_widget_reflow_baseline() {
+    use std::hint::black_box;
+    for count in [4, 16, 32] {
+        let cells: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                ContentCell {
+                    item: ContentItem::Widget(i),
+                    token: format!("widget:instance-{i}"),
+                    rect: (left, 0.0, left + 80.0, 40.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = cells.iter().rev().map(|cell| cell.token.clone()).collect();
+        let mut slides = vec![(0.0, 0.0); count];
+        let mut frame = |i: usize| {
+            if i.is_multiple_of(60) {
+                slides[i % count].0 = 84.0;
+            }
+            let placed = baseline_content_cells(black_box(cells.clone()), black_box(&saved));
+            for (x, v) in &mut slides {
+                black_box(step_scalar_spring(x, v, 0.0, 1.0 / 120.0, SPRING_SLIDE));
+            }
+            black_box(placed);
+        };
+        frame(0);
+        let start = Instant::now();
+        for i in 0..1000 {
+            frame(i);
+        }
+        eprintln!(
+            "before {count} widgets: {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+fn cached_order_follows_live_geometry_and_invalidates_on_identity_or_preview_change() {
+    let mut cache = ContentOrderCache::default();
+    let cell = |index, token: &str, left, right| ContentCell {
+        item: ContentItem::Widget(index),
+        token: token.to_owned(),
+        rect: (left, 1.0, right, 41.0),
+        axis: DockAxis::Horizontal,
+    };
+    let saved = ["widget:b".to_owned(), "widget:a".to_owned()];
+    let mut cells = [
+        cell(0, "widget:a", 0.0, 20.0),
+        cell(1, "widget:b", 24.0, 64.0),
+    ];
+    cache.place(&mut cells, &saved);
+    assert_eq!(cells[0].item, ContentItem::Widget(1));
+    let mut live = [
+        cell(0, "widget:a", 5.0, 45.0),
+        cell(1, "widget:b", 53.0, 83.0),
+    ];
+    cache.place(&mut live, &saved);
+    assert_eq!(live[0].rect, (5.0, 1.0, 35.0, 41.0));
+    assert_eq!(live[1].rect, (43.0, 1.0, 83.0, 41.0));
+    let mut changed = [
+        cell(0, "widget:b", 0.0, 20.0),
+        cell(1, "widget:a", 24.0, 64.0),
+    ];
+    cache.place(&mut changed, &saved);
+    assert_eq!(changed[0].item, ContentItem::Widget(0));
+    cache.place(&mut changed, &["widget:a".to_owned()]);
+    assert_eq!(changed[0].item, ContentItem::Widget(1));
+}
+
+#[test]
+fn placed_order_cache_matches_baseline_across_widget_counts() {
+    for count in [4, 16, 32] {
+        let cells: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                ContentCell {
+                    item: ContentItem::Widget(i),
+                    token: format!("widget:instance-{i}"),
+                    rect: (left, 2.0, left + 60.0 + (i % 5) as f32 * 8.0, 42.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = cells.iter().rev().map(|cell| cell.token.clone()).collect();
+        let expected = baseline_content_cells(cells.clone(), &saved);
+
+        let tokens: Vec<&str> = cells.iter().map(|cell| cell.token.as_str()).collect();
+        let mut placed: Vec<_> = cells
+            .iter()
+            .map(|cell| PlacedCell {
+                item: cell.item,
+                rect: cell.rect,
+                axis: cell.axis,
+            })
+            .collect();
+        let mut cache = ContentOrderCache::default();
+        // First pass populates cache; second pass exercises the zero-alloc hit path.
+        for _ in 0..2 {
+            for (dst, src) in placed.iter_mut().zip(&cells) {
+                *dst = PlacedCell {
+                    item: src.item,
+                    rect: src.rect,
+                    axis: src.axis,
+                };
+            }
+            cache.place_placed(&mut placed, &tokens, &saved);
+            assert_eq!(placed.len(), expected.len());
+            for (got, want) in placed.iter().zip(&expected) {
+                assert_eq!(got.item, want.item);
+                assert_eq!(got.rect, want.rect);
+            }
+        }
+    }
+}

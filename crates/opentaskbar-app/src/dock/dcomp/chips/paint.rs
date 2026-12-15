@@ -711,6 +711,38 @@ impl DcompEngine {
         text.chars().count() as f32 * 7.5
     }
 
+    /// Cached wrapper around `measure_chip_text` so unchanged chip labels do not
+    /// recreate DirectWrite layouts on every refresh.
+    pub(crate) fn measure_cached_chip_text(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        height: f32,
+    ) -> Option<f32> {
+        if text.is_empty() {
+            return Some(0.0);
+        }
+        let bucket_key = ((size * 2.0) as u16, bold, height.max(16.0).round() as u16);
+        if let Some(&width) = self
+            .chip_text_widths
+            .borrow()
+            .get(&bucket_key)
+            .and_then(|bucket| bucket.get(text))
+        {
+            return Some(width);
+        }
+        let fmt = self.cached_text_format(size, bold, 1).ok()?;
+        let width = self.measure_chip_text(text, &fmt, height);
+        let mut cache = self.chip_text_widths.borrow_mut();
+        let bucket = cache.entry(bucket_key).or_default();
+        if bucket.len() >= 256 {
+            bucket.clear();
+        }
+        bucket.insert(text.to_owned(), width);
+        Some(width)
+    }
+
     /// Keep at least enough width for the fonts and columns used by the dock clock.
     pub(crate) fn dock_clock_min_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
         let WidgetChipSpec::Clock {
@@ -724,8 +756,7 @@ impl DcompEngine {
             return None;
         };
         let measure = |text: &str, size: f32, bold: bool| {
-            let fmt = self.cached_text_format(size, bold, 1).ok()?;
-            Some(self.measure_chip_text(text, &fmt, 38.0))
+            self.measure_cached_chip_text(text, size, bold, 38.0)
         };
         let steady_time = stable_clock_time(time);
         if date.is_empty() {
@@ -758,8 +789,8 @@ impl DcompEngine {
 
     pub(crate) fn dock_weather_width(&self, spec: &WidgetChipSpec, base_width: f32) -> f32 {
         crate::widgets::registry::weather_width_for_content(spec, base_width, |text, size, bold| {
-            self.cached_text_format(size, bold, 1)
-                .map_or(0.0, |fmt| self.measure_chip_text(text, &fmt, 38.0))
+            self.measure_cached_chip_text(text, size, bold, 38.0)
+                .unwrap_or(0.0)
         })
     }
 
@@ -769,8 +800,8 @@ impl DcompEngine {
     /// whenever the pair/price text runs long, hiding the change entirely.
     pub(crate) fn dock_finance_width(&self, spec: &WidgetChipSpec, base_width: f32) -> f32 {
         let measure = |text: &str, size: f32, bold: bool| {
-            self.cached_text_format(design::fonts::scaled_size(size), bold, 1)
-                .map_or(0.0, |fmt| self.measure_chip_text(text, &fmt, 38.0))
+            self.measure_cached_chip_text(text, design::fonts::scaled_size(size), bold, 38.0)
+                .unwrap_or(0.0)
         };
         let (symbol, price, delta): (&str, Option<&str>, Option<&str>) = match spec {
             WidgetChipSpec::Currency {

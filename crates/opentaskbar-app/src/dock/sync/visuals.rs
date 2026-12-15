@@ -189,20 +189,7 @@ impl DockState {
         // arch cannot feed back into its own targets.
         let active_drag = self.drag.filter(|d| d.active);
         let merge_target = active_drag.and_then(|d| d.merge_target);
-        let rest_sm = self.rest_scroll_metrics();
-        let budget = self.fisheye_budget_at(now);
-        let resting_centers = self.slot_centers(&rest_sm, true);
-        let scale_targets: Vec<f32> = resting_centers
-            .iter()
-            .enumerate()
-            .map(|(idx, &center)| {
-                if merge_target == Some(idx) {
-                    MERGE_TARGET_SCALE
-                } else {
-                    self.target_scale_with(center, &budget)
-                }
-            })
-            .collect();
+        let (scale_targets, stack_targets) = self.fisheye_targets(now);
         // Crisp critically damped tracking while hovering, softer decay on exit.
         let (stiffness, damping) =
             layout::fisheye_spring_params(self.hover_mouse_x.is_some() || merge_target.is_some());
@@ -267,7 +254,11 @@ impl DockState {
                 continue;
             }
 
-            let target = scale_targets[idx];
+            let target = if merge_target == Some(idx) {
+                MERGE_TARGET_SCALE
+            } else {
+                scale_targets.get(idx).copied().unwrap_or(1.0)
+            };
             let (scale, velocity, settled) = layout::step_spring_with(
                 slot.scale,
                 target,
@@ -383,7 +374,6 @@ impl DockState {
         // Folder stacks share the exact same fisheye magnification wave, peak budget,
         // and critically damped spring as app icons, plus a tactile press spring.
         if !self.stack_visuals.is_empty() {
-            let centers = self.rest_stack_centers(&rest_sm, now);
             let hover_x = if active_drag.is_some()
                 || self.stack_drag.is_some_and(|d| d.active)
                 || self.widget_drag.is_some_and(|d| d.active)
@@ -393,15 +383,8 @@ impl DockState {
                 self.stack_hover_x.or(self.hover_mouse_x)
             };
             let (stack_k, stack_c) = layout::fisheye_spring_params(hover_x.is_some());
-            for (idx, (sv, center)) in self.stack_visuals.iter_mut().zip(centers).enumerate() {
-                let target = layout::fisheye_target_scale_with_animations(
-                    &self.settings,
-                    &self.icon_animations,
-                    hover_x,
-                    center,
-                    budget.effective_max_scale,
-                    0.0,
-                );
+            for (idx, sv) in self.stack_visuals.iter_mut().enumerate() {
+                let target = stack_targets.get(idx).copied().unwrap_or(1.0);
                 let (scale, velocity, settled) = layout::step_spring_with(
                     sv.scale,
                     target,
@@ -542,6 +525,9 @@ impl DockState {
             );
         }
         for widget in &mut self.widget_visuals {
+            if widget.slide_x == 0.0 && widget.slide_vel_x == 0.0 {
+                continue;
+            }
             moving |= step_scalar_spring(
                 &mut widget.slide_x,
                 &mut widget.slide_vel_x,

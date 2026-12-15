@@ -269,7 +269,7 @@ impl DockState {
 
     pub(in crate::dock) fn sync_edit_visuals(
         &mut self,
-        cells: &[ContentCell],
+        cells: &[layout::PlacedCell],
         pill: DipRect,
         sm: &ScrollMetrics,
     ) {
@@ -344,7 +344,7 @@ impl DockState {
 
     fn position_edit_visuals(
         &mut self,
-        cells: &[ContentCell],
+        cells: &[layout::PlacedCell],
         pill: DipRect,
         sm: &ScrollMetrics,
     ) -> Result<()> {
