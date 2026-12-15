@@ -2135,23 +2135,53 @@ pub fn pill_height_dips(settings: &DockSettings) -> f32 {
     layout::size_profile(settings).shelf
 }
 
+#[cfg(test)]
 pub fn content_min_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
+    content_min_with_widgets(
+        settings,
+        slot_count,
+        mon_w_dips,
+        &widgets::active_widgets(settings),
+    )
+}
+
+pub(crate) fn content_min_with_widgets(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+) -> f32 {
     let icons_w = app_strip_width(settings, slot_count);
     pill_width_for_content(layout::content_strip_width_with_edge_pad(
         shell_section_width(settings),
         icons_w,
-        widgets_section_width(settings, slot_count, mon_w_dips),
+        widgets_section_width(settings, slot_count, mon_w_dips, active),
         0.0,
         layout::content_edge_pad(settings),
     ))
 }
 
+#[cfg(test)]
 pub fn resting_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
+    resting_width_with_widgets(
+        settings,
+        slot_count,
+        mon_w_dips,
+        &widgets::active_widgets(settings),
+    )
+}
+
+fn resting_width_with_widgets(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+) -> f32 {
     let max_w = (mon_w_dips - 16.0).max(200.0);
     if full_width_active(settings) {
         return max_w;
     }
-    let natural_w = content_min_pill_width(settings, slot_count, mon_w_dips);
+    let natural_w = content_min_with_widgets(settings, slot_count, mon_w_dips, active);
     let floor_w = scroll_min_pill_width(settings).min(natural_w);
     let target = settings
         .dock_custom_width_dips
@@ -2183,7 +2213,15 @@ pub(crate) fn compute_window_dips_with_animations(
 ) -> (f32, f32) {
     let profile = effective.size_profile(settings);
     let base = profile.cell;
-    let mut resting_w = resting_pill_width(settings, slot_count, mon_w_dips);
+    // Startup probes may use default metrics before the monitor is resolved.
+    let fallback;
+    let active = if let Some(active) = effective.active_widgets.as_deref() {
+        active
+    } else {
+        fallback = widgets::active_widgets(settings);
+        &fallback
+    };
+    let mut resting_w = resting_width_with_widgets(settings, slot_count, mon_w_dips, active);
     // `effective_width` overrides Auto/Pixels/Percent width modes.
     if let Some(width) = effective.width_dips {
         resting_w = width.min((mon_w_dips - 16.0).max(200.0));

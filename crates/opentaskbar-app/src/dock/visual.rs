@@ -431,7 +431,9 @@ impl DockState {
         }
         let active_drag = self.drag.filter(|d| d.active);
         let merge_target = active_drag.and_then(|d| d.merge_target);
-        let (scale_targets, stack_targets) = self.fisheye_targets(now);
+        let mut hover = HoverScratch::default();
+        self.fisheye_targets(now, &mut hover, &mut None);
+        let (scale_targets, stack_targets) = (hover.apps, hover.stacks);
 
         for (idx, slot) in self.slots.iter().enumerate() {
             if slot.exit_finished(now) {
@@ -955,28 +957,32 @@ impl DockState {
     /// Visible dock widgets in `settings.widget_order` (canonical, case-insensitive),
     /// unlisted widgets keeping their catalog order.
     pub(crate) fn ordered_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
-        let active: Vec<&'static widgets::WidgetDescriptor> =
-            widgets::active_widgets(&self.settings)
-                .into_iter()
-                .filter(|wd| {
-                    // A secondary light strip reserves shelf space but carries no
-                    // widget cards; `secondary_widgets = false` suppresses them on
-                    // any secondary dock. Island-only placement can also suppress them.
-                    // `active_widgets` already applies the Settings toggles (Media
-                    // included), so there is no second `show_media` gate here.
-                    !self.light_strip
-                        && (!self.is_secondary || self.settings.secondary_widgets)
-                        && (wd.id != "media"
-                            || !widgets::media_hide_when_idle(&self.settings)
-                            || self.widget_runtime.media_recently_present())
-                        && dynamic_island::is_widget_visible_on_dock(
-                            &self.settings,
-                            wd.id,
-                            &self.all_monitors,
-                            &self.monitor.device_name,
-                        )
-                })
-                .collect();
+        let active: Vec<&'static widgets::WidgetDescriptor> = self
+            .effective
+            .active_widgets
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|wd| {
+                // A secondary light strip reserves shelf space but carries no
+                // widget cards; `secondary_widgets = false` suppresses them on
+                // any secondary dock. Island-only placement can also suppress them.
+                // `active_widgets` already applies the Settings toggles (Media
+                // included), so there is no second `show_media` gate here.
+                !self.light_strip
+                    && (!self.is_secondary || self.settings.secondary_widgets)
+                    && (wd.id != "media"
+                        || !widgets::media_hide_when_idle(&self.settings)
+                        || self.widget_runtime.media_recently_present())
+                    && dynamic_island::is_widget_visible_on_dock(
+                        &self.settings,
+                        wd.id,
+                        &self.all_monitors,
+                        &self.monitor.device_name,
+                    )
+            })
+            .collect();
         let ids: Vec<&'static str> = active.iter().map(|wd| wd.id).collect();
         let ordered = layout::apply_widget_order(&ids, &self.settings.widget_order)
             .into_iter()
@@ -1221,6 +1227,7 @@ impl DockState {
         }
         self.widget_visuals.clear();
         *self.tray_order_cache.get_mut() = None;
+        self.effective.window.set(None);
         for wd in active {
             if let (Ok(bg), Ok(node)) = (self.dcomp.create_node(), self.dcomp.create_node()) {
                 bg.hide();

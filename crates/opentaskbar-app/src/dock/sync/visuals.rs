@@ -4,7 +4,7 @@
 use crate::dock::*;
 
 impl DockState {
-    pub(crate) fn step_animations(&mut self, now: Instant) -> bool {
+    pub(crate) fn step_animations(&mut self, now: Instant) -> (bool, Option<sync::FrameGeometry>) {
         let edit_moving = self.step_edit_mode(now);
         let animations = self.icon_animations;
         let press_scale = press_scale_for(animations.press_depth);
@@ -13,7 +13,7 @@ impl DockState {
         // will never be ticked. Snap EVERY animated channel to target in one pass.
         if !self.animations_effective() {
             // Applies the last pointer move; every drag channel jumps.
-            self.step_drag_physics(0.0);
+            self.step_drag_physics(0.0, now);
             let previous_count = self.slots.len();
             if self.content_order_drag.is_none() {
                 self.slots.retain(|slot| !slot.is_exiting());
@@ -124,7 +124,7 @@ impl DockState {
                 .clamp(0.0, self.live_scroll_metrics().max_scroll);
             self.dock_frame_due = false;
             self.last_frame = None;
-            return false;
+            return (false, None);
         }
         if self.drag.is_none() && self.stack_drag.is_none() && self.widget_drag.is_none() {
             let previous_count = self.slots.len();
@@ -150,10 +150,14 @@ impl DockState {
         // Stationary drag must NOT keep `moving = true` when no transition is running.
         // The pointer of an item drag is applied here, once per frame, before
         // the slide springs its reorder retargets step.
-        let mut moving = self.step_drag_physics(dt) || edit_moving;
+        let (drag_moving, mut prepared) = self.step_drag_physics(dt, now);
+        let mut moving = drag_moving || edit_moving;
 
-        let scroll_metrics = self.live_scroll_metrics();
-        let max_scroll = scroll_metrics.max_scroll;
+        let scroll_before = self.scroll_offset;
+        let max_scroll = prepared
+            .get_or_insert_with(|| self.prepare_frame(now, None))
+            .scroll
+            .max_scroll;
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
         if self.scroll_pan.is_none() {
             let sdiff = self.scroll_target - self.scroll_offset;
@@ -179,9 +183,20 @@ impl DockState {
         if self.glass_light_available() && self.glass_light.step(dt) {
             moving = true;
         }
+        let ordering = self.content_order_drag.is_some();
         self.sync_window_input_and_visibility();
 
-        // Layout reflow (`Fluid` pill extent) and the indicator slide (`Snappy`).
+        // Hiding the native window can cancel the active drag and its preview.
+        if ordering && self.content_order_drag.is_none() {
+            prepared = None;
+        }
+
+        let mut growth = prepared.and_then(|frame| frame.growth);
+        // Hit testing precedes the springs. Reuse the exact cells for drawing
+        // unless this tick subsequently changes their geometry.
+        if self.scroll_offset != scroll_before || self.reflow_in_motion() {
+            prepared = None;
+        }
         moving |= self.step_reflow(now, dt);
 
         // Fisheye targets come from the *resting* layout (frozen per hover
@@ -189,7 +204,9 @@ impl DockState {
         // arch cannot feed back into its own targets.
         let active_drag = self.drag.filter(|d| d.active);
         let merge_target = active_drag.and_then(|d| d.merge_target);
-        let (scale_targets, stack_targets) = self.fisheye_targets(now);
+        let mut hover = std::mem::take(&mut self.frame_scratch.hover);
+        self.fisheye_targets(now, &mut hover, &mut growth);
+        let (scale_targets, stack_targets) = (&hover.apps, &hover.stacks);
         // Crisp critically damped tracking while hovering, softer decay on exit.
         let (stiffness, damping) =
             layout::fisheye_spring_params(self.hover_mouse_x.is_some() || merge_target.is_some());
@@ -268,6 +285,9 @@ impl DockState {
                 icon_stiffness,
                 icon_damping,
             );
+            if slot.scale != scale && growth != Some(0.0) {
+                prepared = None;
+            }
             slot.scale = scale;
             slot.scale_velocity = velocity;
             if !settled {
@@ -394,6 +414,9 @@ impl DockState {
                     stack_k * speed * speed,
                     stack_c * speed,
                 );
+                if sv.scale != scale && growth != Some(0.0) {
+                    prepared = None;
+                }
                 sv.scale = scale;
                 sv.scale_velocity = velocity;
                 moving |= !settled;
@@ -561,7 +584,13 @@ impl DockState {
         if !moving {
             self.last_frame = None;
         }
-        moving
+        self.frame_scratch.hover = hover;
+        // Scale and scroll can change the live cells, but the growth limit
+        // depends only on the resting strip measured at this tick's timestamp.
+        if prepared.is_none() && growth.is_some() {
+            prepared = Some(self.prepare_frame(now, growth));
+        }
+        (moving, prepared)
     }
 
     pub(crate) fn begin_content_order_drag(&mut self, source: layout::ContentItem, pointer_x: f32) {
@@ -673,6 +702,15 @@ impl DockState {
     }
 
     pub(crate) fn update_content_order_drag(&mut self, pointer_x: f32) {
+        self.apply_drag_target(Instant::now(), Some(pointer_x));
+    }
+
+    fn reorder_in_frame(
+        &mut self,
+        pointer_x: f32,
+        frame: &sync::FrameGeometry,
+        scratch: &mut FrameScratch,
+    ) {
         self.disarm_edit_hold();
         let Some(drag) = self.content_order_drag.as_ref() else {
             return;
@@ -708,8 +746,9 @@ impl DockState {
         if animate {
             centers.clear();
             centers.extend(
-                self.live_content_cells()
-                    .into_iter()
+                scratch
+                    .placed_cells
+                    .iter()
                     .map(|cell| (cell.item, cell.center())),
             );
         }
@@ -720,7 +759,9 @@ impl DockState {
         if animate {
             // FLIP: each neighbour keeps its displayed place and velocity, and
             // the slide spring carries it on to its new cell.
-            for next in self.live_content_cells() {
+            // Only the permutation changed. Keep the same widths, timestamp and viewport.
+            self.place_frame_cells(frame, &scratch.widths, &mut scratch.placed_cells);
+            for next in &scratch.placed_cells {
                 if next.item != source
                     && let Some(&(_, previous)) =
                         centers.iter().find(|(item, _)| *item == next.item)
@@ -811,7 +852,9 @@ impl DockState {
 
     pub(crate) fn update_drag(&mut self, mx: f32) {
         self.track_drag_pointer(mx);
-        self.sync_app_drag_target();
+        if self.drag.is_some_and(|drag| drag.active) {
+            self.apply_drag_target(Instant::now(), None);
+        }
     }
 
     /// Records the pointer of an app drag and activates it past the threshold.
@@ -837,16 +880,33 @@ impl DockState {
         self.drag = Some(drag);
     }
 
-    /// Merge-zone or reorder target of an active app drag at its last pointer.
-    pub(crate) fn sync_app_drag_target(&mut self) {
+    /// A direct reorder supplies a pointer. An app drag first checks the merge zone.
+    pub(crate) fn apply_drag_target(
+        &mut self,
+        now: Instant,
+        reorder: Option<f32>,
+    ) -> sync::FrameGeometry {
+        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        let frame = self.frame_geometry(now, &mut scratch);
+        if let Some(pointer) = reorder {
+            self.reorder_in_frame(pointer, &frame, &mut scratch);
+        } else {
+            self.sync_app_drag_target(&frame, &mut scratch);
+        }
+        self.frame_scratch = scratch;
+        frame
+    }
+
+    fn sync_app_drag_target(&mut self, frame: &sync::FrameGeometry, scratch: &mut FrameScratch) {
         let Some(mut drag) = self.drag else {
             return;
         };
         if drag.active && !self.slots.is_empty() {
             let mx = drag.current_x;
             let center_x = mx - drag.grab_offset_x;
-            let mut spans = vec![(0.0, 0.0); self.slots.len()];
-            for cell in self.live_content_cells() {
+            let spans = &mut scratch.merge_spans;
+            spans.resize(self.slots.len(), (0.0, 0.0));
+            for cell in &scratch.placed_cells {
                 if let layout::ContentItem::App(index) = cell.item {
                     let (main_start, main_end) = cell.axis.main_span(cell.rect);
                     spans[index] = (
@@ -857,7 +917,7 @@ impl DockState {
             }
             // Center 40% of another app slot enters the merge-to-group hold zone;
             // left/right 30% zones perform normal reorder.
-            if let Some(cand) = drag_merge_zone_target(&spans, drag.idx, center_x) {
+            if let Some(cand) = drag_merge_zone_target(spans, drag.idx, center_x) {
                 if drag.merge_candidate != Some(cand) {
                     drag.merge_candidate = Some(cand);
                     drag.merge_target = None;
@@ -878,7 +938,7 @@ impl DockState {
                         let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
                     }
                 }
-                self.update_content_order_drag(mx);
+                self.reorder_in_frame(mx, frame, scratch);
             }
         }
         self.drag = Some(drag);

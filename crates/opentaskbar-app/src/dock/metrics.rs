@@ -11,8 +11,23 @@ pub fn full_width_active(settings: &DockSettings) -> bool {
     layout::themed_full_width_active(settings)
 }
 
+// Settings and monitor changes replace EffectiveMetrics. These inputs can also
+// change in place between reloads (resize, edit mode and live content).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowInputs {
+    slots: usize,
+    folders: usize,
+    monitor_width: f32,
+    dpi: f32,
+    custom: Option<f32>,
+    live: Option<f32>,
+    reserve: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct EffectiveMetrics {
+    pub(crate) active_widgets: Option<Vec<&'static widgets::WidgetDescriptor>>,
+    pub(crate) window: std::cell::Cell<Option<(WindowInputs, (f32, f32))>>,
     pub(crate) width_dips: Option<f32>,
     pub(crate) height_dips: Option<f32>,
     pub(crate) top_gap_dips: Option<i32>,
@@ -30,7 +45,8 @@ impl EffectiveMetrics {
     pub(crate) fn for_monitor(settings: &DockSettings, mon_w_dips: f32, dpi_scale: f32) -> Self {
         let positive = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
         let mut widget_densities = HashMap::new();
-        for wd in widgets::active_widgets(settings) {
+        let active_widgets = widgets::active_widgets(settings);
+        for wd in &active_widgets {
             let density = settings::widget_density_for(settings, wd.id);
             if density.is_finite() && density > 0.0 {
                 widget_densities.insert(wd.id.to_owned(), density);
@@ -84,10 +100,45 @@ impl EffectiveMetrics {
             } else {
                 settings::effective_bottom_gap(settings)
             }),
+            active_widgets: Some(active_widgets),
+            window: std::cell::Cell::default(),
             widget_densities,
             live_rest_content_dips: None,
             edit_reserve_dips: 0.0,
         }
+    }
+
+    pub(crate) fn refresh_widget_list(&mut self, settings: &DockSettings) {
+        self.active_widgets = Some(widgets::active_widgets(settings));
+        self.window.set(None);
+    }
+
+    pub(crate) fn window_dips(
+        &self,
+        settings: &DockSettings,
+        animations: &IconAnimationSettings,
+        slots: usize,
+        monitor_width: f32,
+        dpi: f32,
+    ) -> (f32, f32) {
+        let inputs = WindowInputs {
+            slots,
+            folders: settings.stack_folders.len(),
+            monitor_width,
+            dpi,
+            custom: settings.dock_custom_width_dips,
+            live: self.live_rest_content_dips,
+            reserve: self.edit_reserve_dips,
+        };
+        if let Some((key, size)) = self.window.get()
+            && key == inputs
+        {
+            return size;
+        }
+        let size =
+            compute_window_dips_with_animations(settings, animations, slots, monitor_width, self);
+        self.window.set(Some((inputs, size)));
+        size
     }
 
     pub(crate) fn size_profile(&self, settings: &DockSettings) -> layout::SizeProfile {

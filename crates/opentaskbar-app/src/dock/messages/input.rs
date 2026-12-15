@@ -155,7 +155,12 @@ impl DockState {
                     self.monitor.height() as f32 / self.dpi - 24.0,
                 )
             } else {
-                content_min_pill_width(&self.settings, self.slots.len(), self.mon_w_dips())
+                content_min_with_widgets(
+                    &self.settings,
+                    self.slots.len(),
+                    self.mon_w_dips(),
+                    self.effective.active_widgets.as_deref().unwrap_or_default(),
+                )
             };
             let min_w = if vertical {
                 layout::MIN_CELL_SIZE_DIPS * 2.0

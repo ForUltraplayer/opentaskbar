@@ -1634,11 +1634,14 @@ impl DockState {
         let icon_size = self.size_profile().icon;
         let (cross_start, cross_end) = axis.cross_span(pill);
         let cross_center = if axis == layout::DockAxis::Vertical {
-            (cross_start + cross_end) * 0.5 + layout::bounce_direction(edge) * self.slot_lift(slot)
+            (cross_start + cross_end) * 0.5
+                + layout::bounce_direction(edge) * self.slot_lift(slot.scale, pill_top, pill_height)
         } else {
             let (_, icon_bottom, _) =
                 super::app_icon_vertical_metrics(pill_top, pill_height, icon_size);
-            icon_bottom - self.slot_lift(slot) - icon_size * slot.scale * 0.5
+            icon_bottom
+                - self.slot_lift(slot.scale, pill_top, pill_height)
+                - icon_size * slot.scale * 0.5
         };
         let dock_rect = self.dock_screen_rect();
         let (local_x, local_y) = axis.point(center, cross_center);
