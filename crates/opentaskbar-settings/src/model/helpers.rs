@@ -1089,6 +1089,11 @@ pub struct SettingsView {
     pub ai_identity_dirty: HashSet<&'static str>,
     /// True while the AI Accounts page is visible; entering it invalidates the cache once.
     pub ai_identity_page_visible: bool,
+    /// Cached cross-process AI provider refresh timestamps (non-secret), used to resolve
+    /// the live account-row robot icon state without hitting disk on every render.
+    pub ai_refresh_records: HashMap<String, widgets::telemetry::AiProviderRefreshRecord>,
+    /// Periodic live-refresh watcher active only while the AI Accounts page is visible.
+    pub(crate) ai_state_poll_task: Option<gpui::Task<()>>,
     pub settings: DockSettings,
     pub(crate) widget_previews: Option<std::rc::Rc<WidgetPreviews>>,
     pub widget_runtime: widgets::WidgetRuntime,

@@ -743,3 +743,212 @@ fn a_new_location_fetches_even_while_the_previous_one_is_in_flight() {
     assert!(g.loading);
     drop(g);
 }
+
+#[test]
+fn ai_account_robot_state_maps_disconnected_to_sleeping() {
+    let now = 1_700_000_000_000i64;
+    assert_eq!(
+        ai_account_robot_state(false, false, None, now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Sleeping
+    );
+    assert_eq!(
+        ai_account_robot_state(false, false, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Sleeping
+    );
+    assert_eq!(
+        ai_account_robot_state(false, true, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Sleeping
+    );
+}
+
+#[test]
+fn ai_account_robot_state_maps_fresh_and_stale_boundaries() {
+    let now = 1_700_000_000_000i64;
+    let threshold_ms = i64::try_from(AI_ACCOUNT_STALE_THRESHOLD.as_millis()).unwrap_or(i64::MAX);
+    assert_eq!(
+        AI_ACCOUNT_STALE_THRESHOLD,
+        AI_REFRESH_INTERVAL.saturating_mul(2)
+    );
+
+    // Connected with fresh data (0 ms and 1 ms before stale boundary) -> Awake.
+    assert_eq!(
+        ai_account_robot_state(true, false, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Awake
+    );
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now - threshold_ms + 1),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD,
+        ),
+        AiAccountRobotState::Awake
+    );
+    // Slight backward clock step stays Awake.
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now + 5_000),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD
+        ),
+        AiAccountRobotState::Awake
+    );
+
+    // Connected at and beyond the stale boundary -> Thinking.
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now - threshold_ms),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD,
+        ),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now - threshold_ms - 1),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD,
+        ),
+        AiAccountRobotState::Thinking
+    );
+
+    // Connected with missing/non-positive timestamp or active refresh -> Thinking.
+    assert_eq!(
+        ai_account_robot_state(true, false, None, now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(true, false, Some(0), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(true, false, Some(-10), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(true, true, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+}
+
+#[test]
+fn ai_provider_robot_state_from_records_covers_all_providers_and_source_changes() {
+    let now = 1_700_000_000_000i64;
+    let stale_ms = i64::try_from(AI_ACCOUNT_STALE_THRESHOLD.as_millis()).unwrap_or(i64::MAX);
+
+    for meta in AI_PROVIDERS {
+        let disconnected = AiAuthProbe {
+            source: AiAuthSource::None,
+            cli_installed: false,
+            has_token: false,
+            env_override: false,
+            secret_key: "",
+            env_var_hint: "",
+        };
+        let connected = AiAuthProbe {
+            source: AiAuthSource::Dpapi,
+            cli_installed: false,
+            has_token: true,
+            env_override: false,
+            secret_key: "",
+            env_var_hint: "",
+        };
+        let env_connected = AiAuthProbe {
+            source: AiAuthSource::Env,
+            cli_installed: false,
+            has_token: true,
+            env_override: true,
+            secret_key: "",
+            env_var_hint: "",
+        };
+
+        let mut records = HashMap::new();
+        records.insert(
+            meta.id.to_owned(),
+            AiProviderRefreshRecord {
+                refreshed_at_unix_ms: now - 60_000,
+                source: ai_auth_source_tag(AiAuthSource::Dpapi).to_owned(),
+            },
+        );
+
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &disconnected, false, &records, now),
+            AiAccountRobotState::Sleeping
+        );
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &connected, false, &records, now),
+            AiAccountRobotState::Awake
+        );
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &connected, true, &records, now),
+            AiAccountRobotState::Thinking
+        );
+        // Switching auth source invalidates the old source's freshness until refreshed.
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &env_connected, false, &records, now),
+            AiAccountRobotState::Thinking
+        );
+        // Crossing the stale threshold switches Awake -> Thinking.
+        assert_eq!(
+            ai_provider_robot_state_from_records(
+                meta.id,
+                &connected,
+                false,
+                &records,
+                now - 60_000 + stale_ms,
+            ),
+            AiAccountRobotState::Thinking
+        );
+    }
+}
+
+#[test]
+fn ai_refresh_records_roundtrip_filters_invalid_entries() {
+    let unique = format!(
+        "otb-ai-refresh-test-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    let path = dir.join("ai-refresh-state.json");
+
+    // Missing file returns an empty map.
+    assert_eq!(load_ai_refresh_records_from(&path).len(), 0);
+
+    let first_id = AI_PROVIDERS[0].id;
+    let mut records = HashMap::new();
+    records.insert(
+        first_id.to_owned(),
+        AiProviderRefreshRecord {
+            refreshed_at_unix_ms: 1_700_000_123_456,
+            source: "cli".to_owned(),
+        },
+    );
+    assert!(save_ai_refresh_records_to(&path, &records));
+
+    let loaded = load_ai_refresh_records_from(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(
+        loaded.get(first_id),
+        Some(&AiProviderRefreshRecord {
+            refreshed_at_unix_ms: 1_700_000_123_456,
+            source: "cli".to_owned(),
+        })
+    );
+
+    // Unknown provider ids and non-positive timestamps are discarded on load.
+    let raw = format!(
+        "{{\"{first_id}\":{{\"refreshed_at_unix_ms\":0,\"source\":\"dpapi\"}},\"unknown_provider\":{{\"refreshed_at_unix_ms\":12345}}}}",
+    );
+    assert!(std::fs::write(&path, raw).is_ok());
+    assert_eq!(load_ai_refresh_records_from(&path).len(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

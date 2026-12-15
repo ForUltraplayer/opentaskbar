@@ -510,6 +510,265 @@ impl AiUsageSnapshot {
 /// network), so one rejected request does not blank the chip.
 const AI_STALE_READINGS_TTL: Duration = Duration::from_mins(30);
 
+/// Automatic dock polling interval for AI usage providers (5 minutes).
+pub const AI_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Connected AI provider usage data is considered stale once it has not refreshed
+/// within 2× [`AI_REFRESH_INTERVAL`] (10 minutes).
+pub const AI_ACCOUNT_STALE_THRESHOLD: Duration = Duration::from_secs(600);
+
+const AI_REFRESH_STATE_FILE_NAME: &str = "ai-refresh-state.json";
+const MAX_AI_REFRESH_STATE_BYTES: u64 = 64 * 1024;
+
+/// Visual state of the robot icon in an AI provider's Account row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiAccountRobotState {
+    /// Connected and usage data refreshed within [`AI_ACCOUNT_STALE_THRESHOLD`].
+    Awake,
+    /// Not connected, signed out, or no credential configured.
+    Sleeping,
+    /// Connected, but usage data has not refreshed recently (stale) or is refreshing.
+    Thinking,
+}
+
+/// Non-secret persisted freshness metadata for one AI provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiProviderRefreshRecord {
+    /// Unix timestamp (ms) of the last successful data/usage refresh.
+    pub refreshed_at_unix_ms: i64,
+    /// Non-secret credential source tag active when the refresh succeeded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+}
+
+/// Stable non-secret tag for an [`AiAuthSource`], used to avoid reusing freshness
+/// across a credential source change.
+#[must_use]
+pub const fn ai_auth_source_tag(source: AiAuthSource) -> &'static str {
+    match source {
+        AiAuthSource::None => "",
+        AiAuthSource::Env => "env",
+        AiAuthSource::Dpapi => "dpapi",
+        AiAuthSource::CliFile => "cli",
+        AiAuthSource::GhKeyring => "gh",
+        AiAuthSource::CursorPkce => "pkce",
+    }
+}
+
+/// Maps a provider's connection state, in-flight refresh flag, and last successful
+/// usage refresh timestamp (Unix ms) to the account-row robot icon state.
+///
+/// - Disconnected (`!connected`) -> [`AiAccountRobotState::Sleeping`]
+/// - Connected and actively refreshing -> [`AiAccountRobotState::Thinking`]
+/// - Connected with a refresh strictly newer than `stale_threshold` -> [`AiAccountRobotState::Awake`]
+/// - Connected with no recorded refresh or age `>= stale_threshold` -> [`AiAccountRobotState::Thinking`]
+#[must_use]
+pub fn ai_account_robot_state(
+    connected: bool,
+    refreshing: bool,
+    last_refresh_unix_ms: Option<i64>,
+    now_unix_ms: i64,
+    stale_threshold: Duration,
+) -> AiAccountRobotState {
+    if !connected {
+        return AiAccountRobotState::Sleeping;
+    }
+    if refreshing {
+        return AiAccountRobotState::Thinking;
+    }
+    let Some(refreshed_at) = last_refresh_unix_ms.filter(|&ms| ms > 0) else {
+        return AiAccountRobotState::Thinking;
+    };
+    let threshold_ms = i64::try_from(stale_threshold.as_millis()).unwrap_or(i64::MAX);
+    let age_ms = now_unix_ms.saturating_sub(refreshed_at).max(0);
+    if age_ms < threshold_ms {
+        AiAccountRobotState::Awake
+    } else {
+        AiAccountRobotState::Thinking
+    }
+}
+
+/// Resolves the account-row robot state for `provider_id` from a credential probe and
+/// the persisted refresh records map.
+#[must_use]
+pub fn ai_provider_robot_state_from_records<S: std::hash::BuildHasher>(
+    provider_id: &str,
+    probe: &AiAuthProbe,
+    refreshing: bool,
+    records: &HashMap<String, AiProviderRefreshRecord, S>,
+    now_unix_ms: i64,
+) -> AiAccountRobotState {
+    let connected = probe.has_token || probe.env_override;
+    let last_refresh = canonical_ai_provider_id(provider_id).and_then(|canonical| {
+        let record = records.get(canonical)?;
+        let expected_source = ai_auth_source_tag(probe.source);
+        if !record.source.is_empty()
+            && !expected_source.is_empty()
+            && record.source != expected_source
+        {
+            return None;
+        }
+        Some(record.refreshed_at_unix_ms)
+    });
+    ai_account_robot_state(
+        connected,
+        refreshing,
+        last_refresh,
+        now_unix_ms,
+        AI_ACCOUNT_STALE_THRESHOLD,
+    )
+}
+
+fn ai_refresh_state_path() -> PathBuf {
+    opentaskbar_core::paths::shared_app_data_dir().join(AI_REFRESH_STATE_FILE_NAME)
+}
+
+fn ai_refresh_state_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+type PersistedAiRefreshCache = (SystemTime, u64, HashMap<String, AiProviderRefreshRecord>);
+
+fn ai_refresh_state_read_cache() -> &'static Mutex<Option<PersistedAiRefreshCache>> {
+    static CACHE: OnceLock<Mutex<Option<PersistedAiRefreshCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Loads persisted non-secret AI refresh records from `path`. Missing, oversized, or
+/// malformed files safely return an empty map.
+#[must_use]
+pub fn load_ai_refresh_records_from(path: &Path) -> HashMap<String, AiProviderRefreshRecord> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return HashMap::new();
+    };
+    if meta.len() == 0 || meta.len() > MAX_AI_REFRESH_STATE_BYTES {
+        return HashMap::new();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str::<HashMap<String, AiProviderRefreshRecord>>(&raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, record)| {
+            let canonical = canonical_ai_provider_id(&key)?;
+            (record.refreshed_at_unix_ms > 0).then(|| (canonical.to_owned(), record))
+        })
+        .collect()
+}
+
+/// Atomically writes non-secret AI refresh records to `path`.
+pub fn save_ai_refresh_records_to<S: std::hash::BuildHasher>(
+    path: &Path,
+    records: &HashMap<String, AiProviderRefreshRecord, S>,
+) -> bool {
+    let Ok(body) = serde_json::to_string(records) else {
+        return false;
+    };
+    if std::fs::create_dir_all(secret_parent(path)).is_err() {
+        return false;
+    }
+    let tmp = guid_tmp_path(path);
+    let saved = std::fs::write(&tmp, body)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .is_ok();
+    if !saved {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved
+}
+
+/// Reads the cross-process AI provider refresh records, reusing an mtime+size cache
+/// so unchanged files do not get re-parsed on UI renders.
+#[must_use]
+pub fn ai_provider_refresh_records() -> HashMap<String, AiProviderRefreshRecord> {
+    let path = ai_refresh_state_path();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        if let Ok(mut guard) = ai_refresh_state_read_cache().lock() {
+            *guard = None;
+        }
+        return HashMap::new();
+    };
+    if meta.len() == 0 || meta.len() > MAX_AI_REFRESH_STATE_BYTES {
+        return HashMap::new();
+    }
+    let stamp = (meta.modified().unwrap_or(UNIX_EPOCH), meta.len());
+    {
+        let guard = ai_refresh_state_read_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, len, records)) = guard.as_ref()
+            && (*at, *len) == stamp
+        {
+            return records.clone();
+        }
+    }
+    let records = load_ai_refresh_records_from(&path);
+    if let Ok(mut guard) = ai_refresh_state_read_cache().lock() {
+        *guard = Some((stamp.0, stamp.1, records.clone()));
+    }
+    records
+}
+
+fn invalidate_ai_refresh_read_cache() {
+    if let Ok(mut guard) = ai_refresh_state_read_cache().lock() {
+        *guard = None;
+    }
+}
+
+/// Records a successful data/usage refresh timestamp for `provider_id` so the separate
+/// Settings process reflects live freshness.
+pub fn record_ai_provider_refresh(provider_id: &str, now_unix_ms: i64) {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return;
+    };
+    if now_unix_ms <= 0 {
+        return;
+    }
+    let source = ai_auth_source_tag(ai_auth_probe(canonical).source).to_owned();
+    let _guard = ai_refresh_state_io_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = ai_refresh_state_path();
+    let mut records = load_ai_refresh_records_from(&path);
+    records.insert(
+        canonical.to_owned(),
+        AiProviderRefreshRecord {
+            refreshed_at_unix_ms: now_unix_ms,
+            source,
+        },
+    );
+    if save_ai_refresh_records_to(&path, &records) {
+        invalidate_ai_refresh_read_cache();
+    }
+}
+
+/// Clears any persisted refresh timestamp for `provider_id` (for example after signing out,
+/// rotating/clearing a key, or receiving an auth rejection). No-ops when no state file exists.
+pub fn clear_ai_provider_refresh(provider_id: &str) {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return;
+    };
+    let _guard = ai_refresh_state_io_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = ai_refresh_state_path();
+    if !path.is_file() {
+        return;
+    }
+    let mut records = load_ai_refresh_records_from(&path);
+    if records.remove(canonical).is_some() && save_ai_refresh_records_to(&path, &records) {
+        invalidate_ai_refresh_read_cache();
+    }
+}
+
+fn ai_provider_for_secret_key(secret_key: &str) -> Option<&'static str> {
+    AI_PROVIDERS.iter().find_map(|meta| {
+        (ai_secret_key_for_provider(meta.id) == Some(secret_key)).then_some(meta.id)
+    })
+}
+
 /// Current stable fingerprint of the credential stored for `provider_id`, or
 /// empty when the provider has no readable credential. Full-detail completion
 /// handlers compare a fetched payload's `credential_id` against this so a
@@ -774,6 +1033,9 @@ pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
         let _ = std::fs::remove_file(&tmp);
     } else {
         invalidate_dpapi_exists_cache(secret_key);
+        if let Some(provider_id) = ai_provider_for_secret_key(secret_key) {
+            clear_ai_provider_refresh(provider_id);
+        }
     }
     saved
 }
@@ -794,6 +1056,9 @@ pub fn clear_dpapi_secret(secret_key: &str) -> bool {
         return false;
     };
     invalidate_dpapi_exists_cache(secret_key);
+    if let Some(provider_id) = ai_provider_for_secret_key(secret_key) {
+        clear_ai_provider_refresh(provider_id);
+    }
     match std::fs::remove_file(path) {
         Ok(()) => true,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
@@ -2051,7 +2316,7 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
         let entry = g.providers.entry(provider_id.to_owned()).or_default();
         let stale = entry
             .last_fetch
-            .is_none_or(|t| t.elapsed().as_secs() >= 300);
+            .is_none_or(|t| t.elapsed() >= AI_REFRESH_INTERVAL);
         let take = !entry.loading && (force || stale);
         if take {
             entry.loading = true;
@@ -2067,10 +2332,16 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
         format!("otb-{provider_id}"),
         Box::new(move || {
             let snap = fetch_ai_snapshot(provider_id);
+            let now_ms = unix_now_ms();
+            if snap.has_readings() {
+                record_ai_provider_refresh(provider_id, now_ms);
+            } else if !snap.has_cred {
+                clear_ai_provider_refresh(provider_id);
+            }
             let mut g = worker_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let merged = merge_ai_snapshot(g.providers.get(provider_id), snap, unix_now_ms());
+            let merged = merge_ai_snapshot(g.providers.get(provider_id), snap, now_ms);
             g.providers.insert(provider_id.to_owned(), merged);
             drop(g);
         }),
@@ -2186,6 +2457,16 @@ fn balance_request(
 }
 
 fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
+    let detail = fetch_ai_detail_inner(id, include_usage);
+    if detail.error.is_none() {
+        record_ai_provider_refresh(id, unix_now_ms());
+    } else if detail.error.as_deref() == Some("sign_in") {
+        clear_ai_provider_refresh(id);
+    }
+    detail
+}
+
+fn fetch_ai_detail_inner(id: &str, include_usage: bool) -> AiFullDetail {
     let provider = id.to_ascii_lowercase();
     let mut out = AiFullDetail {
         provider_id: id.to_owned(),

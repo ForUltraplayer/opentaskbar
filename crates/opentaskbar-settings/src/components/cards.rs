@@ -44,8 +44,13 @@ pub enum SettingRowLayout {
 }
 
 /// Accent icon well at the left of a setting row header (`None` renders no slot at all).
-fn setting_icon_slot(theme: &UiTheme, icon: Option<&'static str>, shrink: bool) -> Option<Div> {
-    let glyph = icon?;
+fn setting_icon_slot(
+    theme: &UiTheme,
+    icon: Option<AnyElement>,
+    tooltip: Option<(SharedString, String)>,
+    shrink: bool,
+) -> Option<AnyElement> {
+    let content = icon?;
     let mut slot = div()
         .size(px(SETTING_ICON_SLOT))
         .rounded(px(CONTROL_RADIUS))
@@ -53,12 +58,15 @@ fn setting_icon_slot(theme: &UiTheme, icon: Option<&'static str>, shrink: bool) 
     if shrink {
         slot = slot.flex_shrink_0();
     }
-    Some(
-        slot.flex()
-            .items_center()
-            .justify_center()
-            .child(icon_glyph(glyph, SETTING_ICON_GLYPH, theme.accent)),
-    )
+    let slot = slot.flex().items_center().justify_center().child(content);
+    Some(if let Some((tooltip_id, label)) = tooltip {
+        Tooltip::new(tooltip_id, label)
+            .hover_delay(Duration::from_millis(400))
+            .child(slot)
+            .into_any_element()
+    } else {
+        slot.into_any_element()
+    })
 }
 
 /// Title + optional subtitle block shared by both row layouts. The description stays inside
@@ -123,6 +131,37 @@ pub fn build_setting_row(
     control: impl IntoElement,
     layout: SettingRowLayout,
 ) -> AnyElement {
+    let icon_el =
+        icon.map(|glyph| icon_glyph(glyph, SETTING_ICON_GLYPH, theme.accent).into_any_element());
+    build_setting_row_with_icon(
+        theme,
+        id,
+        anchor,
+        highlighted,
+        icon_el,
+        None,
+        title,
+        description,
+        control,
+        layout,
+    )
+}
+
+/// Same as [`build_setting_row`], accepting a custom vector/element icon inside the
+/// accent slot plus an optional hover tooltip `(element_id, label)` for that slot.
+#[allow(clippy::too_many_arguments)]
+pub fn build_setting_row_with_icon(
+    theme: &UiTheme,
+    id: Option<SharedString>,
+    anchor: Option<ScrollAnchor>,
+    highlighted: bool,
+    icon: Option<AnyElement>,
+    icon_tooltip: Option<(SharedString, String)>,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+    layout: SettingRowLayout,
+) -> AnyElement {
     let row: Div = match layout {
         SettingRowLayout::Inline => {
             let mut left = div()
@@ -132,7 +171,7 @@ pub fn build_setting_row(
                 .items_center()
                 .gap(px(10.0))
                 .overflow_hidden();
-            if let Some(slot) = setting_icon_slot(theme, icon, false) {
+            if let Some(slot) = setting_icon_slot(theme, icon, icon_tooltip, false) {
                 left = left.child(slot);
             }
             left = left.child(setting_row_labels(theme, title, description));
@@ -176,7 +215,7 @@ pub fn build_setting_row(
             // the whole card width so wrapping breaks inside it instead of spilling
             // over the row title and onto the next row.
             let mut header = div().w_full().min_w_0().flex().items_center().gap(px(10.0));
-            if let Some(slot) = setting_icon_slot(theme, icon, true) {
+            if let Some(slot) = setting_icon_slot(theme, icon, icon_tooltip, true) {
                 header = header.child(slot);
             }
             header = header.child(setting_row_labels(theme, title, description));

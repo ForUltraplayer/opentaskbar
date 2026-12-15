@@ -419,6 +419,8 @@ impl SettingsView {
                 .map(|meta| meta.id)
                 .collect(),
             ai_identity_page_visible: false,
+            ai_refresh_records: widgets::telemetry::ai_provider_refresh_records(),
+            ai_state_poll_task: None,
             saved_settings: settings.clone(),
             settings,
             widget_previews: None,
@@ -670,6 +672,7 @@ impl SettingsView {
         // Returning from an external CLI/OAuth sign-in is the only reliable moment to
         // re-read local account identity without polling. Refresh once per activation.
         self.invalidate_ai_auth_probe_cache();
+        self.refresh_ai_refresh_records();
         if self.page == SettingsPage::AiAccounts {
             self.invalidate_ai_identity_cache();
             cx.notify();
@@ -1481,6 +1484,46 @@ impl SettingsView {
             anchor,
             highlighted,
             icon,
+            title,
+            description,
+            control,
+            layout,
+        )
+    }
+
+    /// Same as [`Self::setting_row`], placing a custom vector/element icon inside the
+    /// accent icon slot with an optional hover tooltip `(element_id, label)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn setting_row_with_icon(
+        &self,
+        id: Option<&'static str>,
+        t: &UiTheme,
+        icon: AnyElement,
+        icon_tooltip: Option<(SharedString, String)>,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        control: impl IntoElement,
+        layout: SettingRowLayout,
+    ) -> AnyElement {
+        let description = match description {
+            Some(description) => Some(description),
+            None => id
+                .and_then(setting_description_key)
+                .map(|key| SharedString::from(loc::t(key))),
+        };
+        let highlighted = id.is_some_and(|id| self.highlight_row.as_deref() == Some(id));
+        let anchor = if highlighted {
+            self.scroll_anchor.clone()
+        } else {
+            None
+        };
+        crate::components::build_setting_row_with_icon(
+            t,
+            id.map(SharedString::from),
+            anchor,
+            highlighted,
+            Some(icon),
+            icon_tooltip,
             title,
             description,
             control,

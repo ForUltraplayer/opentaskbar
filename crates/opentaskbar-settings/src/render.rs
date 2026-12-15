@@ -587,7 +587,7 @@ impl Render for SettingsView {
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
         let needs_transparent_surface = self.sync_settings_glass(window);
-        self.sync_ai_identity_cache_for_page();
+        self.sync_ai_identity_cache_for_page(cx);
         let mut t = UiTheme::for_settings_background(
             is_dark,
             self.settings.settings_background,
