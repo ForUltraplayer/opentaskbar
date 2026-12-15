@@ -78,42 +78,28 @@ fn dropdown_scroll_shell(
     menu: gpui::Stateful<Div>,
     theme: &UiTheme,
     handle: &gpui::ScrollHandle,
-    count: usize,
+    _count: usize,
 ) -> gpui::Stateful<Div> {
-    // Prefer the measured scroll extent once the menu has laid out: wrapped
-    // two-line options make the single-line estimate too short, which drew an
-    // oversized, mispositioned thumb. The estimate is only a first-frame
-    // fallback before `max_offset` is populated.
-    let estimate =
-        count as f32 * (fonts::control_min_height(30.0, CONTROL_FONT_SIZE, 4.0) + 2.0) + 8.0;
-    let viewport = POPOVER_MAX_H;
-    let measured: f32 = handle.max_offset().y.into();
-    let content = if measured > 0.0 {
-        viewport + measured
-    } else {
-        estimate
-    };
-    let mut shell = div()
+    div()
         .id(SharedString::from(format!("scroll-shell-{id}")))
         .relative()
-        .child(menu);
-    if content > viewport {
-        let track = viewport - 12.0;
-        let thumb = (track * viewport / content).max(16.0);
-        let offset: f32 = (-handle.offset().y).into();
-        let fraction = (offset / (content - viewport)).clamp(0.0, 1.0);
-        shell = shell.child(
+        .child(menu)
+        .child(
             div()
                 .absolute()
-                .right(px(3.0))
-                .top(px(6.0 + fraction * (track - thumb)))
-                .w(px(3.0))
-                .h(px(thumb))
-                .rounded(px(2.0))
-                .bg(rgba(theme.scrollbar_thumb)),
-        );
-    }
-    shell
+                .top(px(4.0))
+                .bottom(px(4.0))
+                .right(px(2.0))
+                .child(
+                    plainui::components::Scrollbar::vertical(
+                        SharedString::from(format!("scroll-bar-{id}")),
+                        handle.clone(),
+                    )
+                    .visibility(plainui::components::ScrollbarVisibility::Auto)
+                    .thickness(px(6.0))
+                    .thumb_color(rgba_u32_to_hsla(theme.scrollbar_thumb)),
+                ),
+        )
 }
 
 /// One popover row shared by all three dropdown builders. `min_h`/`gap` are the

@@ -957,7 +957,6 @@ pub(crate) enum ThemePreviewBg {
 }
 
 pub(crate) struct SettingsScrollDrag {
-    pub id: &'static str,
     pub handle: ScrollHandle,
     pub start_y: f32,
     pub start_offset: f32,

@@ -290,10 +290,6 @@ impl ScrollbarGeometry {
         )
     }
 
-    fn thumb_top(self, offset: f32) -> f32 {
-        Self::INSET + (offset / self.max_offset).clamp(0.0, 1.0) * (self.track_h - self.thumb_h)
-    }
-
     fn drag_offset(self, start_offset: f32, delta_y: f32) -> f32 {
         let travel = self.track_h - self.thumb_h;
         if travel <= 0.0 {
@@ -302,6 +298,7 @@ impl ScrollbarGeometry {
         (start_offset + delta_y / travel * self.max_offset).clamp(0.0, self.max_offset)
     }
 
+    #[cfg(test)]
     fn click_offset(self, viewport_y: f32) -> f32 {
         self.drag_offset(0.0, viewport_y - Self::INSET - self.thumb_h / 2.0)
     }
@@ -2319,93 +2316,23 @@ impl SettingsView {
         id: &'static str,
         handle: &ScrollHandle,
         t: &UiTheme,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        ScrollbarGeometry::from_handle(handle).map(|_| {
-            let active_alpha = ((t.scrollbar_thumb & 0xff) + 0x40).min(0xff);
-            let active_fill = rgba(t.scrollbar_thumb & 0xffff_ff00 | active_alpha);
-            let idle_fill = rgba(t.scrollbar_thumb);
-            let active = self
-                .scrollbar_drag
-                .as_ref()
-                .is_some_and(|drag| drag.id == id);
-            let track = handle.clone();
-            let paint_handle = handle.clone();
-            let thin = id != "settings-scrollbar";
-            let thumb_w = if active {
-                if thin { 6.0 } else { 8.0 }
-            } else if thin {
-                4.0
-            } else {
-                6.0
-            };
-            let thumb_fill = if active { active_fill } else { idle_fill };
-
+        let thin = id != "settings-scrollbar";
+        Some(
             div()
-                .id(id)
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .right_0()
-                .w(px(if thin { 10.0 } else { 14.0 }))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                        if let Some(geometry) = ScrollbarGeometry::from_handle(&track) {
-                            let mouse_y = f32::from(ev.position.y);
-                            let viewport_y = f32::from(ev.position.y - track.bounds().origin.y);
-                            let cur_off: f32 = (-track.offset().y).into();
-                            let thumb_top = geometry.thumb_top(cur_off);
-                            let offset = if viewport_y >= thumb_top
-                                && viewport_y <= thumb_top + geometry.thumb_h
-                            {
-                                cur_off
-                            } else {
-                                let next = geometry.click_offset(viewport_y);
-                                track.set_offset(gpui::point(px(0.0), px(-next)));
-                                next
-                            };
-                            this.scrollbar_drag = Some(SettingsScrollDrag {
-                                id,
-                                handle: track.clone(),
-                                start_y: mouse_y,
-                                start_offset: offset,
-                            });
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }),
-                )
                 .child(
-                    // Paint the thumb from the live `ScrollHandle` offset so wheel scrolling
-                    // never needs `cx.notify()` / full SettingsView tree rebuilds.
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            if let Some(geometry) = ScrollbarGeometry::from_handle(&paint_handle) {
-                                let cur_off: f32 = (-paint_handle.offset().y).into();
-                                let top = geometry.thumb_top(cur_off);
-                                let track_w: f32 = bounds.size.width.into();
-                                let left = ((track_w - thumb_w) * 0.5).max(0.0);
-                                let thumb_bounds = gpui::Bounds::new(
-                                    gpui::point(
-                                        bounds.origin.x + px(left),
-                                        bounds.origin.y + px(top),
-                                    ),
-                                    gpui::size(px(thumb_w), px(geometry.thumb_h)),
-                                );
-                                window.paint_quad(
-                                    gpui::fill(thumb_bounds, thumb_fill)
-                                        .corner_radii(gpui::Corners::all(px(4.0))),
-                                );
-                            }
-                        },
-                    )
-                    .size_full(),
+                    plainui::components::Scrollbar::vertical(id, handle.clone())
+                        .visibility(plainui::components::ScrollbarVisibility::Auto)
+                        .thickness(px(if thin { 8.0 } else { 12.0 }))
+                        .thumb_color(crate::plainui_theme::rgba_u32_to_hsla(t.scrollbar_thumb)),
                 )
-                .into_any_element()
-        })
+                .into_any_element(),
+        )
     }
 
     fn end_scrollbar_drag(
