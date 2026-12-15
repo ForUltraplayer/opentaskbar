@@ -32,6 +32,7 @@ pub(crate) fn provider_button(
         SharedString::from(format!("account-provider-{id}")),
         name.clone(),
     )
+    .variant(plainui::components::ButtonVariant::Ghost)
     .full_width(true)
     .content_alignment(plainui::components::ContentAlignment::Start)
     .accessibility(plainui::accessibility::AccessibilityConfig::new().selected(Some(active)))
