@@ -147,6 +147,7 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
             | "netspeed"
             | "keyboard"
             | "crypto"
+            | "stopwatch"
             | "stockmarket"
             | "currency"
     )
@@ -2559,6 +2560,16 @@ mod tests {
     }
 
     #[test]
+    fn stopwatch_chip_opens_the_dedicated_dial_flyout() {
+        for id in ["stopwatch", "Stopwatch"] {
+            assert!(registry::widget_has_flyout(id));
+            assert!(!registry::widget_opens_no_dock_popup(id));
+            assert!(keeps_dock_flyout(id));
+            assert!(!opens_island_card(id));
+        }
+    }
+
+    #[test]
     fn every_other_catalog_widget_opens_the_island_card() {
         for id in [
             "twitch",
@@ -2579,7 +2590,6 @@ mod tests {
             "prayer",
             "battery",
             "focus",
-            "stopwatch",
             "countdown",
             "dayprogress",
             "weekprogress",
