@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Affichage dans le dock",
     "PeriodProgressChipModeBoth": "Barre et pourcentage",
     "PeriodProgressChipModeBar": "Barre uniquement",
-    "PeriodProgressChipModePercent": "Pourcentage uniquement"
+    "PeriodProgressChipModePercent": "Pourcentage uniquement",
+    "KeyboardNoLayouts": "Aucune disposition de clavier détectée",
+    "FlyoutRetry": "Réessayer",
+    "FlyoutDelayedData": "Données différées ou en cache",
+    "FlyoutNoData": "Aucune donnée pour le moment",
+    "StockChartLine": "Ligne",
+    "StockChartCandle": "Chandeliers",
+    "StockDayRange": "Plage du jour",
+    "StockPeriodToday": "Aujourd'hui",
+    "StockPeriodPastWeek": "Semaine passée",
+    "StockPeriodPastMonth": "Mois passé",
+    "StockPeriodPastYear": "Année passée"
   },
   "widgets": {
     "IslandDoNotDisturb": "Ne pas déranger",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Ouvrir les Paramètres →",
     "EmailInboxFolder": "Boîte de réception",
     "SocialFollowerTokenLabel": "Jeton d’API",
-    "SocialFollowerTokenPlaceholder": "Saisissez le jeton d’API"
+    "SocialFollowerTokenPlaceholder": "Saisissez le jeton d’API",
+    "CurrencyConvertAmount": "Montant",
+    "CurrencySwapDirection": "Inverser",
+    "CurrencyConvertedResult": "Converti",
+    "CryptoPeriodHourShort": "1 h",
+    "CryptoPeriodDayShort": "24 h",
+    "CryptoPeriodWeekShort": "7 j",
+    "GitStatusAheadBehind": "En avance / en retard",
+    "DeveloperLastWeeksCount": "{0} dernières semaines",
+    "DeveloperContributionsTotal": "{0} contributions",
+    "EmailInboxDetails": "Détails du compte"
   },
   "common": {
     "SearchButtonColor": "Couleur de l’icône de recherche",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Arrondissement / quartier",
     "WeatherPlaceWholeCity": "Toute la ville",
-    "WeatherPlaceSearchPlaceholder": "Saisissez le nom du quartier..."
+    "WeatherPlaceSearchPlaceholder": "Saisissez le nom du quartier...",
+    "WeatherHourly": "Horaire",
+    "WeatherForecastDaily": "Prévisions quotidiennes"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Applications d’arrière-plan épinglées uniquement dans le menu",

@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Dock display",
     "PeriodProgressChipModeBoth": "Bar and percentage",
     "PeriodProgressChipModeBar": "Segmented bar only",
-    "PeriodProgressChipModePercent": "Percentage only"
+    "PeriodProgressChipModePercent": "Percentage only",
+    "KeyboardNoLayouts": "No keyboard layouts detected",
+    "FlyoutRetry": "Retry",
+    "FlyoutDelayedData": "Delayed or cached data",
+    "FlyoutNoData": "No data yet",
+    "StockChartLine": "Line",
+    "StockChartCandle": "Candles",
+    "StockDayRange": "Day range",
+    "StockPeriodToday": "Today",
+    "StockPeriodPastWeek": "Past week",
+    "StockPeriodPastMonth": "Past month",
+    "StockPeriodPastYear": "Past year"
   },
   "widgets": {
     "IslandDoNotDisturb": "Do not disturb",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Go to Settings →",
     "EmailInboxFolder": "Inbox",
     "SocialFollowerTokenLabel": "API token",
-    "SocialFollowerTokenPlaceholder": "Enter API token"
+    "SocialFollowerTokenPlaceholder": "Enter API token",
+    "CurrencyConvertAmount": "Amount",
+    "CurrencySwapDirection": "Swap",
+    "CurrencyConvertedResult": "Converted",
+    "CryptoPeriodHourShort": "1H",
+    "CryptoPeriodDayShort": "24H",
+    "CryptoPeriodWeekShort": "7D",
+    "GitStatusAheadBehind": "Ahead / behind",
+    "DeveloperLastWeeksCount": "Last {0} weeks",
+    "DeveloperContributionsTotal": "{0} contributions",
+    "EmailInboxDetails": "Account details"
   },
   "common": {
     "SearchButtonColor": "Search icon color",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "District / neighbourhood",
     "WeatherPlaceWholeCity": "Whole city",
-    "WeatherPlaceSearchPlaceholder": "Type district or neighbourhood..."
+    "WeatherPlaceSearchPlaceholder": "Type district or neighbourhood...",
+    "WeatherHourly": "Hourly",
+    "WeatherForecastDaily": "Daily forecast"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Pinned background apps only in the menu",

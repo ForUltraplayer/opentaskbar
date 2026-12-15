@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Visualizzazione nel dock",
     "PeriodProgressChipModeBoth": "Barra e percentuale",
     "PeriodProgressChipModeBar": "Solo barra",
-    "PeriodProgressChipModePercent": "Solo percentuale"
+    "PeriodProgressChipModePercent": "Solo percentuale",
+    "KeyboardNoLayouts": "Nessun layout di tastiera rilevato",
+    "FlyoutRetry": "Riprova",
+    "FlyoutDelayedData": "Dati ritardati o memorizzati nella cache",
+    "FlyoutNoData": "Ancora nessun dato",
+    "StockChartLine": "Linea",
+    "StockChartCandle": "Candele",
+    "StockDayRange": "Intervallo giornaliero",
+    "StockPeriodToday": "Oggi",
+    "StockPeriodPastWeek": "Ultima settimana",
+    "StockPeriodPastMonth": "Ultimo mese",
+    "StockPeriodPastYear": "Ultimo anno"
   },
   "widgets": {
     "IslandDoNotDisturb": "Non disturbare",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Vai alle Impostazioni →",
     "EmailInboxFolder": "Posta in arrivo",
     "SocialFollowerTokenLabel": "Token API",
-    "SocialFollowerTokenPlaceholder": "Inserisci il token API"
+    "SocialFollowerTokenPlaceholder": "Inserisci il token API",
+    "CurrencyConvertAmount": "Importo",
+    "CurrencySwapDirection": "Scambia",
+    "CurrencyConvertedResult": "Convertito",
+    "CryptoPeriodHourShort": "1 h",
+    "CryptoPeriodDayShort": "24 h",
+    "CryptoPeriodWeekShort": "7 g",
+    "GitStatusAheadBehind": "Avanti / indietro",
+    "DeveloperLastWeeksCount": "Ultime {0} settimane",
+    "DeveloperContributionsTotal": "{0} contributi",
+    "EmailInboxDetails": "Dettagli account"
   },
   "common": {
     "SearchButtonColor": "Colore dell’icona di ricerca",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Distretto / quartiere",
     "WeatherPlaceWholeCity": "Tutta la città",
-    "WeatherPlaceSearchPlaceholder": "Digita il nome del quartiere..."
+    "WeatherPlaceSearchPlaceholder": "Digita il nome del quartiere...",
+    "WeatherHourly": "Ogni ora",
+    "WeatherForecastDaily": "Previsioni giornaliere"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "App in background fissate solo nel menu",

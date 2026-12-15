@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Widok w docku",
     "PeriodProgressChipModeBoth": "Pasek i procent",
     "PeriodProgressChipModeBar": "Tylko pasek",
-    "PeriodProgressChipModePercent": "Tylko procent"
+    "PeriodProgressChipModePercent": "Tylko procent",
+    "KeyboardNoLayouts": "Nie wykryto układów klawiatury",
+    "FlyoutRetry": "Ponów",
+    "FlyoutDelayedData": "Opóźnione lub buforowane dane",
+    "FlyoutNoData": "Brak danych",
+    "StockChartLine": "Linia",
+    "StockChartCandle": "Świece",
+    "StockDayRange": "Zakres dzienny",
+    "StockPeriodToday": "Dzisiaj",
+    "StockPeriodPastWeek": "Ostatni tydzień",
+    "StockPeriodPastMonth": "Ostatni miesiąc",
+    "StockPeriodPastYear": "Ostatni rok"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nie przeszkadzaÄ",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Przejdź do Ustawień →",
     "EmailInboxFolder": "Odebrane",
     "SocialFollowerTokenLabel": "Token API",
-    "SocialFollowerTokenPlaceholder": "Wpisz token API"
+    "SocialFollowerTokenPlaceholder": "Wpisz token API",
+    "CurrencyConvertAmount": "Kwota",
+    "CurrencySwapDirection": "Zamień",
+    "CurrencyConvertedResult": "Przeliczono",
+    "CryptoPeriodHourShort": "1 godz.",
+    "CryptoPeriodDayShort": "24 godz.",
+    "CryptoPeriodWeekShort": "7 dni",
+    "GitStatusAheadBehind": "Do przodu / do tyłu",
+    "DeveloperLastWeeksCount": "Ostatnie {0} tyg.",
+    "DeveloperContributionsTotal": "{0} wkładów",
+    "EmailInboxDetails": "Szczegóły konta"
   },
   "common": {
     "SearchButtonColor": "Kolor ikony wyszukiwania",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Dzielnica / osiedle",
     "WeatherPlaceWholeCity": "Całe miasto",
-    "WeatherPlaceSearchPlaceholder": "Wpisz nazwę dzielnicy lub okolicy..."
+    "WeatherPlaceSearchPlaceholder": "Wpisz nazwę dzielnicy lub okolicy...",
+    "WeatherHourly": "Godzinowo",
+    "WeatherForecastDaily": "Prognoza dzienna"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Przypięte aplikacje w tle tylko w menu",

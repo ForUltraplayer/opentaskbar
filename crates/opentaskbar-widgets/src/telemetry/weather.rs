@@ -31,6 +31,89 @@ pub fn weather_kind_from_wmo(code: i64) -> WeatherKind {
     }
 }
 
+/// One upcoming hour of the hourly forecast strip in the Weather flyout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherHourlyPoint {
+    /// Local hour label such as `"15:00"`.
+    pub hour_label: String,
+    /// Temperature in degrees Celsius.
+    pub temp_c: f64,
+    /// Semantic WMO weather category for the hour.
+    pub kind: WeatherKind,
+    /// Precipitation probability percentage (`0..=100`) when supplied.
+    pub precip_prob: Option<u8>,
+}
+
+/// Pure parser for Open-Meteo `hourly` arrays. Starts from the current hour
+/// when `current.time` is present (ISO-8601 local timestamps sort
+/// chronologically), skips hours without a finite temperature, and keeps at
+/// most [`HOURLY_POINTS_MAX`] upcoming hours.
+pub fn parse_weather_hourly(root: &serde_json::Value) -> Vec<WeatherHourlyPoint> {
+    /// Maximum upcoming hourly points kept for the flyout strip.
+    const HOURLY_POINTS_MAX: usize = 8;
+
+    let Some(hourly) = root.get("hourly") else {
+        return Vec::new();
+    };
+    let times = hourly.get("time").and_then(|v| v.as_array());
+    let temps = hourly.get("temperature_2m").and_then(|v| v.as_array());
+    let codes = hourly.get("weather_code").and_then(|v| v.as_array());
+    let precs = hourly
+        .get("precipitation_probability")
+        .and_then(|v| v.as_array());
+    let Some(times) = times else {
+        return Vec::new();
+    };
+    let Some(temps) = temps else {
+        return Vec::new();
+    };
+    let n = times.len().min(temps.len());
+    let current_time = root
+        .get("current")
+        .and_then(|cur| cur.get("time"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let mut points: Vec<WeatherHourlyPoint> = Vec::new();
+    for i in 0..n {
+        let raw_time = times[i].as_str().unwrap_or("");
+        if let Some(current) = current_time.as_deref()
+            && raw_time < current
+        {
+            continue;
+        }
+        let Some(temp) = temps[i].as_f64().filter(|t| t.is_finite()) else {
+            continue;
+        };
+        let hour_label = raw_time
+            .split('T')
+            .nth(1)
+            .map(|h| h.get(..5).unwrap_or(h.trim()))
+            .unwrap_or_else(|| raw_time.trim())
+            .to_owned();
+        let kind = weather_kind_from_wmo(
+            codes
+                .and_then(|c| c.get(i))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+        );
+        let precip_prob = precs
+            .and_then(|p| p.get(i))
+            .and_then(|v| v.as_f64())
+            .filter(|p| p.is_finite())
+            .map(|p| p.round().clamp(0.0, 100.0) as u8);
+        points.push(WeatherHourlyPoint {
+            hour_label,
+            temp_c: temp,
+            kind,
+            precip_prob,
+        });
+        if points.len() >= HOURLY_POINTS_MAX {
+            break;
+        }
+    }
+    points
+}
+
 #[derive(Clone, Default)]
 pub struct WeatherCache {
     /// Display name resolved by the API; kept separate from the user's requested city so a
@@ -56,6 +139,12 @@ pub struct WeatherCache {
     pub forecast_hi_lo_c: Vec<(Option<f64>, Option<f64>)>,
     /// WMO-derived categories paired with forecast rows.
     pub forecast_kinds: Vec<WeatherKind>,
+    /// Upcoming hourly points for the flyout strip.
+    pub hourly: Vec<WeatherHourlyPoint>,
+    /// Whether the last fetch failed; cached readings may still be shown as stale.
+    pub fetch_failed: bool,
+    /// Raw WMO code of the current conditions, for detailed condition art.
+    pub wmo_code: Option<i64>,
     pub last_fetch: Option<Instant>,
     pub loading: bool,
 }
@@ -77,16 +166,33 @@ pub fn format_temperature(
 }
 
 /// Wind speed in km/h with the unit written as the UI language does (Turkish
-/// "km/s", Russian "км/ч", ...).
+/// "km/sa", Russian "км/ч", ...).
 pub fn format_wind_kmh(kmh: f64) -> String {
     let lang = loc::language();
     let unit = match lang.get(..2).unwrap_or_default() {
-        "tr" => "km/s",
+        "tr" => "km/sa",
         "ru" => "км/ч",
         "uk" => "км/год",
         _ => "km/h",
     };
     format!("{} {unit}", kmh.round() as i32)
+}
+
+/// Formats a temperature compactly for the Weather flyout (`7°` in Celsius,
+/// preserving `°F` in Fahrenheit).
+pub fn format_temperature_compact(
+    c: f64,
+    unit: opentaskbar_core::settings::TemperatureUnit,
+) -> String {
+    match unit {
+        opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
+            format!("{}°F", (c * 9.0 / 5.0 + 32.0).round() as i32)
+        }
+        opentaskbar_core::settings::TemperatureUnit::Celsius
+        | opentaskbar_core::settings::TemperatureUnit::Unknown => {
+            format!("{}°", c.round() as i32)
+        }
+    }
 }
 
 impl WeatherCache {
@@ -366,6 +472,9 @@ pub(super) fn set_requested_city(cache: &mut WeatherCache, city: &str) -> bool {
     cache.forecast_days.clear();
     cache.forecast_hi_lo_c.clear();
     cache.forecast_kinds.clear();
+    cache.hourly.clear();
+    cache.fetch_failed = false;
+    cache.wmo_code = None;
     cache.kind = WeatherKind::default();
     cache.is_rain = false;
     cache.last_fetch = None;
@@ -944,7 +1053,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
 
             let parsed = geo.and_then(|(place_name, lat, lon)| {
                 let fc_path = format!(
-                    "/v1/forecast?latitude={lat:.3}&longitude={lon:.3}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto"
+                    "/v1/forecast?latitude={lat:.3}&longitude={lon:.3}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=6&forecast_hours=12&timezone=auto"
                 );
                 let (st, body) = winhttp_get("api.open-meteo.com", &fc_path, &[])?;
                 if st != 200 {
@@ -998,7 +1107,7 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                 let mut forecast_kinds = Vec::new();
                 if let (Some(ts), Some(mxs), Some(mns), Some(cds)) = (times, maxs, mins, codes) {
                     let n = ts.len().min(mxs.len()).min(mns.len()).min(cds.len());
-                    for i in 1..n.min(4) {
+                    for i in 1..n.min(6) {
                         let date_str = ts[i].as_str().unwrap_or("");
                         let day_lbl = if i == 1 {
                             loc::t("WeatherTomorrow")
@@ -1022,6 +1131,8 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                     }
                 }
 
+                let hourly = parse_weather_hourly(&root);
+
                 Some((
                     place_name,
                     format!("{}°", temp.round() as i32),
@@ -1040,6 +1151,8 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                     forecast,
                     forecast_hi_lo,
                     forecast_kinds,
+                    hourly,
+                    code,
                 ))
             });
 
@@ -1049,6 +1162,11 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                     return;
                 }
                 g.loading = false;
+                if parsed.is_none() {
+                    // Keep any previously cached reading so the flyout can
+                    // show it next to a stale/delayed banner.
+                    g.fetch_failed = true;
+                }
                 // A failed fetch must stay retryable and must not relabel stale data with a new city.
                 if let Some((
                     place,
@@ -1068,6 +1186,8 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                     fc,
                     fc_hi_lo,
                     fc_kinds,
+                    hourly,
+                    wmo_code,
                 )) = parsed
                 {
                     g.last_fetch = Some(Instant::now());
@@ -1088,6 +1208,9 @@ pub(crate) fn refresh_weather_with_spawner<S>(
                     g.forecast_days = fc;
                     g.forecast_hi_lo_c = fc_hi_lo;
                     g.forecast_kinds = fc_kinds;
+                    g.hourly = hourly;
+                    g.wmo_code = Some(wmo_code);
+                    g.fetch_failed = false;
                 }
             }
         }),
@@ -1209,5 +1332,138 @@ mod shared_cache_tests {
         }
         tick();
         assert_eq!(fetches.get(), 1);
+    }
+}
+
+#[cfg(test)]
+mod hourly_and_failure_tests {
+    use super::*;
+
+    fn hourly_root() -> serde_json::Value {
+        serde_json::json!({
+            "current": { "time": "2026-12-15T15:00" },
+            "hourly": {
+                "time": [
+                    "2026-12-15T13:00", "2026-12-15T14:00", "2026-12-15T15:00",
+                    "2026-12-15T16:00", "2026-12-15T17:00", "2026-12-15T18:00",
+                    "2026-12-15T19:00", "2026-12-15T20:00", "2026-12-15T21:00",
+                    "2026-12-15T22:00", "2026-12-15T23:00", "2026-12-16T00:00",
+                    "2026-12-16T01:00"
+                ],
+                "temperature_2m": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0],
+                "weather_code": [0, 1, 2, 61, 71, 95, 0, 1, 2, 3, 45, 51, 80],
+                "precipitation_probability": [0, 10, 20, 101, -5, null, 50, 60, 70, 80, 90, 100, 0]
+            }
+        })
+    }
+
+    #[test]
+    fn hourly_skips_past_hours_and_builds_points() {
+        let points = parse_weather_hourly(&hourly_root());
+        assert_eq!(points.len(), 8);
+        assert_eq!(points[0].hour_label, "15:00");
+        assert_eq!(points[0].temp_c, 3.0);
+        assert_eq!(points[0].kind, WeatherKind::Cloudy);
+        assert_eq!(points[0].precip_prob, Some(20));
+        // Clamping: 101 -> 100, -5 -> 0, null -> None.
+        assert_eq!(points[1].precip_prob, Some(100));
+        assert_eq!(points[2].precip_prob, Some(0));
+        assert_eq!(points[3].precip_prob, None);
+        // WMO mapping.
+        assert_eq!(points[1].kind, WeatherKind::Rain);
+        assert_eq!(points[2].kind, WeatherKind::Snow);
+        assert_eq!(points[3].kind, WeatherKind::Storm);
+        // Hour labels stay "HH:MM".
+        assert_eq!(points[7].hour_label, "22:00");
+    }
+
+    #[test]
+    fn hourly_caps_at_eight_points() {
+        let root = serde_json::json!({
+            "hourly": {
+                "time": (0..24).map(|h| format!("2026-12-15T{h:02}:00")).collect::<Vec<_>>(),
+                "temperature_2m": vec![10.0; 24],
+                "weather_code": vec![0; 24]
+            }
+        });
+        let points = parse_weather_hourly(&root);
+        assert_eq!(points.len(), 8);
+        assert_eq!(points[0].hour_label, "00:00");
+    }
+
+    #[test]
+    fn hourly_falls_back_to_index_zero_without_current_time() {
+        let mut root = hourly_root();
+        root["current"] = serde_json::Value::Null;
+        let points = parse_weather_hourly(&root);
+        assert_eq!(points[0].hour_label, "13:00");
+    }
+
+    #[test]
+    fn hourly_label_falls_back_to_trimmed_raw_string() {
+        let root = serde_json::json!({
+            "hourly": {
+                "time": ["1500 raw"],
+                "temperature_2m": [4.5],
+                "weather_code": [0]
+            }
+        });
+        let points = parse_weather_hourly(&root);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].hour_label, "1500 raw");
+    }
+
+    #[test]
+    fn hourly_skips_non_finite_and_missing_temps() {
+        let root = serde_json::json!({
+            "hourly": {
+                "time": ["2026-12-15T10:00", "2026-12-15T11:00", "2026-12-15T12:00"],
+                "temperature_2m": ["not-a-number", null, 7.5],
+                "weather_code": [0, 0, 0]
+            }
+        });
+        let points = parse_weather_hourly(&root);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].temp_c, 7.5);
+    }
+
+    #[test]
+    fn hourly_returns_empty_when_missing_or_malformed() {
+        assert_eq!(parse_weather_hourly(&serde_json::json!({})).len(), 0);
+        assert_eq!(
+            parse_weather_hourly(&serde_json::json!({ "hourly": "nope" })).len(),
+            0
+        );
+        assert_eq!(
+            parse_weather_hourly(&serde_json::json!({ "hourly": { "time": "nope" } })).len(),
+            0
+        );
+        assert_eq!(
+            parse_weather_hourly(&serde_json::json!({
+                "hourly": { "time": ["2026-12-15T10:00"] }
+            }))
+            .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn set_requested_city_resets_hourly_failure_and_wmo_code() {
+        let mut cache = WeatherCache {
+            requested_city: "Ankara".to_owned(),
+            ..Default::default()
+        };
+        cache.hourly = vec![WeatherHourlyPoint {
+            hour_label: "15:00".to_owned(),
+            temp_c: 3.0,
+            kind: WeatherKind::Clear,
+            precip_prob: Some(10),
+        }];
+        cache.fetch_failed = true;
+        cache.wmo_code = Some(61);
+        assert!(set_requested_city(&mut cache, "Izmir"));
+        assert_eq!(cache.hourly.len(), 0);
+        assert!(!cache.fetch_failed);
+        assert!(cache.wmo_code.is_none());
     }
 }

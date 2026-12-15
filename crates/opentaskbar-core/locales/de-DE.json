@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Dock-Ansicht",
     "PeriodProgressChipModeBoth": "Balken und Prozent",
     "PeriodProgressChipModeBar": "Nur Balken",
-    "PeriodProgressChipModePercent": "Nur Prozent"
+    "PeriodProgressChipModePercent": "Nur Prozent",
+    "KeyboardNoLayouts": "Keine Tastaturlayouts erkannt",
+    "FlyoutRetry": "Wiederholen",
+    "FlyoutDelayedData": "Verzögerte oder zwischengespeicherte Daten",
+    "FlyoutNoData": "Noch keine Daten",
+    "StockChartLine": "Linie",
+    "StockChartCandle": "Kerzen",
+    "StockDayRange": "Tagesbereich",
+    "StockPeriodToday": "Heute",
+    "StockPeriodPastWeek": "Letzte Woche",
+    "StockPeriodPastMonth": "Letzter Monat",
+    "StockPeriodPastYear": "Letztes Jahr"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nicht stören",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Zu den Einstellungen →",
     "EmailInboxFolder": "Posteingang",
     "SocialFollowerTokenLabel": "API-Token",
-    "SocialFollowerTokenPlaceholder": "API-Token eingeben"
+    "SocialFollowerTokenPlaceholder": "API-Token eingeben",
+    "CurrencyConvertAmount": "Betrag",
+    "CurrencySwapDirection": "Tauschen",
+    "CurrencyConvertedResult": "Umgerechnet",
+    "CryptoPeriodHourShort": "1 Std.",
+    "CryptoPeriodDayShort": "24 Std.",
+    "CryptoPeriodWeekShort": "7 T",
+    "GitStatusAheadBehind": "Voraus / zurück",
+    "DeveloperLastWeeksCount": "Letzte {0} Wochen",
+    "DeveloperContributionsTotal": "{0} Beiträge",
+    "EmailInboxDetails": "Kontodetails"
   },
   "common": {
     "SearchButtonColor": "Farbe des Suchsymbols",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Bezirk / Stadtteil",
     "WeatherPlaceWholeCity": "Ganze Stadt",
-    "WeatherPlaceSearchPlaceholder": "Stadtteilnamen eingeben..."
+    "WeatherPlaceSearchPlaceholder": "Stadtteilnamen eingeben...",
+    "WeatherHourly": "Stündlich",
+    "WeatherForecastDaily": "Tagesvorhersage"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Angeheftete Hintergrund-Apps nur im Menü",

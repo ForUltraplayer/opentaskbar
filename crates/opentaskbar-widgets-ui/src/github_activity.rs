@@ -276,21 +276,18 @@ impl WidgetRuntime {
         settings: &DockSettings,
         is_dark: bool,
     ) -> FlyoutSpec {
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
+        let mut blocks = vec![FlyoutBlock::GalleryHeader {
             glyph: 0xe943,
             glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
             title: loc::t("WidgetGitHubActivity"),
-            subtitle: Some(
-                display
-                    .repository
-                    .clone()
-                    .unwrap_or_else(|| loc::t(display.state_key)),
-            ),
-            right_value: Some(display.latest_workflow.as_ref().map_or_else(
-                || loc::t(display.state_key),
-                |workflow| loc::t(workflow.status_key),
-            )),
+            right_caption: display
+                .latest_workflow
+                .as_ref()
+                .map(|workflow| loc::t(workflow.status_key)),
         }];
+        if let Some(repo) = &display.repository {
+            blocks.push(FlyoutBlock::Note(repo.clone()));
+        }
         if let (Some(pull_requests), Some(issues), Some(reviews)) = (
             display.open_pull_requests,
             display.open_issues,
@@ -339,6 +336,9 @@ impl WidgetRuntime {
                 value: loc::t(workflow.status_key),
             });
         } else if display.open_pull_requests.is_some() {
+            if !display.stale {
+                blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
+            }
             blocks.push(FlyoutBlock::Note(loc::t("GitHubActivityNoWorkflow")));
         }
         if let Some(login) = &display.account_login {
@@ -347,23 +347,35 @@ impl WidgetRuntime {
                 value: format!("@{login}"),
             });
         }
-        if display.open_pull_requests.is_none() || display.stale {
-            blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
+        if display.open_pull_requests.is_none() {
+            let kind = match display.state_key {
+                "GitHubActivityTokenMissing" => flyout::FlyoutStateKind::Unconfigured,
+                "GitHubActivityLoading" => flyout::FlyoutStateKind::Loading,
+                _ => flyout::FlyoutStateKind::Error,
+            };
+            blocks.push(FlyoutBlock::StateBanner {
+                kind,
+                title: loc::t(display.state_key),
+                detail: None,
+                action_id: (kind == flyout::FlyoutStateKind::Error).then_some(2),
+                action_label: (kind == flyout::FlyoutStateKind::Error)
+                    .then(|| loc::t("FlyoutRetry")),
+            });
+        } else if display.stale {
+            blocks.push(FlyoutBlock::StateBanner {
+                kind: flyout::FlyoutStateKind::Stale,
+                title: loc::t("FlyoutDelayedData"),
+                detail: Some(loc::t(display.state_key)),
+                action_id: Some(2),
+                action_label: Some(loc::t("FlyoutRetry")),
+            });
         }
-        let mut actions = Vec::new();
-        if !settings.github_activity_repository().is_empty() || display.repository.is_some() {
-            actions.push(
-                FlyoutButton::new(1, loc::t("GitHubActivityOpenRepository"), false)
-                    .with_glyph(0xE8A7),
-            );
-        }
-        actions.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
-        blocks.push(FlyoutBlock::ButtonBar(actions));
+        let _ = settings;
         FlyoutSpec {
             atmosphere: None,
             title: String::new(),
             subtitle: None,
-            width_dips: 440.0,
+            width_dips: 364.0,
             blocks,
         }
     }

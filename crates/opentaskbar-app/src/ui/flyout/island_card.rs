@@ -2651,10 +2651,11 @@ mod tests {
             start,
             close_from: None,
         };
-        let mid = start + Duration::from_millis(90);
+        let half_open = Duration::from_secs_f32((OPEN_ANIM_MS * 0.5) / 1000.0);
+        let mid = start + half_open;
         let (alpha, done) = open.sample(mid);
         assert!(!done);
-        assert_eq!((1.0 - alpha) * SLIDE_OFFSET_DIPS, 1.0);
+        assert!(((1.0 - alpha) * SLIDE_OFFSET_DIPS - SLIDE_OFFSET_DIPS * 0.125).abs() < 1e-4);
         let exit = CardMotion {
             start: mid,
             close_from: Some(alpha),

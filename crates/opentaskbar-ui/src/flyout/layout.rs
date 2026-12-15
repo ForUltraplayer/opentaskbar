@@ -1012,7 +1012,92 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::Note(text) => note_height_px(text, dpi, content_w),
         FlyoutBlock::Paragraph(text) => paragraph_height_px(text, dpi, content_w),
         FlyoutBlock::BlankRows(rows) => s(30.0) * *rows as i32,
+        FlyoutBlock::StateBanner { detail, .. } => state_banner_height_px(detail.is_some(), dpi),
+        FlyoutBlock::HourlyStrip(items) => hourly_strip_height_px(items, dpi),
+        FlyoutBlock::GalleryHeader { .. } => s(32.0),
+        FlyoutBlock::WeatherSummary { .. } => s(187.0),
+        FlyoutBlock::WeatherForecastRow { .. } => s(46.0),
+        FlyoutBlock::DailyRangeRow { .. } => s(32.0),
+        FlyoutBlock::BarChart { label, .. } => bar_chart_height_px(!label.is_empty(), dpi),
+        FlyoutBlock::ShareBarRow { .. } => s(30.0) + s(4.0),
+        FlyoutBlock::Callout { body, .. } => callout_height_px(body, dpi, content_w),
+        FlyoutBlock::DisclosureRow { body, expanded, .. } => {
+            disclosure_row_height_px(body.as_deref(), *expanded, dpi, content_w)
+        }
     }
+}
+
+pub(crate) fn state_banner_height_px(has_detail: bool, dpi: f32) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    (if has_detail { s(54.0) } else { s(42.0) }) + s(6.0)
+}
+
+pub(crate) fn state_banner_action_rect(
+    pad: i32,
+    content_w: i32,
+    top: i32,
+    box_h: i32,
+    dpi: f32,
+) -> RECT {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let btn_w = s(86.0).min((content_w / 3).max(s(60.0)));
+    let btn_h = s(26.0);
+    let right = pad + content_w - s(8.0);
+    let left = (right - btn_w).max(pad + s(40.0));
+    let btn_top = top + ((box_h - btn_h) / 2).max(0);
+    rect_i32(left, btn_top, right, btn_top + btn_h)
+}
+
+pub(crate) fn hourly_strip_height_px(items: &[HourlyForecastItem], dpi: f32) -> i32 {
+    if items.is_empty() {
+        return 0;
+    }
+    let s = |v: f32| (v * dpi).round() as i32;
+    let has_precip = items
+        .iter()
+        .take(6)
+        .any(|item| item.precip_pct.is_some_and(|pct| pct > 0));
+    (if has_precip { s(88.0) } else { s(74.0) }) + s(6.0)
+}
+
+pub(crate) fn bar_chart_height_px(has_label: bool, dpi: f32) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    (if has_label { s(18.0) } else { 0 }) + s(88.0) + s(20.0) + s(6.0)
+}
+
+pub(crate) fn callout_height_px(body: &str, dpi: f32, content_w: i32) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let body_w = (content_w - s(14.0)).max(s(80.0));
+    let body_h = if body.is_empty() {
+        0
+    } else {
+        paragraph_height_px(body, dpi, body_w)
+    };
+    s(20.0) + body_h + s(8.0)
+}
+
+pub(crate) fn disclosure_row_header_height_px(dpi: f32) -> i32 {
+    (46.0 * dpi).round() as i32
+}
+
+pub(crate) fn disclosure_row_height_px(
+    body: Option<&str>,
+    expanded: bool,
+    dpi: f32,
+    content_w: i32,
+) -> i32 {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let header_h = disclosure_row_header_height_px(dpi);
+    let body_h = if expanded {
+        body.filter(|text| !text.trim().is_empty())
+            .map_or(0, |text| {
+                let inner_w = (content_w - s(16.0)).max(s(80.0));
+                paragraph_height_px(text, dpi, inner_w) + s(8.0)
+            })
+    } else {
+        0
+    };
+    header_h + body_h + s(4.0)
 }
 
 pub(crate) fn text_area_height_px(text: &str, dpi: f32, content_w: i32) -> i32 {
@@ -1587,6 +1672,44 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::Note(text) => y += note_height_px(text, dpi, content_w),
             FlyoutBlock::Paragraph(text) => y += paragraph_height_px(text, dpi, content_w),
             FlyoutBlock::BlankRows(rows) => y += s(30.0) * *rows as i32,
+            FlyoutBlock::StateBanner {
+                detail,
+                action_id,
+                action_label,
+                ..
+            } => {
+                let total_h = state_banner_height_px(detail.is_some(), dpi);
+                let box_h = total_h - s(6.0);
+                if let (Some(id), Some(lbl)) = (*action_id, action_label.as_deref())
+                    && !lbl.is_empty()
+                {
+                    targets.push(HitTarget::click(
+                        id,
+                        state_banner_action_rect(pad, content_w, y, box_h, dpi),
+                    ));
+                }
+                y += total_h;
+            }
+            FlyoutBlock::HourlyStrip(items) => y += hourly_strip_height_px(items, dpi),
+            FlyoutBlock::GalleryHeader { .. } => y += s(32.0),
+            FlyoutBlock::WeatherSummary { .. } => y += s(187.0),
+            FlyoutBlock::WeatherForecastRow { .. } => y += s(46.0),
+            FlyoutBlock::DailyRangeRow { .. } => y += s(32.0),
+            FlyoutBlock::BarChart { label, .. } => {
+                y += bar_chart_height_px(!label.is_empty(), dpi);
+            }
+            FlyoutBlock::ShareBarRow { .. } => y += s(30.0) + s(4.0),
+            FlyoutBlock::Callout { body, .. } => y += callout_height_px(body, dpi, content_w),
+            FlyoutBlock::DisclosureRow {
+                id, body, expanded, ..
+            } => {
+                let header_h = disclosure_row_header_height_px(dpi);
+                targets.push(HitTarget::click(
+                    *id,
+                    rect_i32(pad, y, pad + content_w, y + header_h),
+                ));
+                y += disclosure_row_height_px(body.as_deref(), *expanded, dpi, content_w);
+            }
         }
     }
     // A trailing button bar sits on the outer padding, so drop its inter-block gap

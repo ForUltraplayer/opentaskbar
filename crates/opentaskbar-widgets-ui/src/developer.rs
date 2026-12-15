@@ -687,7 +687,19 @@ pub(crate) fn flyout_with_state(
         build_flyout_blocks(data, state, &mut blocks);
     }
     if data.is_none() || error.is_some() {
-        blocks.push(FlyoutBlock::Note(status(error, data.is_some())));
+        let kind = match error {
+            None => opentaskbar_ui::flyout::FlyoutStateKind::Loading,
+            Some(Error::Unconfigured) => opentaskbar_ui::flyout::FlyoutStateKind::Unconfigured,
+            Some(_) if data.is_some() => opentaskbar_ui::flyout::FlyoutStateKind::Stale,
+            Some(_) => opentaskbar_ui::flyout::FlyoutStateKind::Error,
+        };
+        blocks.push(FlyoutBlock::StateBanner {
+            kind,
+            title: status(error, data.is_some()),
+            detail: None,
+            action_id: None,
+            action_label: None,
+        });
     }
     FlyoutSpec {
         atmosphere: Some(atmosphere(widget, data.as_deref())),
@@ -698,7 +710,11 @@ pub(crate) fn flyout_with_state(
     }
 }
 
-fn build_flyout_blocks(data: &Data, state: DeveloperFlyoutState, blocks: &mut Vec<FlyoutBlock>) {
+pub(crate) fn build_flyout_blocks(
+    data: &Data,
+    state: DeveloperFlyoutState,
+    blocks: &mut Vec<FlyoutBlock>,
+) {
     match data {
         Data::GitHubNotifications {
             open_prs,
@@ -871,54 +887,29 @@ fn build_flyout_blocks(data: &Data, state: DeveloperFlyoutState, blocks: &mut Ve
             }
         }
         Data::GitHubActivity {
-            today,
-            week,
-            month,
-            year,
-            streak,
-            flyout_cells,
-            ..
+            year, flyout_cells, ..
         } => {
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xEC92,
-                    (0x39, 0xd3, 0x53),
-                    loc::t("Today"),
-                    today.to_string(),
-                ),
-                (
-                    0xE8BF,
-                    (0x26, 0xa6, 0x41),
-                    loc::t("DeveloperWeek"),
-                    week.to_string(),
-                ),
-                (
-                    0xE787,
-                    (0x38, 0xbd, 0xf8),
-                    loc::t("DeveloperMonth"),
-                    month.to_string(),
-                ),
-                (
-                    0xE9D2,
-                    (0xa7, 0x8b, 0xfa),
-                    loc::t("DeveloperYear"),
-                    year.to_string(),
-                ),
-                (
-                    0xE945,
-                    STAR_GOLD,
-                    loc::t("DeveloperStreak"),
-                    loc::t_fmt("DeveloperDays", &[&streak.to_string()]),
-                ),
-            ]));
+            // Match the owner's #githubactivity gallery panel: flat header + 7-row heatmap
+            // + weeks/contributions summary footer, without boxed metric cards above it.
+            blocks.push(FlyoutBlock::GalleryHeader {
+                glyph: 0xE943,
+                glyph_color: (0x39, 0xd3, 0x53),
+                title: loc::t("WidgetGitHubActivity"),
+                right_caption: None,
+            });
+            let cols = (flyout_cells.len() / 7).clamp(1, 20) as u8;
             blocks.push(FlyoutBlock::HeatmapGrid {
-                label: loc::t("DeveloperContributions"),
+                label: String::new(),
                 palette: opentaskbar_design::HeatmapPalette::GitHubGreen,
                 rows: 7,
-                cols: 16,
+                cols,
                 cells: flyout_cells.clone(),
                 less_label: loc::t("DeveloperHeatmapLess"),
                 more_label: loc::t("DeveloperHeatmapMore"),
+            });
+            blocks.push(FlyoutBlock::StatRow {
+                label: loc::t_fmt("DeveloperLastWeeksCount", &[&cols.to_string()]),
+                value: loc::t_fmt("DeveloperContributionsTotal", &[&year.to_string()]),
             });
         }
         Data::LeetCode {
@@ -2162,7 +2153,12 @@ mod tests {
         assert!(
             gh_blocks
                 .iter()
-                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(t) if t.len() == 5))
+                .any(|b| matches!(b, FlyoutBlock::GalleryHeader { glyph: 0xE943, .. }))
+        );
+        assert!(
+            !gh_blocks
+                .iter()
+                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(_)))
         );
         assert!(gh_blocks.iter().any(|b| matches!(
             b,

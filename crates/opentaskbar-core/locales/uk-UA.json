@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Відображення в доці",
     "PeriodProgressChipModeBoth": "Шкала і відсоток",
     "PeriodProgressChipModeBar": "Лише шкала",
-    "PeriodProgressChipModePercent": "Лише відсоток"
+    "PeriodProgressChipModePercent": "Лише відсоток",
+    "KeyboardNoLayouts": "Розкладки клавіатури не виявлено",
+    "FlyoutRetry": "Повторити",
+    "FlyoutDelayedData": "Затримані або кешовані дані",
+    "FlyoutNoData": "Даних ще немає",
+    "StockChartLine": "Лінія",
+    "StockChartCandle": "Свічки",
+    "StockDayRange": "Денний діапазон",
+    "StockPeriodToday": "Сьогодні",
+    "StockPeriodPastWeek": "За тиждень",
+    "StockPeriodPastMonth": "За місяць",
+    "StockPeriodPastYear": "За рік"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ ÑÑÑÐ±ÑÐ²Ð°ÑÐ¸",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "До Налаштувань →",
     "EmailInboxFolder": "Вхідні",
     "SocialFollowerTokenLabel": "Токен API",
-    "SocialFollowerTokenPlaceholder": "Введіть токен API"
+    "SocialFollowerTokenPlaceholder": "Введіть токен API",
+    "CurrencyConvertAmount": "Сума",
+    "CurrencySwapDirection": "Поміняти",
+    "CurrencyConvertedResult": "Конвертовано",
+    "CryptoPeriodHourShort": "1 год",
+    "CryptoPeriodDayShort": "24 год",
+    "CryptoPeriodWeekShort": "7 дн",
+    "GitStatusAheadBehind": "Попереду / позаду",
+    "DeveloperLastWeeksCount": "Останні {0} тижнів",
+    "DeveloperContributionsTotal": "{0} внесків",
+    "EmailInboxDetails": "Дані облікового запису"
   },
   "common": {
     "SearchButtonColor": "Колір значка пошуку",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Район / квартал",
     "WeatherPlaceWholeCity": "Усе місто",
-    "WeatherPlaceSearchPlaceholder": "Введіть назву району..."
+    "WeatherPlaceSearchPlaceholder": "Введіть назву району...",
+    "WeatherHourly": "Погодинно",
+    "WeatherForecastDaily": "Прогноз на день"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Закріплені фонові програми лише в меню",

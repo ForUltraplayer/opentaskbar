@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Exibição no dock",
     "PeriodProgressChipModeBoth": "Barra e porcentagem",
     "PeriodProgressChipModeBar": "Somente barra",
-    "PeriodProgressChipModePercent": "Somente porcentagem"
+    "PeriodProgressChipModePercent": "Somente porcentagem",
+    "KeyboardNoLayouts": "Nenhum layout de teclado detectado",
+    "FlyoutRetry": "Tentar novamente",
+    "FlyoutDelayedData": "Dados atrasados ou em cache",
+    "FlyoutNoData": "Ainda sem dados",
+    "StockChartLine": "Linha",
+    "StockChartCandle": "Velas",
+    "StockDayRange": "Faixa do dia",
+    "StockPeriodToday": "Hoje",
+    "StockPeriodPastWeek": "Última semana",
+    "StockPeriodPastMonth": "Último mês",
+    "StockPeriodPastYear": "Último ano"
   },
   "widgets": {
     "IslandDoNotDisturb": "Não incomodar",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Ir para Configurações →",
     "EmailInboxFolder": "Caixa de entrada",
     "SocialFollowerTokenLabel": "Token de API",
-    "SocialFollowerTokenPlaceholder": "Insira o token de API"
+    "SocialFollowerTokenPlaceholder": "Insira o token de API",
+    "CurrencyConvertAmount": "Valor",
+    "CurrencySwapDirection": "Inverter",
+    "CurrencyConvertedResult": "Convertido",
+    "CryptoPeriodHourShort": "1 h",
+    "CryptoPeriodDayShort": "24 h",
+    "CryptoPeriodWeekShort": "7 d",
+    "GitStatusAheadBehind": "À frente / atrás",
+    "DeveloperLastWeeksCount": "Últimas {0} semanas",
+    "DeveloperContributionsTotal": "{0} contribuições",
+    "EmailInboxDetails": "Detalhes da conta"
   },
   "common": {
     "SearchButtonColor": "Cor do ícone de pesquisa",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Distrito / bairro",
     "WeatherPlaceWholeCity": "Cidade inteira",
-    "WeatherPlaceSearchPlaceholder": "Digite o nome do bairro..."
+    "WeatherPlaceSearchPlaceholder": "Digite o nome do bairro...",
+    "WeatherHourly": "Por hora",
+    "WeatherForecastDaily": "Previsão diária"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Apps em segundo plano fixados somente no menu",

@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "독 표시",
     "PeriodProgressChipModeBoth": "막대와 백분율",
     "PeriodProgressChipModeBar": "막대만",
-    "PeriodProgressChipModePercent": "백분율만"
+    "PeriodProgressChipModePercent": "백분율만",
+    "KeyboardNoLayouts": "키보드 레이아웃을 찾을 수 없음",
+    "FlyoutRetry": "다시 시도",
+    "FlyoutDelayedData": "지연되거나 캐시된 데이터",
+    "FlyoutNoData": "아직 데이터 없음",
+    "StockChartLine": "선",
+    "StockChartCandle": "캔들",
+    "StockDayRange": "일일 범위",
+    "StockPeriodToday": "오늘",
+    "StockPeriodPastWeek": "지난주",
+    "StockPeriodPastMonth": "지난달",
+    "StockPeriodPastYear": "지난해"
   },
   "widgets": {
     "IslandDoNotDisturb": "ë°©í´ ê¸ì§",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "설정으로 이동 →",
     "EmailInboxFolder": "받은 편지함",
     "SocialFollowerTokenLabel": "API 토큰",
-    "SocialFollowerTokenPlaceholder": "API 토큰 입력"
+    "SocialFollowerTokenPlaceholder": "API 토큰 입력",
+    "CurrencyConvertAmount": "금액",
+    "CurrencySwapDirection": "바꾸기",
+    "CurrencyConvertedResult": "변환됨",
+    "CryptoPeriodHourShort": "1시간",
+    "CryptoPeriodDayShort": "24시간",
+    "CryptoPeriodWeekShort": "7일",
+    "GitStatusAheadBehind": "앞섬 / 뒤처짐",
+    "DeveloperLastWeeksCount": "최근 {0}주",
+    "DeveloperContributionsTotal": "기여 {0}회",
+    "EmailInboxDetails": "계정 세부정보"
   },
   "common": {
     "SearchButtonColor": "검색 아이콘 색",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "구 / 동네",
     "WeatherPlaceWholeCity": "도시 전체",
-    "WeatherPlaceSearchPlaceholder": "구 또는 동네 이름을 입력하세요..."
+    "WeatherPlaceSearchPlaceholder": "구 또는 동네 이름을 입력하세요...",
+    "WeatherHourly": "매시간",
+    "WeatherForecastDaily": "일일 예보"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "고정한 백그라운드 앱을 메뉴에만 표시",

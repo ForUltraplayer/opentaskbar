@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Dock-weergave",
     "PeriodProgressChipModeBoth": "Balk en percentage",
     "PeriodProgressChipModeBar": "Alleen balk",
-    "PeriodProgressChipModePercent": "Alleen percentage"
+    "PeriodProgressChipModePercent": "Alleen percentage",
+    "KeyboardNoLayouts": "Geen toetsenbordindelingen gevonden",
+    "FlyoutRetry": "Opnieuw",
+    "FlyoutDelayedData": "Vertraagde of gecachte gegevens",
+    "FlyoutNoData": "Nog geen gegevens",
+    "StockChartLine": "Lijn",
+    "StockChartCandle": "Kandelaars",
+    "StockDayRange": "Dagbereik",
+    "StockPeriodToday": "Vandaag",
+    "StockPeriodPastWeek": "Afgelopen week",
+    "StockPeriodPastMonth": "Afgelopen maand",
+    "StockPeriodPastYear": "Afgelopen jaar"
   },
   "widgets": {
     "IslandDoNotDisturb": "Niet storen",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Naar Instellingen →",
     "EmailInboxFolder": "Postvak IN",
     "SocialFollowerTokenLabel": "API-token",
-    "SocialFollowerTokenPlaceholder": "Voer een API-token in"
+    "SocialFollowerTokenPlaceholder": "Voer een API-token in",
+    "CurrencyConvertAmount": "Bedrag",
+    "CurrencySwapDirection": "Wisselen",
+    "CurrencyConvertedResult": "Omgezet",
+    "CryptoPeriodHourShort": "1 u",
+    "CryptoPeriodDayShort": "24 u",
+    "CryptoPeriodWeekShort": "7 d",
+    "GitStatusAheadBehind": "Vooruit / achter",
+    "DeveloperLastWeeksCount": "Afgelopen {0} weken",
+    "DeveloperContributionsTotal": "{0} bijdragen",
+    "EmailInboxDetails": "Accountgegevens"
   },
   "common": {
     "SearchButtonColor": "Kleur van het zoekpictogram",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Stadsdeel / wijk",
     "WeatherPlaceWholeCity": "Hele stad",
-    "WeatherPlaceSearchPlaceholder": "Typ de naam van het district of de buurt..."
+    "WeatherPlaceSearchPlaceholder": "Typ de naam van het district of de buurt...",
+    "WeatherHourly": "Per uur",
+    "WeatherForecastDaily": "Dagelijkse verwachting"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Vastgemaakte achtergrond-apps alleen in het menu",

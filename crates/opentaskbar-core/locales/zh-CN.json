@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "停靠栏显示",
     "PeriodProgressChipModeBoth": "进度条和百分比",
     "PeriodProgressChipModeBar": "仅进度条",
-    "PeriodProgressChipModePercent": "仅百分比"
+    "PeriodProgressChipModePercent": "仅百分比",
+    "KeyboardNoLayouts": "未检测到键盘布局",
+    "FlyoutRetry": "重试",
+    "FlyoutDelayedData": "延迟或缓存的数据",
+    "FlyoutNoData": "暂无数据",
+    "StockChartLine": "折线",
+    "StockChartCandle": "K线",
+    "StockDayRange": "日内区间",
+    "StockPeriodToday": "今天",
+    "StockPeriodPastWeek": "过去一周",
+    "StockPeriodPastMonth": "过去一个月",
+    "StockPeriodPastYear": "过去一年"
   },
   "widgets": {
     "IslandDoNotDisturb": "è¯·å¿ææ°",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "前往设置 →",
     "EmailInboxFolder": "收件箱",
     "SocialFollowerTokenLabel": "API 令牌",
-    "SocialFollowerTokenPlaceholder": "输入 API 令牌"
+    "SocialFollowerTokenPlaceholder": "输入 API 令牌",
+    "CurrencyConvertAmount": "金额",
+    "CurrencySwapDirection": "交换",
+    "CurrencyConvertedResult": "已换算",
+    "CryptoPeriodHourShort": "1小时",
+    "CryptoPeriodDayShort": "24小时",
+    "CryptoPeriodWeekShort": "7天",
+    "GitStatusAheadBehind": "领先 / 落后",
+    "DeveloperLastWeeksCount": "最近 {0} 周",
+    "DeveloperContributionsTotal": "{0} 次贡献",
+    "EmailInboxDetails": "账户详情"
   },
   "common": {
     "SearchButtonColor": "搜索图标颜色",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "区 / 街区",
     "WeatherPlaceWholeCity": "整个城市",
-    "WeatherPlaceSearchPlaceholder": "输入区或街区名称..."
+    "WeatherPlaceSearchPlaceholder": "输入区或街区名称...",
+    "WeatherHourly": "每小时",
+    "WeatherForecastDaily": "每日预报"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "固定的后台应用仅显示在菜单中",

@@ -88,9 +88,10 @@ pub const HOVER_LEAVE_GRACE: Duration = Duration::from_millis(240);
 /// dismissed it. 350 ms covers the release side of a double-click and the reference
 /// `DockFlyout` toggle-close window without swallowing a genuine later click.
 pub const REOPEN_SUPPRESSION_WINDOW: Duration = Duration::from_millis(350);
-pub const OPEN_ANIM_MS: f32 = 180.0;
+pub const OPEN_ANIM_MS: f32 = 165.0;
 pub const CLOSE_ANIM_MS: f32 = 130.0;
-pub const SLIDE_OFFSET_DIPS: f32 = 8.0;
+pub const HEIGHT_ANIM_MS: f32 = 160.0;
+pub const SLIDE_OFFSET_DIPS: f32 = 10.0;
 /// Private message posted by the WH_MOUSE_LL hook for every button click. The
 /// hook itself must never call `WindowFromPoint`/`GetClassNameW`: a hung foreign
 /// window would block the low-level hook and freeze the whole system's input.
@@ -124,6 +125,108 @@ pub static FLYOUT_TARGET_FPS: AtomicU32 = AtomicU32::new(0);
 pub fn set_motion_prefs(animations_enabled: bool, target_fps: u32) {
     FLYOUT_ANIMATIONS_ENABLED.store(animations_enabled, Ordering::Relaxed);
     FLYOUT_TARGET_FPS.store(target_fps, Ordering::Relaxed);
+}
+
+/// Whether decorative flyout animations (such as open-only weather precipitation
+/// cues) are allowed, honoring both the in-app toggle and OS reduced-motion.
+#[must_use]
+pub fn decorative_motion_enabled() -> bool {
+    FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed)
+        && opentaskbar_platform::win32_helpers::client_area_animations_enabled()
+}
+
+/// Pure open-from-source animation frame: returns `(opacity, dx_px, dy_px)` for
+/// `elapsed_ms` since the flyout opened along `edge`. Under reduced motion
+/// (`!animate`) or once `elapsed_ms >= OPEN_ANIM_MS`, snaps cleanly to `(1.0, 0, 0)`.
+#[must_use]
+pub fn flyout_open_motion_frame(
+    edge: FlyoutEdge,
+    elapsed_ms: f32,
+    slide_px: i32,
+    animate: bool,
+) -> (f32, i32, i32) {
+    if !animate || slide_px == 0 {
+        return (1.0, 0, 0);
+    }
+    let t = (elapsed_ms / OPEN_ANIM_MS).clamp(0.0, 1.0);
+    let alpha = 1.0 - (1.0 - t).powi(3);
+    let remaining = ((1.0 - alpha) * slide_px as f32).round() as i32;
+    let (dx, dy) = slide_offset(edge, remaining);
+    (alpha, dx, dy)
+}
+
+/// Smooth content-driven height interpolation for live flyout updates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeightTransition {
+    pub from_h_px: i32,
+    pub to_h_px: i32,
+    pub started: Instant,
+    pub duration_ms: f32,
+}
+
+impl HeightTransition {
+    #[must_use]
+    pub fn new(from_h_px: i32, to_h_px: i32, started: Instant) -> Self {
+        Self {
+            from_h_px,
+            to_h_px,
+            started,
+            duration_ms: HEIGHT_ANIM_MS,
+        }
+    }
+
+    /// Samples the eased height at `now`, returning `(current_height_px, finished)`.
+    #[must_use]
+    pub fn sample_at(&self, now: Instant) -> (i32, bool) {
+        if self.duration_ms <= 0.0 || self.from_h_px == self.to_h_px {
+            return (self.to_h_px, true);
+        }
+        let elapsed_ms = now.saturating_duration_since(self.started).as_secs_f32() * 1000.0;
+        let t = (elapsed_ms / self.duration_ms).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            return (self.to_h_px, true);
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let cur = self.from_h_px as f32 + (self.to_h_px - self.from_h_px) as f32 * eased;
+        (cur.round() as i32, false)
+    }
+}
+
+/// Computes the anchor-preserving top-left `(x, y)` for a flyout resizing to
+/// `height_px`: bottom-anchored docks grow upward from the bottom edge,
+/// top-anchored docks grow downward from the top edge, and side docks stay
+/// clamped inside `screen` minus `margin`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn flyout_origin_for_height(
+    edge: FlyoutEdge,
+    use_anchor: bool,
+    screen: &RECT,
+    anchor_x: i32,
+    anchor_y: i32,
+    width_px: i32,
+    height_px: i32,
+    current_x: i32,
+    current_y: i32,
+    current_h: i32,
+    margin: i32,
+) -> (i32, i32) {
+    if use_anchor {
+        flyout_origin(
+            edge, screen, anchor_x, anchor_y, width_px, height_px, margin,
+        )
+    } else {
+        let left = screen.left + margin;
+        let max_x = (screen.right - width_px - margin).max(left);
+        let nx = current_x.clamp(left, max_x);
+        let top = screen.top + margin;
+        let max_y = (screen.bottom - height_px - margin).max(top);
+        let raw_y = match edge {
+            FlyoutEdge::Bottom => current_y + current_h - height_px,
+            _ => current_y,
+        };
+        (nx, raw_y.clamp(top, max_y))
+    }
 }
 
 /// Pure timer interval for a given target FPS. `0` means auto: ~60 Hz instead
@@ -390,6 +493,7 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "crypto"
                 | "gitstatus"
                 | "githubactivity"
+                | "weather"
         )
 }
 
@@ -488,6 +592,15 @@ pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> Option<u32> {
     }
     if let Some(SurfaceAtmosphere::Stopwatch(mood)) = spec.atmosphere {
         return (mood == TimerMood::Running).then_some(LIVE_FAST_TICK_MS);
+    }
+    if let Some(SurfaceAtmosphere::Weather(kind, _)) = spec.atmosphere {
+        let has_motion = matches!(
+            kind,
+            opentaskbar_widgets::telemetry::WeatherKind::Rain
+                | opentaskbar_widgets::telemetry::WeatherKind::Snow
+                | opentaskbar_widgets::telemetry::WeatherKind::Storm
+        );
+        return (has_motion && decorative_motion_enabled()).then_some(LIVE_FAST_TICK_MS);
     }
     if spec_shows_centiseconds(spec) {
         if spec_timer_is_running(spec) {
@@ -834,6 +947,34 @@ impl FlyoutButton {
     }
 }
 
+/// Semantic state classification for [`FlyoutBlock::StateBanner`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlyoutStateKind {
+    Loading,
+    Empty,
+    Stale,
+    Error,
+    Unconfigured,
+}
+
+/// One column in a weather [`FlyoutBlock::HourlyStrip`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct HourlyForecastItem {
+    pub label: String,
+    pub glyph: u16,
+    pub glyph_color: Rgb,
+    pub temp: String,
+    pub precip_pct: Option<u8>,
+}
+
+/// One vertical column in an interactive [`FlyoutBlock::BarChart`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarChartPoint {
+    pub label: String,
+    pub value: f32,
+    pub display_value: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlyoutBlock {
     /// Prominent hero metric (Clock 28px, Focus 44px, Weather 24px) with optional right metadata.
@@ -1148,6 +1289,87 @@ pub enum FlyoutBlock {
     /// Empty space as tall as this many `GlyphStatRow`s, so a list whose
     /// row count changes keeps the blocks below it in place.
     BlankRows(usize),
+    /// Smart status card for loading, empty, stale/delayed, error, or unconfigured states
+    /// with an optional inline Retry/Settings action pill.
+    StateBanner {
+        kind: FlyoutStateKind,
+        title: String,
+        detail: Option<String>,
+        action_id: Option<u32>,
+        action_label: Option<String>,
+    },
+    /// Compact horizontal hourly weather strip (up to 6 columns in a recessed well).
+    HourlyStrip(Vec<HourlyForecastItem>),
+    /// Flat gallery header row (`article header`): 20px icon + 16px SemiBold title +
+    /// optional right-aligned muted caption, without a boxed icon well.
+    GalleryHeader {
+        glyph: u16,
+        glyph_color: Rgb,
+        title: String,
+        right_caption: Option<String>,
+    },
+    /// Native weather panel summary: location/caption header, large condition icon +
+    /// temperature + condition/feels-like stack, and 3 unboxed hairline-bordered columns.
+    WeatherSummary {
+        location: String,
+        caption: String,
+        glyph: u16,
+        glyph_color: Rgb,
+        temp: String,
+        condition: String,
+        feels_like: Option<String>,
+        columns: Vec<(String, String)>,
+    },
+    /// Compact unboxed daily weather row: condition icon + day on the left, paired
+    /// numeric high/low temperatures aligned right.
+    WeatherForecastRow {
+        glyph: u16,
+        glyph_color: Rgb,
+        day: String,
+        temp_range: String,
+    },
+    /// Daily weather forecast row with shared-scale horizontal temperature range bar.
+    DailyRangeRow {
+        day: String,
+        glyph: u16,
+        glyph_color: Rgb,
+        low: String,
+        high: String,
+        range_start: f32,
+        range_end: f32,
+    },
+    /// Interactive vertical bar chart with hover column highlight and axis readout.
+    BarChart {
+        label: String,
+        bars: Vec<BarChartPoint>,
+        accent: Rgb,
+        unit_suffix: String,
+    },
+    /// Proportional share row with translucent background fill bar and right-aligned tabular value.
+    ShareBarRow {
+        label: String,
+        value: String,
+        share: f32,
+        accent: Rgb,
+    },
+    /// Left-accent-bordered callout block (e.g., latest commit SHA + wrapped message).
+    Callout {
+        accent: Rgb,
+        title: String,
+        body: String,
+    },
+    /// Expandable disclosure row with optional circular monogram avatar, right metadata,
+    /// subtitle, and wrapped detail body when expanded.
+    DisclosureRow {
+        id: u32,
+        title: String,
+        meta: Option<String>,
+        subtitle: String,
+        body: Option<String>,
+        expanded: bool,
+        avatar_initials: Option<String>,
+        avatar_rgb: Option<Rgb>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

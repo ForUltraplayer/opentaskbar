@@ -2371,45 +2371,94 @@ impl WidgetRuntime {
                     *slot = None;
                 }
             }
-            // Exact `WeatherWidget.BuildFlyoutContent`
+            // Live Weather flyout: in-place refresh + open-only precipitation atmosphere cues.
             "weather" => {
-                let snap = self.weather_snapshot_for_widget(background_id, settings);
-                let spec = Self::weather_spec(&snap, settings, is_dark);
-                if show_primary!(spec) == Some(1) {
-                    let city = settings
-                        .weather_city_for_widget(background_id)
-                        .unwrap_or_default();
-                    let place = if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
-                        settings.weather_place.as_ref()
-                    } else {
-                        None
-                    };
-                    telemetry::refresh_weather(
-                        &self.weather_cache_for_widget(background_id, settings),
-                        &city,
-                        place,
-                        true,
-                    );
-                    self.weather_retry_at =
-                        Some(Instant::now() + std::time::Duration::from_secs(30 * 60));
-                }
-            }
-            "currency" => {
-                let init = Self::currency_spec(
-                    &self.currency_widget_display(background_id, settings),
+                let init = Self::weather_spec(
+                    &self.weather_snapshot_for_widget(background_id, settings),
+                    settings,
                     is_dark,
                 );
-                show_live!("currency", init, |event| match event {
+                show_live!("weather", init, |event| match event {
                     LiveEvent::Click(1) => {
-                        self.refresh_currency_pairs(settings, true);
-                        LiveOutcome::Update(Self::currency_spec(
-                            &self.currency_widget_display(background_id, settings),
+                        let city = settings
+                            .weather_city_for_widget(background_id)
+                            .unwrap_or_default();
+                        let place = if city.eq_ignore_ascii_case(settings.weather_city.trim()) {
+                            settings.weather_place.as_ref()
+                        } else {
+                            None
+                        };
+                        telemetry::refresh_weather(
+                            &self.weather_cache_for_widget(background_id, settings),
+                            &city,
+                            place,
+                            true,
+                        );
+                        self.weather_retry_at =
+                            Some(Instant::now() + std::time::Duration::from_secs(30 * 60));
+                        LiveOutcome::Update(Self::weather_spec(
+                            &self.weather_snapshot_for_widget(background_id, settings),
+                            settings,
                             is_dark,
                         ))
                     }
-                    LiveEvent::Update => LiveOutcome::Update(Self::currency_spec(
+                    LiveEvent::Update => LiveOutcome::Update(Self::weather_spec(
+                        &self.weather_snapshot_for_widget(background_id, settings),
+                        settings,
+                        is_dark,
+                    )),
+                    _ => LiveOutcome::Close,
+                });
+            }
+            "currency" => {
+                let mut amount_text = "1".to_owned();
+                let mut swapped = false;
+                let init = Self::currency_spec_with_converter(
+                    &self.currency_widget_display(background_id, settings),
+                    is_dark,
+                    &amount_text,
+                    swapped,
+                );
+                show_live!("currency", init, |event| match event {
+                    LiveEvent::Click(CURRENCY_ACTION_REFRESH) => {
+                        self.refresh_currency_pairs(settings, true);
+                        LiveOutcome::Update(Self::currency_spec_with_converter(
+                            &self.currency_widget_display(background_id, settings),
+                            is_dark,
+                            &amount_text,
+                            swapped,
+                        ))
+                    }
+                    LiveEvent::Click(CURRENCY_ACTION_SWAP) => {
+                        swapped = !swapped;
+                        LiveOutcome::Update(Self::currency_spec_with_converter(
+                            &self.currency_widget_display(background_id, settings),
+                            is_dark,
+                            &amount_text,
+                            swapped,
+                        ))
+                    }
+                    LiveEvent::TextCommit {
+                        id: CURRENCY_INPUT_AMOUNT,
+                        text,
+                    }
+                    | LiveEvent::TextChange {
+                        id: CURRENCY_INPUT_AMOUNT,
+                        text,
+                    } => {
+                        amount_text = text;
+                        LiveOutcome::Update(Self::currency_spec_with_converter(
+                            &self.currency_widget_display(background_id, settings),
+                            is_dark,
+                            &amount_text,
+                            swapped,
+                        ))
+                    }
+                    LiveEvent::Update => LiveOutcome::Update(Self::currency_spec_with_converter(
                         &self.currency_widget_display(background_id, settings),
                         is_dark,
+                        &amount_text,
+                        swapped,
                     )),
                     _ => LiveOutcome::Close,
                 });
@@ -2417,7 +2466,7 @@ impl WidgetRuntime {
             "crypto" => {
                 let mut selected_symbol = settings.crypto_symbol_for_widget(background_id);
                 let mut settings_changed = false;
-                let init = Self::crypto_spec(
+                let init = Self::crypto_spec_with_period(
                     &crypto_display_for_symbol_from_shared(
                         &self.crypto,
                         selected_symbol.as_deref(),
@@ -2425,6 +2474,7 @@ impl WidgetRuntime {
                         true,
                     ),
                     is_dark,
+                    settings.crypto_period_hours(),
                 );
                 let cache = Arc::clone(&self.crypto);
                 show_live!("crypto", init, |event| match event {
@@ -2438,7 +2488,7 @@ impl WidgetRuntime {
                             true,
                             crate::island_quotes::island_quote_enabled(settings, "crypto"),
                         );
-                        LiveOutcome::Update(Self::crypto_spec(
+                        LiveOutcome::Update(Self::crypto_spec_with_period(
                             &crypto_display_for_symbol_from_shared(
                                 &cache,
                                 selected_symbol.as_deref(),
@@ -2446,6 +2496,37 @@ impl WidgetRuntime {
                                 true,
                             ),
                             is_dark,
+                            settings.crypto_period_hours(),
+                        ))
+                    }
+                    LiveEvent::Click(action_id @ 10..=12) => {
+                        let hours = match action_id {
+                            10 => 1,
+                            12 => 168,
+                            _ => 24,
+                        };
+                        if settings.crypto_period_hours() != hours {
+                            settings.set_crypto_period_hours(hours);
+                            settings_changed = true;
+                        }
+                        telemetry::refresh_crypto(
+                            &cache,
+                            &settings.crypto_watchlist(),
+                            &settings.crypto_quote(),
+                            settings.crypto_refresh_minutes(),
+                            hours,
+                            true,
+                            crate::island_quotes::island_quote_enabled(settings, "crypto"),
+                        );
+                        LiveOutcome::Update(Self::crypto_spec_with_period(
+                            &crypto_display_for_symbol_from_shared(
+                                &cache,
+                                selected_symbol.as_deref(),
+                                settings,
+                                true,
+                            ),
+                            is_dark,
+                            hours,
                         ))
                     }
                     LiveEvent::Click(action_id)
@@ -2455,7 +2536,7 @@ impl WidgetRuntime {
                         if let Some(symbol) = settings.crypto_watchlist().get(idx).cloned() {
                             selected_symbol = Some(symbol);
                         }
-                        LiveOutcome::Update(Self::crypto_spec(
+                        LiveOutcome::Update(Self::crypto_spec_with_period(
                             &crypto_display_for_symbol_from_shared(
                                 &cache,
                                 selected_symbol.as_deref(),
@@ -2463,6 +2544,7 @@ impl WidgetRuntime {
                                 true,
                             ),
                             is_dark,
+                            settings.crypto_period_hours(),
                         ))
                     }
                     LiveEvent::Click(action_id) if action_id >= CRYPTO_PIN_ID_BASE => {
@@ -2474,7 +2556,7 @@ impl WidgetRuntime {
                             }
                             selected_symbol = Some(symbol);
                         }
-                        LiveOutcome::Update(Self::crypto_spec(
+                        LiveOutcome::Update(Self::crypto_spec_with_period(
                             &crypto_display_for_symbol_from_shared(
                                 &cache,
                                 selected_symbol.as_deref(),
@@ -2482,9 +2564,10 @@ impl WidgetRuntime {
                                 true,
                             ),
                             is_dark,
+                            settings.crypto_period_hours(),
                         ))
                     }
-                    LiveEvent::Update => LiveOutcome::Update(Self::crypto_spec(
+                    LiveEvent::Update => LiveOutcome::Update(Self::crypto_spec_with_period(
                         &crypto_display_for_symbol_from_shared(
                             &cache,
                             selected_symbol.as_deref(),
@@ -2492,6 +2575,7 @@ impl WidgetRuntime {
                             true,
                         ),
                         is_dark,
+                        settings.crypto_period_hours(),
                     )),
                     _ => LiveOutcome::Close,
                 });
@@ -2503,7 +2587,8 @@ impl WidgetRuntime {
                     .unwrap_or_else(|| settings.stock_market_symbol());
                 let cache = self.stock_market_cache_for(background_id);
                 let display = self.stock_market_widget_display(background_id, settings, true);
-                let init = Self::stock_market_spec(&display, is_dark);
+                let mut show_candles = false;
+                let init = Self::stock_market_spec_with_mode(&display, is_dark, show_candles);
                 let mut settings_changed = false;
                 show_live!("stockmarket", init, |event| match event {
                     LiveEvent::Click(action_id @ 10..=13) => {
@@ -2527,10 +2612,23 @@ impl WidgetRuntime {
                             true,
                             false,
                         );
-                        LiveOutcome::Update(Self::stock_market_spec(
+                        LiveOutcome::Update(Self::stock_market_spec_with_mode(
                             &self.stock_market_widget_display(background_id, settings, true),
                             is_dark,
+                            show_candles,
                         ))
+                    }
+                    LiveEvent::Click(14) => {
+                        show_candles = !show_candles;
+                        LiveOutcome::Update(Self::stock_market_spec_with_mode(
+                            &self.stock_market_widget_display(background_id, settings, true),
+                            is_dark,
+                            show_candles,
+                        ))
+                    }
+                    LiveEvent::Click(2) => {
+                        self.open_settings_for_widget("stockmarket");
+                        LiveOutcome::Close
                     }
                     LiveEvent::Click(1) => {
                         let period = settings.stock_market_period();
@@ -2544,18 +2642,21 @@ impl WidgetRuntime {
                             true,
                             false,
                         );
-                        LiveOutcome::Update(Self::stock_market_spec(
+                        LiveOutcome::Update(Self::stock_market_spec_with_mode(
                             &self.stock_market_widget_display(background_id, settings, true),
                             is_dark,
+                            show_candles,
                         ))
                     }
-                    LiveEvent::Update => LiveOutcome::Update(Self::stock_market_spec(
+                    LiveEvent::Update => LiveOutcome::Update(Self::stock_market_spec_with_mode(
                         &self.stock_market_widget_display(background_id, settings, true),
                         is_dark,
+                        show_candles,
                     )),
-                    _ => LiveOutcome::Update(Self::stock_market_spec(
+                    _ => LiveOutcome::Update(Self::stock_market_spec_with_mode(
                         &self.stock_market_widget_display(background_id, settings, true),
                         is_dark,
+                        show_candles,
                     )),
                 });
                 return Self::flyout_settings_changed("stockmarket", settings_changed);
@@ -2671,11 +2772,13 @@ impl WidgetRuntime {
                 });
             }
             "email" => {
-                let init = self.email_activity_spec(
+                let mut expanded_index: Option<usize> = None;
+                let init = self.email_activity_spec_with_expanded(
                     id,
                     &email_activity_display_from_shared(&self.email_activity),
                     settings,
                     is_dark,
+                    expanded_index,
                 );
                 let cache = Arc::clone(&self.email_activity);
                 show_live!("email", init, |event| match event {
@@ -2712,19 +2815,37 @@ impl WidgetRuntime {
                             settings.email_refresh_minutes(),
                             true,
                         );
-                        LiveOutcome::Update(self.email_activity_spec(
+                        LiveOutcome::Update(self.email_activity_spec_with_expanded(
                             id,
                             &email_activity_display_from_shared(&cache),
                             settings,
                             is_dark,
+                            expanded_index,
                         ))
                     }
-                    LiveEvent::Update => LiveOutcome::Update(self.email_activity_spec(
-                        id,
-                        &email_activity_display_from_shared(&cache),
-                        settings,
-                        is_dark,
-                    )),
+                    LiveEvent::Click(row_id) if row_id >= EMAIL_ROW_ID_BASE => {
+                        let idx = (row_id - EMAIL_ROW_ID_BASE) as usize;
+                        expanded_index = if expanded_index == Some(idx) {
+                            None
+                        } else {
+                            Some(idx)
+                        };
+                        LiveOutcome::Update(self.email_activity_spec_with_expanded(
+                            id,
+                            &email_activity_display_from_shared(&cache),
+                            settings,
+                            is_dark,
+                            expanded_index,
+                        ))
+                    }
+                    LiveEvent::Update =>
+                        LiveOutcome::Update(self.email_activity_spec_with_expanded(
+                            id,
+                            &email_activity_display_from_shared(&cache),
+                            settings,
+                            is_dark,
+                            expanded_index,
+                        )),
                     _ => LiveOutcome::Close,
                 });
             }
@@ -2767,15 +2888,32 @@ impl WidgetRuntime {
                     _ => {}
                 }
             }
-            // Exact `KeyboardLayoutWidget.BuildFlyoutContent` (`BadgeRow` with code pill + full name)
+            // Keyboard layout switcher (`GalleryHeader` + selectable `BadgeRow` list with active checkmark)
             "keyboard" => {
                 let layouts = telemetry::installed_keyboard_layouts();
+                let mut blocks = vec![FlyoutBlock::GalleryHeader {
+                    glyph: 0xe765,
+                    glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
+                    title: loc::t("WidgetKeyboardLayout"),
+                    right_caption: None,
+                }];
+                if layouts.is_empty() {
+                    blocks.push(FlyoutBlock::StateBanner {
+                        kind: flyout::FlyoutStateKind::Empty,
+                        title: loc::t("KeyboardNoLayouts"),
+                        detail: None,
+                        action_id: None,
+                        action_label: None,
+                    });
+                } else {
+                    blocks.extend(self.keyboard_layout_rows(&layouts, KEYBOARD_ROW_BASE));
+                }
                 let spec = FlyoutSpec {
                     atmosphere: None,
-                    title: loc::t("WidgetKeyboardLayout"),
+                    title: String::new(),
                     subtitle: None,
-                    width_dips: 268.0,
-                    blocks: self.keyboard_layout_rows(&layouts, KEYBOARD_ROW_BASE),
+                    width_dips: 296.0,
+                    blocks,
                 };
                 if let Some(act) = show_primary!(spec)
                     && act >= KEYBOARD_ROW_BASE

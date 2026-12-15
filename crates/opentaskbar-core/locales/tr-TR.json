@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Dock görünümü",
     "PeriodProgressChipModeBoth": "Çubuk ve yüzde",
     "PeriodProgressChipModeBar": "Yalnızca çubuk",
-    "PeriodProgressChipModePercent": "Yalnızca yüzde"
+    "PeriodProgressChipModePercent": "Yalnızca yüzde",
+    "KeyboardNoLayouts": "Klavye düzeni algılanmadı",
+    "FlyoutRetry": "Yeniden dene",
+    "FlyoutDelayedData": "Gecikmeli veya önbellekteki veri",
+    "FlyoutNoData": "Henüz veri yok",
+    "StockChartLine": "Çizgi",
+    "StockChartCandle": "Mum",
+    "StockDayRange": "Günlük aralık",
+    "StockPeriodToday": "Bugün",
+    "StockPeriodPastWeek": "Son hafta",
+    "StockPeriodPastMonth": "Son ay",
+    "StockPeriodPastYear": "Son yıl"
   },
   "widgets": {
     "IslandDoNotDisturb": "Rahatsız etme",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Ayarlara Git →",
     "EmailInboxFolder": "Gelen Kutusu",
     "SocialFollowerTokenLabel": "API belirteci",
-    "SocialFollowerTokenPlaceholder": "API belirtecini gir"
+    "SocialFollowerTokenPlaceholder": "API belirtecini gir",
+    "CurrencyConvertAmount": "Tutar",
+    "CurrencySwapDirection": "Değiştir",
+    "CurrencyConvertedResult": "Çevrilen",
+    "CryptoPeriodHourShort": "1S",
+    "CryptoPeriodDayShort": "24S",
+    "CryptoPeriodWeekShort": "7G",
+    "GitStatusAheadBehind": "İleride / geride",
+    "DeveloperLastWeeksCount": "Son {0} hafta",
+    "DeveloperContributionsTotal": "{0} katkı",
+    "EmailInboxDetails": "Hesap ayrıntıları"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "İlçe / semt",
     "WeatherPlaceWholeCity": "Tüm şehir",
-    "WeatherPlaceSearchPlaceholder": "İlçe veya semt adı yazın..."
+    "WeatherPlaceSearchPlaceholder": "İlçe veya semt adı yazın...",
+    "WeatherHourly": "Saatlik",
+    "WeatherForecastDaily": "Günlük tahmin"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Sabitlenmiş arka plan uygulamalarını yalnızca menüde göster",

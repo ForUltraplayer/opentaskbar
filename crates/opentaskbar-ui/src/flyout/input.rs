@@ -32,15 +32,15 @@ fn advance_slider(
     (next != current, next != f32::from(hot))
 }
 
-fn animation_idle(opening_or_closing: bool, hover: bool) -> bool {
-    !opening_or_closing && !hover
+fn animation_idle(opening_or_closing: bool, hover: bool, height: bool) -> bool {
+    !opening_or_closing && !hover && !height
 }
 
 #[test]
 fn hover_outlives_opening_and_redraws_both_endpoints() {
     let mut values = std::collections::HashMap::new();
     let (changed, pending) = advance_slider(&mut values, 1, true, 30.0, 120);
-    assert!(changed && !animation_idle(false, pending));
+    assert!(changed && !animation_idle(false, pending, false));
     assert_eq!(
         advance_slider(&mut values, 1, true, 90.0, 120),
         (true, false)
@@ -54,8 +54,9 @@ fn hover_outlives_opening_and_redraws_both_endpoints() {
         advance_slider(&mut values, 1, false, 120.0, 120),
         (true, false)
     );
-    assert!(values.is_empty());
-    assert!(animation_idle(false, false));
+    assert_eq!(values.len(), 0);
+    assert!(animation_idle(false, false, false));
+    assert!(!animation_idle(false, false, true));
     assert_eq!(advance_slider(&mut values, 1, true, 0.0, 0), (true, false));
 }
 
@@ -452,60 +453,31 @@ impl FlyoutState<'_> {
         self.targets = targets;
         self.keyboard_index = focused.and_then(|old| matching_target_index(&self.targets, old));
         if width_px != self.width_px || new_height_px != self.height_px {
-            self.width_px = width_px;
-            self.height_px = new_height_px;
-            if self.use_anchor_position {
-                let (nx, ny) = flyout_origin(
-                    self.edge,
-                    &self.screen,
-                    self.anchor_x_px,
-                    self.anchor_y_px,
-                    width_px,
-                    new_height_px,
-                    margin,
-                );
-                self.x_px = nx;
-                self.target_y_px = ny;
+            let can_animate_height = width_px == self.width_px
+                && new_height_px != self.height_px
+                && !self.closing
+                && FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed);
+            if can_animate_height {
+                let transition =
+                    HeightTransition::new(self.height_px, new_height_px, Instant::now());
+                let timer_ok = self.animating
+                    || self.hover_anim
+                    || self.height_anim.is_some()
+                    || unsafe { SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) }
+                        != 0;
+                if timer_ok {
+                    self.height_anim = Some(transition);
+                    self.viewport_h_px = (self.height_px - ct - pad).max(1);
+                } else {
+                    self.height_anim = None;
+                    self.apply_window_size(width_px, new_height_px, margin);
+                }
             } else {
-                let left = self.screen.left + margin;
-                let max_x = (self.screen.right - width_px - margin).max(left);
-                self.x_px = self.x_px.clamp(left, max_x);
-                let top = self.screen.top + margin;
-                let max_y = (self.screen.bottom - new_height_px - margin).max(top);
-                self.target_y_px = self.target_y_px.clamp(top, max_y);
+                self.height_anim = None;
+                self.apply_window_size(width_px, new_height_px, margin);
             }
-            let offset = if self.animating && !self.closing && self.slide_px != 0 {
-                let elapsed = self.anim_start.elapsed().as_secs_f32() * 1000.0;
-                let t = (elapsed / OPEN_ANIM_MS).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - t).powi(3);
-                ((1.0 - eased) * self.slide_px as f32).round() as i32
-            } else {
-                0
-            };
-            let (dx, dy) = slide_offset(self.edge, offset);
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    std::ptr::null_mut(),
-                    self.x_px + dx,
-                    self.target_y_px + dy,
-                    width_px,
-                    new_height_px,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-            if let Some(ref mut glass) = self.spatial_glass {
-                glass.sync_rect(
-                    0.0,
-                    0.0,
-                    width_px as f32,
-                    new_height_px as f32,
-                    (8.0 * self.dpi).round(),
-                    self.dpi,
-                    0.0,
-                    0.0,
-                );
-            }
+        } else {
+            self.height_anim = None;
         }
         self.scroll_y = self.scroll_y.clamp(0, self.max_scroll());
         self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
@@ -565,6 +537,20 @@ impl FlyoutState<'_> {
                     return;
                 }
                 self.last_battery_sample = Instant::now();
+            }
+            if matches!(
+                self.spec.atmosphere,
+                Some(crate::atmosphere::SurfaceAtmosphere::Weather(
+                    opentaskbar_widgets::telemetry::WeatherKind::Rain
+                        | opentaskbar_widgets::telemetry::WeatherKind::Snow
+                        | opentaskbar_widgets::telemetry::WeatherKind::Storm,
+                    _
+                ))
+            ) {
+                if decorative_motion_enabled() {
+                    unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                }
+                return;
             }
             self.dispatch_live(LiveEvent::Update);
         }
@@ -726,6 +712,7 @@ impl FlyoutState<'_> {
         // which a close keeps alive and the producer below clears for that reason).
         self.hover_anim = false;
         self.hover_t.clear();
+        self.height_anim = None;
         self.close_from = self.opacity;
         self.closing = true;
         self.cancel_tray_click();
@@ -797,29 +784,100 @@ impl FlyoutState<'_> {
             }
         }
     }
+    fn apply_window_size(&mut self, width_px: i32, height_px: i32, margin: i32) {
+        let prev_h = self.height_px;
+        let (nx, ny) = flyout_origin_for_height(
+            self.edge,
+            self.use_anchor_position,
+            &self.screen,
+            self.anchor_x_px,
+            self.anchor_y_px,
+            width_px,
+            height_px,
+            self.x_px,
+            self.target_y_px,
+            prev_h,
+            margin,
+        );
+        self.width_px = width_px;
+        self.height_px = height_px;
+        self.x_px = nx;
+        self.target_y_px = ny;
+        let pad = (FLYOUT_PAD_DIPS * self.dpi).round() as i32;
+        self.viewport_h_px = (height_px - self.content_top_px - pad).max(1);
+        self.scroll_y = self.scroll_y.clamp(0, self.max_scroll());
+        let (dx, dy) = if self.animating && !self.closing && self.slide_px != 0 {
+            let elapsed = self.anim_start.elapsed().as_secs_f32() * 1000.0;
+            let (_, dx, dy) = flyout_open_motion_frame(self.edge, elapsed, self.slide_px, true);
+            (dx, dy)
+        } else {
+            (0, 0)
+        };
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                self.x_px + dx,
+                self.target_y_px + dy,
+                width_px,
+                height_px,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        if let Some(ref mut glass) = self.spatial_glass {
+            glass.sync_rect(
+                0.0,
+                0.0,
+                width_px as f32,
+                height_px as f32,
+                (8.0 * self.dpi).round(),
+                self.dpi,
+                0.0,
+                0.0,
+            );
+        }
+    }
+
+    pub(crate) fn step_height_animation(&mut self) {
+        let Some(anim) = self.height_anim else {
+            return;
+        };
+        let (next_h, finished) = anim.sample_at(Instant::now());
+        if finished {
+            self.height_anim = None;
+        }
+        if next_h != self.height_px {
+            let margin = (10.0 * self.dpi).round() as i32;
+            self.apply_window_size(self.width_px, next_h, margin);
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
     pub(crate) fn step_animation(&mut self) {
         if !self.animating {
             return;
         }
-        let ms = if self.closing {
-            CLOSE_ANIM_MS
+        let animate = FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed);
+        let (alpha, dx, dy, finished) = if self.closing {
+            let t = if animate {
+                (self.anim_start.elapsed().as_secs_f32() * 1000.0 / CLOSE_ANIM_MS).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let alpha = self.close_from * (1.0 - t * t);
+            let (dx, dy) = slide_offset(
+                self.edge,
+                ((1.0 - alpha) * self.slide_px as f32).round() as i32,
+            );
+            (alpha, dx, dy, t >= 1.0)
         } else {
-            OPEN_ANIM_MS
+            let elapsed_ms = self.anim_start.elapsed().as_secs_f32() * 1000.0;
+            let (alpha, dx, dy) =
+                flyout_open_motion_frame(self.edge, elapsed_ms, self.slide_px, animate);
+            (alpha, dx, dy, !animate || elapsed_ms >= OPEN_ANIM_MS)
         };
-        let t = if FLYOUT_ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
-            (self.anim_start.elapsed().as_secs_f32() * 1000.0 / ms).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let alpha = if self.closing {
-            self.close_from * (1.0 - t * t)
-        } else {
-            1.0 - (1.0 - t).powi(3)
-        };
-        let (dx, dy) = slide_offset(
-            self.edge,
-            ((1.0 - alpha) * self.slide_px as f32).round() as i32,
-        );
         self.apply_alpha(alpha);
         unsafe {
             SetWindowPos(
@@ -832,7 +890,7 @@ impl FlyoutState<'_> {
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
-        if t >= 1.0 {
+        if finished {
             self.animating = false;
             if self.closing {
                 self.done.store(true, Ordering::Release);
@@ -1435,7 +1493,14 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if state.hover_anim {
                 state.step_hover_animation(Instant::now(), false);
             }
-            if animation_idle(state.animating, state.hover_anim) {
+            if state.height_anim.is_some() {
+                state.step_height_animation();
+            }
+            if animation_idle(
+                state.animating,
+                state.hover_anim,
+                state.height_anim.is_some(),
+            ) {
                 unsafe {
                     KillTimer(hwnd, TIMER_ANIM);
                 }

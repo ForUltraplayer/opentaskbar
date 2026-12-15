@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Отображение в доке",
     "PeriodProgressChipModeBoth": "Шкала и процент",
     "PeriodProgressChipModeBar": "Только шкала",
-    "PeriodProgressChipModePercent": "Только процент"
+    "PeriodProgressChipModePercent": "Только процент",
+    "KeyboardNoLayouts": "Раскладки клавиатуры не обнаружены",
+    "FlyoutRetry": "Повторить",
+    "FlyoutDelayedData": "Устаревшие или кэшированные данные",
+    "FlyoutNoData": "Данных пока нет",
+    "StockChartLine": "Линия",
+    "StockChartCandle": "Свечи",
+    "StockDayRange": "Дневной диапазон",
+    "StockPeriodToday": "Сегодня",
+    "StockPeriodPastWeek": "За неделю",
+    "StockPeriodPastMonth": "За месяц",
+    "StockPeriodPastYear": "За год"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ Ð±ÐµÑÐ¿Ð¾ÐºÐ¾Ð¸ÑÑ",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Открыть Настройки →",
     "EmailInboxFolder": "Входящие",
     "SocialFollowerTokenLabel": "Токен API",
-    "SocialFollowerTokenPlaceholder": "Введите токен API"
+    "SocialFollowerTokenPlaceholder": "Введите токен API",
+    "CurrencyConvertAmount": "Сумма",
+    "CurrencySwapDirection": "Поменять",
+    "CurrencyConvertedResult": "Сконвертировано",
+    "CryptoPeriodHourShort": "1 ч",
+    "CryptoPeriodDayShort": "24 ч",
+    "CryptoPeriodWeekShort": "7 дн",
+    "GitStatusAheadBehind": "Впереди / позади",
+    "DeveloperLastWeeksCount": "Последние {0} нед.",
+    "DeveloperContributionsTotal": "{0} вкладов",
+    "EmailInboxDetails": "Данные аккаунта"
   },
   "common": {
     "SearchButtonColor": "Цвет значка поиска",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Район / квартал",
     "WeatherPlaceWholeCity": "Весь город",
-    "WeatherPlaceSearchPlaceholder": "Введите название района..."
+    "WeatherPlaceSearchPlaceholder": "Введите название района...",
+    "WeatherHourly": "Почасово",
+    "WeatherForecastDaily": "Прогноз на день"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Закреплённые фоновые приложения только в меню",

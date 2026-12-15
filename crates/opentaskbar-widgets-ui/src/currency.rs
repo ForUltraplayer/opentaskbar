@@ -7,7 +7,10 @@ use super::telemetry::{self, CurrencyCache, CurrencyQuoteSnapshot, CurrencyStatu
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CurrencyDisplay {
     pub pair: String,
+    pub base: String,
+    pub quote: String,
     pub rate: Option<String>,
+    pub rate_value: Option<f64>,
     pub change: Option<String>,
     pub change_positive: bool,
     pub stale: bool,
@@ -16,6 +19,50 @@ pub struct CurrencyDisplay {
     pub high_30d: Option<String>,
     pub low_30d: Option<String>,
     pub history: Vec<Option<f32>>,
+}
+
+/// Action IDs for the interactive Currency flyout converter.
+pub const CURRENCY_ACTION_REFRESH: u32 = 1;
+pub const CURRENCY_INPUT_AMOUNT: u32 = 20;
+pub const CURRENCY_ACTION_SWAP: u32 = 21;
+
+/// Formats the live bidirectional conversion result (`amount` in `base -> quote`,
+/// or `quote -> base` when `swapped` is true). Returns `"—"` if the rate or input
+/// is missing, zero, negative, or non-finite.
+#[must_use]
+pub fn format_converted_currency(
+    amount_text: &str,
+    rate_value: Option<f64>,
+    swapped: bool,
+    base: &str,
+    quote: &str,
+) -> String {
+    let Some(rate) = rate_value.filter(|r| r.is_finite() && *r > 0.0) else {
+        return "—".to_owned();
+    };
+    let normalized = amount_text.trim().replace(',', ".");
+    let Ok(amount) = normalized.parse::<f64>() else {
+        return "—".to_owned();
+    };
+    if !amount.is_finite() || amount < 0.0 {
+        return "—".to_owned();
+    }
+    let converted = if swapped {
+        amount / rate
+    } else {
+        amount * rate
+    };
+    if !converted.is_finite() {
+        return "—".to_owned();
+    }
+    let target = if swapped { base } else { quote };
+    let decimals = if converted >= 1.0 { 2 } else { 4 };
+    let num = format_decimal(converted, decimals, 2);
+    if target.is_empty() {
+        num
+    } else {
+        format!("{num} {target}")
+    }
 }
 
 pub fn currency_display(cache: &CurrencyCache, settings: &DockSettings) -> CurrencyDisplay {
@@ -109,6 +156,8 @@ fn build_currency_display(
     let status_key = status_key(cache.status);
     let mut display = CurrencyDisplay {
         pair,
+        base: base.to_owned(),
+        quote: quote.to_owned(),
         status_key,
         stale: cache.status == CurrencyStatus::Stale,
         ..CurrencyDisplay::default()
@@ -125,6 +174,8 @@ fn apply_snapshot(
     settings: &DockSettings,
 ) {
     display.rate = Some(format_rate(snapshot.rate));
+    display.rate_value =
+        (snapshot.rate.is_finite() && snapshot.rate > 0.0).then_some(snapshot.rate);
     if settings.currency_show_change() {
         display.change = snapshot.change_percent.map(format_percent);
         display.change_positive = snapshot.change_percent.is_some_and(|value| value >= 0.0);

@@ -1475,3 +1475,243 @@ fn quote_row_targets_separate_body_and_pin_hit_rects() {
     assert!(targets[0].rect.left < targets[0].rect.right);
     assert!(targets[1].rect.left < targets[1].rect.right);
 }
+
+#[test]
+fn open_motion_frame_follows_each_dock_edge_and_snaps_under_reduced_motion() {
+    use super::{OPEN_ANIM_MS, flyout_open_motion_frame};
+
+    // t = 0 starts offset toward the source edge with 0 opacity.
+    assert_eq!(
+        flyout_open_motion_frame(FlyoutEdge::Bottom, 0.0, 10, true),
+        (0.0, 0, 10)
+    );
+    assert_eq!(
+        flyout_open_motion_frame(FlyoutEdge::Top, 0.0, 10, true),
+        (0.0, 0, -10)
+    );
+    assert_eq!(
+        flyout_open_motion_frame(FlyoutEdge::Left, 0.0, 10, true),
+        (0.0, -10, 0)
+    );
+    assert_eq!(
+        flyout_open_motion_frame(FlyoutEdge::Right, 0.0, 10, true),
+        (0.0, 10, 0)
+    );
+
+    // Mid-flight progresses smoothly toward (1.0, 0, 0).
+    let (mid_alpha, mid_dx, mid_dy) =
+        flyout_open_motion_frame(FlyoutEdge::Bottom, OPEN_ANIM_MS * 0.5, 10, true);
+    assert!(mid_alpha > 0.5 && mid_alpha < 1.0);
+    assert_eq!(mid_dx, 0);
+    assert!(mid_dy > 0 && mid_dy < 10);
+
+    // Settled frame and reduced-motion frame snap cleanly to (1.0, 0, 0).
+    assert_eq!(
+        flyout_open_motion_frame(FlyoutEdge::Bottom, OPEN_ANIM_MS, 10, true),
+        (1.0, 0, 0)
+    );
+    assert_eq!(
+        flyout_open_motion_frame(FlyoutEdge::Left, 0.0, 10, false),
+        (1.0, 0, 0)
+    );
+}
+
+#[test]
+fn height_transition_eases_and_preserves_anchor_edge() {
+    use super::{HEIGHT_ANIM_MS, HeightTransition, flyout_origin_for_height};
+
+    let t0 = Instant::now();
+    let anim = HeightTransition::new(200, 320, t0);
+    let (h_start, done_start) = anim.sample_at(t0);
+    assert_eq!(h_start, 200);
+    assert!(!done_start);
+
+    let (h_mid, done_mid) =
+        anim.sample_at(t0 + Duration::from_millis((HEIGHT_ANIM_MS * 0.5) as u64));
+    assert!(h_mid > 260 && h_mid < 320);
+    assert!(!done_mid);
+
+    let (h_end, done_end) = anim.sample_at(t0 + Duration::from_millis(HEIGHT_ANIM_MS as u64 + 5));
+    assert_eq!(h_end, 320);
+    assert!(done_end);
+
+    let screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    // Bottom-anchored dock keeps bottom edge pinned as height grows upward.
+    let (_, y_small) = flyout_origin_for_height(
+        FlyoutEdge::Bottom,
+        true,
+        &screen,
+        960,
+        980,
+        340,
+        200,
+        0,
+        0,
+        200,
+        10,
+    );
+    let (_, y_tall) = flyout_origin_for_height(
+        FlyoutEdge::Bottom,
+        true,
+        &screen,
+        960,
+        980,
+        340,
+        320,
+        0,
+        0,
+        200,
+        10,
+    );
+    assert_eq!(y_small + 200, y_tall + 320);
+
+    // Top-anchored dock keeps top edge pinned as height grows downward.
+    let (_, top_small) = flyout_origin_for_height(
+        FlyoutEdge::Top,
+        true,
+        &screen,
+        960,
+        60,
+        340,
+        200,
+        0,
+        0,
+        200,
+        10,
+    );
+    let (_, top_tall) = flyout_origin_for_height(
+        FlyoutEdge::Top,
+        true,
+        &screen,
+        960,
+        60,
+        340,
+        320,
+        0,
+        0,
+        200,
+        10,
+    );
+    assert_eq!(top_small, top_tall);
+}
+
+#[test]
+fn additive_flyout_blocks_report_consistent_heights_and_hit_targets() {
+    use super::{BarChartPoint, FlyoutStateKind, HourlyForecastItem};
+
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 340.0,
+        blocks: vec![
+            FlyoutBlock::StateBanner {
+                kind: FlyoutStateKind::Error,
+                title: "Connection failed".to_owned(),
+                detail: Some("Could not reach endpoint".to_owned()),
+                action_id: Some(41),
+                action_label: Some("Retry".to_owned()),
+            },
+            FlyoutBlock::HourlyStrip(vec![
+                HourlyForecastItem {
+                    label: "15:00".to_owned(),
+                    glyph: 0xE753,
+                    glyph_color: (200, 220, 255),
+                    temp: "8°".to_owned(),
+                    precip_pct: Some(30),
+                },
+                HourlyForecastItem {
+                    label: "16:00".to_owned(),
+                    glyph: 0xE706,
+                    glyph_color: (255, 210, 120),
+                    temp: "9°".to_owned(),
+                    precip_pct: None,
+                },
+            ]),
+            FlyoutBlock::DailyRangeRow {
+                day: "Wed".to_owned(),
+                glyph: 0xE753,
+                glyph_color: (200, 220, 255),
+                low: "1°".to_owned(),
+                high: "9°".to_owned(),
+                range_start: 0.1,
+                range_end: 0.85,
+            },
+            FlyoutBlock::BarChart {
+                label: "Visitors".to_owned(),
+                bars: vec![
+                    BarChartPoint {
+                        label: "Mon".to_owned(),
+                        value: 120.0,
+                        display_value: "120".to_owned(),
+                    },
+                    BarChartPoint {
+                        label: "Tue".to_owned(),
+                        value: 240.0,
+                        display_value: "240".to_owned(),
+                    },
+                ],
+                accent: (116, 226, 196),
+                unit_suffix: String::new(),
+            },
+            FlyoutBlock::ShareBarRow {
+                label: "Direct".to_owned(),
+                value: "48%".to_owned(),
+                share: 0.48,
+                accent: (116, 226, 196),
+            },
+            FlyoutBlock::Callout {
+                accent: (166, 203, 255),
+                title: "7d615e75".to_owned(),
+                body: "Unify dock flyout surfaces".to_owned(),
+            },
+            FlyoutBlock::DisclosureRow {
+                id: 55,
+                title: "Inbox".to_owned(),
+                meta: Some("3".to_owned()),
+                subtitle: "account@example.com".to_owned(),
+                body: Some("Connected and synced".to_owned()),
+                expanded: false,
+                avatar_initials: Some("AC".to_owned()),
+                avatar_rgb: Some((60, 120, 210)),
+            },
+        ],
+    };
+
+    let (_, collapsed_h, targets) = layout_flyout(&spec, 340, 1.0);
+    assert!(collapsed_h > 300);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].id, 41);
+    assert_eq!(targets[1].id, 55);
+
+    let mut expanded_spec = spec;
+    if let Some(FlyoutBlock::DisclosureRow { expanded, .. }) = expanded_spec.blocks.last_mut() {
+        *expanded = true;
+    }
+    let (_, expanded_h, _) = layout_flyout(&expanded_spec, 340, 1.0);
+    assert!(expanded_h > collapsed_h);
+}
+
+#[test]
+fn clear_weather_atmosphere_never_arms_live_tick() {
+    use super::live_tick_ms_for_spec;
+    use crate::atmosphere::{SkyTime, SurfaceAtmosphere};
+    use opentaskbar_widgets::telemetry::WeatherKind;
+
+    let clear = FlyoutSpec {
+        atmosphere: Some(SurfaceAtmosphere::Weather(
+            WeatherKind::Clear,
+            SkyTime::from_minutes(720),
+        )),
+        title: String::new(),
+        subtitle: None,
+        width_dips: 320.0,
+        blocks: Vec::new(),
+    };
+    assert_eq!(live_tick_ms_for_spec(&clear), None);
+}

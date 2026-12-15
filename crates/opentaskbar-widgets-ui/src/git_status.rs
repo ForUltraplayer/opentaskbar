@@ -189,65 +189,81 @@ impl WidgetRuntime {
         settings: &DockSettings,
         is_dark: bool,
     ) -> FlyoutSpec {
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
-            glyph: 0xe756,
-            glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
-            title: loc::t("WidgetGitStatus"),
-            subtitle: Some(
-                display
-                    .repository_name
-                    .clone()
-                    .unwrap_or_else(|| loc::t(display.state_key)),
-            ),
-            right_value: display.branch.clone(),
+        let pal = opentaskbar_design::palette(is_dark);
+        let status_summary = match display.changed_files {
+            Some(0) => loc::t("GitStatusClean"),
+            Some(count) => loc::t_fmt("GitStatusChangedFiles", &[&count.to_string()]),
+            None => loc::t(display.state_key),
+        };
+        let header_color = match display.changed_files {
+            Some(0) => pal.success,
+            Some(_) => pal.warning,
+            None => pal.widget_accent,
+        };
+        let mut blocks = vec![FlyoutBlock::GalleryHeader {
+            glyph: 0xe943,
+            glyph_color: header_color,
+            title: display
+                .repository_name
+                .clone()
+                .unwrap_or_else(|| loc::t("WidgetGitStatus")),
+            right_caption: None,
         }];
         if let Some(branch) = &display.branch {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("GitStatusBranch"),
+            blocks.push(FlyoutBlock::Hero {
                 value: branch.clone(),
+                right_meta: Some(status_summary),
+                caption: None,
+                large: false,
+                centered: false,
             });
+        } else {
+            blocks.push(FlyoutBlock::Note(status_summary));
         }
         if let (Some(ahead), Some(behind)) = (display.ahead, display.behind) {
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("GitStatusSync"),
-                value: format!("↑{ahead} · ↓{behind}"),
-            });
-        }
-        if let Some(changed_files) = display.changed_files {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("GitStatusChanges"),
-                value: if changed_files == 0 {
-                    loc::t("GitStatusClean")
-                } else {
-                    loc::t_fmt("GitStatusChangedFiles", &[&changed_files.to_string()])
-                },
+                label: loc::t("GitStatusAheadBehind"),
+                value: format!("{ahead} / {behind}"),
             });
         }
         if let Some(commit_sha) = &display.last_commit_sha {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("GitStatusLastCommit"),
-                value: commit_sha.clone(),
+            blocks.push(FlyoutBlock::Callout {
+                accent: pal.widget_blue,
+                title: commit_sha.clone(),
+                body: display.last_commit_subject.clone().unwrap_or_default(),
             });
-        }
-        if let Some(subject) = &display.last_commit_subject {
+        } else if let Some(subject) = &display.last_commit_subject {
             blocks.push(FlyoutBlock::Note(subject.clone()));
         }
-        if display.changed_files.is_none() || display.stale {
-            blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
+        if display.changed_files.is_none() {
+            let kind = match display.state_key {
+                "GitStatusChooseRepository" => flyout::FlyoutStateKind::Unconfigured,
+                "GitStatusLoading" => flyout::FlyoutStateKind::Loading,
+                _ => flyout::FlyoutStateKind::Error,
+            };
+            blocks.push(FlyoutBlock::StateBanner {
+                kind,
+                title: loc::t(display.state_key),
+                detail: None,
+                action_id: (kind == flyout::FlyoutStateKind::Error).then_some(2),
+                action_label: (kind == flyout::FlyoutStateKind::Error)
+                    .then(|| loc::t("FlyoutRetry")),
+            });
+        } else if display.stale {
+            blocks.push(FlyoutBlock::StateBanner {
+                kind: flyout::FlyoutStateKind::Stale,
+                title: loc::t("FlyoutDelayedData"),
+                detail: Some(loc::t(display.state_key)),
+                action_id: Some(2),
+                action_label: Some(loc::t("FlyoutRetry")),
+            });
         }
-        let mut actions = Vec::new();
-        if !settings.git_status_repo_path().is_empty() || display.repository_name.is_some() {
-            actions.push(
-                FlyoutButton::new(1, loc::t("GitStatusOpenRepository"), false).with_glyph(0xE8A7),
-            );
-        }
-        actions.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
-        blocks.push(FlyoutBlock::ButtonBar(actions));
+        let _ = settings;
         FlyoutSpec {
             atmosphere: None,
             title: String::new(),
             subtitle: None,
-            width_dips: 440.0,
+            width_dips: 344.0,
             blocks,
         }
     }

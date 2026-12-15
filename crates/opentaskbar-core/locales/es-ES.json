@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "Vista en el dock",
     "PeriodProgressChipModeBoth": "Barra y porcentaje",
     "PeriodProgressChipModeBar": "Solo barra",
-    "PeriodProgressChipModePercent": "Solo porcentaje"
+    "PeriodProgressChipModePercent": "Solo porcentaje",
+    "KeyboardNoLayouts": "No se detectaron distribuciones de teclado",
+    "FlyoutRetry": "Reintentar",
+    "FlyoutDelayedData": "Datos retrasados o en caché",
+    "FlyoutNoData": "Aún no hay datos",
+    "StockChartLine": "Línea",
+    "StockChartCandle": "Velas",
+    "StockDayRange": "Rango del día",
+    "StockPeriodToday": "Hoy",
+    "StockPeriodPastWeek": "Última semana",
+    "StockPeriodPastMonth": "Último mes",
+    "StockPeriodPastYear": "Último año"
   },
   "widgets": {
     "IslandDoNotDisturb": "No molestar",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "Ir a Ajustes →",
     "EmailInboxFolder": "Bandeja de entrada",
     "SocialFollowerTokenLabel": "Token de API",
-    "SocialFollowerTokenPlaceholder": "Introduce el token de API"
+    "SocialFollowerTokenPlaceholder": "Introduce el token de API",
+    "CurrencyConvertAmount": "Cantidad",
+    "CurrencySwapDirection": "Intercambiar",
+    "CurrencyConvertedResult": "Convertido",
+    "CryptoPeriodHourShort": "1 h",
+    "CryptoPeriodDayShort": "24 h",
+    "CryptoPeriodWeekShort": "7 d",
+    "GitStatusAheadBehind": "Adelante / atrás",
+    "DeveloperLastWeeksCount": "Últimas {0} semanas",
+    "DeveloperContributionsTotal": "{0} contribuciones",
+    "EmailInboxDetails": "Detalles de la cuenta"
   },
   "common": {
     "SearchButtonColor": "Color del icono de búsqueda",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "Distrito / barrio",
     "WeatherPlaceWholeCity": "Toda la ciudad",
-    "WeatherPlaceSearchPlaceholder": "Escribe el nombre del distrito o barrio..."
+    "WeatherPlaceSearchPlaceholder": "Escribe el nombre del distrito o barrio...",
+    "WeatherHourly": "Por hora",
+    "WeatherForecastDaily": "Pronóstico diario"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "Apps en segundo plano ancladas solo en el menú",

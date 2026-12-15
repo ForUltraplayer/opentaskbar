@@ -36,6 +36,7 @@ pub struct FlyoutState<'a> {
     pub(crate) close_from: f32,
     pub(crate) closing: bool,
     pub(crate) animating: bool,
+    pub(crate) height_anim: Option<HeightTransition>,
     pub(crate) suppress_blur: bool,
     /// Dynamic blur guard: `true` while an external native menu is visible.
     /// Reset to `base_stays_open` when that menu closes.

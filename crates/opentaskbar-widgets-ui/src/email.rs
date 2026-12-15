@@ -218,6 +218,9 @@ pub fn email_chip_text(display: &EmailActivityDisplay) -> (String, String) {
     (top, bottom)
 }
 
+/// Base click ID for expandable inbox account rows in the Email flyout (`100..`).
+pub const EMAIL_ROW_ID_BASE: u32 = 100;
+
 impl WidgetRuntime {
     pub fn email_activity_spec(
         &self,
@@ -225,6 +228,17 @@ impl WidgetRuntime {
         display: &EmailActivityDisplay,
         settings: &DockSettings,
         is_dark: bool,
+    ) -> FlyoutSpec {
+        self.email_activity_spec_with_expanded(widget_id, display, settings, is_dark, None)
+    }
+
+    pub fn email_activity_spec_with_expanded(
+        &self,
+        widget_id: &str,
+        display: &EmailActivityDisplay,
+        settings: &DockSettings,
+        is_dark: bool,
+        expanded_index: Option<usize>,
     ) -> FlyoutSpec {
         // A per-account chip (`email:<n>`) opens on its own account; the plain
         // `email` chip keeps the aggregate view unchanged.
@@ -238,58 +252,81 @@ impl WidgetRuntime {
         } else {
             loc::t_fmt("EmailConnectedAccounts", &[&account_count.to_string()])
         };
-        let mut blocks = vec![FlyoutBlock::HeroHeader {
-            glyph: 0xe7f4,
-            glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
-            title: loc::t("WidgetEmail"),
-            subtitle: Some(subtitle),
-            right_value: Some(match specific {
-                Some(account) if account_count > 1 => email_unread_text(account),
-                _ => display.total_unread.map_or_else(
-                    || loc::t(display.state_key),
-                    |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
-                ),
-            }),
-        }];
-        if specific.is_none_or(|_| account_count <= 1)
-            && let Some(count) = display.total_unread
-        {
-            blocks.push(FlyoutBlock::MetricColumns(vec![(
-                loc::t("EmailUnread"),
-                count.to_string(),
-            )]));
-        }
+        let mut blocks = vec![
+            FlyoutBlock::GalleryHeader {
+                glyph: 0xe715,
+                glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
+                title: loc::t("WidgetEmail"),
+                right_caption: Some(match specific {
+                    Some(account) if account_count > 1 => email_unread_text(account),
+                    _ => display.total_unread.map_or_else(
+                        || "—".to_owned(),
+                        |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
+                    ),
+                }),
+            },
+            // Keep the localized account summary on a full-width wrapped line so it
+            // never ellipsizes beside the unread count in the header.
+            FlyoutBlock::Note(subtitle),
+        ];
         let shown_accounts: Vec<&telemetry::EmailAccountSnapshot> =
             match specific.filter(|_| account_count > 1) {
                 Some(account) => vec![account],
                 None => display.accounts.iter().collect(),
             };
-        for account in shown_accounts {
-            blocks.push(FlyoutBlock::StatRow {
-                label: account.address.clone(),
-                value: email_account_value(account),
+        for (idx, account) in shown_accounts.iter().enumerate() {
+            let status_detail = format!(
+                "{} · {}",
+                account.provider.brand_name(),
+                loc::t(email_account_state_key(account.state))
+            );
+            let expanded = expanded_index == Some(idx);
+            blocks.push(FlyoutBlock::DisclosureRow {
+                id: EMAIL_ROW_ID_BASE + idx as u32,
+                title: account.provider.brand_name().to_owned(),
+                meta: Some(email_account_value(account)),
+                subtitle: account.address.clone(),
+                body: Some(format!("{}: {status_detail}", loc::t("EmailInboxDetails"))),
+                expanded,
+                avatar_initials: Some(email_avatar_initials(&account.address)),
+                avatar_rgb: Some(email_avatar_color(&account.address)),
             });
         }
-        if display.accounts.is_empty() || display.stale {
-            blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
+        if display.accounts.is_empty() {
+            let kind = match display.state_key {
+                "EmailClientIdMissing" | "EmailClientIdChanged" | "EmailNotConnected" => {
+                    flyout::FlyoutStateKind::Unconfigured
+                }
+                "EmailLoading" => flyout::FlyoutStateKind::Loading,
+                _ => flyout::FlyoutStateKind::Error,
+            };
+            let (action_id, action_label) = match kind {
+                flyout::FlyoutStateKind::Unconfigured => (Some(1), Some(loc::t("Settings"))),
+                flyout::FlyoutStateKind::Error => (Some(2), Some(loc::t("FlyoutRetry"))),
+                _ => (None, None),
+            };
+            blocks.push(FlyoutBlock::StateBanner {
+                kind,
+                title: loc::t(display.state_key),
+                detail: None,
+                action_id,
+                action_label,
+            });
+        } else if display.stale {
+            blocks.push(FlyoutBlock::StateBanner {
+                kind: flyout::FlyoutStateKind::Stale,
+                title: loc::t("FlyoutDelayedData"),
+                detail: Some(loc::t(display.state_key)),
+                action_id: Some(2),
+                action_label: Some(loc::t("FlyoutRetry")),
+            });
         }
-        let mut actions = Vec::new();
-        if settings.email_client_id().is_empty() && settings.google_email_client_id().is_empty() {
-            actions.push(FlyoutButton::new(
-                1,
-                loc::t("EmailConfigureClientId"),
-                false,
-            ));
-        } else {
-            actions.push(FlyoutButton::new(1, loc::t("EmailOpenInbox"), false).with_glyph(0xE715));
-        }
-        actions.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
-        blocks.push(FlyoutBlock::ButtonBar(actions));
+        let _ = settings;
         FlyoutSpec {
             atmosphere: None,
             title: String::new(),
             subtitle: None,
-            width_dips: 440.0,
+            width_dips: 348.0,
             blocks,
         }
     }

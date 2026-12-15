@@ -699,7 +699,18 @@
     "PeriodProgressChipMode": "ドック表示",
     "PeriodProgressChipModeBoth": "バーとパーセント",
     "PeriodProgressChipModeBar": "バーのみ",
-    "PeriodProgressChipModePercent": "パーセントのみ"
+    "PeriodProgressChipModePercent": "パーセントのみ",
+    "KeyboardNoLayouts": "キーボードレイアウトが検出されません",
+    "FlyoutRetry": "再試行",
+    "FlyoutDelayedData": "遅延またはキャッシュされたデータ",
+    "FlyoutNoData": "データはまだありません",
+    "StockChartLine": "ライン",
+    "StockChartCandle": "ローソク足",
+    "StockDayRange": "日中値幅",
+    "StockPeriodToday": "今日",
+    "StockPeriodPastWeek": "過去1週間",
+    "StockPeriodPastMonth": "過去1か月",
+    "StockPeriodPastYear": "過去1年"
   },
   "widgets": {
     "IslandDoNotDisturb": "å¿ç­ä¸å¯",
@@ -1440,7 +1451,17 @@
     "EmailGoToSettings": "設定へ →",
     "EmailInboxFolder": "受信トレイ",
     "SocialFollowerTokenLabel": "APIトークン",
-    "SocialFollowerTokenPlaceholder": "APIトークンを入力"
+    "SocialFollowerTokenPlaceholder": "APIトークンを入力",
+    "CurrencyConvertAmount": "金額",
+    "CurrencySwapDirection": "入れ替え",
+    "CurrencyConvertedResult": "換算後",
+    "CryptoPeriodHourShort": "1時間",
+    "CryptoPeriodDayShort": "24時間",
+    "CryptoPeriodWeekShort": "7日",
+    "GitStatusAheadBehind": "先行 / 遅延",
+    "DeveloperLastWeeksCount": "過去{0}週間",
+    "DeveloperContributionsTotal": "{0}件のコントリビューション",
+    "EmailInboxDetails": "アカウントの詳細"
   },
   "common": {
     "SearchButtonColor": "検索アイコンの色",
@@ -1662,7 +1683,9 @@
     "StatsGpuShort": "GPU",
     "WeatherPlace": "地区 / 地域",
     "WeatherPlaceWholeCity": "都市全体",
-    "WeatherPlaceSearchPlaceholder": "区や地区の名前を入力..."
+    "WeatherPlaceSearchPlaceholder": "区や地区の名前を入力...",
+    "WeatherHourly": "1時間ごと",
+    "WeatherForecastDaily": "日別予報"
   },
   "dock": {
     "TrayPinsInFlyoutOnly": "ピン留めしたバックグラウンド アプリをメニューにのみ表示",

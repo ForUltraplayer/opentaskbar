@@ -244,6 +244,7 @@ pub fn show_flyout_impl<'a>(
         close_from: 1.0,
         closing: false,
         animating: animate,
+        height_anim: None,
         suppress_blur: false,
         stays_open: options.stays_open,
         base_stays_open: options.stays_open,
