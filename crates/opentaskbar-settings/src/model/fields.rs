@@ -556,6 +556,8 @@ impl SettingsView {
             let hwnd = configure_settings_glass_hwnd(window, is_dark, glass_cfg.enabled);
             // `configure_host_backdrop_window` just reset the DWM frame margins: re-apply the
             // rounded chrome on top (idempotent; the NC subclass is installed only once).
+            // GPUI test windows have no HWND or Common Controls v6 activation context.
+            #[cfg(not(test))]
             window_chrome::apply_window_chrome(hwnd);
             hwnd
         } else {

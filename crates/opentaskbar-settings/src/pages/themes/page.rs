@@ -289,7 +289,11 @@ impl SettingsView {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let query = self.search_text.trim().to_lowercase();
+        let query = if self.search_transition.active {
+            String::new()
+        } else {
+            self.search_text.trim().to_lowercase()
+        };
         let show_packs = matches!(
             self.theme_nav_filter,
             ThemeNavFilter::All | ThemeNavFilter::BuiltIn | ThemeNavFilter::Custom

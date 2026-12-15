@@ -377,7 +377,11 @@ impl SettingsView {
         let (columns, slot_width) =
             widget_grid_layout(width, fonts::scaled_size(1.0), self.widget_list_view);
         let mut out = Vec::new();
-        let query = self.search_text.trim();
+        let query = if self.search_transition.active {
+            ""
+        } else {
+            self.search_text.trim()
+        };
         let entries = (!query.is_empty()).then(|| self.search_catalog());
         let mut matches = HashSet::new();
         if let Some(entries) = &entries {

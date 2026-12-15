@@ -230,6 +230,117 @@ pub(crate) fn settings_transition_ms(reduced_motion: bool) -> u32 {
     )
 }
 
+/// Duration of the centered settings-search enter/exit transition (ms).
+pub(crate) const SEARCH_ANIMATION_MS: u32 = 210;
+
+/// Cubic ease-out curve (`1 - (1 - t)^3`) for smooth search field motion.
+#[must_use]
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+/// View-owned transition clock for the settings search field moving between its
+/// rest position at the top (`0.0`) and the centered content overlay (`1.0`).
+///
+/// Tracking the transition with a view-owned `Instant` instead of a re-keyed
+/// `with_animation` ensures hover repaints and live typing never restart a
+/// running or completed animation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SearchTransition {
+    pub(crate) active: bool,
+    pub(crate) from: f32,
+    pub(crate) started: Option<std::time::Instant>,
+}
+
+impl SearchTransition {
+    #[must_use]
+    pub(crate) const fn idle() -> Self {
+        Self {
+            active: false,
+            from: 0.0,
+            started: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn target(self) -> f32 {
+        if self.active { 1.0 } else { 0.0 }
+    }
+
+    /// Evaluates `(progress, still_animating)` at `now`.
+    /// When `reduced_motion` is true, snaps immediately to [`Self::target`].
+    #[must_use]
+    pub(crate) fn progress_at(self, now: std::time::Instant, reduced_motion: bool) -> (f32, bool) {
+        let target = self.target();
+        if reduced_motion {
+            return (target, false);
+        }
+        let Some(started) = self.started else {
+            return (target, false);
+        };
+        let duration = Duration::from_millis(u64::from(SEARCH_ANIMATION_MS));
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= duration {
+            return (target, false);
+        }
+        let t = elapsed.as_secs_f32() / duration.as_secs_f32();
+        let eased = ease_out_cubic(t);
+        let progress = self.from + (target - self.from) * eased;
+        (progress.clamp(0.0, 1.0), true)
+    }
+
+    /// Switches target state (`true` = centered, `false` = rest), reversing smoothly
+    /// from the current mid-flight progress without restarting if already in `next_active`.
+    pub(crate) fn set_active(
+        &mut self,
+        next_active: bool,
+        now: std::time::Instant,
+        reduced_motion: bool,
+    ) {
+        if self.active == next_active {
+            return;
+        }
+        let (current, _) = self.progress_at(now, reduced_motion);
+        self.active = next_active;
+        if reduced_motion {
+            self.from = self.target();
+            self.started = None;
+        } else {
+            self.from = current;
+            self.started = Some(now);
+        }
+    }
+
+    /// Marks a finished transition as settled so no more animation frames are requested.
+    pub(crate) fn settle(&mut self) {
+        self.from = self.target();
+        self.started = None;
+    }
+}
+
+/// Extracts a printable, non-whitespace character from a `KeyDownEvent` suitable
+/// for starting type-anywhere search. Rejects modified shortcuts, control keys,
+/// navigation keys, Space (reserved for button/switch activation), and active IME.
+#[must_use]
+pub(crate) fn printable_search_char(event: &KeyDownEvent) -> Option<String> {
+    let stroke = &event.keystroke;
+    if stroke.is_ime_in_progress()
+        || stroke.modifiers.control
+        || stroke.modifiers.alt
+        || stroke.modifiers.platform
+        || stroke.modifiers.function
+    {
+        return None;
+    }
+    let ch_str = stroke.key_char.as_deref()?;
+    let mut chars = ch_str.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if !ch.is_control() && !ch.is_whitespace() => Some(ch_str.to_owned()),
+        _ => None,
+    }
+}
+
 /// Vertical offset in DIP for the page transition's initial state.
 pub(crate) fn settings_transition_offset(direction: f32, progress: f32) -> f32 {
     direction * 6.0 * (1.0 - progress.clamp(0.0, 1.0))
@@ -886,6 +997,15 @@ pub struct SettingsView {
     pub search_text: String,
     pub search_selection: Range<usize>,
     pub search_focus: FocusHandle,
+    /// View-owned transition between the top rest trigger and the centered search overlay.
+    pub(crate) search_transition: SearchTransition,
+    /// Currently highlighted row in the centered search results list (moved by Up/Down).
+    pub(crate) search_selected_index: usize,
+    /// Dedicated scroll state for the centered search results overlay so searching
+    /// never disturbs the underlying page's scroll position.
+    pub(crate) search_results_scroll: ScrollHandle,
+    /// Focus handle captured before entering centered search so Esc/clear returns focus.
+    pub(crate) search_return_focus: Option<FocusHandle>,
     /// Active IME composition ("marked") range in UTF-16 offsets, tagged with
     /// the field it belongs to. GPUI's Windows platform passes `None` as the
     /// replacement range for every composition update, so the handler must
@@ -1511,5 +1631,94 @@ mod motion_tests {
         assert_eq!(settings_transition_offset(-1.0, 0.0), -6.0);
         assert_eq!(settings_transition_offset(1.0, 1.0), 0.0);
         assert_eq!(settings_transition_offset(1.0, 2.0), 0.0);
+    }
+
+    #[test]
+    fn search_transition_eases_out_reverses_mid_flight_and_respects_reduced_motion() {
+        let t0 = std::time::Instant::now();
+        let mut transition = SearchTransition::idle();
+        assert_eq!(transition.progress_at(t0, false), (0.0, false));
+
+        // Activate: starts animating with ease-out cubic curve.
+        transition.set_active(true, t0, false);
+        assert!(transition.active);
+        let started = transition.started.expect("transition clock started");
+        let half = t0 + Duration::from_millis(u64::from(SEARCH_ANIMATION_MS) / 2);
+        let (mid_progress, mid_animating) = transition.progress_at(half, false);
+        assert!(mid_animating);
+        assert!(
+            mid_progress > 0.7 && mid_progress < 0.95,
+            "ease-out cubic at t=0.5 should be ~0.875, got {mid_progress}"
+        );
+
+        // Redundant activate (e.g. hover re-render or extra keystrokes) never restarts the clock.
+        transition.set_active(true, half, false);
+        assert_eq!(transition.started, Some(started));
+
+        // Reversing mid-flight starts smoothly from the current progress.
+        transition.set_active(false, half, false);
+        assert!(!transition.active);
+        let (rev_start, rev_animating) = transition.progress_at(half, false);
+        assert!(rev_animating);
+        assert!((rev_start - mid_progress).abs() < 0.01);
+
+        let done = half + Duration::from_millis(u64::from(SEARCH_ANIMATION_MS));
+        assert_eq!(transition.progress_at(done, false), (0.0, false));
+
+        // Reduced motion snaps immediately with zero animation frames.
+        transition.set_active(true, done, true);
+        assert_eq!(transition.progress_at(done, true), (1.0, false));
+        assert!(transition.started.is_none());
+        transition.set_active(false, done, true);
+        assert_eq!(transition.progress_at(done, true), (0.0, false));
+    }
+
+    #[test]
+    fn printable_search_char_accepts_text_and_rejects_controls_space_and_shortcuts() {
+        let event = |key: &str, key_char: Option<&str>, modifiers: gpui::Modifiers| KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                modifiers,
+                key: key.to_owned(),
+                key_char: key_char.map(str::to_owned),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let none = gpui::Modifiers::none();
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..none
+        };
+        let ctrl = gpui::Modifiers {
+            control: true,
+            ..none
+        };
+        let alt = gpui::Modifiers { alt: true, ..none };
+
+        assert_eq!(
+            printable_search_char(&event("d", Some("d"), none)),
+            Some("d".to_owned())
+        );
+        assert_eq!(
+            printable_search_char(&event("a", Some("A"), shift)),
+            Some("A".to_owned())
+        );
+        assert_eq!(
+            printable_search_char(&event("s", Some("ş"), none)),
+            Some("ş".to_owned())
+        );
+        // Printable key with `key_char: None` signals IME composition in GPUI.
+        assert_eq!(printable_search_char(&event("a", None, shift)), None);
+
+        assert_eq!(
+            printable_search_char(&event("space", Some(" "), none)),
+            None
+        );
+        assert_eq!(printable_search_char(&event("enter", None, none)), None);
+        assert_eq!(printable_search_char(&event("escape", None, none)), None);
+        assert_eq!(printable_search_char(&event("tab", Some("\t"), none)), None);
+        assert_eq!(printable_search_char(&event("down", None, none)), None);
+        assert_eq!(printable_search_char(&event("c", Some("c"), ctrl)), None);
+        assert_eq!(printable_search_char(&event("f", Some("f"), alt)), None);
     }
 }

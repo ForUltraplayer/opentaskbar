@@ -74,6 +74,7 @@ impl TitlebarSearchLayout {
     }
 
     /// Empty drag width between the field and the caption buttons.
+    #[cfg(test)]
     fn right_drag_width(self) -> f32 {
         (self.side_width - TITLEBAR_CAPTION_CLUSTER_WIDTH).max(0.0)
     }
@@ -101,6 +102,97 @@ fn settings_titlebar_search_layout(titlebar_width: f32) -> TitlebarSearchLayout 
         search_width,
         side_width: (titlebar_width - search_width) * 0.5,
     }
+}
+
+/// Height of the custom Settings titlebar.
+const TITLEBAR_HEIGHT: f32 = 36.0;
+/// Compact rest-pill dimensions in the titlebar before the search field expands to center.
+const SEARCH_REST_MAX_WIDTH: f32 = 220.0;
+const SEARCH_REST_HEIGHT: f32 = 24.0;
+/// Centered search overlay dimensions inside the content pane.
+const SEARCH_CENTER_MAX_WIDTH: f32 = 560.0;
+const SEARCH_CENTER_MIN_WIDTH: f32 = 280.0;
+const SEARCH_CENTER_HEIGHT: f32 = 44.0;
+const SEARCH_RESULTS_GAP: f32 = 10.0;
+const SEARCH_RESULTS_SLIDE_PX: f32 = 14.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SearchFieldRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl SearchFieldRect {
+    fn lerp(self, to: Self, progress: f32) -> Self {
+        let t = progress.clamp(0.0, 1.0);
+        Self {
+            x: self.x + (to.x - self.x) * t,
+            y: self.y + (to.y - self.y) * t,
+            w: self.w + (to.w - self.w) * t,
+            h: self.h + (to.h - self.h) * t,
+        }
+    }
+}
+
+/// Computes `(rest_rect, centered_rect)` for the Settings search field in root coordinates.
+fn settings_search_rects(
+    window_width: f32,
+    window_height: f32,
+    sidebar_width: f32,
+    titlebar_search: TitlebarSearchLayout,
+    dedicated_gallery: bool,
+) -> (SearchFieldRect, SearchFieldRect) {
+    let content_left = sidebar_width.max(0.0);
+    let content_w = (window_width - content_left).max(0.0);
+    let content_h = (window_height - TITLEBAR_HEIGHT).max(0.0);
+
+    let target_w = if content_w <= 64.0 {
+        content_w
+    } else {
+        (content_w - 64.0).clamp(
+            SEARCH_CENTER_MIN_WIDTH.min((content_w - 32.0).max(0.0)),
+            SEARCH_CENTER_MAX_WIDTH,
+        )
+    };
+    let target_x = content_left + (content_w - target_w) * 0.5;
+    let target_y = TITLEBAR_HEIGHT + (content_h * 0.20).clamp(44.0, 148.0);
+    let target = SearchFieldRect {
+        x: target_x,
+        y: target_y,
+        w: target_w,
+        h: SEARCH_CENTER_HEIGHT,
+    };
+
+    let rest = if dedicated_gallery {
+        let rest_w = (window_width * 0.21).clamp(180.0, 264.0).min(content_w);
+        SearchFieldRect {
+            x: content_left + (content_w - rest_w) * 0.5,
+            y: TITLEBAR_HEIGHT + 18.0,
+            w: rest_w,
+            h: 36.0,
+        }
+    } else {
+        let rest_w = titlebar_search.search_width.min(SEARCH_REST_MAX_WIDTH);
+        let rest_x = if rest_w > 0.0 {
+            titlebar_search.side_width + (titlebar_search.search_width - rest_w) * 0.5
+        } else {
+            content_left + content_w * 0.5
+        };
+        SearchFieldRect {
+            x: rest_x,
+            y: (TITLEBAR_HEIGHT - SEARCH_REST_HEIGHT) * 0.5,
+            w: rest_w,
+            h: SEARCH_REST_HEIGHT,
+        }
+    };
+    (rest, target)
+}
+
+fn scale_rgba_alpha(color: u32, factor: f32) -> u32 {
+    let alpha = ((color & 0xff) as f32 * factor.clamp(0.0, 1.0)).round() as u32;
+    (color & 0xffff_ff00) | alpha.min(0xff)
 }
 
 fn settings_title_label(color: u32) -> impl IntoElement {
@@ -277,6 +369,7 @@ impl EntityInputHandler for SettingsView {
         cx: &mut Context<Self>,
     ) {
         let field = self.focused_text_field(window);
+        let was_non_empty = field == ActiveTextField::Search && !self.search_text.is_empty();
         let marked = self
             .ime_marked
             .as_ref()
@@ -285,6 +378,19 @@ impl EntityInputHandler for SettingsView {
         let range = Self::ime_replacement_range(range, marked, self.text_field_ref(field).1);
         // replace_text_field_range clears the marked range (commit/cancel).
         self.replace_text_field_range(field, range, text);
+        if field == ActiveTextField::Search {
+            if !self.search_text.is_empty()
+                && !self.search_transition.active
+                && !matches!(self.page, SettingsPage::Widgets | SettingsPage::Themes)
+            {
+                self.activate_search(window, cx);
+                return;
+            }
+            if was_non_empty && self.search_text.is_empty() && self.search_transition.active {
+                self.dismiss_search(window, cx);
+                return;
+            }
+        }
         cx.notify();
     }
 
@@ -324,6 +430,14 @@ impl EntityInputHandler for SettingsView {
                 field,
                 (target.start + selected.start)..(target.start + selected.end),
             );
+        }
+        if field == ActiveTextField::Search
+            && !self.search_text.is_empty()
+            && !self.search_transition.active
+            && !matches!(self.page, SettingsPage::Widgets | SettingsPage::Themes)
+        {
+            self.activate_search(window, cx);
+            return;
         }
         cx.notify();
     }
@@ -846,39 +960,56 @@ impl Render for SettingsView {
             )
         };
         let search_query = self.search_text.trim().to_owned();
+        let search_reduced = self.settings_motion_reduced();
+        let (search_progress, search_animating) = self
+            .search_transition
+            .progress_at(std::time::Instant::now(), search_reduced);
+        if search_animating {
+            window.request_animation_frame();
+        } else {
+            self.search_transition.settle();
+        }
+        let search_overlay_visible = self.search_transition.active || search_progress > 0.001;
+        let render_search_in_animated_layer = !dedicated_gallery || search_overlay_visible;
         let mut account_choices = None;
         let effective_content_width =
             (f32::from(content_width) - root_border_width.unwrap_or(0.0) * 2.0).max(0.0);
-        let titlebar_inner_width =
-            (f32::from(width) - root_border_width.unwrap_or(0.0) * 2.0).max(0.0);
+        let border_inset = root_border_width.unwrap_or(0.0) * 2.0;
+        let titlebar_inner_width = (f32::from(width) - border_inset).max(0.0);
+        let viewport_inner_height =
+            (f32::from(window.viewport_size().height) - border_inset).max(0.0);
         let titlebar_search = settings_titlebar_search_layout(titlebar_inner_width);
-        let content_blocks = if !dedicated_gallery && !search_query.is_empty() {
-            self.render_search_results(&search_query, &t, cx)
-        } else {
-            match self.page {
-                SettingsPage::Dock => self.render_dock(&t, cx),
-                SettingsPage::Widgets => {
-                    if !self.custom_widget_errors.is_empty() {
-                        prune_stale_custom_widget_errors(
-                            &mut self.custom_widget_errors,
-                            widgets::custom_widgets::manifest_hash,
-                        );
-                    }
-                    self.render_widgets(&t, effective_content_width, cx)
+        let (search_rest_rect, search_target_rect) = settings_search_rects(
+            titlebar_inner_width,
+            viewport_inner_height,
+            sidebar_width,
+            titlebar_search,
+            dedicated_gallery,
+        );
+        let search_current_rect = search_rest_rect.lerp(search_target_rect, search_progress);
+        let content_blocks = match self.page {
+            SettingsPage::Dock => self.render_dock(&t, cx),
+            SettingsPage::Widgets => {
+                if !self.custom_widget_errors.is_empty() {
+                    prune_stale_custom_widget_errors(
+                        &mut self.custom_widget_errors,
+                        widgets::custom_widgets::manifest_hash,
+                    );
                 }
-                SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
-                SettingsPage::Displays => self.render_displays(&t, effective_content_width, cx),
-                SettingsPage::Themes => {
-                    self.render_themes(&t, is_dark, effective_content_width, window, cx)
-                }
-                SettingsPage::AiAccounts => {
-                    let (choices, detail) = self.render_ai_accounts(&t, window, cx);
-                    account_choices = Some(choices);
-                    detail
-                }
-                SettingsPage::Preferences => self.render_preferences(&t, cx),
-                SettingsPage::About => self.render_about(&t),
+                self.render_widgets(&t, effective_content_width, cx)
             }
+            SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
+            SettingsPage::Displays => self.render_displays(&t, effective_content_width, cx),
+            SettingsPage::Themes => {
+                self.render_themes(&t, is_dark, effective_content_width, window, cx)
+            }
+            SettingsPage::AiAccounts => {
+                let (choices, detail) = self.render_ai_accounts(&t, window, cx);
+                account_choices = Some(choices);
+                detail
+            }
+            SettingsPage::Preferences => self.render_preferences(&t, cx),
+            SettingsPage::About => self.render_about(&t),
         };
 
         let panel_overlay = self.render_widget_panel_overlay(&t, is_dark, window, cx);
@@ -1032,10 +1163,38 @@ impl Render for SettingsView {
                 .child(scroll_wrap);
         }
 
-        // Header search: icon, native text input, clear button. On the settings titlebar
-        // the field is centered on the full bar and stays outside both drag regions so
-        // focus and IME are unchanged. Gallery headers keep their own placement.
+        // Search field: icon, native text input, clear button. Standard pages keep a
+        // compact rest pill in the titlebar that animates smoothly to the center of the
+        // content area when typing anywhere or clicking; gallery headers keep inline
+        // filtering when clicked directly while still supporting type-anywhere overlay.
         let search_focused = self.search_focus.is_focused(window);
+        let field_font_size = if render_search_in_animated_layer {
+            let base = fonts::scaled_role_size(TypeRole::Compact);
+            let expanded = fonts::scaled_role_size(TypeRole::Body) + 1.5;
+            base + (expanded - base) * search_progress
+        } else {
+            fonts::scaled_role_size(TypeRole::Compact)
+        };
+        let search_icon_size = if render_search_in_animated_layer {
+            12.0 + 4.0 * search_progress
+        } else {
+            13.0
+        };
+        let search_radius = if render_search_in_animated_layer {
+            7.0 + 5.0 * search_progress
+        } else {
+            7.0
+        };
+        let search_px = if render_search_in_animated_layer {
+            9.0 + 5.0 * search_progress
+        } else {
+            9.0
+        };
+        let search_bg = if render_search_in_animated_layer && search_progress > 0.1 {
+            t.popover_bg
+        } else {
+            t.surface
+        };
         let caret_byte = Self::byte_index_for_utf16(&self.search_text, self.search_selection.start);
         let (text_before, text_after) = self.search_text.split_at(caret_byte);
         let search_value = if self.search_text.is_empty() {
@@ -1054,9 +1213,12 @@ impl Render for SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .text_size(px(field_font_size))
                         .text_color(rgba(t.text_secondary))
-                        .child(loc::t(if gallery {
+                        .child(loc::t(if gallery && !search_overlay_visible {
                             "WidgetGallerySearch"
                         } else {
                             "SettingsSearchPlaceholder"
@@ -1071,7 +1233,7 @@ impl Render for SettingsView {
                 .overflow_hidden()
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_size(px(field_font_size))
                         .text_color(rgba(t.text_primary))
                         .child(text_before.to_owned()),
                 )
@@ -1084,80 +1246,118 @@ impl Render for SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                        .text_size(px(field_font_size))
                         .text_color(rgba(t.text_primary))
                         .child(text_after.to_owned()),
                 )
         };
 
         let clear_hover = t.surface_hover;
+        let gallery_field_width = (f32::from(width) * 0.21).clamp(180.0, 264.0);
         let mut search_inner = apply_focus_ring(
             div()
                 .id("settings-search-field")
                 .track_focus(&self.search_focus)
                 .tab_index(0)
-                .w(px(if dedicated_gallery {
-                    (f32::from(width) * 0.21).clamp(180.0, 264.0)
+                .w(px(if render_search_in_animated_layer {
+                    search_current_rect.w
                 } else {
-                    titlebar_search.search_width
+                    gallery_field_width
                 }))
-                .h(px(if dedicated_gallery { 36.0 } else { 26.0 }))
+                .h(px(if render_search_in_animated_layer {
+                    search_current_rect.h
+                } else {
+                    36.0
+                }))
                 .flex()
                 .items_center()
-                .gap(px(7.0))
-                .px(px(9.0))
-                .rounded(px(7.0))
-                .bg(rgba(t.surface))
+                .gap(px(if render_search_in_animated_layer {
+                    7.0 + 3.0 * search_progress
+                } else {
+                    7.0
+                }))
+                .px(px(search_px))
+                .rounded(px(search_radius))
+                .bg(rgba(search_bg))
                 .border_1()
                 .border_color(rgba(if search_focused {
                     t.focus_indicator
                 } else {
                     t.border
                 }))
+                .when(
+                    render_search_in_animated_layer && search_progress > 0.2,
+                    |el| el.shadow_lg(),
+                )
                 .cursor_text(),
             &t,
             FocusPolicy::Always,
         )
-        .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-            this.search_focus.focus(window, cx);
-            cx.notify();
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(cx.listener(move |this: &mut Self, _, window, cx| {
+            if !dedicated_gallery || this.search_transition.active {
+                this.activate_search(window, cx);
+            } else {
+                this.search_focus.focus(window, cx);
+                cx.notify();
+            }
         }))
         .on_key_down(
             cx.listener(|this: &mut Self, event: &KeyDownEvent, window, cx| {
                 if !this.search_focus.is_focused(window) {
                     return;
                 }
+                let was_non_empty = !this.search_text.is_empty();
                 if this.handle_text_field_key_down(ActiveTextField::Search, event, cx) {
+                    if was_non_empty && this.search_text.is_empty() && this.search_transition.active
+                    {
+                        this.dismiss_search(window, cx);
+                    }
                     cx.stop_propagation();
                     return;
                 }
                 match event.keystroke.key.as_str() {
                     "escape" => {
-                        this.clear_search();
-                        this.highlight_row = None;
-                        this.scroll_anchor = None;
-                        this.focus.focus(window, cx);
-                        cx.notify();
+                        this.dismiss_search(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        let _ = set_window_focus_modality(
+                            window_id_u64(window),
+                            InputModality::Keyboard,
+                            cx,
+                        );
+                        this.move_search_selection(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        let _ = set_window_focus_modality(
+                            window_id_u64(window),
+                            InputModality::Keyboard,
+                            cx,
+                        );
+                        this.move_search_selection(-1, cx);
                         cx.stop_propagation();
                     }
                     "enter" => {
-                        let entries = this.search_catalog();
-                        let query = this.search_text.trim();
-                        let results = if this.page == SettingsPage::Widgets {
-                            settings_search::search_widgets(&entries, query)
-                        } else {
-                            settings_search::search(&entries, query)
-                        };
-                        if let Some(entry) = results.into_iter().next() {
-                            this.open_search_result((*entry).clone(), cx);
-                        }
+                        let _ = this.open_selected_search_result(window, cx);
                         cx.stop_propagation();
                     }
                     _ => {}
                 }
             }),
         )
-        .child(icon_glyph("\u{E721}", 13.0, t.text_secondary))
+        .child(icon_glyph(
+            "\u{E721}",
+            search_icon_size,
+            if search_focused || self.search_transition.active {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+        ))
         .child(search_value);
 
         if !self.search_text.is_empty() {
@@ -1165,43 +1365,60 @@ impl Render for SettingsView {
                 div()
                     .id("settings-search-clear")
                     .flex_shrink_0()
-                    .w(px(17.0))
-                    .h(px(17.0))
+                    .w(px(if render_search_in_animated_layer {
+                        17.0 + 5.0 * search_progress
+                    } else {
+                        17.0
+                    }))
+                    .h(px(if render_search_in_animated_layer {
+                        17.0 + 5.0 * search_progress
+                    } else {
+                        17.0
+                    }))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgba(clear_hover)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-                        this.clear_search();
-                        this.highlight_row = None;
-                        this.scroll_anchor = None;
-                        this.search_focus.focus(window, cx);
-                        cx.notify();
+                        if this.search_transition.active {
+                            this.dismiss_search(window, cx);
+                        } else {
+                            this.clear_search();
+                            this.highlight_row = None;
+                            this.scroll_anchor = None;
+                            this.search_focus.focus(window, cx);
+                            cx.notify();
+                        }
                     }))
                     .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
             );
         }
 
-        let mut search_field = Some(
-            TextInput::new(search_inner, self.search_focus.clone(), cx.entity()).into_any_element(),
-        );
+        let search_input_element =
+            TextInput::new(search_inner, self.search_focus.clone(), cx.entity()).into_any_element();
+        let (mut gallery_search_slot, animated_search_field) = if render_search_in_animated_layer {
+            let slot = dedicated_gallery.then(|| {
+                div()
+                    .w(px(gallery_field_width))
+                    .h(px(36.0))
+                    .into_any_element()
+            });
+            (slot, Some(search_input_element))
+        } else {
+            (Some(search_input_element), None)
+        };
 
-        let header_title = if dedicated_gallery || search_query.is_empty() {
-            if self.page == SettingsPage::Widgets && self.widget_category != "All" {
-                category_label(self.widget_category)
-            } else {
-                self.page.title()
-            }
+        let header_title = if self.page == SettingsPage::Widgets && self.widget_category != "All" {
+            category_label(self.widget_category)
         } else {
-            loc::t("SettingsSearchResults")
+            self.page.title()
         };
-        let header_subtitle = if search_query.is_empty() {
-            self.page.description()
-        } else {
-            search_query.clone()
-        };
+        let header_subtitle = self.page.description();
 
         // Explicit-save model: Save stays dimmed until the in-memory settings
         // actually differ from the saved baseline.
@@ -1281,7 +1498,7 @@ impl Render for SettingsView {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(12.0))
-                                .children(search_field.take())
+                                .children(gallery_search_slot.take())
                                 .child(segmented_track(&t, views)),
                         ),
                 )
@@ -1351,7 +1568,7 @@ impl Render for SettingsView {
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(mode_items)
-                                .children(search_field.take())
+                                .children(gallery_search_slot.take())
                                 .child(button(
                                     "btn-theme-header-new",
                                     &t,
@@ -1598,100 +1815,159 @@ impl Render for SettingsView {
         // GPUI content masks are rectangular: round the corner-touching fills themselves.
         let mut caption_buttons = Some(settings_caption_buttons(&t, maximized, corner_radius, cx));
         let title_color = t.text_primary;
-        let titlebar = if let Some(field) = search_field {
-            let side = titlebar_search.side_width;
-            let search_w = titlebar_search.search_width;
-            let right_drag = titlebar_search.right_drag_width();
+        let titlebar = div()
+            .w_full()
+            .h(px(TITLEBAR_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .rounded_t(px(corner_radius))
+            .bg(rgba(t.sidebar_bg))
+            .border_b_1()
+            .border_color(rgba(t.border))
+            .child(
+                div()
+                    .id("settings-titlebar-drag")
+                    .flex_1()
+                    .h_full()
+                    .px(px(TITLEBAR_TITLE_PAD))
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        opentaskbar_ui::drag::start_native_window_drag(window);
+                    })
+                    .child(settings_title_label(title_color)),
+            )
+            .when_some(caption_buttons.take(), |bar, buttons| bar.child(buttons));
+
+        // Centered search overlay: scrim over the content area (sidebar & caption buttons
+        // stay clickable), results card sliding/fading below the field, and the animated
+        // search field moving smoothly between its compact titlebar rest pill and center.
+        let search_backdrop = search_overlay_visible.then(|| {
+            let scrim_base = (t.canvas_bg & 0xffff_ff00) | 0xff;
+            let scrim = scale_rgba_alpha(scrim_base, 0.86 * search_progress);
             div()
-                .w_full()
-                .h(px(36.0))
-                .flex_shrink_0()
-                .relative()
-                .rounded_t(px(corner_radius))
-                .bg(rgba(t.sidebar_bg))
-                .border_b_1()
-                .border_color(rgba(t.border))
-                .child(
-                    div()
-                        .id("settings-titlebar-drag")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h_full()
-                        .w(px(side))
-                        .px(px(TITLEBAR_TITLE_PAD))
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            opentaskbar_ui::drag::start_native_window_drag(window);
-                        })
-                        .child(settings_title_label(title_color)),
+                .id("settings-search-backdrop")
+                .absolute()
+                .left(px(sidebar_width))
+                .top(px(TITLEBAR_HEIGHT))
+                .right_0()
+                .bottom_0()
+                .bg(rgba(scrim))
+                .when(self.search_transition.active, |el| el.occlude())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.dismiss_search(window, cx);
+                        cx.stop_propagation();
+                    }),
                 )
-                .when(right_drag > 0.0, |bar| {
-                    bar.child(
+                .into_any_element()
+        });
+
+        let search_results_panel = if search_overlay_visible && !search_query.is_empty() {
+            let results_progress = ((search_progress - 0.12) / 0.88).clamp(0.0, 1.0);
+            (results_progress > 0.01).then(|| {
+                let result_blocks = self.render_search_results(
+                    &search_query,
+                    self.search_selected_index,
+                    search_focused,
+                    &t,
+                    cx,
+                );
+                let results_top = search_current_rect.y
+                    + search_current_rect.h
+                    + SEARCH_RESULTS_GAP
+                    + (1.0 - results_progress) * SEARCH_RESULTS_SLIDE_PX;
+                let results_max_h = (viewport_inner_height
+                    - (search_target_rect.y + search_target_rect.h + SEARCH_RESULTS_GAP)
+                    - 28.0)
+                    .max(160.0);
+                let results_scrollbar = self.settings_scrollbar(
+                    "settings-search-results-scrollbar",
+                    &self.search_results_scroll,
+                    &t,
+                    cx,
+                );
+                let scroll_geometry = ScrollbarGeometry::from_handle(&self.search_results_scroll);
+                let measured_scroll = self.search_results_scroll.clone();
+                let scroll_view = cx.entity().downgrade();
+                let results_list = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(result_blocks);
+                div()
+                    .id("settings-search-results-panel")
+                    .absolute()
+                    .left(px(search_current_rect.x))
+                    .top(px(results_top))
+                    .w(px(search_current_rect.w))
+                    .max_h(px(results_max_h))
+                    .rounded(px(12.0))
+                    .bg(rgba(t.popover_bg))
+                    .border_1()
+                    .border_color(rgba(t.border))
+                    .shadow_lg()
+                    .opacity(results_progress)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .when(self.search_transition.active, |el| el.occlude())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
                         div()
-                            .id("settings-titlebar-drag-right")
-                            .absolute()
-                            .top_0()
-                            .h_full()
-                            .left(px(side + search_w))
-                            .w(px(right_drag))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                opentaskbar_ui::drag::start_native_window_drag(window);
-                            }),
+                            .relative()
+                            .w_full()
+                            .max_h(px(results_max_h - 2.0))
+                            .child(
+                                div()
+                                    .on_children_prepainted(move |_, window, _| {
+                                        if ScrollbarGeometry::from_handle(&measured_scroll)
+                                            != scroll_geometry
+                                        {
+                                            let view = scroll_view.clone();
+                                            window.on_next_frame(move |_, cx| {
+                                                let _ = view.update(cx, |_, cx| cx.notify());
+                                            });
+                                        }
+                                    })
+                                    .id("settings-search-results-scroll")
+                                    .w_full()
+                                    .max_h(px(results_max_h - 2.0))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.search_results_scroll)
+                                    .p(px(12.0))
+                                    .when(results_scrollbar.is_some(), |el| el.pr(px(20.0)))
+                                    .child(results_list),
+                            )
+                            .children(results_scrollbar),
                     )
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .h_full()
-                        .left(px(side))
-                        .w(px(search_w))
-                        .flex()
-                        .items_center()
-                        .child(field),
-                )
-                .when_some(caption_buttons.take(), |bar, buttons| {
-                    bar.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .h_full()
-                            .w(px(TITLEBAR_CAPTION_CLUSTER_WIDTH))
-                            .child(buttons),
-                    )
-                })
+                    .into_any_element()
+            })
         } else {
-            div()
-                .w_full()
-                .h(px(36.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_between()
-                .rounded_t(px(corner_radius))
-                .bg(rgba(t.sidebar_bg))
-                .border_b_1()
-                .border_color(rgba(t.border))
-                .child(
-                    div()
-                        .id("settings-titlebar-drag")
-                        .flex_1()
-                        .h_full()
-                        .px(px(TITLEBAR_TITLE_PAD))
-                        .flex()
-                        .items_center()
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            opentaskbar_ui::drag::start_native_window_drag(window);
-                        })
-                        .child(settings_title_label(title_color)),
-                )
-                .when_some(caption_buttons.take(), |bar, buttons| bar.child(buttons))
+            None
         };
+
+        let floating_search_field = animated_search_field.and_then(|field| {
+            (search_current_rect.w >= 24.0 || self.search_transition.active).then(|| {
+                div()
+                    .id("settings-search-animated-wrap")
+                    .absolute()
+                    .left(px(search_current_rect.x))
+                    .top(px(search_current_rect.y))
+                    .w(px(search_current_rect.w))
+                    .h(px(search_current_rect.h))
+                    .child(field)
+                    .into_any_element()
+            })
+        });
 
         let theme_studio_overlay = self.render_theme_studio_overlay(&t, is_dark, window, cx);
         let brush_overlay = self.render_brush_picker_overlay(&t, cx);
@@ -1816,8 +2092,76 @@ impl Render for SettingsView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.search_transition.active || !this.search_text.is_empty() {
+                    this.dismiss_search(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 this.finish_widget_editor(false, window, cx);
                 cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.has_blocking_search_overlay() {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                if key == "escape"
+                    && (this.search_transition.active || !this.search_text.is_empty())
+                {
+                    this.dismiss_search(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.search_transition.active && !this.search_focus.is_focused(window) {
+                    match key {
+                        "down" => {
+                            let _ = set_window_focus_modality(
+                                window_id_u64(window),
+                                InputModality::Keyboard,
+                                cx,
+                            );
+                            this.search_focus.focus(window, cx);
+                            this.move_search_selection(1, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "up" => {
+                            let _ = set_window_focus_modality(
+                                window_id_u64(window),
+                                InputModality::Keyboard,
+                                cx,
+                            );
+                            this.search_focus.focus(window, cx);
+                            this.move_search_selection(-1, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "backspace" => {
+                            this.search_focus.focus(window, cx);
+                            let was_non_empty = !this.search_text.is_empty();
+                            if this.handle_text_field_key_down(ActiveTextField::Search, event, cx)
+                                && was_non_empty
+                                && this.search_text.is_empty()
+                            {
+                                this.dismiss_search(window, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if this.can_start_type_to_search(window)
+                    && let Some(ch) = printable_search_char(event)
+                {
+                    let _ = set_window_focus_modality(
+                        window_id_u64(window),
+                        InputModality::Keyboard,
+                        cx,
+                    );
+                    this.start_search_with_text(&ch, window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_scrollbar_drag))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_scrollbar_drag))
@@ -1881,6 +2225,9 @@ impl Render for SettingsView {
                     .child(sidebar)
                     .child(main),
             )
+            .when_some(search_backdrop, |root, backdrop| root.child(backdrop))
+            .when_some(search_results_panel, |root, panel| root.child(panel))
+            .when_some(floating_search_field, |root, field| root.child(field))
             .when(panel_overlay.is_some(), |root| {
                 root.child(panel_overlay.unwrap())
             })
@@ -2130,6 +2477,36 @@ mod titlebar_search_layout_tests {
             assert_eq!(layout.search_width, 0.0);
             assert_eq!(layout.side_width, 0.0);
         }
+    }
+
+    #[test]
+    fn search_field_geometry_moves_and_scales_from_titlebar_to_content_center() {
+        use super::{
+            SEARCH_CENTER_HEIGHT, SEARCH_REST_HEIGHT, SEARCH_REST_MAX_WIDTH, TITLEBAR_HEIGHT,
+            settings_search_rects,
+        };
+        let win_w = 1040.0;
+        let win_h = 740.0;
+        let sidebar_w = 244.0;
+        let layout = settings_titlebar_search_layout(win_w);
+        let (rest, target) = settings_search_rects(win_w, win_h, sidebar_w, layout, false);
+
+        assert!(rest.y + rest.h <= TITLEBAR_HEIGHT);
+        assert_eq!(rest.h, SEARCH_REST_HEIGHT);
+        assert!(rest.w <= SEARCH_REST_MAX_WIDTH + 0.01);
+
+        let content_center_x = sidebar_w + (win_w - sidebar_w) * 0.5;
+        let target_center_x = target.x + target.w * 0.5;
+        assert!((target_center_x - content_center_x).abs() < 0.05);
+        assert!(target.y > TITLEBAR_HEIGHT);
+        assert_eq!(target.h, SEARCH_CENTER_HEIGHT);
+        assert!(target.w > rest.w);
+
+        assert_eq!(rest.lerp(target, 0.0), rest);
+        assert_eq!(rest.lerp(target, 1.0), target);
+        let mid = rest.lerp(target, 0.5);
+        assert!(mid.y > rest.y && mid.y < target.y);
+        assert!(mid.w > rest.w && mid.w < target.w);
     }
 }
 
