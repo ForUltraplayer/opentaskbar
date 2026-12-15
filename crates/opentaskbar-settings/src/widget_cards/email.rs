@@ -631,6 +631,11 @@ impl SettingsView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             });
+        // Kept as a custom shell rather than PlainUI's `Dialog`: the PlainUI 33bd15b
+        // backdrop is a square full-window scrim, while this one follows the
+        // settings window's rounded corners; its modal Tab capture would replace
+        // the cancel -> continue -> body cycle the root view drives; and its fixed
+        // surface padding, title row and 150 ms exit fade would change the layout.
         Some(
             div()
                 .id("email-consent-backdrop")

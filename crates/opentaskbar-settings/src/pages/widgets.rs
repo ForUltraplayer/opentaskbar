@@ -239,36 +239,28 @@ impl SettingsView {
 
     fn render_general_widget_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let per_widget = self.settings.widget_density_per_widget();
-        let scope = segmented_track(
+        let select = cx.listener(|this, index: &usize, _, cx| {
+            let per_widget = *index == 1;
+            if this.settings.widget_density_per_widget() != per_widget {
+                this.settings.set_widget_density_per_widget(per_widget);
+                this.auto_save(cx);
+                cx.notify();
+            }
+        });
+        let scope = segmented_item(
             t,
-            vec![
-                segmented_item(
-                    "widget-density-scope-general",
-                    t,
-                    loc::t("General"),
-                    !per_widget,
-                    cx.listener(|this, _, _, cx| {
-                        if this.settings.widget_density_per_widget() {
-                            this.settings.set_widget_density_per_widget(false);
-                            this.auto_save(cx);
-                            cx.notify();
-                        }
-                    }),
-                ),
-                segmented_item(
+            self.resolve_is_dark(),
+            loc::t("WidgetDensity"),
+            self.switch_focus_handle(&"widget-density-scope".into(), cx),
+            usize::from(per_widget),
+            [
+                ("widget-density-scope-general", loc::t("General")),
+                (
                     "widget-density-scope-per-widget",
-                    t,
                     loc::t("WidgetDensityPerWidget"),
-                    per_widget,
-                    cx.listener(|this, _, _, cx| {
-                        if !this.settings.widget_density_per_widget() {
-                            this.settings.set_widget_density_per_widget(true);
-                            this.auto_save(cx);
-                            cx.notify();
-                        }
-                    }),
                 ),
             ],
+            move |index, win, app| select(&index, win, app),
         );
         let mut density_rows: Vec<AnyElement> = vec![
             self.setting_row(

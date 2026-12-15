@@ -2,47 +2,49 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
 use crate::*;
+use plainui::components::{ButtonSize as PlainButtonSize, ButtonStyleOverride, IconButton};
+use plainui::style::{Style, StyleColor};
 
 use crate::pages::themes::ThemeCardSpec;
 
-/// Mirrors PlainUI `IconButton`'s accessibility contract (Button role,
-/// localized accessible name, UIA `Invoke` running the same click handler)
-/// for the 26 px theme-card tool buttons. PlainUI's square icon button
-/// geometry is token-locked (24/28/32 px), so the custom 26 px focusable
-/// div keeps its size, id, hover styling and focus ring, and only gains the
-/// accessibility registration.
-fn accessible_tool_button(
-    el: gpui::Stateful<gpui::Div>,
+/// Theme-card tool button: PlainUI `IconButton` with its small control height
+/// set to the card's 26 px, so the toolbar keeps its size.
+pub(crate) fn theme_tool_button(
+    t: &UiTheme,
+    id: String,
+    glyph: &'static str,
+    glyph_color: u32,
     name: String,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let click = std::rc::Rc::new(on_click);
-    let invoke = std::rc::Rc::clone(&click);
-    let el = el.on_click(move |event, window, cx| click(event, window, cx));
-    let handler: plainui::semantic_actions::SemanticActionHandler =
-        std::rc::Rc::new(move |action, bounds, window, cx| match action {
-            plainui::semantic_actions::SemanticAction::Invoke => {
-                invoke(
-                    &gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-                        button: gpui::KeyboardButton::Enter,
-                        bounds,
-                    }),
-                    window,
-                    cx,
-                );
-                Ok(())
-            }
-            _ => Err(plainui::semantic_actions::ActionError::Unsupported),
-        });
-    plainui::accessibility::wrap_accessible_with_actions(
-        el.into_any_element(),
-        plainui::accessibility::AccessibilityInfo::for_role(
-            plainui::accessibility::SemanticRole::Button,
+    let hsla = crate::plainui_theme::rgba_u32_to_hsla;
+    // Every colour is overridden below, so the theme polarity is irrelevant.
+    let mut theme = crate::plainui_theme::from_ui_theme(t, false);
+    theme.tokens.control_sm = 26.0;
+    let ring = if t.focus_visible {
+        t.focus_indicator
+    } else {
+        0
+    };
+    IconButton::new(SharedString::from(id), icon_glyph(glyph, 12.0, glyph_color))
+        .size(PlainButtonSize::Sm)
+        .theme(theme)
+        .label(name)
+        .style_override(ButtonStyleOverride {
+            background: Some(hsla(0)),
+            border_color: Some(hsla(0)),
+            hover_background: Some(hsla(t.surface_hover)),
+            active_background: Some(hsla(t.surface_hover)),
+            ..ButtonStyleOverride::default()
+        })
+        .style(Style::new().px(0.0).rounded(6.0))
+        .focus_style(
+            Style::new()
+                .border_width(1.0)
+                .border_color(StyleColor::from(hsla(ring))),
         )
-        .name(name),
-        None,
-        handler,
-    )
+        .on_click(on_click)
+        .into_any_element()
 }
 
 impl SettingsView {
@@ -69,7 +71,6 @@ impl SettingsView {
             Some(pack_id) => self.settings.theme_pack.eq_ignore_ascii_case(pack_id),
         };
         let card_id = id.as_deref().unwrap_or("windows-default").to_owned();
-        let hover_bg = t.surface_hover;
         let active_border = if active { t.accent } else { t.border };
 
         let apply_id = id.clone();
@@ -151,22 +152,11 @@ impl SettingsView {
         if let Some(pack_id) = id {
             let dup_id = pack_id.clone();
             let dup_title = title.clone();
-            tools = tools.child(accessible_tool_button(
-                apply_focus_ring(
-                    div()
-                        .id(SharedString::from(format!("theme-dup-{pack_id}")))
-                        .tab_index(0)
-                        .size(px(26.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgba(hover_bg))),
-                    t,
-                    FocusPolicy::FocusVisible,
-                )
-                .child(icon_glyph("\u{E8C8}", 12.0, t.text_secondary)),
+            tools = tools.child(theme_tool_button(
+                t,
+                format!("theme-dup-{pack_id}"),
+                "\u{E8C8}",
+                t.text_secondary,
                 loc::t("ThemePackDuplicate"),
                 cx.listener(move |this, _, win, cx| {
                     this.open_dropdown = None;
@@ -200,52 +190,22 @@ impl SettingsView {
                 let del_title = title.clone();
 
                 tools = tools
-                    .child(accessible_tool_button(
-                        apply_focus_ring(
-                            div()
-                                .id(SharedString::from(format!("theme-exp-{pack_id}")))
-                                .tab_index(0)
-                                .size(px(26.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgba(hover_bg))),
-                            t,
-                            FocusPolicy::FocusVisible,
-                        )
-                        .child(icon_glyph(
-                            "\u{EDE1}",
-                            12.0,
-                            t.text_secondary,
-                        )),
+                    .child(theme_tool_button(
+                        t,
+                        format!("theme-exp-{pack_id}"),
+                        "\u{EDE1}",
+                        t.text_secondary,
                         loc::t("ThemePackExport"),
                         cx.listener(move |this, _, _, cx| {
                             this.open_dropdown = None;
                             this.export_theme(&exp_id, cx);
                         }),
                     ))
-                    .child(accessible_tool_button(
-                        apply_focus_ring(
-                            div()
-                                .id(SharedString::from(format!("theme-edit-{pack_id}")))
-                                .tab_index(0)
-                                .size(px(26.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgba(hover_bg))),
-                            t,
-                            FocusPolicy::FocusVisible,
-                        )
-                        .child(icon_glyph(
-                            "\u{E70F}",
-                            12.0,
-                            t.text_secondary,
-                        )),
+                    .child(theme_tool_button(
+                        t,
+                        format!("theme-edit-{pack_id}"),
+                        "\u{E70F}",
+                        t.text_secondary,
                         loc::t("Edit"),
                         cx.listener(move |this, _, win, cx| {
                             this.open_dropdown = None;
@@ -257,22 +217,11 @@ impl SettingsView {
                             this.open_theme_studio(false, win, cx);
                         }),
                     ))
-                    .child(accessible_tool_button(
-                        apply_focus_ring(
-                            div()
-                                .id(SharedString::from(format!("theme-del-{pack_id}")))
-                                .tab_index(0)
-                                .size(px(26.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgba(hover_bg))),
-                            t,
-                            FocusPolicy::FocusVisible,
-                        )
-                        .child(icon_glyph("\u{E74D}", 12.0, t.destructive)),
+                    .child(theme_tool_button(
+                        t,
+                        format!("theme-del-{pack_id}"),
+                        "\u{E74D}",
+                        t.destructive,
                         loc::t("ThemePackDelete"),
                         cx.listener(move |this, _, _, cx| {
                             this.open_dropdown = None;

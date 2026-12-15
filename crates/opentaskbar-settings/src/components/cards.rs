@@ -1,5 +1,24 @@
 use crate::components::*;
-use gpui::{Context, Render, Window};
+use gpui::{Context, Window};
+use plainui::components::{Alert, AlertVariant, Button, IconButton, Tooltip};
+use plainui::style::{Style, StyleColor};
+
+// IconButton sets its width from the size token after applying styles.
+pub(crate) fn square_icon_button(
+    id: impl Into<gpui::ElementId>,
+    icon: impl IntoElement,
+    size: f32,
+) -> IconButton {
+    let mut theme = plainui::theme::global_theme().unwrap_or_default();
+    theme.tokens.control_md = size;
+    IconButton::new(id, icon)
+        .theme(theme)
+        .style(Style::new().h(size).p(0.0))
+}
+
+pub(crate) fn control_paint(color: u32) -> StyleColor {
+    StyleColor::Custom(crate::plainui_theme::rgba_u32_to_hsla(color))
+}
 
 pub(crate) fn setting_section(title: impl Into<SharedString>, rows: Vec<AnyElement>) -> AnyElement {
     use plainui::components::{SectionCard, SettingGroup};
@@ -228,8 +247,8 @@ impl From<String> for DisabledReasons {
 /// Dimmed dependent setting with a focusable `?` affordance to its right.
 ///
 /// `reason` must come from the actual controlling state (for example "Turn on
-/// Dynamic Island above to change this"), never from a guessed cause. The native
-/// tooltip shows on hover; keyboard focus renders the reasons inline, and Escape
+/// Dynamic Island above to change this"), never from a guessed cause. The tooltip
+/// shows on hover; keyboard focus renders the reasons inline, and Escape
 /// returns focus to the settings view.
 pub fn disabled_hint(
     id: SharedString,
@@ -256,84 +275,91 @@ pub fn disabled_hint(
         return div().w_full().min_w_0().child(dimmed);
     };
     let badge_id = id.clone();
-    let tooltip_reasons = reasons.clone();
-    let tooltip_theme = *theme;
+    let description = reasons
+        .0
+        .iter()
+        .map(SharedString::as_ref)
+        .collect::<Vec<&str>>()
+        .join("\n");
     let toggle_id = id.clone();
-    let badge_element = apply_focus_ring(
+    let mut badge_element = square_icon_button(
+        id.clone(),
         div()
-            .id(id.clone())
-            .track_focus(focus)
-            .tab_index(0)
-            .size(px(18.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(9.0))
-            .border_1()
-            .border_color(rgba(theme.border))
-            .bg(rgba(theme.surface_muted))
             .text_size(px(fonts::scaled_role_size(
                 opentaskbar_design::tokens::TypeRole::Metadata,
             )))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgba(theme.text_secondary))
-            .cursor_pointer()
-            .hover(move |style| style.bg(rgba(theme.surface_hover)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    if this.active_disabled_hint.as_deref() == Some(toggle_id.as_ref()) {
-                        this.active_disabled_hint = None;
-                        this.focus.focus(window, cx);
-                    } else {
-                        this.active_disabled_hint = Some(toggle_id.to_string());
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .when(hint_state.active_hint != Some(id.as_ref()), |badge| {
-                badge.tooltip(move |_, cx| {
-                    cx.new(|_| DisabledHintTooltip {
-                        reasons: tooltip_reasons.clone(),
-                        theme: tooltip_theme,
-                    })
-                    .into()
-                })
-            })
-            .on_key_down(
-                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key.eq_ignore_ascii_case("escape") {
-                        this.active_disabled_hint = None;
-                        this.focus.focus(window, cx);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                }),
-            )
             .child("?"),
-        theme,
-        FocusPolicy::Always,
+        18.0,
+    )
+    .label(description.clone())
+    .focus_handle(focus.clone())
+    .style(
+        Style::new()
+            .rounded(9.0)
+            .border_width(1.0)
+            .border_color(control_paint(theme.border))
+            .bg(control_paint(theme.surface_muted)),
+    )
+    .hover_style(Style::new().bg(control_paint(theme.surface_hover)))
+    .active_style(Style::new().bg(control_paint(theme.surface_hover)))
+    .focus_style(
+        Style::new()
+            .border_width(1.0)
+            .border_color(control_paint(theme.focus_indicator)),
+    )
+    .on_mouse_down(cx.listener(move |this, _, window, cx| {
+        if this.active_disabled_hint.as_deref() == Some(toggle_id.as_ref()) {
+            this.active_disabled_hint = None;
+            this.focus.focus(window, cx);
+        } else {
+            this.active_disabled_hint = Some(toggle_id.to_string());
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }))
+    .on_key_down(
+        cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+            if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                this.active_disabled_hint = None;
+                this.focus.focus(window, cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }),
     );
-    let mut badge = div().relative().flex_shrink_0().child(badge_element);
-    if hint_state.active_hint == Some(id.as_ref()) {
-        badge = badge.child(dropdown_popover(
-            div()
+    let reason_list = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .max_w(px(280.0))
+        .text_size(px(fonts::scaled_size(11.5)))
+        .text_color(rgba(theme.text_primary))
+        .children(reasons.0.into_iter().map(|reason| div().child(reason)));
+    let mut badge = div().relative().flex_shrink_0();
+    if hint_state.active_hint != Some(id.as_ref()) {
+        // PlainUI uses the foreground token for the tooltip background.
+        let mut bubble = plainui::theme::global_theme().unwrap_or_default();
+        bubble.colors.foreground = crate::plainui_theme::rgba_u32_to_hsla(theme.popover_bg);
+        badge_element = badge_element.tooltip(
+            Tooltip::text(description)
+                .theme(bubble)
+                .hover_delay(Duration::from_millis(500))
+                .content(reason_list),
+        );
+        badge = badge.child(badge_element);
+    } else {
+        badge = badge.child(badge_element).child(dropdown_popover(
+            reason_list
                 .id(SharedString::from(format!("{badge_id}-tooltip")))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
                 .w(px(260.0))
-                .max_w(px(280.0))
                 .p(px(10.0))
                 .rounded(px(8.0))
                 .bg(rgba(theme.popover_bg))
                 .border_1()
                 .border_color(rgba(theme.border))
-                .shadow_lg()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .text_color(rgba(theme.text_primary))
-                .children(reasons.0.into_iter().map(|reason| div().child(reason))),
+                .shadow_lg(),
             18.0,
         ));
     }
@@ -344,36 +370,6 @@ pub fn disabled_hint(
         .items_center()
         .child(dimmed)
         .child(div().flex_shrink_0().pr(px(ROW_INSET)).child(badge))
-}
-
-struct DisabledHintTooltip {
-    reasons: DisabledReasons,
-    theme: UiTheme,
-}
-
-impl Render for DisabledHintTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .max_w(px(280.0))
-            .p(px(8.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgba(self.theme.border))
-            .bg(rgba(self.theme.popover_bg))
-            .shadow_lg()
-            .text_size(px(fonts::scaled_size(11.5)))
-            .text_color(rgba(self.theme.text_primary))
-            .children(
-                self.reasons
-                    .0
-                    .iter()
-                    .cloned()
-                    .map(|reason| div().child(reason)),
-            )
-    }
 }
 
 /// Compact badge pill. Accent badges keep the theme's `accent_soft` fill (not the
@@ -464,12 +460,17 @@ pub fn status_banner(
     action: Option<AnyElement>,
 ) -> Div {
     let (bg, fg) = kind.colors(theme);
-    let mut banner = div()
+    let variant = match kind {
+        StatusBannerKind::Error => AlertVariant::Destructive,
+        StatusBannerKind::Warn => AlertVariant::Warning,
+        StatusBannerKind::Info => AlertVariant::Info,
+        StatusBannerKind::Success => AlertVariant::Success,
+    };
+    let message = message.into();
+    // Alert's built-in action row always stacks below the title. Keep both
+    // in its content slot so the action wraps only when space runs out.
+    let row = div()
         .w_full()
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded(px(7.0))
-        .bg(rgba(bg))
         .text_size(px(fonts::scaled_role_size(
             opentaskbar_design::tokens::TypeRole::StatusText,
         )))
@@ -478,11 +479,22 @@ pub fn status_banner(
         .flex_wrap()
         .items_center()
         .gap(px(spacing::LG))
-        .child(message.into());
-    if let Some(action) = action {
-        banner = banner.child(action);
-    }
-    banner
+        .child(message.clone())
+        .children(action);
+    div().w_full().child(
+        Alert::new(variant)
+            .hide_icon(true)
+            .accessible_label(message)
+            .style(
+                Style::new()
+                    .px(10.0)
+                    .py(6.0)
+                    .rounded(7.0)
+                    .border_width(0.0)
+                    .bg(control_paint(bg)),
+            )
+            .child(row),
+    )
 }
 
 /// The one colour-picker trigger across Settings rows: a swatch chip showing the
@@ -506,22 +518,11 @@ where
 {
     let id: SharedString = id.into();
     let swatch_rgba = current.unwrap_or(theme.border);
-    let hover = theme.surface_hover;
-    let mut trigger = div()
-        .id(id.clone())
-        .h(px(30.0))
-        .px(px(9.0))
-        .rounded(px(spacing::LG))
-        .bg(rgba(theme.surface_muted))
-        .border_1()
-        .border_color(rgba(theme.border))
+    let label = label.into();
+    let mut content = div()
         .flex()
         .items_center()
         .gap(px(7.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgba(hover)))
-        .active(|s| s.opacity(0.86))
-        .on_click(on_open)
         .child(
             div()
                 .w(px(16.0))
@@ -536,13 +537,13 @@ where
                 .min_w_0()
                 .text_size(px(fonts::scaled_size(11.5)))
                 .text_color(rgba(theme.text_primary))
-                .child(label.into()),
+                .child(label.clone()),
         );
     if fill {
-        trigger = trigger.w_full();
+        content = content.w_full();
     }
     if let Some(value) = value {
-        trigger = trigger.child(
+        content = content.child(
             div()
                 .flex_1()
                 .flex()
@@ -558,15 +559,71 @@ where
     if fill {
         field = field.w_full();
     }
+    let trigger = Button::with_id(id.clone(), label.clone())
+        .variant(plainui::components::ButtonVariant::Secondary)
+        .full_width(fill)
+        .customize(|el| el.flex_col().items_stretch().min_w_0())
+        .style(
+            Style::new()
+                .h(30.0)
+                .px(9.0)
+                .py(0.0)
+                .rounded(spacing::LG)
+                .bg(control_paint(theme.surface_muted))
+                .border_width(1.0)
+                .border_color(control_paint(theme.border)),
+        )
+        .hover_style(Style::new().bg(control_paint(theme.surface_hover)))
+        .active_style(
+            Style::new()
+                .bg(control_paint(theme.surface_muted))
+                .opacity(0.86),
+        )
+        .focus_style(Style::new().border_width(1.0).border_color(control_paint(
+            if theme.focus_visible {
+                theme.focus_indicator
+            } else {
+                theme.border
+            },
+        )))
+        .content(content)
+        .on_click(on_open);
     field = field.child(trigger);
     if let (Some(_), Some(on_clear)) = (current, on_clear) {
-        field = field.child(compact_card_button(
-            SharedString::from(format!("{id}-clear")),
-            theme,
-            "\u{00D7}",
-            ButtonVariant::DangerSubtle,
-            on_clear,
-        ));
+        let metrics = ButtonSize::Compact.metrics();
+        let size = metrics.min_height().unwrap_or(24.0);
+        field = field.child(
+            square_icon_button(
+                SharedString::from(format!("{id}-clear")),
+                div()
+                    .text_size(px(fonts::scaled_size(metrics.font_size)))
+                    .text_color(rgba(theme.destructive))
+                    .child("\u{00D7}"),
+                size,
+            )
+            .label(format!("{}: {label}", loc::t("ColorRemove")))
+            .style(
+                Style::new()
+                    .rounded(metrics.radius)
+                    .bg(control_paint(theme.destructive_soft))
+                    .border_width(1.0)
+                    .border_color(control_paint(theme.destructive)),
+            )
+            .hover_style(Style::new().bg(control_paint(theme.destructive_hover)))
+            .active_style(
+                Style::new()
+                    .bg(control_paint(theme.destructive_soft))
+                    .opacity(BUTTON_ACTIVE_OPACITY),
+            )
+            .focus_style(Style::new().border_width(1.0).border_color(control_paint(
+                if theme.focus_visible {
+                    theme.focus_indicator
+                } else {
+                    theme.destructive
+                },
+            )))
+            .on_click(on_clear),
+        );
     }
     field
 }

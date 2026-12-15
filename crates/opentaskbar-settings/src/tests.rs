@@ -2656,9 +2656,6 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
     state.move_active(-9, filtered.len());
     assert_eq!(state.active, 0);
 
-    // Highlight the second filtered row before handing the state to the harness.
-    state.move_active(1, filtered.len());
-
     struct DropdownEnterHarness {
         theme: UiTheme,
         state: SearchableDropdownState,
@@ -2671,7 +2668,16 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
             let entity = cx.entity();
             let handlers = SearchableDropdownHandlers {
                 on_toggle: Rc::new(|_, _| {}),
-                on_key_down: Rc::new(|_, _, _| {}),
+                on_key_down: Rc::new(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    let delta = match event.keystroke.key.as_str() {
+                        "up" => -1,
+                        "down" => 1,
+                        _ => return,
+                    };
+                    let len = this.state.filtered_indices(&this.options).len();
+                    this.state.move_active(delta, len);
+                    cx.notify();
+                })),
                 on_close: Rc::new(|_, _| {}),
                 active: Rc::new(move |app: &mut gpui::App| entity.read(app).state.active),
             };
@@ -2703,6 +2709,12 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
     cx.update(|window, cx| window.focus(&focus, cx));
     cx.run_until_parked();
 
+    for (key, expected) in [("down", 1), ("up", 0), ("down", 1)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, app| harness.read(app).state.active), expected);
+        assert!(counters.iter().all(|counter| counter.get() == 0));
+    }
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let highlighted = 3; // filtered[active] with active == 1
@@ -2835,29 +2847,581 @@ fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
         "the slider must be focusable"
     );
 
-    // Three distinct arrow presses must fire on_step three times, once per step,
-    // walking the clamped step indices — the exact path the E0507 fix protects.
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.run_until_parked();
-    assert_eq!(
-        *steps.borrow(),
-        vec![1, 2, 3],
-        "each arrow keypress must step the slider exactly once"
-    );
-
-    // Holding a key past the last step keeps firing without panicking or
-    // regressing the captured callback; the index clamps at max (steps - 1).
-    cx.simulate_keystrokes("right");
-    cx.simulate_keystrokes("right");
-    cx.run_until_parked();
-    assert_eq!(
-        *steps.borrow(),
-        vec![1, 2, 3, 3, 3],
-        "repeated presses past the end clamp at the last step and keep firing"
-    );
+    // The controlled slider captures its value during render. Draining the
+    // executor alone doesn't guarantee a frame between consecutive inputs.
+    for (press, expected) in [1, 2, 3, 3, 3].into_iter().enumerate() {
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            assert!(slider_focus.is_focused(window));
+        });
+        cx.simulate_keystrokes("right");
+        let observed = steps.borrow();
+        assert_eq!(observed.len(), press + 1, "one callback per press");
+        assert_eq!(observed[press], expected, "step after press {}", press + 1);
+    }
 
     // Drop the window-change waker while this test's scheduler is alive.
     crate::window_chrome::reset_window_change_signal();
+}
+
+#[gpui::test]
+fn theme_preset_swatch_and_tool_button_activate_once_per_keypress(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, Window, div, point};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::components::UiTheme;
+    use crate::pages::themes::{theme_accent_swatch, theme_preset_card, theme_tool_button};
+
+    struct ThemeControlsHarness {
+        clicks: [Rc<Cell<usize>>; 3],
+    }
+
+    impl gpui::Render for ThemeControlsHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = UiTheme::new(false);
+            let [preset, swatch, tool] = self.clicks.clone();
+            let slot = |top: f32| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(top))
+                    .w(px(200.0))
+                    .h(px(50.0))
+                    .flex()
+                    .items_start()
+            };
+            div()
+                .size_full()
+                .child(slot(0.0).child(theme_preset_card(
+                    &theme,
+                    "minimal",
+                    "Minimal".into(),
+                    0x1a1d_24ff,
+                    move |_, _, _| preset.set(preset.get() + 1),
+                )))
+                .child(slot(60.0).child(theme_accent_swatch(
+                    &theme,
+                    "nord",
+                    "#FF88C0D0",
+                    0x88c0_d0ff,
+                    true,
+                    move |_, _, _| swatch.set(swatch.get() + 1),
+                )))
+                .child(slot(120.0).child(theme_tool_button(
+                    &theme,
+                    "theme-edit-test".to_owned(),
+                    "\u{E70F}",
+                    theme.text_secondary,
+                    "Edit".to_owned(),
+                    move |_, _, _| tool.set(tool.get() + 1),
+                )))
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, _| ThemeControlsHarness {
+        clicks: Default::default(),
+    });
+    cx.run_until_parked();
+
+    for (index, top) in [0.0, 60.0, 120.0].into_iter().enumerate() {
+        let clicks = cx.update(|_, app| harness.read(app).clicks[index].clone());
+        // A pointer click focuses the control, so the keys below reach it.
+        cx.simulate_click(point(px(10.0), px(top + 10.0)), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), 1, "control {index} must be clickable");
+        for (expected, key) in [(2, "enter"), (3, "space")] {
+            let keystroke = gpui::Keystroke {
+                key: key.into(),
+                ..Default::default()
+            };
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert_eq!(clicks.get(), expected, "control {index} on {key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn theme_surface_tabs_follow_arrow_keys(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div};
+
+    use crate::ThemeSurfaceTab;
+    use crate::components::UiTheme;
+    use crate::pages::themes::theme_surface_tabs;
+
+    struct TabsHarness {
+        selected: ThemeSurfaceTab,
+        focus: gpui::FocusHandle,
+    }
+
+    impl gpui::Render for TabsHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let select = cx.listener(|this, tab: &ThemeSurfaceTab, _, cx| {
+                this.selected = *tab;
+                cx.notify();
+            });
+            div().size_full().child(theme_surface_tabs(
+                &UiTheme::new(false),
+                false,
+                self.selected,
+                self.focus.clone(),
+                move |tab, window, app| select(&tab, window, app),
+            ))
+        }
+    }
+
+    let (harness, cx) = cx.add_window_view(|_, cx| TabsHarness {
+        selected: ThemeSurfaceTab::Dock,
+        focus: cx.focus_handle().tab_stop(true),
+    });
+    cx.run_until_parked();
+
+    let focus = cx.update(|_, app| harness.read(app).focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+
+    for (key, expected) in [
+        ("right", ThemeSurfaceTab::Menu),
+        ("end", ThemeSurfaceTab::Settings),
+        ("left", ThemeSurfaceTab::Widget),
+        ("home", ThemeSurfaceTab::Dock),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, app| harness.read(app).selected == expected),
+            "{key}"
+        );
+    }
+}
+
+#[gpui::test]
+fn hotkey_clear_and_banner_action_activate_independently(cx: &mut gpui::TestAppContext) {
+    use crate::components::{StatusBannerKind, UiTheme, status_banner};
+    use crate::pages::preferences::hotkey_clear_button;
+    use gpui::prelude::*;
+    use gpui::{Context, Modifiers, Window, div, point};
+
+    #[derive(Default)]
+    struct Controls {
+        clears: usize,
+        actions: usize,
+    }
+    impl gpui::Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = UiTheme::new(false);
+            let action = div()
+                .id("banner-action")
+                .w(px(120.0))
+                .h(px(32.0))
+                .on_click(cx.listener(|this, _, _, _| this.actions += 1))
+                .child("Retry");
+            div()
+                .size_full()
+                .child(div().absolute().top_0().left_0().child(hotkey_clear_button(
+                    "clear-test",
+                    &theme,
+                    "Shortcut",
+                    cx.listener(|this, _, _, _| this.clears += 1),
+                )))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(60.0))
+                        .left_0()
+                        .w(px(300.0))
+                        .child(status_banner(
+                            &theme,
+                            StatusBannerKind::Error,
+                            "Error",
+                            Some(action.into_any_element()),
+                        )),
+                )
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, _| Controls::default());
+    cx.run_until_parked();
+    cx.simulate_click(point(px(12.0), px(12.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).clears), 1);
+    let keystroke = gpui::Keystroke {
+        key: "enter".into(),
+        ..Default::default()
+    };
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, app| view.read(app).clears), 2);
+    cx.simulate_click(point(px(100.0), px(80.0)), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let controls = view.read(app);
+        assert_eq!((controls.clears, controls.actions), (2, 1));
+    });
+}
+
+#[gpui::test]
+fn island_presets_follow_arrows_and_ignore_input_when_disabled(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div};
+    struct Presets {
+        ratio: f32,
+        enabled: bool,
+        focus: gpui::FocusHandle,
+    }
+    impl gpui::Render for Presets {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let select = cx.listener(|this, ratio: &f32, _, cx| {
+                this.ratio = *ratio;
+                cx.notify();
+            });
+            div()
+                .size_full()
+                .child(crate::pages::displays::island_presets(
+                    &crate::components::UiTheme::new(false),
+                    false,
+                    self.ratio,
+                    self.enabled,
+                    self.focus.clone(),
+                    move |ratio, win, app| select(&ratio, win, app),
+                ))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle().tab_stop(true);
+        window.focus(&focus, cx);
+        Presets {
+            ratio: 0.0,
+            enabled: true,
+            focus,
+        }
+    });
+    cx.run_until_parked();
+    for (key, expected) in [("right", 0.5), ("right", 1.0), ("left", 0.5)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert!(cx.update(|_, app| (host.read(app).ratio - expected).abs() < f32::EPSILON));
+    }
+    cx.update(|_, app| {
+        host.update(app, |this, cx| {
+            this.ratio = 0.01;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_click(
+        gpui::point(gpui::px(12.0), gpui::px(12.0)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| host.read(app).ratio.abs() < f32::EPSILON));
+    cx.update(|_, app| {
+        host.update(app, |this, cx| {
+            this.ratio = 0.5;
+            this.enabled = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("left");
+    cx.simulate_click(
+        gpui::point(gpui::px(12.0), gpui::px(12.0)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(cx.update(|_, app| (host.read(app).ratio - 0.5).abs() < f32::EPSILON));
+}
+
+#[gpui::test]
+fn provider_and_widget_card_activate_once_per_press(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Controls {
+        focus: gpui::FocusHandle,
+        clicks: [Rc<Cell<usize>>; 2],
+    }
+    impl gpui::Render for Controls {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = crate::components::UiTheme::new(false);
+            let [row, tile] = self.clicks.clone();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(60.0))
+                        .child(crate::pages::ai_auth::provider_button(
+                            &t,
+                            "sample",
+                            "Sample".to_owned(),
+                            true,
+                            None,
+                            div(),
+                            move |_, _, _| row.set(row.get() + 1),
+                        )),
+                )
+                .child(crate::widget_cards::widget_card_button(
+                    &t,
+                    "sample-tile".into(),
+                    self.focus.clone(),
+                    t.border,
+                    None,
+                    "Sample".into(),
+                    plainui::components::Card::new().child(div().h(px(40.0))),
+                    move |_, _| tile.set(tile.get() + 1),
+                ))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, cx| Controls {
+        focus: cx.focus_handle().tab_stop(true),
+        clicks: Default::default(),
+    });
+    cx.run_until_parked();
+    for (index, y) in [10.0, 70.0].into_iter().enumerate() {
+        let clicks = cx.update(|_, app| host.read(app).clicks[index].clone());
+        cx.simulate_click(gpui::point(px(10.0), px(y)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), 1, "click {index}");
+        for (expected, key) in [(2, "enter"), (3, "space")] {
+            let keystroke = gpui::Keystroke {
+                key: key.into(),
+                ..Default::default()
+            };
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert_eq!(clicks.get(), expected, "control {index} on {key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn display_tile_arrows_wrap_and_activation_selects_focused_display(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{Context, Window, div};
+    use plainui::accessibility::{AccessibilityInfo, SemanticRole};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Tile {
+        focus: gpui::FocusHandle,
+        selections: Rc<RefCell<Vec<usize>>>,
+    }
+    impl gpui::Render for Tile {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selections = self.selections.clone();
+            crate::pages::displays::display_tile(
+                div().id("monitor").size_full(),
+                plainui::components::Card::new(),
+                AccessibilityInfo::for_role(SemanticRole::RadioButton),
+                self.focus.clone(),
+                0,
+                3,
+                move |index, _, _| selections.borrow_mut().push(index),
+            )
+        }
+    }
+    let selections = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle().tab_stop(true);
+        window.focus(&focus, cx);
+        Tile {
+            focus,
+            selections: selections.clone(),
+        }
+    });
+    cx.run_until_parked();
+    for key in ["left", "right", "up", "down", "enter", "space"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    }
+    assert_eq!(*selections.borrow(), [2, 1, 2, 1, 0, 0]);
+}
+
+#[test]
+fn brush_track_slider_values_map_to_whole_degrees_and_alpha() {
+    use crate::pages::themes::{brush_alpha_from_slider, brush_hue_from_slider};
+
+    assert!((brush_hue_from_slider(120.4) - 120.0).abs() < f64::EPSILON);
+    assert!((brush_hue_from_slider(359.6) - 359.0).abs() < f64::EPSILON);
+    assert!(brush_hue_from_slider(-3.0).abs() < f64::EPSILON);
+    assert_eq!(brush_alpha_from_slider(127.5), 128);
+    assert_eq!(brush_alpha_from_slider(300.0), 255);
+    assert_eq!(brush_alpha_from_slider(-1.0), 0);
+}
+
+/// The brush picker's hue and opacity pills take their input from an invisible
+/// PlainUI `Slider`: each arrow press steps one unit and End jumps to the top.
+#[gpui::test]
+fn brush_track_slider_steps_hue_and_alpha_by_keyboard(cx: &mut gpui::TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use gpui::prelude::*;
+    use gpui::{FocusHandle, div};
+
+    use crate::pages::themes::{BRUSH_ALPHA_MAX, BRUSH_HUE_MAX, brush_track_slider};
+
+    struct TrackHost {
+        focus: FocusHandle,
+        max: f32,
+        value: Rc<Cell<f32>>,
+        seen: Rc<RefCell<Vec<f32>>>,
+    }
+
+    impl gpui::Render for TrackHost {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let value = self.value.clone();
+            let seen = self.seen.clone();
+            div()
+                .relative()
+                .w(px(312.0))
+                .h(px(14.0))
+                .child(div().absolute().inset_0().child(brush_track_slider(
+                    "test-brush-track",
+                    self.max,
+                    self.value.get(),
+                    self.focus.clone(),
+                    None,
+                    move |next, _, _| {
+                        seen.borrow_mut().push(next);
+                        value.set(next);
+                    },
+                )))
+        }
+    }
+
+    for (max, start, expected) in [
+        (BRUSH_HUE_MAX, 120.0, [121.0, 122.0, 121.0, BRUSH_HUE_MAX]),
+        (BRUSH_ALPHA_MAX, 10.0, [11.0, 12.0, 11.0, BRUSH_ALPHA_MAX]),
+    ] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (host, window_cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle().tab_stop(true);
+            focus.focus(window, cx);
+            TrackHost {
+                focus,
+                max,
+                value: Rc::new(Cell::new(start)),
+                seen: seen.clone(),
+            }
+        });
+        window_cx.run_until_parked();
+        let focus = window_cx.update(|_, app| host.read(app).focus.clone());
+        for key in ["right", "right", "left", "end"] {
+            // The slider is controlled, so draw a frame before each press to
+            // pick up the value the previous press stored.
+            window_cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                assert!(focus.is_focused(window), "the slider keeps keyboard focus");
+            });
+            window_cx.simulate_keystrokes(key);
+        }
+        assert_eq!(*seen.borrow(), expected, "steps for a 0..={max} track");
+    }
+}
+
+/// Closing the theme studio (close button or backdrop) hands focus back to the
+/// control that held it before the studio opened, and clears the saved opener.
+#[gpui::test]
+fn closing_theme_studio_restores_focus_to_the_opener(cx: &mut gpui::TestAppContext) {
+    use gpui::prelude::*;
+    use gpui::{FocusHandle, div};
+
+    use crate::pages::themes::restore_overlay_focus;
+
+    struct OpenerHost {
+        opener: FocusHandle,
+        dialog: FocusHandle,
+        saved: Option<FocusHandle>,
+    }
+
+    impl gpui::Render for OpenerHost {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("opener")
+                        .track_focus(&self.opener)
+                        .w(px(40.0))
+                        .h(px(20.0)),
+                )
+                .child(
+                    div()
+                        .id("dialog")
+                        .track_focus(&self.dialog)
+                        .w(px(40.0))
+                        .h(px(20.0)),
+                )
+        }
+    }
+
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let opener = cx.focus_handle().tab_stop(true);
+        let dialog = cx.focus_handle().tab_stop(true);
+        dialog.focus(window, cx);
+        OpenerHost {
+            saved: Some(opener.clone()),
+            opener,
+            dialog,
+        }
+    });
+    cx.run_until_parked();
+    let (opener, dialog) = cx.update(|_, app| {
+        let host = host.read(app);
+        (host.opener.clone(), host.dialog.clone())
+    });
+    assert!(cx.update(|window, _| dialog.is_focused(window)));
+
+    cx.update(|window, app| {
+        host.update(app, |host, cx| {
+            restore_overlay_focus(&mut host.saved, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, _| opener.is_focused(window)),
+        "focus returns to the opener"
+    );
+    assert!(cx.update(|_, app| host.read(app).saved.is_none()));
+
+    // A second close with nothing saved leaves focus where it is.
+    cx.update(|window, app| {
+        dialog.focus(window, app);
+        host.update(app, |host, cx| {
+            restore_overlay_focus(&mut host.saved, window, cx);
+        });
+    });
+    assert!(cx.update(|window, _| dialog.is_focused(window)));
 }

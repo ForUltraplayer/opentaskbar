@@ -99,6 +99,7 @@ impl SettingsView {
             ThemePreviewBg::Grid => 0x1618_1dff,
         };
 
+        // Icon-only segments: PlainUI `SegmentedControl` options are text-only.
         let bg_controls = segmented_track(
             t,
             [
@@ -155,6 +156,7 @@ impl SettingsView {
             self.settings.dock_border_thickness.clamp(0.5, 2.0) as f32
         };
         let island_expanded = self.theme_preview_island_expanded;
+        // The pill and chips below are mock previews, not settings controls.
         let island_pill = div()
             .id("theme-pv-island")
             .cursor_pointer()

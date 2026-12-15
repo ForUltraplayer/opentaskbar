@@ -354,35 +354,47 @@ fn sidebar_back_item(
     icon_rail: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let hover = t.surface_hover;
-    apply_focus_ring(
-        div()
-            .id(id)
-            .tab_index(0)
+    let theme = *t;
+    let on_click = std::rc::Rc::new(on_click);
+    crate::components::SidebarItem::new(id.into(), move || {
+        let t = &theme;
+        let on_click = on_click.clone();
+        let content = div()
             .flex()
             .items_center()
-            .flex_shrink_0()
-            .h(px(42.0))
             .gap(px(10.0))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgba(hover))),
-        t,
-        FocusPolicy::FocusVisible,
-    )
-    .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
-    .when(!icon_rail, |row| {
-        row.child(
-            div()
-                .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
-                .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgba(t.text_primary))
-                .child(loc::t("Settings")),
+            .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
+            .when(!icon_rail, |row| {
+                row.child(
+                    div()
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                        .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgba(t.text_primary))
+                        .child(loc::t("Settings")),
+                )
+            });
+        crate::components::action_button(
+            id,
+            loc::t("Settings").into(),
+            t,
+            0,
+            t.surface_hover,
+            t.text_primary,
+            0,
         )
+        .full_width(true)
+        .content_alignment(plainui::components::ContentAlignment::Start)
+        .content(content)
+        .customize(|row| {
+            row.flex_shrink_0()
+                .h(px(42.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+        })
+        .on_click(move |event, window, cx| on_click(event, window, cx))
+        .into_any_element()
     })
-    .on_click(on_click)
     .into_any_element()
 }
 
@@ -409,9 +421,9 @@ fn theme_pack_sidebar_counts(specs: &[crate::pages::themes::ThemeCardSpec]) -> (
     (built_in, specs.len() - built_in)
 }
 
-fn page_motion(generation: u64, reduced: bool) -> Option<u32> {
-    let ms = settings_transition_ms(reduced);
-    (generation > 0 && ms > 0).then_some(ms)
+fn page_motion(elapsed: Duration, reduced: bool) -> Option<f32> {
+    let duration = Duration::from_millis(u64::from(settings_transition_ms(reduced)));
+    (elapsed < duration).then(|| gpui::ease_in_out(elapsed.div_duration_f32(duration)))
 }
 
 #[test]
@@ -424,11 +436,11 @@ fn gallery_navigation_uses_the_standard_page_motion() {
     ] {
         let direction = settings_page_slide_direction(from, to);
         assert_eq!(settings_transition_offset(direction, 0.0).abs(), 6.0);
-        assert!(page_motion(1, false).is_some());
-        assert!(page_motion(1, true).is_none());
+        assert!(page_motion(Duration::ZERO, false).is_some());
+        assert!(page_motion(Duration::ZERO, true).is_none());
         from = to;
     }
-    assert!(page_motion(0, false).is_none());
+    assert!(page_motion(Duration::from_secs(1), false).is_none());
 }
 
 impl Render for SettingsView {
@@ -445,7 +457,7 @@ impl Render for SettingsView {
                 self.theme_packs_cache = None;
             }
             self.last_rendered_page = self.page;
-            self.page_transition_generation = self.page_transition_generation.wrapping_add(1);
+            self.page_transition_started = Some(std::time::Instant::now());
         }
         let gallery = self.page == SettingsPage::Widgets;
         let theme_gallery = self.page == SettingsPage::Themes;
@@ -461,7 +473,6 @@ impl Render for SettingsView {
             self.ensure_theme_packs_cache(is_dark);
         }
         self.sync_widget_previews(dedicated_gallery, is_dark, window);
-        let page_transition_generation = self.page_transition_generation;
         let page_slide_direction = self.page_slide_direction;
         let maximized = window.is_maximized();
         let needs_transparent_surface = self.sync_settings_glass(window);
@@ -552,6 +563,7 @@ impl Render for SettingsView {
                     active: self.page == p,
                     icon_only: icon_rail,
                 },
+                38.0,
                 cx.listener(move |this, _, window, cx| {
                     this.open_dropdown = None;
                     this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
@@ -633,6 +645,7 @@ impl Render for SettingsView {
                             active: self.widget_category == category,
                             icon_only: icon_rail,
                         },
+                        42.0,
                         cx.listener(move |this, _, _, cx| {
                             this.clear_search();
                             this.widget_category = category;
@@ -640,8 +653,6 @@ impl Render for SettingsView {
                             cx.notify();
                         }),
                     )
-                    .min_h(px(42.0))
-                    .flex_shrink_0()
                     .into_any_element(),
                 );
             }
@@ -655,6 +666,7 @@ impl Render for SettingsView {
                     active: false,
                     icon_only: icon_rail,
                 },
+                38.0,
                 cx.listener(|this, _, _, cx| this.open_widget_editor(WidgetEditor::General, cx)),
             )
             .into_any_element();
@@ -700,6 +712,7 @@ impl Render for SettingsView {
                         active: self.theme_nav_filter == filter,
                         icon_only: icon_rail,
                     },
+                    40.0,
                     cx.listener(move |this, _, _, cx| {
                         this.open_dropdown = None;
                         this.theme_nav_filter = filter;
@@ -707,8 +720,6 @@ impl Render for SettingsView {
                         cx.notify();
                     }),
                 )
-                .min_h(px(40.0))
-                .flex_shrink_0()
                 .into_any_element()
             };
             items.push(make_theme_nav(
@@ -784,6 +795,7 @@ impl Render for SettingsView {
                         active: self.theme_studio_open,
                         icon_only: icon_rail,
                     },
+                    38.0,
                     cx.listener(|this, _, win, cx| {
                         this.open_theme_studio(true, win, cx);
                     }),
@@ -799,6 +811,7 @@ impl Render for SettingsView {
                         active: false,
                         icon_only: icon_rail,
                     },
+                    38.0,
                     cx.listener(|this, _, _, cx| this.import_theme(cx)),
                 )
                 .into_any_element(),
@@ -812,6 +825,7 @@ impl Render for SettingsView {
                         active: false,
                         icon_only: icon_rail,
                     },
+                    38.0,
                     cx.listener(|_, _, _, _| {
                         pins::launch(Self::themes_root().to_string_lossy().into_owned());
                     }),
@@ -955,28 +969,18 @@ impl Render for SettingsView {
                 20.0
             }));
         page_content = page_content.children(content_blocks);
-        // Fade/slide only on an actual navigation. The generation key makes rapid page
-        // clicks restart from the new page's direction instead of stacking transitions.
-        let page_content = if let Some(ms) =
-            page_motion(page_transition_generation, self.settings_motion_reduced())
-        {
-            page_content
-                .with_animation(
-                    SharedString::from(format!(
-                        "settings-page-transition-{page_transition_generation}"
-                    )),
-                    Animation::new(Duration::from_millis(u64::from(ms)))
-                        .with_easing(gpui::ease_in_out),
-                    move |element, delta| {
-                        element
-                            .opacity(delta)
-                            .top(px(settings_transition_offset(page_slide_direction, delta)))
-                    },
-                )
-                .into_any_element()
-        } else {
-            page_content.into_any_element()
-        };
+        // Hover can rebuild the element tree. Only navigation starts the page clock,
+        // so remounting the content cannot replay a completed fade.
+        if let Some(started) = self.page_transition_started {
+            if let Some(delta) = page_motion(started.elapsed(), self.settings_motion_reduced()) {
+                page_content = page_content
+                    .opacity(delta)
+                    .top(px(settings_transition_offset(page_slide_direction, delta)));
+                window.request_animation_frame();
+            } else {
+                self.page_transition_started = None;
+            }
+        }
 
         let mut scroll_wrap = div().flex_1().min_h_0().w_full().relative().child(
             Self::settings_scroll_view("settings-scroll", &self.scroll_handle, cx)
@@ -1209,6 +1213,7 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .when(gallery, |main| {
+                // These options combine glyphs and text. SegmentedControl takes text only.
                 let views = [
                     (false, "WidgetViewCards", "\u{E80A}"),
                     (true, "WidgetViewList", "\u{EA37}"),
@@ -1282,38 +1287,42 @@ impl Render for SettingsView {
                 )
             })
             .when(theme_gallery, |main| {
-                let mode_items = [
-                    (AppTheme::System, "theme-mode-system", loc::t("ThemeSystem")),
-                    (AppTheme::Light, "theme-mode-light", loc::t("Light")),
-                    (AppTheme::Dark, "theme-mode-dark", loc::t("Dark")),
-                ]
-                .into_iter()
-                .map(|(mode, id, label)| {
-                    segmented_item(
-                        id,
-                        &t,
-                        label,
-                        self.settings.theme == mode,
-                        cx.listener(move |this, _, win, cx| {
-                            if this.settings.theme != mode {
-                                this.settings.theme = mode;
-                                this.theme_preview_bg = match mode {
-                                    AppTheme::Light => ThemePreviewBg::Light,
-                                    AppTheme::Dark => ThemePreviewBg::Dark,
-                                    AppTheme::System | AppTheme::Unknown => {
-                                        if opentaskbar_design::windows_palette::system_is_dark() {
-                                            ThemePreviewBg::Dark
-                                        } else {
-                                            ThemePreviewBg::Light
-                                        }
-                                    }
-                                };
-                                this.apply_theme_change(Some(win), cx);
+                let modes = [AppTheme::System, AppTheme::Light, AppTheme::Dark];
+                let selected = modes
+                    .iter()
+                    .position(|mode| *mode == self.settings.theme)
+                    .unwrap_or(0);
+                let select = cx.listener(move |this, index: &usize, win, cx| {
+                    let mode = modes[*index];
+                    if this.settings.theme != mode {
+                        this.settings.theme = mode;
+                        this.theme_preview_bg = match mode {
+                            AppTheme::Light => ThemePreviewBg::Light,
+                            AppTheme::Dark => ThemePreviewBg::Dark,
+                            AppTheme::System | AppTheme::Unknown => {
+                                if opentaskbar_design::windows_palette::system_is_dark() {
+                                    ThemePreviewBg::Dark
+                                } else {
+                                    ThemePreviewBg::Light
+                                }
                             }
-                        }),
-                    )
-                })
-                .collect();
+                        };
+                        this.apply_theme_change(Some(win), cx);
+                    }
+                });
+                let mode_items = segmented_item(
+                    &t,
+                    is_dark,
+                    loc::t("SectionTheme"),
+                    self.switch_focus_handle(&"theme-mode".into(), cx),
+                    selected,
+                    [
+                        ("theme-mode-system", loc::t("ThemeSystem")),
+                        ("theme-mode-light", loc::t("Light")),
+                        ("theme-mode-dark", loc::t("Dark")),
+                    ],
+                    move |index, win, app| select(&index, win, app),
+                );
                 main.child(
                     div()
                         .w_full()
@@ -1341,7 +1350,7 @@ impl Render for SettingsView {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(10.0))
-                                .child(segmented_track(&t, mode_items))
+                                .child(mode_items)
                                 .children(search_field.take())
                                 .child(button(
                                     "btn-theme-header-new",

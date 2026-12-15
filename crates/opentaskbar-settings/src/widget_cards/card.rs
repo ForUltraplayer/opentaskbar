@@ -424,33 +424,89 @@ impl SettingsView {
         } else {
             None
         };
-        apply_focus_ring(
-            div()
-                .id(SharedString::from(card_row_id))
-                .anchor_scroll(anchor)
-                .tab_index(0)
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .rounded(px(widget_card::RADIUS))
-                .border_1()
-                .border_color(rgba(edge))
-                .bg(rgba(t.surface))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgba(hover))),
-            t,
-            FocusPolicy::FocusVisible,
-        )
-        .when(!list, |card| {
-            card.child(self.widget_preview_stage(wid, false, t))
-        })
-        .child(caption)
-        .on_click(cx.listener(move |this, _, _, cx| {
+        let id = SharedString::from(card_row_id);
+        let focus = self.switch_focus_handle(&id.clone().into(), cx);
+        let mut card = plainui::components::Card::new()
+            .padding_steps(0.0)
+            .style(
+                plainui::style::Style::new()
+                    .border_width(0.0)
+                    .rounded(widget_card::RADIUS - 1.0)
+                    .gap(0.0),
+            )
+            .background(crate::plainui_theme::rgba_u32_to_hsla(t.surface))
+            .hover_style(
+                plainui::style::Style::new()
+                    .bg(crate::plainui_theme::rgba_u32_to_hsla(hover).into()),
+            );
+        if !list {
+            card = card.child(self.widget_preview_stage(wid, false, t));
+        }
+        let open = cx.listener(move |this, (): &(), _, cx| {
             this.open_widget_editor(WidgetEditor::Widget(wid), cx);
-        }))
-        .into_any_element()
+        });
+        widget_card_button(
+            t,
+            id,
+            focus,
+            edge,
+            anchor,
+            widgets::widget_name(wid).into(),
+            card.child(caption),
+            move |win, app| open(&(), win, app),
+        )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn widget_card_button(
+    t: &UiTheme,
+    id: SharedString,
+    focus: FocusHandle,
+    edge: u32,
+    anchor: Option<ScrollAnchor>,
+    name: SharedString,
+    card: plainui::components::Card,
+    open: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    use plainui::accessibility::{AccessibilityInfo, SemanticRole, wrap_accessible_with_actions};
+    use plainui::semantic_actions::{ActionError, SemanticAction};
+    use std::rc::Rc;
+    let open = Rc::new(open);
+    let click = open.clone();
+    let frame = apply_focus_ring(
+        div()
+            .id(id)
+            .anchor_scroll(anchor)
+            .track_focus(&focus)
+            .tab_index(0)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .rounded(px(widget_card::RADIUS))
+            .border_1()
+            .border_color(rgba(edge))
+            .cursor_pointer(),
+        t,
+        FocusPolicy::FocusVisible,
+    )
+    .child(card)
+    .on_click(move |_, win, app| click(win, app));
+    let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
+    info.name = Some(name);
+    wrap_accessible_with_actions(
+        frame.into_any_element(),
+        info,
+        Some(focus),
+        Rc::new(move |action, _, win, app| {
+            if action != SemanticAction::Invoke {
+                return Err(ActionError::Unsupported);
+            }
+            open(win, app);
+            Ok(())
+        }),
+    )
 }
 
 #[cfg(test)]

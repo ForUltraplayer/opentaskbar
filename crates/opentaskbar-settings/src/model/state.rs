@@ -415,7 +415,7 @@ impl SettingsView {
             widget_runtime,
             custom_widget_errors: HashMap::new(),
             last_rendered_page: initial_page,
-            page_transition_generation: 0,
+            page_transition_started: None,
             page_slide_direction: 1.0,
             open_dropdown: None,
             startup_enabled,

@@ -6,10 +6,40 @@
     clippy::map_unwrap_or,
     clippy::unreadable_literal
 )]
-use plainui::components::{Button, ButtonSize, ButtonVariant as PlainButtonVariant};
+use plainui::components::{
+    Button, ButtonSize, ButtonVariant as PlainButtonVariant, IconButton, Kbd,
+};
+use plainui::style::Style;
 
-use crate::components::setting_section;
+use crate::components::{control_paint, setting_section, square_icon_button};
+use crate::plainui_theme::rgba_u32_to_hsla;
 use crate::*;
+
+pub(crate) fn hotkey_clear_button(
+    id: &'static str,
+    t: &UiTheme,
+    title: &str,
+    on_clear: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> IconButton {
+    square_icon_button(id, icon_glyph("\u{E711}", 10.0, t.text_secondary), 28.0)
+        .label(format!("{}: {title}", loc::t("WidgetRemove")))
+        .style(
+            Style::new()
+                .rounded(7.0)
+                .bg(control_paint(0))
+                .border_width(0.0),
+        )
+        .hover_style(Style::new().bg(control_paint(t.destructive_soft)))
+        .active_style(Style::new().bg(control_paint(t.destructive_soft)))
+        .focus_style(Style::new().border_width(1.0).border_color(control_paint(
+            if t.focus_visible {
+                t.focus_indicator
+            } else {
+                0
+            },
+        )))
+        .on_click(on_clear)
+}
 
 impl SettingsView {
     pub(crate) fn shortcuts_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -32,28 +62,15 @@ impl SettingsView {
             })
         };
 
-        let render_keycap = |label: String, accent_tinted: bool| {
-            div()
-                .px(px(6.0))
-                .py(px(2.0))
-                .min_w(px(22.0))
-                .rounded(px(5.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(if accent_tinted {
-                    t.accent_soft
-                } else {
-                    t.surface
-                }))
-                .text_size(px(fonts::scaled_size(11.0)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgba(if accent_tinted {
-                    t.accent
-                } else {
-                    t.text_primary
-                }))
-                .child(label)
+        let mut idle_caps = plainui::theme::global_theme().unwrap_or_default();
+        idle_caps.colors.muted = rgba_u32_to_hsla(t.surface);
+        idle_caps.colors.foreground = rgba_u32_to_hsla(t.text_primary);
+        idle_caps.colors.border = rgba_u32_to_hsla(0);
+        let mut live_theme = idle_caps.clone();
+        live_theme.colors.muted = rgba_u32_to_hsla(t.accent_soft);
+        live_theme.colors.foreground = rgba_u32_to_hsla(t.accent);
+        let render_keycap = |label: String, live: bool| {
+            Kbd::new(label).theme(if live { &live_theme } else { &idle_caps }.clone())
         };
 
         // Honours Focus Mode and the OS client-area animation setting, not just the app toggle.
@@ -69,30 +86,19 @@ impl SettingsView {
             let has_error = self.hotkey_error.as_ref().is_some_and(|(s, _)| *s == slot);
             let has_conflict = conflict_for_slot(slot).is_some();
 
+            let title = loc::t(slot.title_key());
+            let recorder = Button::with_id(btn_id, title.clone())
+                .variant(PlainButtonVariant::Secondary)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_hotkey_recording(slot, window, cx);
+                }));
             let recorder_pill: AnyElement = if let Some(rec) = recording {
                 let live_caps = hotkey::keycap_labels(rec.modifiers as u32, None);
-                let pill = div()
-                    .id(btn_id)
-                    .min_w(px(148.0))
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(9.0))
-                    .bg(rgba(t.surface_hover))
-                    .border_1()
-                    .border_color(rgba(t.line_strong))
+                let content = div()
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap(px(4.0))
-                    .cursor_pointer()
-                    .on_mouse_down_out(cx.listener(
-                        move |this, _: &gpui::MouseDownEvent, window, cx| {
-                            this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
-                        },
-                    ))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_hotkey_recording(slot, window, cx);
-                    }))
                     .children(live_caps.into_iter().map(|cap| render_keycap(cap, true)))
                     .child(
                         div()
@@ -100,6 +106,35 @@ impl SettingsView {
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgba(t.accent))
                             .child(loc::t("HotkeyRecording")),
+                    );
+                // Keep the animated border outside the button so focus and hover
+                // cannot override its alpha during recording.
+                let pill = div()
+                    .rounded(px(9.0))
+                    .border_1()
+                    .border_color(rgba(t.line_strong))
+                    .bg(rgba(t.surface_hover))
+                    .on_mouse_down_out(cx.listener(
+                        move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            this.cancel_hotkey_recording(Self::window_hwnd(window) as isize, cx);
+                        },
+                    ))
+                    .child(
+                        recorder
+                            .content(content)
+                            .style(
+                                Style::new()
+                                    .min_w(146.0)
+                                    .h(32.0)
+                                    .px(10.0)
+                                    .py(0.0)
+                                    .rounded(8.0)
+                                    .border_width(0.0)
+                                    .bg(control_paint(0)),
+                            )
+                            .hover_style(Style::new().bg(control_paint(0)))
+                            .active_style(Style::new().bg(control_paint(0)))
+                            .focus_style(Style::new().border_width(0.0)),
                     );
 
                 if animations_enabled {
@@ -129,23 +164,11 @@ impl SettingsView {
                     0x00000000
                 };
                 let mut pill = div()
-                    .id(btn_id)
-                    .min_w(px(148.0))
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(9.0))
-                    .bg(rgba(t.surface_muted))
-                    .border_1()
-                    .border_color(rgba(idle_border))
+                    .min_w(px(126.0))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(7.0))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgba(hover_bg)).border_color(rgba(hover_border)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_hotkey_recording(slot, window, cx);
-                    }));
+                    .gap(px(7.0));
                 if let Some(binding) = binding {
                     let caps = hotkey::keycap_labels(binding.modifiers, Some(binding.virtual_key));
                     pill = pill.children(caps.into_iter().map(|cap| render_keycap(cap, false)));
@@ -158,32 +181,49 @@ impl SettingsView {
                     );
                 }
                 pill = pill.child(icon_glyph("\u{E70F}", 12.0, t.text_secondary));
-                pill.into_any_element()
+                recorder
+                    .content(pill)
+                    .style(
+                        Style::new()
+                            .min_w(148.0)
+                            .h(34.0)
+                            .px(10.0)
+                            .py(0.0)
+                            .rounded(9.0)
+                            .bg(control_paint(t.surface_muted))
+                            .border_width(1.0)
+                            .border_color(control_paint(idle_border)),
+                    )
+                    .hover_style(
+                        Style::new()
+                            .bg(control_paint(hover_bg))
+                            .border_color(control_paint(hover_border)),
+                    )
+                    .active_style(Style::new().bg(control_paint(hover_bg)))
+                    .focus_style(Style::new().border_width(1.0).border_color(control_paint(
+                        if t.focus_visible && !has_error && !has_conflict {
+                            t.focus_indicator
+                        } else {
+                            idle_border
+                        },
+                    )))
+                    .into_any_element()
             };
 
-            let clear_hover_bg = t.destructive_soft;
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
                 .child(recorder_pill)
                 .when(has_binding, |row| {
-                    row.child(
-                        div()
-                            .id(clear_id)
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .rounded(px(7.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgba(clear_hover_bg)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.clear_hotkey(slot, window, cx);
-                            }))
-                            .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
-                    )
+                    row.child(hotkey_clear_button(
+                        clear_id,
+                        t,
+                        &title,
+                        cx.listener(move |this, _, window, cx| {
+                            this.clear_hotkey(slot, window, cx);
+                        }),
+                    ))
                 })
                 .into_any_element()
         };

@@ -28,6 +28,18 @@ pub(crate) fn contrast_ratio(a: TokenRgba, b: TokenRgba) -> f64 {
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
 }
 
+/// Focuses the control saved when a modal layer opened and clears the slot, so
+/// a later layer captures its own opener.
+pub(crate) fn restore_overlay_focus(
+    slot: &mut Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(prev) = slot.take() {
+        prev.focus(window, cx);
+    }
+}
+
 impl SettingsView {
     pub(crate) fn open_theme_studio(
         &mut self,
@@ -45,6 +57,14 @@ impl SettingsView {
         self.theme_studio_scroll
             .set_offset(gpui::point(px(0.0), px(0.0)));
         self.custom_theme_name_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the theme studio and returns focus to the control that held it
+    /// before the studio opened.
+    pub(crate) fn close_theme_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_studio_open = false;
+        restore_overlay_focus(&mut self.overlay_return_focus, window, cx);
         cx.notify();
     }
 
@@ -664,11 +684,7 @@ impl SettingsView {
                             .accessible_label(loc::t("Close"))
                             .on_click(cx.listener(
                                 |this, _, win, cx| {
-                                    this.theme_studio_open = false;
-                                    if let Some(prev) = this.overlay_return_focus.take() {
-                                        prev.focus(win, cx);
-                                    }
-                                    cx.notify();
+                                    this.close_theme_studio(win, cx);
                                 },
                             )),
                         ),
@@ -678,6 +694,13 @@ impl SettingsView {
                 .child(footer),
         );
 
+        // The studio keeps its own modal shell instead of PlainUI's `Dialog`.
+        // PlainUI 33bd15b paints dialog content as a deferred layer (priority 6),
+        // so the brush picker that opens on top of the studio from a root-level
+        // overlay would sit underneath it; its window-level Escape/outside-click
+        // capture also runs before the dropdown and brush-picker layers get a
+        // chance to close first, and its fixed surface padding would inset the
+        // studio's edge-to-edge header and footer rules.
         Some(
             div()
                 .id("theme-studio-backdrop")
@@ -690,13 +713,7 @@ impl SettingsView {
                 .p(px(20.0))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, win, cx| {
-                        this.theme_studio_open = false;
-                        if let Some(prev) = this.overlay_return_focus.take() {
-                            prev.focus(win, cx);
-                        }
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, win, cx| this.close_theme_studio(win, cx)),
                 )
                 .child(dialog)
                 .into_any_element(),
