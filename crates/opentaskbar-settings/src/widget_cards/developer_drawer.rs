@@ -56,7 +56,9 @@ impl SettingsView {
                 .or_insert_with(|| {
                     let view = cx.entity().downgrade();
                     let style = plainui::style::Style::new()
-                        .h(28.0)
+                        .h(32.0)
+                        .px(10.0)
+                        .py(5.0)
                         .rounded(7.0)
                         .bg(crate::plainui_theme::rgba_u32_to_hsla(t.surface).into())
                         .border_width(1.0)
