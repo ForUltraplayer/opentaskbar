@@ -2,11 +2,68 @@ use std::time::{Duration, Instant};
 
 use super::{
     ATTENTION_FLASH_PHASE_MAX, record_attention_flash, redraw_ends_flash_phase,
-    should_reassert_dock_topmost,
+    relays_attention_event, should_reassert_dock_topmost,
+};
+use crate::dock::run::attention_relay_targets;
+use crate::dock::{
+    HSHELL_FLASH_CODE, HSHELL_REDRAW_CODE, HSHELL_WINDOWACTIVATED_CODE, HSHELL_WINDOWCREATED_CODE,
+    HSHELL_WINDOWDESTROYED_CODE,
 };
 
 const GAME: usize = 0x0020_0d06;
 const OTHER: usize = 0x1234;
+const MAIN_DOCK: usize = 0x0101;
+const SECOND_DOCK: usize = 0x0202;
+const THIRD_DOCK: usize = 0x0303;
+
+#[test]
+fn main_dock_forwards_an_app_flash_to_the_other_monitors() {
+    // Only the main dock is a shell hook window; a flash it does not pass on
+    // never lights the same app on a secondary monitor's dock.
+    for animations in [true, false] {
+        assert!(relays_attention_event(true, HSHELL_FLASH_CODE, animations));
+    }
+    assert_eq!(
+        attention_relay_targets(&[MAIN_DOCK, SECOND_DOCK, THIRD_DOCK], MAIN_DOCK)
+            .collect::<Vec<_>>(),
+        vec![SECOND_DOCK, THIRD_DOCK]
+    );
+}
+
+#[test]
+fn relayed_attention_event_is_not_forwarded_again() {
+    for event in [HSHELL_FLASH_CODE, HSHELL_REDRAW_CODE] {
+        for animations in [true, false] {
+            assert!(!relays_attention_event(false, event, animations));
+        }
+    }
+    assert_eq!(
+        attention_relay_targets(&[MAIN_DOCK], MAIN_DOCK).collect::<Vec<_>>(),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        attention_relay_targets(&[MAIN_DOCK, 0, SECOND_DOCK], MAIN_DOCK).collect::<Vec<_>>(),
+        vec![SECOND_DOCK]
+    );
+}
+
+#[test]
+fn redraw_is_forwarded_only_while_it_can_dim_the_highlight() {
+    // Title changes redraw constantly; with animations the unlit phase is unused.
+    assert!(relays_attention_event(true, HSHELL_REDRAW_CODE, false));
+    assert!(!relays_attention_event(true, HSHELL_REDRAW_CODE, true));
+}
+
+#[test]
+fn window_lifecycle_events_stay_on_the_shell_hook_dock() {
+    for event in [
+        HSHELL_WINDOWCREATED_CODE,
+        HSHELL_WINDOWDESTROYED_CODE,
+        HSHELL_WINDOWACTIVATED_CODE,
+    ] {
+        assert!(!relays_attention_event(true, event, false));
+    }
+}
 
 #[test]
 fn redraw_right_after_a_flash_is_its_unlit_phase() {
