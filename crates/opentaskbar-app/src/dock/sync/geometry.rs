@@ -73,6 +73,16 @@ pub(crate) fn slot_identity_changed(a: &DockSlot, b: &DockSlot) -> bool {
             })
 }
 
+/// Whether reconciling slots changed the dock's strip layout. Foreground and
+/// attention state animate independently and must not start a content reflow.
+pub(crate) fn slot_layout_changed(next: &[DockSlot], current: &[DockSlot]) -> bool {
+    next.len() != current.len()
+        || next
+            .iter()
+            .zip(current)
+            .any(|(a, b)| slot_identity_changed(a, b))
+}
+
 /// Physical screen rect of a shell button from its resting DIP cell. An empty
 /// result (hidden button) never overwrites a real anchor.
 pub(crate) fn shell_button_screen_anchor_in(
@@ -338,6 +348,7 @@ impl DockState {
             );
         }
         let len_changed = next.len() != self.slots.len();
+        let layout_changed = slot_layout_changed(&next, &self.slots);
         // Detect indicator changes independently of structural changes: an earlier
         // changed slot (or a changed length) must not short-circuit the animation wake.
         let indicator_or_state_changed = next.iter().zip(&self.slots).any(|(a, b)| {
@@ -345,12 +356,7 @@ impl DockState {
                 || a.windows.is_empty() != b.windows.is_empty()
                 || a.attention_lit() != b.attention_lit()
         });
-        let changed = len_changed
-            || indicator_or_state_changed
-            || next
-                .iter()
-                .zip(self.slots.iter())
-                .any(|(a, b)| slot_identity_changed(a, b));
+        let changed = layout_changed || indicator_or_state_changed;
         // Purge cached EVENT_SYSTEM_ALERT counts for any slot that became foreground or closed
         // so stale counts cannot reappear on the next alert.
         if let Ok(mut counts) = NOTIFICATION_COUNTS.lock() {
@@ -391,7 +397,7 @@ impl DockState {
         }
         // The new layout is computed once; the displayed strip reflows into it
         // (pinned slots leave at once, so their neighbours glide instead).
-        let reflow = if changed {
+        let reflow = if layout_changed {
             self.reflow_snapshot()
         } else {
             None

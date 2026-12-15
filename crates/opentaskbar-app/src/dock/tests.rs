@@ -675,6 +675,23 @@ fn build_slots_preserves_unified_user_order() {
 }
 
 #[test]
+fn foreground_switch_does_not_trigger_strip_reflow() {
+    let running = [RunningWindow {
+        hwnd: 100,
+        pid: 42,
+        title: "Alpha Window".into(),
+        exe_path: r"C:\Alpha.exe".into(),
+        aumid: String::new(),
+        is_foreground: false,
+    }];
+    let current = build_slots(&[], &running, &[]);
+    let mut next = current.clone();
+    next[0].is_foreground = true;
+
+    assert!(!sync::slot_layout_changed(&next, &current));
+}
+
+#[test]
 fn background_pin_is_independent_of_the_application_pin() {
     let path = r"C:\Apps\Steam.exe";
     let other = r"C:\Apps\Normal.exe".to_owned();
