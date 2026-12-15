@@ -279,37 +279,60 @@ pub fn restore_hop_dips(tau: f32) -> f32 {
 #[cfg(test)]
 pub fn compute_slot_extras(scales: &[f32], base_sizes: &[f32], available: f32) -> Vec<f32> {
     let count = scales.len().min(base_sizes.len());
-    let extras = (0..count)
+    let mut extras: Vec<f32> = (0..count)
         .map(|index| {
             (scales[index] - 1.0).max(0.0) * base_sizes[index].max(0.0) * SLOT_EXPANSION_FACTOR
         })
         .collect();
-    fit_slot_extras(extras, available)
+    fit_slot_extras(&mut extras, available);
+    extras
 }
 
-/// Distributes expansion when every slot has the same base size, avoiding a
-/// temporary `base_sizes` allocation in dock geometry.
-pub fn compute_uniform_slot_extras(scales: &[f32], base_size: f32, available: f32) -> Vec<f32> {
-    let base_size = base_size.max(0.0);
-    let extras = scales
+/// Empty means uniform cells. At rest there is no need to measure the
+/// expansion budget or materialize one width per icon.
+pub(crate) fn expanded_widths(
+    widths: &mut Vec<f32>,
+    scales: impl Iterator<Item = f32> + Clone,
+    base: f32,
+    available: impl FnOnce() -> f32,
+) {
+    widths.clear();
+    if !scales.clone().any(|s| s > 1.0) {
+        return;
+    }
+    let budget = available();
+    if budget <= 0.0 {
+        return;
+    }
+    widths.extend(scales.map(|s| (s - 1.0).max(0.0) * base.max(0.0) * SLOT_EXPANSION_FACTOR));
+    fit_slot_extras(widths, budget);
+    for width in widths {
+        *width += base;
+    }
+}
+
+#[cfg(test)]
+pub fn compute_uniform_slot_extras(scales: &[f32], base: f32, available: f32) -> Vec<f32> {
+    let mut extras: Vec<_> = scales
         .iter()
-        .map(|scale| (scale - 1.0).max(0.0) * base_size * SLOT_EXPANSION_FACTOR)
+        .map(|s| (s - 1.0).max(0.0) * base.max(0.0) * SLOT_EXPANSION_FACTOR)
         .collect();
-    fit_slot_extras(extras, available)
+    fit_slot_extras(&mut extras, available);
+    extras
 }
 
-fn fit_slot_extras(mut extras: Vec<f32>, available: f32) -> Vec<f32> {
+fn fit_slot_extras(extras: &mut [f32], available: f32) {
     let total = extras.iter().sum::<f32>();
     if total <= 0.001 || !available.is_finite() || available <= 0.0 {
-        return vec![0.0; extras.len()];
+        extras.fill(0.0);
+        return;
     }
     if total > available {
         let ratio = available / total;
-        for extra in &mut extras {
+        for extra in extras {
             *extra *= ratio;
         }
     }
-    extras
 }
 
 #[cfg(test)]

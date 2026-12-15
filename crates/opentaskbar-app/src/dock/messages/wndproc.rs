@@ -2689,7 +2689,7 @@ impl DockState {
             return;
         }
         let due = std::mem::take(&mut self.dock_frame_due);
-        let moving = self.step_animations(now);
+        let (moving, prepared) = self.step_animations(now);
         self.dock_frame_due |= moving;
         let had_genie = self.genie.is_some();
         if had_genie {
@@ -2709,10 +2709,11 @@ impl DockState {
             self.evaluate_auto_hide();
         }
         if submit_dock_frame(due, moving, genie_active) {
-            self.update_visuals();
-            // Re-evaluate the input region after a frame so the headroom stops
-            // blocking the app behind it as soon as animations settle.
-            self.sync_input_region();
+            // A genie completion may have changed the dock since hit testing.
+            if !self.draw_frame(if had_genie { None } else { prepared }) {
+                // Preserve the immediate retry only when the native update failed.
+                self.sync_input_region();
+            }
         }
     }
 

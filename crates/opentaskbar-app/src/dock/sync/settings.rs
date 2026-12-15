@@ -16,6 +16,7 @@ impl DockState {
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
+        self.effective.window.set(None);
         alt_tab_3d::apply_settings(&self.settings);
         super::super::genie::update_renderer(&self.settings);
         self.release_genie_snapshots_if_disabled();
@@ -51,6 +52,8 @@ impl DockState {
     /// A file that is absent is a clean first run and is written normally; a file
     /// that exists but cannot be read is protected from being overwritten.
     pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<DockSettings> {
+        // Local edits (including widget removal and reorder) precede the save.
+        self.effective.refresh_widget_list(&self.settings);
         // A rejected settings file stays rejected for the session: replacing it with
         // the defaults this dock runs on would discard every stored preference.
         if self.settings_unreadable.is_some() {
@@ -68,6 +71,7 @@ impl DockState {
                 )
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
                 self.settings = merged.clone();
+                self.effective.refresh_widget_list(&self.settings);
                 merged
             }
             Ok(_) => self.settings.clone(),

@@ -140,6 +140,11 @@ impl DockState {
     }
 
     pub(crate) fn update_visuals(&mut self) {
+        self.draw_frame(None);
+    }
+
+    /// Returns whether the window input region is current after the commit.
+    pub(crate) fn draw_frame(&mut self, prepared: Option<sync::FrameGeometry>) -> bool {
         let now = Instant::now();
         if self.sync_hover_effect(now) {
             self.ensure_animation();
@@ -149,8 +154,27 @@ impl DockState {
         let profile = self.size_profile();
         let base = profile.cell;
         let icon_size = profile.icon;
-        let (win_w, win_h) = self.window_dips_for_layout();
-        let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry_at(now);
+        let mut scratch = std::mem::take(&mut self.frame_scratch);
+        let frame = if let Some(frame) = prepared {
+            if scratch.placed_cells.is_empty() {
+                self.place_frame_cells(&frame, &scratch.widths, &mut scratch.placed_cells);
+            }
+            frame
+        } else {
+            self.frame_geometry(now, &mut scratch)
+        };
+        let (win_w, win_h) = frame.window;
+        let (pill_left, pill_top, pill_w, pill_h) = frame.pill;
+        let sm = frame.scroll;
+        let slot_count = self.slots.len().min(self.slot_visuals.len());
+        scratch.reset(slot_count, sm.apps_start_x, self.stack_visuals.len());
+        let FrameScratch {
+            app_centers,
+            stack_rects,
+            widget_rects,
+            placed_cells: content,
+            ..
+        } = &mut scratch;
 
         // Auto-hide slide translation on root visual (zero child recalculation).
         // While a native compositor flight plays, the root offsets/opacity are
@@ -194,16 +218,10 @@ impl DockState {
             self.hide_opacity_applied = hide_opacity;
         }
 
-        let sm = self.scroll_metrics_for_pill_at(
-            (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h),
-            now,
-            false,
-        );
-        let apps_w = self.app_strip_width_at(now, false);
-        let pill_rect = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
+        let pill_rect = frame.rect();
         let (main_start, main_end) = axis.main_span(pill_rect);
         let (cross_start, cross_end) = axis.cross_span(pill_rect);
-        let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_rect, apps_w);
+        let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_rect, frame.apps_w, content);
         let to_pixels = |(start, end): (f32, f32)| {
             let rect = axis.rect(start, cross_start, end, cross_end);
             let x_px = (rect.0 * dpi).round();
@@ -280,7 +298,7 @@ impl DockState {
                 continue;
             }
             // Single source of truth with hit testing and Start anchoring.
-            let main_start = self.shell_center_x_in(kind, &sm) - base * 0.5;
+            let main_start = self.shell_center_in_cells(kind, &sm, content) - base * 0.5;
             let (box_x, box_y, _, _) = axis.rect(
                 main_start,
                 shell_cross_start,
@@ -462,16 +480,6 @@ impl DockState {
 
         // 3. Unified main strip (apps, folder stacks, widgets) computed once per frame.
         let active_drag = self.drag.filter(|d| d.active);
-        let slot_count = self.slots.len().min(self.slot_visuals.len());
-        let mut scratch = std::mem::take(&mut self.frame_scratch);
-        scratch.reset(slot_count, sm.apps_start_x, self.stack_visuals.len());
-        let FrameScratch {
-            app_centers,
-            stack_rects,
-            widget_rects,
-            placed_cells: content,
-        } = &mut scratch;
-        self.placed_content_cells_into(content, &sm, pill_top, pill_h, now, false);
         for cell in content.iter() {
             match cell.item {
                 layout::ContentItem::App(index) if index < slot_count => {
@@ -505,7 +513,7 @@ impl DockState {
             // Icon artwork is smaller than the cell (reference icon 28/34/38 vs cell 38/44/50).
             let dim = icon_size * self.slots[idx].scale * press_factor;
             let events = self.slot_event_pose(idx, &animations, now);
-            let lift = self.slot_lift(&self.slots[idx]);
+            let lift = self.slot_lift(self.slots[idx].scale, pill_top, pill_h);
             let slide_x = self.slots[idx].slide_x;
             // `ApplicationIconProvider.UseHoverIcon`: only swap when a hover
             // variant actually exists and the icon is magnified by the pointer.
@@ -1065,7 +1073,7 @@ impl DockState {
             }
         }
 
-        self.update_stack_visuals(stack_rects, pill_rect, icon_size);
+        self.update_stack_visuals(stack_rects, pill_rect, pill_h, icon_size);
         // The folder stack whose ghost is up: dragged, or landing onto its
         // sliding cell after a drop.
         let stack_ghost = if let Some(sdrag) = self.stack_drag.filter(|d| d.active) {
@@ -1298,7 +1306,7 @@ impl DockState {
                 self.bin_node.hide();
             }
 
-            if let Some(tray_rect) = self.tray_button_rect_in(content, pill_top, pill_h) {
+            if let Some(tray_rect) = self.tray_button_rect_in(content, pill_rect) {
                 let (tray_main_start, tray_main_end) = axis.main_span(tray_rect);
                 let tray_main_center = (tray_main_start + tray_main_end) * 0.5;
                 let tray_cross_center = if vertical {
@@ -1519,17 +1527,20 @@ impl DockState {
         if let Some((ghost_idx, pose, anchor)) = app_ghost
             && let Some(slot) = self.slots.get(ghost_idx)
         {
-            let source = slot_icon_key(slot).map(Cow::into_owned).unwrap_or_default();
-            let label = slot.label.clone();
+            let source = slot_icon_key(slot).unwrap_or_default();
             let surface_gen = self
                 .icon_surfaces
-                .get(&source)
+                .get(source.as_ref())
                 .map_or(0, |entry| entry.generation);
             if self
                 .drag_ghost_source
                 .as_ref()
-                .is_none_or(|(bound, bound_gen)| bound != &source || *bound_gen != surface_gen)
+                .is_none_or(|(bound, bound_gen)| {
+                    bound != source.as_ref() || *bound_gen != surface_gen
+                })
             {
+                let source = source.into_owned();
+                let label = slot.label.clone();
                 let surf = self
                     .icon_surfaces
                     .get(&source)
@@ -1572,20 +1583,20 @@ impl DockState {
                 ghost_lift,
             ));
         } else if let Some((stack_idx, pose)) = stack_ghost
-            && let Some((source, label)) = self
-                .stack_visuals
-                .get(stack_idx)
-                .map(|visual| (visual.path.clone(), visual.label.clone()))
+            && let Some(visual) = self.stack_visuals.get(stack_idx)
         {
+            let source = visual.path.as_str();
             let surface_gen = self
                 .icon_surfaces
-                .get(&source)
+                .get(source)
                 .map_or(0, |entry| entry.generation);
             if self
                 .drag_ghost_source
                 .as_ref()
-                .is_none_or(|(bound, bound_gen)| bound != &source || *bound_gen != surface_gen)
+                .is_none_or(|(bound, bound_gen)| bound != source || *bound_gen != surface_gen)
             {
+                let source = source.to_owned();
+                let label = visual.label.clone();
                 let surf = self
                     .icon_surfaces
                     .get(&source)
@@ -1673,12 +1684,12 @@ impl DockState {
             let cx = bin_rc.map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("RecycleBin")), cx, pill_top - 8.0))
         } else if self.hovered_tray {
-            let tray_rc = self.tray_button_rect_in(content, pill_top, pill_h);
+            let tray_rc = self.tray_button_rect_in(content, pill_rect);
             let cx = tray_rc.map_or(pill_left + pill_w - 110.0, |(l, _, r, _)| (l + r) * 0.5);
             Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
             && self.active_tray_pins.get(index).is_some()
-            && let Some(tray) = self.tray_button_rect_in(content, pill_top, pill_h)
+            && let Some(tray) = self.tray_button_rect_in(content, pill_rect)
         {
             let (left, _, right, _) = tray_pin_rect(
                 tray,
@@ -1740,14 +1751,14 @@ impl DockState {
         } else if let Some(shell) = self.hovered_shell {
             Some((
                 Cow::Owned(shell.label()),
-                self.live_shell_center_x(shell),
+                self.shell_center_in_cells(shell, &sm, content),
                 pill_top - 8.0,
             ))
         } else if let Some(idx) = self.hovered_idx
             && let Some(slot) = self.slots.get(idx)
             && preview_showing_for.as_deref() != Some(slot.key.as_str())
         {
-            let lift = self.slot_lift(slot);
+            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
             let icon_top = icon_base_bottom - lift - icon_size * slot.scale;
             let top_edge = icon_top.min(pill_top);
             let center_x = app_centers.get(idx).copied().unwrap_or(sm.apps_start_x) + slot.slide_x;
@@ -1810,7 +1821,7 @@ impl DockState {
         if let Some(glass) = self.spatial_glass.as_ref() {
             glass.commit_if_dirty();
         }
-        self.sync_input_region();
+        self.sync_input_region_at(Some(pill_top))
     }
 
     pub(crate) fn cancel_preview_timers(&self) {

@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
+use super::frame::{FrameGeometry, FrameLayout, strip_widths};
 use crate::dock::*;
 
 /// Applies a one-snapshot hysteresis to live app windows. Newly observed
@@ -557,12 +558,12 @@ impl DockState {
             return (cross, main);
         }
         let mon_w = self.mon_w_dips();
-        let (w, h) = compute_window_dips_with_animations(
+        let (w, h) = self.effective.window_dips(
             &self.settings,
             &self.icon_animations,
             self.slots.len(),
             mon_w,
-            &self.effective,
+            self.dpi,
         );
         if layout::themed_full_width_active(&self.settings) {
             (mon_w, h)
@@ -601,14 +602,13 @@ impl DockState {
         sm: &ScrollMetrics,
         pill: DipRect,
         apps_w: f32,
+        cells: &[layout::PlacedCell],
     ) -> ((f32, f32), Option<(f32, f32)>) {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let separation = self.island_separation(apps_w);
         let apps_end = if separation.is_some() {
             let count = self.slots.len() + self.stack_visuals.len();
-            let now = Instant::now();
-            let (_, top, _, height) = self.live_pill_geometry_at(now);
-            self.content_cells(sm, top, height, now, false)
+            cells
                 .get(count.wrapping_sub(1))
                 .map_or(sm.apps_start_x + apps_w, |cell| axis.main_span(cell.rect).1)
         } else {
@@ -688,17 +688,69 @@ impl DockState {
     /// exact width the pill needs so `compute_scroll_metrics` reports no
     /// overflow at rest (P0-4: the old pill was 2 DIP short of its viewport).
     pub(crate) fn rest_content_width_at(&self, now: Instant) -> f32 {
-        self.pill_width_for_app_strip(self.app_strip_width_at(now, true))
+        let apps_w = self.app_strip_width_at(now, true);
+        self.frame_layout(apps_w).content(apps_w)
     }
 
-    fn pill_width_for_app_strip(&self, apps_w: f32) -> f32 {
-        pill_width_for_content(layout::content_strip_width_with_edge_pad(
-            shell_lead_width(&self.settings),
-            apps_w,
-            self.live_widgets_section_width(apps_w),
-            0.0,
-            layout::content_edge_pad(&self.settings),
-        ))
+    fn frame_layout(&self, apps_w: f32) -> FrameLayout<'_> {
+        FrameLayout {
+            settings: &self.settings,
+            effective: &self.effective,
+            window: self.window_dips_for_layout(),
+            known_growth: None,
+            mon_w: self.mon_w_dips(),
+            reserve: self.edit.reserve_dips(),
+            scroll_offset: self.scroll_offset,
+            shell_w: shell_lead_width(&self.settings),
+            widgets_w: self.live_widgets_section_width(apps_w),
+            edge_pad: layout::content_edge_pad(&self.settings),
+        }
+    }
+
+    pub(crate) fn frame_geometry(&self, now: Instant, scratch: &mut FrameScratch) -> FrameGeometry {
+        let frame = self.measure_frame(now, &mut scratch.widths, None);
+        self.place_frame_cells(&frame, &scratch.widths, &mut scratch.placed_cells);
+        frame
+    }
+
+    // Measure without placing cells until a frame is actually submitted.
+    pub(super) fn prepare_frame(&mut self, now: Instant, growth: Option<f32>) -> FrameGeometry {
+        let mut widths = std::mem::take(&mut self.frame_scratch.widths);
+        let frame = self.measure_frame(now, &mut widths, growth);
+        self.frame_scratch.widths = widths;
+        self.frame_scratch.placed_cells.clear();
+        frame
+    }
+
+    fn measure_frame(
+        &self,
+        now: Instant,
+        widths: &mut Vec<f32>,
+        growth: Option<f32>,
+    ) -> FrameGeometry {
+        // The widget lead gap depends only on whether the app strip is nonempty.
+        let has_apps = !self.stack_visuals.is_empty()
+            || self
+                .slots
+                .iter()
+                .any(|slot| slot.layout_fraction(now) > 0.0);
+        let mut layout = self.frame_layout(if has_apps { 1.0 } else { 0.0 });
+        layout.known_growth = growth;
+        layout.measure(
+            now,
+            self.slots.iter().map(|slot| slot.layout_fraction(now)),
+            self.icon_scales(),
+            self.stack_visuals.len(),
+            widths,
+            |pill| self.reflow_pill_geometry(pill),
+        )
+    }
+
+    fn icon_scales(&self) -> impl Iterator<Item = f32> + Clone {
+        self.slots
+            .iter()
+            .map(|slot| slot.scale)
+            .chain(self.stack_visuals.iter().map(|stack| stack.scale))
     }
 
     /// Live (or resting) pill geometry. While a shrink reflows, the live pill
@@ -719,239 +771,86 @@ impl DockState {
         now: Instant,
         resting: bool,
     ) -> (f32, f32, f32, f32) {
-        if layout::is_vertical(effective_edge(&self.settings)) {
-            let (win_w, win_h) = self.window_dips_for_layout();
-            let pill_w = self.size_profile().shelf.min(win_w);
-            let natural_h = self.rest_content_width_at(now);
-            let pill_h = (side_pill_height_dips(
-                layout::themed_full_width_active(&self.settings),
-                self.settings.dock_custom_width_dips,
-                natural_h,
-                win_h,
-            ) + self.edit.reserve_dips())
-            .min(win_h.max(1.0));
-            return (
-                (win_w - pill_w) * 0.5,
-                (win_h - pill_h) * 0.5,
-                pill_w,
-                pill_h,
-            );
-        }
-        let mon_w = self.mon_w_dips();
-        let (win_w, win_h) = self.window_dips_for_layout();
-        let max_w = if layout::themed_full_width_active(&self.settings) {
-            mon_w
-        } else {
-            (mon_w - 16.0).max(200.0)
-        };
-        let pill_w = if layout::themed_full_width_active(&self.settings) {
-            mon_w
-        } else if let Some(fixed_w) = self.effective.width_dips {
-            (fixed_w + self.edit.reserve_dips()).min(win_w).min(max_w)
-        } else {
-            // Match `scroll_metrics_for_pill_at` exactly through `content_strip_width`
-            // (+ both viewport insets) so a dock that fits on the monitor never
-            // triggers false scroll overflow chevrons.
-            let icons_w = if resting {
-                self.app_strip_width_at(now, true)
-            } else {
-                self.app_strip_width_at(now, false)
-            };
-            let live_content = self.pill_width_for_app_strip(icons_w);
-            let floor_w = scroll_min_pill_width(&self.settings).min(live_content);
-            let target = self
-                .settings
-                .dock_custom_width_dips
-                .map_or(live_content, |custom| custom.max(floor_w));
-            // Done is appended to the pill, so the viewport keeps its width.
-            (target + self.edit.reserve_dips()).min(win_w).min(max_w)
-        };
-        let pill_h = self
-            .effective
-            .height_dips
-            .unwrap_or_else(|| pill_height_dips(&self.settings));
-        let pill_left = layout::centered_pill_left(win_w, pill_w);
-        let pill_top = win_h - self.effective.bottom_inset_dips() - pill_h;
-        (pill_left, pill_top, pill_w, pill_h)
+        let apps_w = self.app_strip_width_at(now, resting);
+        let layout = self.frame_layout(apps_w);
+        layout.pill(layout.content(apps_w))
     }
 
-    pub(crate) fn live_apps_width_dips_at(&self, now: Instant) -> f32 {
-        if self.slots.is_empty() {
+    fn strip_widths_at(&self, now: Instant, widths: &[f32]) -> (f32, f32) {
+        strip_widths(
+            self.slots.iter().map(|slot| slot.layout_fraction(now)),
+            self.stack_visuals.len(),
+            widths,
+            self.size_profile().cell,
+            slot_gap(&self.settings),
+            widget_gap(&self.settings),
+        )
+    }
+
+    fn app_strip_width_at(&self, now: Instant, resting: bool) -> f32 {
+        let mut widths = Vec::new();
+        if !resting {
+            self.live_widths(now, &mut widths);
+        }
+        self.strip_widths_at(now, &widths).1
+    }
+
+    fn fisheye_growth_available(&self, now: Instant) -> f32 {
+        if !fisheye_enabled(&self.settings)
+            || !magnification_expands_dock(&self.settings)
+            || layout::is_vertical(effective_edge(&self.settings))
+            || (self.slots.is_empty() && self.stack_visuals.is_empty())
+        {
             return 0.0;
         }
-        let widths = self.slot_widths(now);
-        self.apps_width_from(&widths, now)
-    }
-
-    /// Strip width for per-slot widths, honouring closing slots' layout fraction.
-    pub(crate) fn apps_width_from(&self, widths: &[f32], now: Instant) -> f32 {
-        let gap = slot_gap(&self.settings);
-        let mut w = 0.0;
-        let mut largest_fraction = 0.0_f32;
-        for (slot, width) in self.slots.iter().zip(widths) {
-            let fraction = slot.layout_fraction(now);
-            w += (width + gap) * fraction;
-            largest_fraction = largest_fraction.max(fraction);
-        }
-        (w - gap * largest_fraction).max(0.0)
-    }
-
-    /// Un-magnified strip width (every slot at `base`). Never depends on the
-    /// expansion budget, so the budget can be derived from it without recursion.
-    pub(crate) fn rest_apps_width_at(&self, now: Instant) -> f32 {
-        if self.slots.is_empty() {
-            return 0.0;
-        }
-        let base = self.size_profile().cell;
-        let gap = slot_gap(&self.settings);
-        let mut width = 0.0;
-        let mut largest_fraction = 0.0_f32;
-        for slot in &self.slots {
-            let fraction = slot.layout_fraction(now);
-            width += (base + gap) * fraction;
-            largest_fraction = largest_fraction.max(fraction);
-        }
-        (width - gap * largest_fraction).max(0.0)
-    }
-
-    pub(crate) fn app_strip_width_at(&self, now: Instant, resting: bool) -> f32 {
-        let folders = self.stack_visuals.len();
-        if folders == 0 {
-            return if resting {
-                self.rest_apps_width_at(now)
-            } else {
-                self.live_apps_width_dips_at(now)
-            };
-        }
-        let gap = widget_gap(&self.settings);
-        if resting {
-            let apps = self.rest_apps_width_at(now);
-            let stack_width = self.size_profile().cell;
-            let stacks_w = stack_width * folders as f32 + gap * folders.saturating_sub(1) as f32;
-            return if apps == 0.0 {
-                stacks_w
-            } else {
-                apps + gap + stacks_w
-            };
-        }
-        let (slot_widths, stack_widths) = self.slot_and_stack_widths(now);
-        let apps = self.apps_width_from(&slot_widths, now);
-        let stacks_w = stack_widths.iter().sum::<f32>() + gap * folders.saturating_sub(1) as f32;
-        if apps == 0.0 {
-            stacks_w
-        } else {
-            apps + gap + stacks_w
-        }
-    }
-
-    /// Horizontal growth available to a hover arch (P0-1/P0-2).
-    ///
-    /// Fixed-width docks magnify in place (`0`). Expanding docks may grow up to
-    /// the largest pill the window/monitor can hold, measured against the
-    /// *resting* content, so a hover never overflows into scrolling and never
-    /// clips the trailing Tray / Recycle Bin.
-    pub(crate) fn fisheye_growth_available(&self, now: Instant) -> f32 {
-        if layout::is_vertical(effective_edge(&self.settings)) {
-            return 0.0;
-        }
-        let fisheye = fisheye_enabled(&self.settings);
-        let expands = magnification_expands_dock(&self.settings);
-        if !fisheye || !expands || (self.slots.is_empty() && self.stack_visuals.is_empty()) {
-            return 0.0;
-        }
-        let mon_w = self.mon_w_dips();
-        let (win_w, _) = self.window_dips_for_layout();
-        let max_w = (mon_w - 16.0).max(200.0);
-        let rest_content = self.rest_content_width_at(now);
-        let content_driven = !layout::themed_full_width_active(&self.settings)
-            && self.effective.width_dips.is_none()
-            && self.settings.dock_custom_width_dips.is_none();
-        let max_extent = if content_driven {
-            // The window keeps 12 DIP on each side for the pill's soft shadow.
-            (win_w - 24.0).max(rest_content).min(max_w).min(win_w)
-        } else {
-            // A fixed pill never grows: only its internal slack can absorb the arch.
-            self.rest_pill_geometry_at(now).2
-        };
-        layout::fisheye_growth_budget(expands, fisheye, max_extent, rest_content)
+        let apps_w = self.app_strip_width_at(now, true);
+        let layout = self.frame_layout(apps_w);
+        layout.growth(layout.content(apps_w))
     }
 
     /// The hover session's expansion budget, computed once per frame.
-    pub(crate) fn fisheye_budget_at(&self, now: Instant) -> layout::ExpansionBudget {
+    fn fisheye_budget(&self, growth: f32) -> layout::ExpansionBudget {
         let profile = self.size_profile();
         let cell = profile.cell + slot_gap(&self.settings);
         capture_expansion_budget(
             cell,
             profile.icon,
             profile_max_scale_with_animations(&self.settings, &self.icon_animations),
-            self.fisheye_growth_available(now),
+            growth,
             0.0,
             0.0,
             self.session_max_scale,
         )
     }
 
-    /// `DockFisheyeLayout.ComputeSlotExtras`: each slot (and folder stack) grows by
-    /// at most 95% of its growth delta and the whole arch is clamped to the free budget.
-    /// A fixed-width dock has a zero budget, so its slots never widen (P0-2).
-    pub(crate) fn slot_and_stack_widths(&self, now: Instant) -> (Vec<f32>, Vec<f32>) {
-        let base = self.size_profile().cell;
-        let slot_count = self.slots.len();
-        let stack_count = self.stack_visuals.len();
-        let available = self.fisheye_growth_available(now);
-        if available <= 0.0 {
-            return (vec![base; slot_count], vec![base; stack_count]);
-        }
-        let total = slot_count + stack_count;
-        let mut scales = Vec::with_capacity(total);
-        scales.extend(self.slots.iter().map(|slot| slot.scale));
-        scales.extend(self.stack_visuals.iter().map(|sv| sv.scale));
-        let extras = layout::compute_uniform_slot_extras(&scales, base, available);
-        let mut slot_widths = Vec::with_capacity(slot_count);
-        let mut stack_widths = Vec::with_capacity(stack_count);
-        for (index, extra) in extras.into_iter().enumerate() {
-            if index < slot_count {
-                slot_widths.push(base + extra);
-            } else {
-                stack_widths.push(base + extra);
-            }
-        }
-        (slot_widths, stack_widths)
+    fn live_widths(&self, now: Instant, widths: &mut Vec<f32>) {
+        layout::expanded_widths(widths, self.icon_scales(), self.size_profile().cell, || {
+            self.fisheye_growth_available(now)
+        });
     }
 
-    pub(crate) fn slot_widths(&self, now: Instant) -> Vec<f32> {
-        self.slot_and_stack_widths(now).0
-    }
-
-    pub(crate) fn stack_lift(&self, scale: f32) -> f32 {
+    pub(crate) fn slot_lift(&self, scale: f32, pill_top: f32, pill_h: f32) -> f32 {
+        if scale <= 1.001 {
+            return 0.0;
+        }
         let max_scale = profile_max_scale_with_animations(&self.settings, &self.icon_animations)
             .min(self.session_max_scale);
-        self.icon_lift(scale, max_scale)
+        self.icon_lift(scale, max_scale, pill_top, pill_h)
     }
 
-    /// `ComputeSafeLift` unchoked by `pill_top` headroom when `!magnification_expands_dock`.
-    /// Deliberately excludes transient bounce/press/attention offsets so hit-testing stays rock-solid.
-    pub(crate) fn slot_lift(&self, slot: &DockSlot) -> f32 {
-        let max_scale = profile_max_scale_with_animations(&self.settings, &self.icon_animations)
-            .min(self.session_max_scale);
-        self.icon_lift(slot.scale, max_scale)
-    }
-
-    /// How far an icon magnified to `scale` rises above the baseline.
-    pub(crate) fn icon_lift(&self, scale: f32, max_scale: f32) -> f32 {
-        if layout::is_vertical(effective_edge(&self.settings)) {
+    pub(crate) fn icon_lift(&self, scale: f32, max_scale: f32, pill_top: f32, pill_h: f32) -> f32 {
+        if scale <= 1.001 || layout::is_vertical(effective_edge(&self.settings)) {
             return 0.0;
         }
         let profile = self.size_profile();
-        let (_, pill_top, _, pill_h) = self.live_pill_geometry();
-        let (icon_top, _, _) = app_icon_vertical_metrics(pill_top, pill_h, profile.icon);
-        let headroom = if magnification_expands_dock(&self.settings) {
-            (pill_h - profile.icon - 4.0).max(0.0)
-        } else {
-            (icon_top - 4.0).max(0.0)
-        };
-        let max_lift = self.icon_animations.magnify_lift as f32 * layout::small_dock_factor(pill_h);
-        layout::compute_safe_lift_with(max_lift, scale, max_scale, profile.icon, headroom)
+        super::frame::icon_lift(
+            &self.settings,
+            &self.icon_animations,
+            profile.icon,
+            scale,
+            max_scale,
+            (pill_top, pill_h),
+        )
     }
 
     /// Same as `live_scroll_metrics`, but reuses pill geometry the caller has already computed.
@@ -961,31 +860,13 @@ impl DockState {
         now: Instant,
         resting: bool,
     ) -> ScrollMetrics {
-        let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let (main_start, main_end) = axis.main_span(pill);
-        // Flush with the outer rounded edges of the dock pill (matching `MainWindow.xaml`).
         let apps_w = self.app_strip_width_at(now, resting);
-        compute_scroll_metrics_with_edge_pad(
-            pill_viewport(
-                main_start,
-                (main_end - main_start - self.edit.reserve_dips()).max(1.0),
-            ),
-            apps_w,
-            self.live_widgets_section_width(apps_w),
-            shell_lead_width(&self.settings),
-            self.scroll_offset,
-            self.settings.content_alignment,
-            layout::content_edge_pad(&self.settings),
-        )
+        self.frame_layout(apps_w).scroll(pill, apps_w)
     }
 
     pub(crate) fn live_scroll_metrics(&self) -> ScrollMetrics {
-        let (left, top, width, height) = self.live_pill_geometry();
-        self.scroll_metrics_for_pill_at(
-            (left, top, left + width, top + height),
-            Instant::now(),
-            false,
-        )
+        self.measure_frame(Instant::now(), &mut Vec::new(), None)
+            .scroll
     }
 
     /// Unmagnified layout (P0-3/P1-5): fisheye targets, hover index, keyboard
@@ -1032,19 +913,17 @@ impl DockState {
         let base = self.size_profile().cell;
         let gap = slot_gap(&self.settings);
         let widget_gap = widget_gap(&self.settings);
-        let (app_widths, stack_widths) = if resting {
-            (
-                vec![base; self.slots.len()],
-                vec![base; self.stack_visuals.len()],
-            )
-        } else {
-            self.slot_and_stack_widths(now)
-        };
+        let mut widths = Vec::new();
+        if !resting {
+            self.live_widths(now, &mut widths);
+        }
+        let (apps_only, apps_w) = self.strip_widths_at(now, &widths);
         let mut cells = Vec::with_capacity(
             self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len() + 2,
         );
         let mut cursor = sm.apps_start_x;
-        for (index, (slot, &width)) in self.slots.iter().zip(&app_widths).enumerate() {
+        for (index, slot) in self.slots.iter().enumerate() {
+            let width = widths.get(index).copied().unwrap_or(base);
             let fraction = slot.layout_fraction(now);
             cells.push(ContentCell {
                 item: ContentItem::App(index),
@@ -1054,12 +933,16 @@ impl DockState {
             });
             cursor += (width + gap) * fraction;
         }
-        cursor = sm.apps_start_x + self.apps_width_from(&app_widths, now);
+        cursor = sm.apps_start_x + apps_only;
         if !self.slots.is_empty() {
             cursor += widget_gap;
         }
         let inset = layout::cell_inset_dips(cross_end - cross_start);
-        for (index, (stack, width)) in self.stack_visuals.iter().zip(stack_widths).enumerate() {
+        for (index, stack) in self.stack_visuals.iter().enumerate() {
+            let width = widths
+                .get(self.slots.len() + index)
+                .copied()
+                .unwrap_or(base);
             cells.push(ContentCell {
                 item: ContentItem::Stack(index),
                 token: stack.order_token.clone(),
@@ -1073,7 +956,6 @@ impl DockState {
             });
             cursor += width + widget_gap;
         }
-        let apps_w = self.app_strip_width_at(now, resting);
         let widgets = self.widget_rects_in(
             sm,
             (apps_w, pill),
@@ -1158,71 +1040,69 @@ impl DockState {
         now: Instant,
         resting: bool,
     ) {
-        use layout::{ContentItem, PlacedCell};
+        let mut widths = Vec::new();
+        if !resting {
+            self.live_widths(now, &mut widths);
+        }
+        let (apps_only, apps_w) = self.strip_widths_at(now, &widths);
+        let layout = self.frame_layout(apps_w);
+        let natural = layout.pill(layout.content(apps_w));
+        let (left, _, w, _) = if resting {
+            natural
+        } else {
+            self.reflow_pill_geometry(natural)
+        };
+        let frame = FrameGeometry {
+            now,
+            growth: None,
+            window: layout.window,
+            pill: (left, pill_top, w, pill_h),
+            scroll: *sm,
+            apps_only,
+            apps_w,
+        };
+        self.place_frame_cells(&frame, &widths, out);
+    }
 
+    pub(crate) fn place_frame_cells(
+        &self,
+        frame: &FrameGeometry,
+        widths: &[f32],
+        out: &mut Vec<layout::PlacedCell>,
+    ) {
+        use layout::{ContentItem, PlacedCell};
+        let sm = &frame.scroll;
+        let pill = frame.rect();
+        let apps_w = frame.apps_w;
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let (pill_left, _, pill_w, _) = self.pill_geometry_impl(now, resting);
-        let pill = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
         let (cross_start, cross_end) = axis.cross_span(pill);
         let base = self.size_profile().cell;
-        let gap = slot_gap(&self.settings);
         let widget_gap = widget_gap(&self.settings);
-        let (app_widths, stack_widths) = if resting {
-            (
-                vec![base; self.slots.len()],
-                vec![base; self.stack_visuals.len()],
-            )
-        } else {
-            self.slot_and_stack_widths(now)
-        };
         let cap = self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len() + 2;
         out.clear();
-        out.reserve(cap.saturating_sub(out.capacity()));
-        let mut tokens: Vec<&str> = Vec::with_capacity(cap);
-        let mut cursor = sm.apps_start_x;
-        for (index, (slot, &width)) in self.slots.iter().zip(&app_widths).enumerate() {
-            let fraction = slot.layout_fraction(now);
-            out.push(PlacedCell {
-                item: ContentItem::App(index),
-                rect: axis.rect(cursor, cross_start, cursor + width * fraction, cross_end),
-                axis,
-            });
-            tokens.push(&slot.key);
-            cursor += (width + gap) * fraction;
-        }
-        cursor = sm.apps_start_x + self.apps_width_from(&app_widths, now);
-        if !self.slots.is_empty() {
-            cursor += widget_gap;
-        }
-        let inset = layout::cell_inset_dips(cross_end - cross_start);
-        for (index, (stack, width)) in self.stack_visuals.iter().zip(stack_widths).enumerate() {
-            out.push(PlacedCell {
-                item: ContentItem::Stack(index),
-                rect: axis.rect(
-                    cursor,
-                    cross_start + inset,
-                    cursor + width,
-                    cross_end - inset,
-                ),
-                axis,
-            });
-            tokens.push(&stack.order_token);
-            cursor += width + widget_gap;
-        }
-        let apps_w = self.app_strip_width_at(now, resting);
+        out.reserve(cap);
+        frame.place_icons(
+            out,
+            widths,
+            self.slots
+                .iter()
+                .map(|slot| slot.layout_fraction(frame.now)),
+            self.stack_visuals.len(),
+            &self.settings,
+            base,
+        );
         let widgets = self.widget_rects_in(
             sm,
             (apps_w, pill),
             self.widget_visuals.iter().map(|wv| wv.width_dips),
         );
         let widget_start = out.len();
-        for (index, (widget, rect)) in self.widget_visuals.iter().zip(widgets).enumerate() {
+        for (index, rect) in widgets.enumerate() {
             out.push(PlacedCell {
                 item: ContentItem::Widget(index),
                 rect,
                 axis,
             });
-            tokens.push(&widget.order_token);
         }
         if layout::start_strip_group(&self.settings) == layout::StartStripGroup::InWidgets
             && is_shell_button_visible(&self.settings, ShellButton::Start)
@@ -1244,7 +1124,6 @@ impl DockState {
                     axis,
                 },
             );
-            tokens.insert(widget_start + index, "start");
         }
         if self.settings.show_tray_button {
             let left = out[widget_start..]
@@ -1257,7 +1136,6 @@ impl DockState {
                 rect: axis.rect(left, cross_start, left + self.tray_group_width(), cross_end),
                 axis,
             });
-            tokens.push(layout::TRAY_GROUP_TOKEN);
         }
         let order = self
             .content_order_drag
@@ -1266,7 +1144,13 @@ impl DockState {
             .unwrap_or(&self.settings.dock_item_order);
         self.content_order_cache
             .borrow_mut()
-            .place_placed(out, &tokens, order);
+            .place_by_token(out, order, |_, item| match item {
+                ContentItem::App(i) => &self.slots[i].key,
+                ContentItem::Stack(i) => &self.stack_visuals[i].order_token,
+                ContentItem::Widget(i) => &self.widget_visuals[i].order_token,
+                ContentItem::Start => "start",
+                ContentItem::Tray => layout::TRAY_GROUP_TOKEN,
+            });
         self.close_widget_gap_placed(out);
         if let Some(last) = out.last_mut()
             && last.item == ContentItem::Tray
@@ -1313,13 +1197,10 @@ impl DockState {
     pub(crate) fn tray_button_rect_in(
         &self,
         cells: &[layout::PlacedCell],
-        pill_top: f32,
-        pill_h: f32,
+        pill: DipRect,
     ) -> Option<DipRect> {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
-        let (cross_start, cross_end) =
-            axis.cross_span((pill_left, pill_top, pill_left + pill_w, pill_top + pill_h));
+        let (cross_start, cross_end) = axis.cross_span(pill);
         let drag_pose = self.tray_drag.filter(|drag| drag.active).map(|drag| {
             self.drag_pose(
                 layout::ContentItem::Tray,
@@ -1409,12 +1290,6 @@ impl DockState {
             0.0
         };
         (self.live_trail_section_width() - self.tray_group_width() - bin_trail).max(0.0)
-    }
-
-    fn tray_group_is_trailing(&self, cells: &[layout::ContentCell]) -> bool {
-        cells
-            .last()
-            .is_some_and(|cell| cell.item == layout::ContentItem::Tray)
     }
 
     pub(crate) fn slot_centers(&self, sm: &ScrollMetrics, resting: bool) -> Vec<f32> {
@@ -1557,6 +1432,23 @@ impl DockState {
         sm: &ScrollMetrics,
         resting: bool,
     ) -> f32 {
+        let mut cells = Vec::new();
+        if kind == ShellButton::Start
+            && layout::start_strip_group(&self.settings) != layout::StartStripGroup::Head
+        {
+            let now = Instant::now();
+            let (_, top, _, height) = self.pill_geometry_impl(now, resting);
+            self.placed_content_cells_into(&mut cells, sm, top, height, now, resting);
+        }
+        self.shell_center_in_cells(kind, sm, &cells)
+    }
+
+    pub(crate) fn shell_center_in_cells(
+        &self,
+        kind: ShellButton,
+        sm: &ScrollMetrics,
+        cells: &[layout::PlacedCell],
+    ) -> f32 {
         let base = self.size_profile().cell;
         if !is_shell_button_visible(&self.settings, kind) {
             return sm.shell_start_x + base * 0.5;
@@ -1567,27 +1459,23 @@ impl DockState {
                 layout::StartStripGroup::AfterApps => {
                     // A background-apps group moved among the widgets takes
                     // its share of the trailing section with it.
-                    let now = Instant::now();
-                    let (_, top, _, height) = self.pill_geometry_impl(now, resting);
-                    let cells = self.content_cells(sm, top, height, now, resting);
-                    let moved_tray =
-                        if self.settings.show_tray_button && !self.tray_group_is_trailing(&cells) {
-                            self.tray_group_width() + widget_gap(&self.settings)
-                        } else {
-                            0.0
-                        };
+                    let moved_tray = if self.settings.show_tray_button
+                        && cells
+                            .last()
+                            .is_none_or(|cell| cell.item != layout::ContentItem::Tray)
+                    {
+                        self.tray_group_width() + widget_gap(&self.settings)
+                    } else {
+                        0.0
+                    };
                     sm.right_anchor_x - self.live_trail_section_width() + moved_tray
                         - base * 0.5
                         - 2.0
                 }
-                layout::StartStripGroup::InWidgets => {
-                    let now = Instant::now();
-                    let (_, top, _, height) = self.pill_geometry_impl(now, resting);
-                    self.content_cells(sm, top, height, now, resting)
-                        .iter()
-                        .find(|cell| cell.item == layout::ContentItem::Start)
-                        .map_or(sm.apps_start_x + base * 0.5, layout::ContentCell::center)
-                }
+                layout::StartStripGroup::InWidgets => cells
+                    .iter()
+                    .find(|cell| cell.item == layout::ContentItem::Start)
+                    .map_or(sm.apps_start_x + base * 0.5, layout::PlacedCell::center),
                 layout::StartStripGroup::Head => sm.shell_start_x + base * 0.5,
             }
         } else {
@@ -1598,11 +1486,6 @@ impl DockState {
                 .count();
             sm.shell_start_x + (slot as f32) * (base + shell_gap(&self.settings)) + base * 0.5
         }
-    }
-
-    pub(crate) fn live_shell_center_x(&self, kind: ShellButton) -> f32 {
-        let sm = self.live_scroll_metrics();
-        self.shell_center_x_in(kind, &sm)
     }
 
     pub(crate) fn widget_rects_in<I>(
@@ -1688,7 +1571,7 @@ impl DockState {
                 cross_end - inset,
             )
         });
-        let tray = self.tray_button_rect_in(&cells, pill_top, pill_h);
+        let tray = self.tray_button_rect_in(&cells, pill);
         (tray, bin, widget_rects)
     }
 
@@ -1734,7 +1617,19 @@ impl DockState {
 
     /// App and folder springs share one resting layout. During drag, auto-hide
     /// or hover decay their neutral targets require no strip layout at all.
-    pub(crate) fn fisheye_targets(&self, now: Instant) -> (Vec<f32>, Vec<f32>) {
+    pub(crate) fn fisheye_targets(
+        &self,
+        now: Instant,
+        scratch: &mut HoverScratch,
+        growth: &mut Option<f32>,
+    ) {
+        let HoverScratch {
+            apps,
+            stacks,
+            cells,
+        } = scratch;
+        apps.clear();
+        stacks.clear();
         if !fisheye_enabled(&self.settings)
             || self.drag.is_some_and(|drag| drag.active)
             || self.stack_drag.is_some_and(|drag| drag.active)
@@ -1743,15 +1638,15 @@ impl DockState {
                 && (self.stack_visuals.is_empty()
                     || self.stack_hover_x.or(self.hover_mouse_x).is_none()))
         {
-            return (Vec::new(), Vec::new());
+            return;
         }
         let sm = self.rest_scroll_metrics();
-        let budget = self.fisheye_budget_at(now);
+        let budget =
+            self.fisheye_budget(*growth.get_or_insert_with(|| self.fisheye_growth_available(now)));
         let (_, top, _, height) = self.rest_pill_geometry_at(now);
-        let mut apps = vec![1.0; self.slots.len()];
-        let mut stacks = vec![1.0; self.stack_visuals.len()];
-        let mut cells = Vec::new();
-        self.placed_content_cells_into(&mut cells, &sm, top, height, now, true);
+        apps.resize(self.slots.len(), 1.0);
+        stacks.resize(self.stack_visuals.len(), 1.0);
+        self.placed_content_cells_into(cells, &sm, top, height, now, true);
         for cell in cells {
             match cell.item {
                 layout::ContentItem::App(i) => {
@@ -1770,7 +1665,6 @@ impl DockState {
                 _ => {}
             }
         }
-        (apps, stacks)
     }
     pub(crate) fn hit_stack(&self, mx: f32, my: f32) -> Option<usize> {
         if self.stack_visuals.is_empty() {
@@ -2123,9 +2017,11 @@ impl DockState {
         if any_drag || self.edit.hits_control(mx, my) {
             return true;
         }
-        let now = Instant::now();
-        let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry_at(now);
-        let pill = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
+        let mut scratch = FrameScratch::default();
+        let frame = self.frame_geometry(Instant::now(), &mut scratch);
+        let (_, pill_top, _, pill_h) = frame.pill;
+        let pill = frame.rect();
+        let cells = &scratch.placed_cells;
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let main = axis.main_coordinate(mx, my);
         let cross = if axis == layout::DockAxis::Vertical {
@@ -2133,9 +2029,8 @@ impl DockState {
         } else {
             my
         };
-        let sm = self.scroll_metrics_for_pill_at(pill, now, false);
-        let apps_w = self.app_strip_width_at(now, false);
-        let (apps, tray) = self.shell_island_spans(&sm, pill, apps_w);
+        let sm = frame.scroll;
+        let (apps, tray) = self.shell_island_spans(&sm, pill, frame.apps_w, cells);
         if tray.is_some_and(|tray| main > apps.1 && main < tray.0) {
             return false;
         }
@@ -2150,16 +2045,13 @@ impl DockState {
         // pointer to the edge keeps the app under it hoverable and clickable.
         if !layout::is_vertical(effective_edge(&self.settings))
             && my > pill_top + pill_h
-            && self
-                .content_cells(&sm, pill_top, pill_h, now, false)
-                .iter()
-                .any(|cell| {
-                    matches!(
-                        cell.item,
-                        layout::ContentItem::App(_) | layout::ContentItem::Stack(_)
-                    ) && main >= axis.main_span(cell.rect).0
-                        && main <= axis.main_span(cell.rect).1
-                })
+            && cells.iter().any(|cell| {
+                matches!(
+                    cell.item,
+                    layout::ContentItem::App(_) | layout::ContentItem::Stack(_)
+                ) && main >= axis.main_span(cell.rect).0
+                    && main <= axis.main_span(cell.rect).1
+            })
         {
             return true;
         }
@@ -2172,14 +2064,17 @@ impl DockState {
         };
         let (cross_start, cross_end) = axis.cross_span(pill);
         let pill_cross_center = (cross_start + cross_end) * 0.5;
-        let centers = self.slot_centers(&sm, false);
-        for (idx, slot) in self.slots.iter().enumerate() {
+        for cell in cells {
+            let layout::ContentItem::App(idx) = cell.item else {
+                continue;
+            };
+            let slot = &self.slots[idx];
             if slot.is_exiting() {
                 continue;
             }
             let dim = artwork_size * slot.scale;
-            let main_center = centers[idx] + slot.slide_x;
-            let lift = self.slot_lift(slot);
+            let main_center = cell.center() + slot.slide_x;
+            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
             let cross_hit = if axis == layout::DockAxis::Vertical {
                 (cross
                     - (pill_cross_center + bounce_direction(effective_edge(&self.settings)) * lift))
@@ -2194,12 +2089,15 @@ impl DockState {
             }
         }
         if !self.stack_visuals.is_empty() {
-            let stack_rects = self.stack_rects_dips();
-            for (sv, &rect) in self.stack_visuals.iter().zip(stack_rects.iter()) {
+            for cell in cells {
+                let layout::ContentItem::Stack(index) = cell.item else {
+                    continue;
+                };
+                let sv = &self.stack_visuals[index];
                 let scale = sv.scale.max(1.0);
                 let dim = artwork_size * scale;
-                let (main_start, main_end) = axis.main_span(rect);
-                let main_center = (main_start + main_end) * 0.5;
+                let (start, end) = axis.main_span(cell.rect);
+                let main_center = ((start + sv.slide_x) + (end + sv.slide_x)) * 0.5;
                 let cross_hit = if axis == layout::DockAxis::Vertical {
                     (cross - pill_cross_center).abs() <= dim * 0.5
                 } else {
@@ -2247,7 +2145,7 @@ impl DockState {
                 return false;
             }
             let dim = artwork * slot.scale;
-            let lift = self.slot_lift(slot);
+            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
             let main_center = centers[idx] + slot.slide_x;
             let cross_hit = if axis == layout::DockAxis::Vertical {
                 (cross - (cross_center + bounce_direction(effective_edge(&self.settings)) * lift))
@@ -2522,12 +2420,16 @@ impl DockState {
     /// region would silently block the app behind it. Win32 is touched only on a
     /// change.
     pub(crate) fn sync_input_region(&mut self) {
+        self.sync_input_region_at(None);
+    }
+
+    pub(crate) fn sync_input_region_at(&mut self, frame_top: Option<f32>) -> bool {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
         use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
         if self.hwnd == 0 {
-            return;
+            return true;
         }
         let busy = self.edit.active()
             || self.pointer_over_content
@@ -2546,8 +2448,10 @@ impl DockState {
                 bottom: 0,
             };
             // SAFETY: `self.hwnd` is this dock's live window; `rect` is a valid out pointer.
-            unsafe { GetClientRect(self.hwnd as HWND, &mut rect) };
-            let (_, pill_top, _, _) = self.live_pill_geometry_at(Instant::now());
+            if unsafe { GetClientRect(self.hwnd as HWND, &mut rect) } == 0 {
+                return false;
+            }
+            let pill_top = frame_top.unwrap_or_else(|| self.live_pill_geometry().1);
             resting_input_band(
                 effective_edge(&self.settings),
                 (rect.right - rect.left, rect.bottom - rect.top),
@@ -2556,7 +2460,7 @@ impl DockState {
             )
         };
         if band == self.input_band {
-            return;
+            return true;
         }
         let region = match band {
             // SAFETY: plain GDI region creation; ownership passes to SetWindowRgn below.
@@ -2565,7 +2469,7 @@ impl DockState {
         };
         if band.is_some() && region.is_null() {
             opentaskbar_core::log::warn("Dock input region could not be created");
-            return;
+            return false;
         }
         // SAFETY: on success the system owns `region`; on failure it is still ours.
         if unsafe { SetWindowRgn(self.hwnd as HWND, region, 0) } == 0 {
@@ -2574,9 +2478,10 @@ impl DockState {
                 unsafe { DeleteObject(region) };
             }
             opentaskbar_core::log::warn("Dock input region could not be applied");
-            return;
+            return false;
         }
         self.input_band = band;
+        true
     }
 }
 

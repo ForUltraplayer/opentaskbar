@@ -198,16 +198,21 @@ impl DockState {
 
     /// Per-frame drag motion: applies the latest pointer move once, then steps
     /// the follow, lift and landing springs. Returns `true` while any moves.
-    pub(crate) fn step_drag_physics(&mut self, dt: f32) -> bool {
+    pub(crate) fn step_drag_physics(
+        &mut self,
+        dt: f32,
+        now: Instant,
+    ) -> (bool, Option<sync::FrameGeometry>) {
         let enabled = self.animations_effective();
         if !enabled {
             self.landing = None;
         }
+        let mut frame = None;
         if std::mem::take(&mut self.drag_pointer_dirty) {
             if self.drag.is_some_and(|drag| drag.active) {
-                self.sync_app_drag_target();
+                frame = Some(self.apply_drag_target(now, None));
             } else if let Some((pointer, _)) = self.active_drag_grab() {
-                self.update_content_order_drag(pointer);
+                frame = Some(self.apply_drag_target(now, Some(pointer)));
             }
         }
         let grab = self.active_drag_grab();
@@ -225,7 +230,7 @@ impl DockState {
         if !landing {
             self.landing = None;
         }
-        moving || landing
+        (moving || landing, frame)
     }
 
     /// Hands a dropped or cancelled item back to its resting cell: the slide

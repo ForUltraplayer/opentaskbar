@@ -128,6 +128,7 @@ impl DockState {
         &mut self,
         rects: &[DipRect],
         pill: DipRect,
+        pill_h: f32,
         icon_size: f32,
     ) {
         let dpi = self.dpi;
@@ -145,14 +146,15 @@ impl DockState {
             1.0
         };
         for (index, &rect) in rects.iter().enumerate().take(self.stack_visuals.len()) {
-            let path = self.stack_visuals[index].path.clone();
-            let loaded = self.icon_surfaces.get(&path);
+            let path = self.stack_visuals[index].path.as_str();
+            let loaded = self.icon_surfaces.get(path);
             let has_icon = loaded.is_some();
             let surface_gen = loaded.map_or(0, |entry| entry.generation);
             if self.stack_visuals[index].bound_source != path
                 || self.stack_visuals[index].bound_has_icon != has_icon
                 || self.stack_visuals[index].bound_surface_gen != surface_gen
             {
+                let path = path.to_owned();
                 let label = self.stack_visuals[index].label.clone();
                 // Only a real extracted icon may carry a halo; the native
                 // folder fallback is pictorial and always binds bare.
@@ -180,7 +182,7 @@ impl DockState {
             let scale = self.stack_visuals[index].scale;
             let press_scale = self.stack_visuals[index].press_scale;
             let lift = if fisheye_on {
-                self.stack_lift(scale)
+                self.slot_lift(scale, pill.1, pill_h)
             } else {
                 0.0
             };
@@ -266,6 +268,8 @@ impl DockState {
         let lift = self.icon_lift(
             self.bin_hover_scale,
             profile_max_scale_with_animations(&self.settings, &self.icon_animations),
+            pill.1,
+            pill_h,
         );
         let press_dip = (1.0 - self.bin_press_scale) * 14.0;
         let (x, y) = if axis == layout::DockAxis::Vertical {

@@ -251,6 +251,7 @@ impl ContentOrderCache {
 
     /// Reorders `cells` in place using borrowed tokens so cache hits do zero
     /// `String` allocations.
+    #[cfg(test)]
     pub(crate) fn place_placed(
         &mut self,
         cells: &mut [PlacedCell],
@@ -260,20 +261,32 @@ impl ContentOrderCache {
         if cells.len() < 2 || saved.is_empty() {
             return;
         }
-        debug_assert_eq!(cells.len(), tokens.len());
+        self.place_by_token(cells, saved, |i, _| tokens[i]);
+    }
+
+    pub(crate) fn place_by_token<'a>(
+        &mut self,
+        cells: &mut [PlacedCell],
+        saved: &[String],
+        token_for: impl Fn(usize, ContentItem) -> &'a str,
+    ) {
+        if cells.len() < 2 || saved.is_empty() {
+            return;
+        }
+        let tokens = cells
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| token_for(i, cell.item));
         if self.saved != saved
             || !self
                 .natural
                 .iter()
                 .map(|(item, token)| (*item, token.as_str()))
-                .eq(cells
-                    .iter()
-                    .map(|cell| cell.item)
-                    .zip(tokens.iter().copied()))
+                .eq(cells.iter().map(|cell| cell.item).zip(tokens.clone()))
         {
             let owned: Vec<ContentCell> = cells
                 .iter()
-                .zip(tokens.iter().copied())
+                .zip(tokens)
                 .map(|(cell, token)| ContentCell {
                     item: cell.item,
                     token: token.to_owned(),

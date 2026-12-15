@@ -841,7 +841,17 @@ pub(crate) struct KeyboardFocusSurface {
 }
 
 #[derive(Default)]
+pub(crate) struct HoverScratch {
+    pub(crate) apps: Vec<f32>,
+    pub(crate) stacks: Vec<f32>,
+    pub(crate) cells: Vec<layout::PlacedCell>,
+}
+
+#[derive(Default)]
 pub(crate) struct FrameScratch {
+    pub(crate) hover: HoverScratch,
+    pub(crate) widths: Vec<f32>,
+    pub(crate) merge_spans: Vec<(f32, f32)>,
     pub(crate) app_centers: Vec<f32>,
     pub(crate) stack_rects: Vec<DipRect>,
     pub(crate) widget_rects: Vec<(usize, DipRect)>,

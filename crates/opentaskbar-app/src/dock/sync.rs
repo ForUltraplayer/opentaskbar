@@ -1,6 +1,8 @@
 use crate::dock::*;
 
+mod frame;
 mod geometry;
+pub(crate) use frame::FrameGeometry;
 mod helpers;
 mod icons;
 mod settings;
