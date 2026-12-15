@@ -45,8 +45,8 @@ fn hover_flyout_gate_accepts_legacy_casing_and_custom_ids() {
     // AI quota widgets remain flyout-free.
     assert!(!widget_has_flyout_ci("AiUsageClaude"));
     assert!(!widget_has_hover_flyout_ci("AiUsageClaude"));
-    assert!(widget_has_flyout_ci("screenshot"));
-    assert!(widget_has_hover_flyout_ci("screenshot"));
+    assert!(!widget_has_flyout_ci("screenshot"));
+    assert!(!widget_has_hover_flyout_ci("screenshot"));
     assert!(widget_has_flyout_ci("battery"));
     assert!(widget_has_hover_flyout_ci("Battery"));
     assert!(!widget_has_flyout_ci("no_such_widget"));

@@ -51,7 +51,6 @@ struct StreamFlyoutChannel {
 /// avoiding TOCTOU mismatches if a poll completes while the flyout is open.
 #[allow(clippy::too_many_arguments)]
 fn stream_flyout_with_logins<FC, FL>(
-    configured: bool,
     cache_empty: bool,
     cache_error: bool,
     live: Vec<StreamFlyoutChannel>,
@@ -59,7 +58,6 @@ fn stream_flyout_with_logins<FC, FL>(
     primary: Option<StreamFlyoutChannel>,
     live_count: u16,
     title_key: &str,
-    unconfigured_key: &str,
     live_now_key: &str,
     all_offline_key: &str,
     offline_section_key: &str,
@@ -74,16 +72,12 @@ where
     FC: Fn(u64) -> String,
     FL: Fn(u64) -> String,
 {
-    let status = if !configured {
-        loc::t(unconfigured_key)
-    } else if live_count > 0 {
+    let status = if live_count > 0 {
         loc::t_fmt(live_now_key, &[&live_count.to_string()])
     } else {
         loc::t(all_offline_key)
     };
-    let hero_right_value = if !configured {
-        "?".to_owned()
-    } else if let Some(primary) = &primary {
+    let hero_right_value = if let Some(primary) = &primary {
         if primary.is_live {
             format_count(primary.viewers)
         } else if let Some(followers) = primary.followers {
@@ -102,9 +96,7 @@ where
         subtitle: Some(status),
         right_value: Some(hero_right_value),
     }];
-    if !configured {
-        blocks.push(FlyoutBlock::Note(loc::t(unconfigured_key)));
-    } else if cache_empty {
+    if cache_empty {
         blocks.push(FlyoutBlock::Note(if cache_error {
             loc::t("SystemDataUnavailable")
         } else {
@@ -754,7 +746,6 @@ impl WidgetRuntime {
     /// avoiding TOCTOU mismatches if a poll completes while the flyout is open.
     pub fn twitch_flyout_with_logins(&self, settings: &DockSettings) -> (FlyoutSpec, Vec<String>) {
         let channels = twitch_channels(settings);
-        let configured = !channels.is_empty();
         let cache = self
             .twitch
             .lock()
@@ -773,7 +764,6 @@ impl WidgetRuntime {
         };
         let primary = twitch_single_channel(&channels, &cache).map(&to_row);
         stream_flyout_with_logins(
-            configured,
             cache.channels.is_empty(),
             cache.error,
             cache.live_channels().map(&to_row).collect(),
@@ -781,7 +771,6 @@ impl WidgetRuntime {
             primary,
             live_count,
             "WidgetTwitch",
-            "TwitchUnconfigured",
             "TwitchLiveNow",
             "TwitchAllOffline",
             "TwitchOfflineSection",
@@ -803,7 +792,6 @@ impl WidgetRuntime {
         is_dark: bool,
     ) -> (FlyoutSpec, Vec<String>) {
         let channels = kick_channels(settings);
-        let configured = !channels.is_empty();
         let cache = self
             .kick
             .lock()
@@ -831,7 +819,6 @@ impl WidgetRuntime {
             None
         };
         stream_flyout_with_logins(
-            configured,
             cache.channels.is_empty(),
             cache.error,
             cache.live_channels().map(&to_row).collect(),
@@ -839,7 +826,6 @@ impl WidgetRuntime {
             primary,
             live_count,
             "WidgetKick",
-            "KickUnconfigured",
             "KickLiveNow",
             "KickAllOffline",
             "KickOfflineSection",
@@ -1128,7 +1114,10 @@ impl WidgetRuntime {
         battery: &telemetry::BatteryInfo,
         motion: bool,
         is_dark: bool,
-    ) -> FlyoutSpec {
+    ) -> Option<FlyoutSpec> {
+        if !battery.has_battery {
+            return None;
+        }
         let mut spec = FlyoutSpec {
             title: loc::t("WidgetBattery"),
             subtitle: None,
@@ -1136,14 +1125,6 @@ impl WidgetRuntime {
             width_dips: 352.0,
             blocks: Vec::with_capacity(3),
         };
-        if !battery.has_battery {
-            spec.blocks
-                .push(FlyoutBlock::Note(loc::t("BatteryUnavailable")));
-            spec.blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(1, loc::t("Settings"), false).with_glyph(0xE713),
-            ]));
-            return spec;
-        }
 
         let percent = battery.percent.min(100);
         let charging = battery.charging && percent < 100;
@@ -1186,7 +1167,7 @@ impl WidgetRuntime {
                 .saver_enabled
                 .map(|enabled| loc::t(if enabled { "QuickOn" } else { "QuickOff" })),
         });
-        spec
+        Some(spec)
     }
 
     pub fn build_stopwatch_spec(&self) -> FlyoutSpec {

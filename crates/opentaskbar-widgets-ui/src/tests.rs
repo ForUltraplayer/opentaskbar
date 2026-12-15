@@ -132,7 +132,7 @@ fn flyout_gate_covers_every_flyout_widget() {
         assert_eq!(widget_has_flyout(&w.id.to_uppercase()), expected);
     }
     assert!(!widget_has_flyout("media"));
-    assert!(widget_has_flyout("screenshot"));
+    assert!(!widget_has_flyout("screenshot"));
     assert!(widget_has_flyout("keyboard"));
     for ai in telemetry::AI_PROVIDERS {
         assert!(
@@ -911,6 +911,7 @@ fn battery_cell_tracks_charge_power_source_motion_and_saver() {
     };
     let build = |reading: &telemetry::BatteryInfo, motion| {
         WidgetRuntime::build_battery_spec(reading, motion, true)
+            .expect("battery spec when battery is present")
     };
     let check_hero = |spec: &FlyoutSpec, percent, status: String| {
         assert!(matches!(&spec.blocks[..], [
@@ -984,11 +985,7 @@ fn battery_cell_tracks_charge_power_source_motion_and_saver() {
     sample.percent = 0;
     check_hero(&build(&sample, true), 0, loc::t("WidgetDetailOnBattery"));
     sample.has_battery = false;
-    let absent = build(&sample, true);
-    assert_eq!(absent.atmosphere, None);
-    assert!(
-        matches!(&absent.blocks[..], [FlyoutBlock::Note(message), FlyoutBlock::ButtonBar(_)] if message == &loc::t("BatteryUnavailable"))
-    );
+    assert!(WidgetRuntime::build_battery_spec(&sample, true, true).is_none());
 }
 
 #[test]

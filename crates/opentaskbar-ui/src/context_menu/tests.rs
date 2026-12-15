@@ -272,6 +272,47 @@ fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove(
 }
 
 #[test]
+fn screenshot_widget_context_menu_exposes_capture_modes() {
+    let settings = DockSettings::default();
+    let entries = widget_menu_entries(
+        "screenshot",
+        None,
+        &[],
+        None,
+        false,
+        false,
+        &settings,
+        "Screenshot — Settings",
+    );
+
+    let ids: Vec<u32> = entries
+        .iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert!(ids.starts_with(&[
+        MENU_SCREENSHOT_INSTANT,
+        MENU_SCREENSHOT_RECORD,
+        MENU_SCREENSHOT_SNIP,
+    ]));
+    assert!(matches!(entries.get(3), Some(MenuEntry::Separator)));
+    assert_eq!(
+        map_widget_context_action(MENU_SCREENSHOT_INSTANT),
+        WidgetContextAction::ScreenshotInstant
+    );
+    assert_eq!(
+        map_widget_context_action(MENU_SCREENSHOT_RECORD),
+        WidgetContextAction::ScreenshotRecord
+    );
+    assert_eq!(
+        map_widget_context_action(MENU_SCREENSHOT_SNIP),
+        WidgetContextAction::ScreenshotSnip
+    );
+}
+
+#[test]
 fn widget_context_menu_exposes_open_settings_above_remove() {
     let settings = DockSettings::default();
     let entries = widget_menu_entries(

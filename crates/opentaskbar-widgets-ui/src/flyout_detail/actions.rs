@@ -83,6 +83,46 @@ impl BrightnessSession {
     }
 }
 
+/// Pre-dispatch routing for widget flyout clicks so unavailable or unconfigured
+/// widgets skip unnecessary intermediate popups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WidgetFlyoutRoute {
+    OpenFlyout,
+    Skip,
+    OpenSettings(&'static str),
+    DirectScreenshot,
+}
+
+#[must_use]
+pub(crate) fn resolve_widget_flyout_route(
+    id: &str,
+    settings: &DockSettings,
+    has_battery: bool,
+) -> WidgetFlyoutRoute {
+    match canonical_widget_id(id) {
+        "screenshot" => WidgetFlyoutRoute::DirectScreenshot,
+        "battery" if !has_battery => WidgetFlyoutRoute::Skip,
+        "social_youtube"
+            if telemetry::normalize_social_handle(&settings.youtube_channel_id).is_none() =>
+        {
+            WidgetFlyoutRoute::OpenSettings("social_youtube")
+        }
+        "social_instagram"
+            if telemetry::normalize_social_handle(&settings.social_instagram_handle).is_none() =>
+        {
+            WidgetFlyoutRoute::OpenSettings("social_instagram")
+        }
+        "social_x" if telemetry::normalize_social_handle(&settings.social_x_handle).is_none() => {
+            WidgetFlyoutRoute::OpenSettings("social_x")
+        }
+        "twitch" if twitch_channels(settings).is_empty() => {
+            WidgetFlyoutRoute::OpenSettings("twitch")
+        }
+        "kick" if kick_channels(settings).is_empty() => WidgetFlyoutRoute::OpenSettings("kick"),
+        _ => WidgetFlyoutRoute::OpenFlyout,
+    }
+}
+
 impl WidgetRuntime {
     /// Applies one Brightness flyout event. Releasing a slider keeps the flyout open.
     pub(crate) fn brightness_flyout_event(
@@ -649,6 +689,29 @@ impl WidgetRuntime {
         refresh_all: &mut dyn FnMut(&crate::ChipSpecSource<'_>),
     ) -> bool {
         let background_id = id;
+        let canonical = canonical_widget_id(id);
+        match resolve_widget_flyout_route(
+            canonical,
+            settings,
+            if canonical == "battery" {
+                sample_battery().has_battery
+            } else {
+                true
+            },
+        ) {
+            WidgetFlyoutRoute::Skip => return false,
+            WidgetFlyoutRoute::OpenSettings(widget_id) => {
+                self.open_settings_for_widget(widget_id);
+                return false;
+            }
+            WidgetFlyoutRoute::DirectScreenshot => {
+                let _ = widget_screenshot::handle_screenshot_flyout_action(
+                    widget_screenshot::SCREENSHOT_ACTION_INSTANT,
+                );
+                return false;
+            }
+            WidgetFlyoutRoute::OpenFlyout => {}
+        }
         // Media is flyout-free unless its opt-in player flyout is enabled.
         let has_flyout = matches!(id, "quicknetwork" | "quicknetworkwifi" | "quicknetworkbt")
             || widget_has_flyout(id)
@@ -2729,12 +2792,6 @@ impl WidgetRuntime {
                 let spec = Self::build_period_progress_spec(id);
                 let _ = show_primary!(spec);
             }
-            "screenshot" => {
-                let spec = widget_screenshot::build_screenshot_flyout(is_dark);
-                if let Some(act) = show_primary!(spec) {
-                    widget_screenshot::handle_screenshot_flyout_action(act);
-                }
-            }
             // `FocusWidget.BuildFocusFlyout` — Break phase + session number + pulse.
             "awake" => {
                 self.tick_timers(settings);
@@ -2838,13 +2895,16 @@ impl WidgetRuntime {
                 });
             }
             "battery" => {
-                let init = self.live_spec(id, settings, is_dark);
+                let Some(init) = Self::battery_flyout_spec(settings, is_dark) else {
+                    return false;
+                };
                 show_live!("battery", init, |ev| match ev {
                     LiveEvent::Click(1) => {
                         self.handle_island_detail_action(id, "power_settings", settings);
                         LiveOutcome::Close
                     }
-                    LiveEvent::Update => LiveOutcome::Update(self.live_spec(id, settings, is_dark)),
+                    LiveEvent::Update => Self::battery_flyout_spec(settings, is_dark)
+                        .map_or(LiveOutcome::Close, LiveOutcome::Update),
                     _ => LiveOutcome::KeepOpen,
                 });
             }
@@ -3631,5 +3691,85 @@ mod quick_bluetooth_tests {
             &[live_row("bt:AABBCCDDEEFF", "Studio Cans", 0)],
         );
         assert_eq!(rows[0].battery, Some(0));
+    }
+
+    #[test]
+    fn flyout_route_skips_or_redirects_unconfigured_and_unavailable_widgets() {
+        let mut settings = DockSettings::default();
+
+        // 1. Screenshot always triggers direct capture, never a flyout.
+        assert_eq!(
+            resolve_widget_flyout_route("screenshot", &settings, true),
+            WidgetFlyoutRoute::DirectScreenshot
+        );
+        assert!(!widget_has_flyout("screenshot"));
+
+        // 2. Battery skips the flyout when no battery is present, opens when present.
+        assert_eq!(
+            resolve_widget_flyout_route("battery", &settings, false),
+            WidgetFlyoutRoute::Skip
+        );
+        assert_eq!(
+            resolve_widget_flyout_route("battery", &settings, true),
+            WidgetFlyoutRoute::OpenFlyout
+        );
+        let no_battery = telemetry::BatteryInfo {
+            has_battery: false,
+            percent: 0,
+            on_ac: true,
+            charging: false,
+            saver_enabled: None,
+            life_secs: None,
+        };
+        assert!(WidgetRuntime::build_battery_spec(&no_battery, false, true).is_none());
+
+        // 3-7. Social & stream widgets open settings when unconfigured.
+        assert_eq!(
+            resolve_widget_flyout_route("social_instagram", &settings, true),
+            WidgetFlyoutRoute::OpenSettings("social_instagram")
+        );
+        assert_eq!(
+            resolve_widget_flyout_route("social_x", &settings, true),
+            WidgetFlyoutRoute::OpenSettings("social_x")
+        );
+        assert_eq!(
+            resolve_widget_flyout_route("social_youtube", &settings, true),
+            WidgetFlyoutRoute::OpenSettings("social_youtube")
+        );
+        assert_eq!(
+            resolve_widget_flyout_route("twitch", &settings, true),
+            WidgetFlyoutRoute::OpenSettings("twitch")
+        );
+        assert_eq!(
+            resolve_widget_flyout_route("kick", &settings, true),
+            WidgetFlyoutRoute::OpenSettings("kick")
+        );
+
+        // Once configured, all 5 open their flyouts normally.
+        settings.social_instagram_handle = "@opentaskbar".to_owned();
+        settings.social_x_handle = "@opentaskbar".to_owned();
+        settings.youtube_channel_id = "@opentaskbar".to_owned();
+        settings.extra.insert(
+            TWITCH_CHANNELS_SETTING.to_owned(),
+            serde_json::json!(["elraenn"]),
+        );
+        settings.extra.insert(
+            KICK_CHANNELS_SETTING.to_owned(),
+            serde_json::json!(["elraenn"]),
+        );
+
+        for id in [
+            "social_instagram",
+            "social_x",
+            "social_youtube",
+            "twitch",
+            "kick",
+        ] {
+            assert_eq!(
+                resolve_widget_flyout_route(id, &settings, true),
+                WidgetFlyoutRoute::OpenFlyout,
+                "configured {id} should open its flyout"
+            );
+        }
     }
 }

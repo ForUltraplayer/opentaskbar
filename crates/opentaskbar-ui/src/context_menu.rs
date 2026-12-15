@@ -132,6 +132,9 @@ pub enum FolderStackAction {
 const MENU_WIDGET_SETTINGS: u32 = 5000;
 const MENU_WIDGET_SECONDARY: u32 = 5001;
 const MENU_WIDGET_REMOVE: u32 = 5002;
+const MENU_SCREENSHOT_INSTANT: u32 = 5003;
+const MENU_SCREENSHOT_RECORD: u32 = 5004;
+const MENU_SCREENSHOT_SNIP: u32 = 5005;
 const MENU_ISLAND_ALL: u32 = 5100;
 const MENU_ISLAND_TASKBAR: u32 = 5101;
 const MENU_ISLAND_MOVE_EARLIER: u32 = 5102;
@@ -147,6 +150,9 @@ pub enum WidgetContextAction {
     OpenSettings,
     Secondary,
     Remove,
+    ScreenshotInstant,
+    ScreenshotRecord,
+    ScreenshotSnip,
     PlaceAllDisplays,
     PlaceOnDisplay(usize),
     MoveToTaskbar,
@@ -216,11 +222,32 @@ fn widget_menu_entries(
         ));
     }
 
-    let mut entries = vec![MenuEntry::item(
+    let mut entries = Vec::new();
+    if widget_id.eq_ignore_ascii_case("screenshot") {
+        entries.push(MenuEntry::item(
+            MENU_SCREENSHOT_INSTANT,
+            MenuIcon::Monitor,
+            loc::t("ScreenshotInstantTitle"),
+        ));
+        entries.push(MenuEntry::with_shortcut(
+            MENU_SCREENSHOT_RECORD,
+            MenuIcon::Play,
+            loc::t("ScreenshotRecordTitle"),
+            "Win+Shift+R",
+        ));
+        entries.push(MenuEntry::with_shortcut(
+            MENU_SCREENSHOT_SNIP,
+            MenuIcon::Layers,
+            loc::t("ScreenshotSnipTitle"),
+            "Win+Shift+S",
+        ));
+        entries.push(MenuEntry::Separator);
+    }
+    entries.push(MenuEntry::item(
         MENU_WIDGET_SETTINGS,
         MenuIcon::Settings,
         widget_settings_label,
-    )];
+    ));
     if let Some(expanded) = island_expanded {
         entries.push(MenuEntry::item(
             MENU_ISLAND_TOGGLE_DETAILS,
@@ -296,6 +323,9 @@ fn map_widget_context_action(id: u32) -> WidgetContextAction {
         MENU_WIDGET_SETTINGS => WidgetContextAction::OpenSettings,
         MENU_WIDGET_SECONDARY => WidgetContextAction::Secondary,
         MENU_WIDGET_REMOVE => WidgetContextAction::Remove,
+        MENU_SCREENSHOT_INSTANT => WidgetContextAction::ScreenshotInstant,
+        MENU_SCREENSHOT_RECORD => WidgetContextAction::ScreenshotRecord,
+        MENU_SCREENSHOT_SNIP => WidgetContextAction::ScreenshotSnip,
         MENU_ISLAND_ALL => WidgetContextAction::PlaceAllDisplays,
         MENU_ISLAND_TASKBAR => WidgetContextAction::MoveToTaskbar,
         MENU_ISLAND_MOVE_EARLIER => WidgetContextAction::MoveEarlier,

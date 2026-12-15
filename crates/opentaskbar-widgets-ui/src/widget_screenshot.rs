@@ -1,15 +1,11 @@
-//! Screenshot widget: compact capture flyout with direct instant screenshot
-//! (no Snipping Tool), native screen recording, and Windows area snipping.
+//! Screenshot widget: direct instant screenshot (no Snipping Tool),
+//! native screen recording, and Windows area snipping.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use opentaskbar_core::i18n as loc;
-
 use crate::WidgetDescriptor;
-use opentaskbar_design;
 use opentaskbar_platform::privacy_dots::launch_windows_snipping;
-use opentaskbar_ui::flyout::{FlyoutBlock, FlyoutSpec};
 
 /// Widget ID for the screenshot chip.
 pub const SCREENSHOT_WIDGET_ID: &str = "screenshot";
@@ -84,7 +80,8 @@ pub fn copy_last_screenshot_to_clipboard() -> bool {
 
 /// Widget descriptor for the screenshot widget.
 ///
-/// Placed in the `Productivity` category with a compact capture flyout.
+/// Placed in the `Productivity` category with direct capture on click and
+/// alternate capture modes in the right-click context menu.
 pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
     use crate::registry::{HardwareNeed, ShrinkPriority, WidgetDescriptor};
 
@@ -97,7 +94,7 @@ pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
         catalog: true,
         dock_descriptor: true,
         live_preview: true,
-        has_flyout: true,
+        has_flyout: false,
         has_settings: false,
         shrink_priority: ShrinkPriority::Normal,
         hardware: HardwareNeed::None,
@@ -131,50 +128,7 @@ pub fn screenshot_chip_zone(rel_x_dips: f32, width_dips: f32) -> u8 {
     }
 }
 
-/// Builds the quiet native menu flyout for the Screenshot widget
-/// (Instant Screenshot, Screen Record, Area Snip — no subtitles or visual clutter).
-pub fn build_screenshot_flyout(is_dark: bool) -> FlyoutSpec {
-    let pal = opentaskbar_design::active_palette(is_dark);
-    let record_color = if is_dark {
-        (0xef, 0x44, 0x44)
-    } else {
-        (0xdc, 0x26, 0x26)
-    };
-    FlyoutSpec {
-        atmosphere: None,
-        title: String::new(),
-        subtitle: None,
-        width_dips: 256.0,
-        blocks: vec![
-            FlyoutBlock::GlyphActionRow {
-                id: SCREENSHOT_ACTION_INSTANT,
-                glyph: 0xE722, // Camera — direct instant capture
-                glyph_color: pal.text_primary,
-                title: loc::t("ScreenshotInstantTitle"),
-                subtitle: None,
-                badge: Some(loc::t("ScreenshotInstantBadge")),
-            },
-            FlyoutBlock::GlyphActionRow {
-                id: SCREENSHOT_ACTION_RECORD,
-                glyph: 0xEA3B, // Record dot — Windows screen recording
-                glyph_color: record_color,
-                title: loc::t("ScreenshotRecordTitle"),
-                subtitle: None,
-                badge: Some("Win+Shift+R".to_owned()),
-            },
-            FlyoutBlock::GlyphActionRow {
-                id: SCREENSHOT_ACTION_SNIP,
-                glyph: 0xE7A8, // Crop — Windows Snipping Tool
-                glyph_color: pal.text_primary,
-                title: loc::t("ScreenshotSnipTitle"),
-                subtitle: None,
-                badge: Some("Win+Shift+S".to_owned()),
-            },
-        ],
-    }
-}
-
-/// Dispatches an action selected from the screenshot flyout.
+/// Dispatches a screenshot capture action.
 pub fn handle_screenshot_flyout_action(action_id: u32) -> bool {
     match action_id {
         SCREENSHOT_ACTION_INSTANT => {
@@ -625,40 +579,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn screenshot_widget_descriptor_has_correct_category_and_flyout() {
+    fn screenshot_widget_descriptor_has_correct_category_and_no_flyout() {
         assert_eq!(SCREENSHOT_WIDGET_DESC.category, "Productivity");
         assert_eq!(SCREENSHOT_WIDGET_DESC.id, "screenshot");
-        const { assert!(SCREENSHOT_WIDGET_DESC.has_flyout) };
+        const { assert!(!SCREENSHOT_WIDGET_DESC.has_flyout) };
         assert_eq!(screenshot_chip_zone(10.0, 104.0), 0);
         assert_eq!(screenshot_chip_zone(52.0, 104.0), 1);
         assert_eq!(screenshot_chip_zone(92.0, 104.0), 2);
         assert_eq!(screenshot_chip_zone(-4.0, 104.0), 0);
         assert_eq!(screenshot_chip_zone(200.0, 104.0), 2);
-    }
-
-    #[test]
-    fn screenshot_flyout_contains_instant_record_and_snip_actions() {
-        let spec = build_screenshot_flyout(true);
-        assert_eq!(spec.blocks.len(), 3);
-        let ids: Vec<u32> = spec
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                FlyoutBlock::GlyphActionRow { id, subtitle, .. } => {
-                    assert!(subtitle.is_none());
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            ids,
-            vec![
-                SCREENSHOT_ACTION_INSTANT,
-                SCREENSHOT_ACTION_RECORD,
-                SCREENSHOT_ACTION_SNIP,
-            ]
-        );
     }
 
     #[test]

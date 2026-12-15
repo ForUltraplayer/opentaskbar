@@ -1230,6 +1230,21 @@ impl DynamicIslandWindow {
             self.island_menu_anchor(),
             &crate::platform::widget_settings_menu_label(&wid),
         ) {
+            WidgetContextAction::ScreenshotInstant => {
+                let _ = crate::widgets::widget_screenshot::handle_screenshot_flyout_action(
+                    crate::widgets::widget_screenshot::SCREENSHOT_ACTION_INSTANT,
+                );
+            }
+            WidgetContextAction::ScreenshotRecord => {
+                let _ = crate::widgets::widget_screenshot::handle_screenshot_flyout_action(
+                    crate::widgets::widget_screenshot::SCREENSHOT_ACTION_RECORD,
+                );
+            }
+            WidgetContextAction::ScreenshotSnip => {
+                let _ = crate::widgets::widget_screenshot::handle_screenshot_flyout_action(
+                    crate::widgets::widget_screenshot::SCREENSHOT_ACTION_SNIP,
+                );
+            }
             WidgetContextAction::PlaceAllDisplays => {
                 self.settings
                     .dynamic_island_placements
