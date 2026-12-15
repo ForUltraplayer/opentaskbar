@@ -389,11 +389,10 @@ impl FlipClockAnim {
         Some((self.prev_digits[index], flip_clock_ease(raw)))
     }
 
-    fn is_active(&self, now: std::time::Instant) -> bool {
-        self.started
-            .iter()
-            .flatten()
-            .any(|&t0| now.saturating_duration_since(t0) < FLIP_CLOCK_DURATION)
+    fn is_active(&self, _now: std::time::Instant) -> bool {
+        // Stay active until `update()` observes `>= FLIP_CLOCK_DURATION` and clears
+        // `started[i]`, so the compositor always paints the final resting frame.
+        self.started.iter().any(Option::is_some)
     }
 }
 
@@ -472,6 +471,24 @@ fn flip_clock_keeps_all_four_digits_inside_a_shrunken_chip() {
     }
 }
 
+#[test]
+fn flip_clock_anim_stays_active_until_resting_frame_is_drawn() {
+    let t0 = std::time::Instant::now();
+    let mut anim = FlipClockAnim::new(['1', '7', '0', '9']);
+    assert!(!anim.is_active(t0));
+    anim.update(['1', '7', '1', '0'], t0);
+    assert!(anim.is_active(t0));
+    assert!(anim.progress(2, t0).is_some());
+    assert!(anim.progress(3, t0).is_some());
+
+    let after = t0 + FLIP_CLOCK_DURATION;
+    assert!(anim.progress(2, after).is_none());
+    // Must remain active until `update()` clears `started` on the final resting draw.
+    assert!(anim.is_active(after));
+    anim.update(['1', '7', '1', '0'], after);
+    assert!(!anim.is_active(after));
+}
+
 impl DcompEngine {
     /// Draws a compact productivity capsule inside `width × height` DIPs.
     ///
@@ -538,8 +555,13 @@ impl DcompEngine {
                         (tile_h * 0.62).clamp(10.0, 13.5)
                     };
                     let fmt = p.format(font_sz.min(tile_w + 1.0), true, 0)?;
-                    let face_top = p.ink.wash(if is_dark { 0.11 } else { 0.10 });
-                    let face_bot_shade = color_rgba(0, 0, 0, if is_dark { 0.16 } else { 0.05 });
+                    let card_rgb = if is_dark {
+                        (0x2b, 0x2e, 0x35)
+                    } else {
+                        (0xe6, 0xea, 0xf0)
+                    };
+                    let face_top = color_rgba(card_rgb.0, card_rgb.1, card_rgb.2, 1.0);
+                    let face_bot_shade = color_rgba(0, 0, 0, if is_dark { 0.18 } else { 0.06 });
                     let hinge_col = if is_dark {
                         color_rgba(0x0f, 0x10, 0x13, 0.88)
                     } else {
