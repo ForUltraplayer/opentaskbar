@@ -2754,7 +2754,6 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
 fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
     cx: &mut gpui::TestAppContext,
 ) {
-    let _guard = crate::window_chrome::settings_view_test_guard();
     use std::cell::RefCell;
     use std::rc::Rc;
 

@@ -792,7 +792,7 @@ impl DockState {
         if !resting {
             self.live_widths(now, &mut widths);
         }
-        self.strip_widths_at(now, &widths).1
+        (self.strip_widths_at(now, &widths).1 - self.app_or_stack_removal_gap()).max(0.0)
     }
 
     fn fisheye_growth_available(&self, now: Instant) -> f32 {
@@ -801,91 +801,6 @@ impl DockState {
             || layout::is_vertical(effective_edge(&self.settings))
             || (self.slots.is_empty() && self.stack_visuals.is_empty())
         {
-            return 0.0;
-        }
-        let widths = self.slot_widths(now);
-        self.apps_width_from(&widths, now)
-    }
-
-    /// Strip width for per-slot widths, honouring closing slots' layout fraction.
-    pub(crate) fn apps_width_from(&self, widths: &[f32], now: Instant) -> f32 {
-        let gap = slot_gap(&self.settings);
-        let mut w = 0.0;
-        let mut largest_fraction = 0.0_f32;
-        for (slot, width) in self.slots.iter().zip(widths) {
-            let fraction = slot.layout_fraction(now);
-            w += (width + gap) * fraction;
-            largest_fraction = largest_fraction.max(fraction);
-        }
-        (w - gap * largest_fraction).max(0.0)
-    }
-
-    /// Un-magnified strip width (every slot at `base`). Never depends on the
-    /// expansion budget, so the budget can be derived from it without recursion.
-    pub(crate) fn rest_apps_width_at(&self, now: Instant) -> f32 {
-        if self.slots.is_empty() {
-            return 0.0;
-        }
-        let base = self.size_profile().cell;
-        let gap = slot_gap(&self.settings);
-        let mut width = 0.0;
-        let mut largest_fraction = 0.0_f32;
-        for slot in &self.slots {
-            let fraction = slot.layout_fraction(now);
-            width += (base + gap) * fraction;
-            largest_fraction = largest_fraction.max(fraction);
-        }
-        (width - gap * largest_fraction).max(0.0)
-    }
-
-    pub(crate) fn app_strip_width_at(&self, now: Instant, resting: bool) -> f32 {
-        let removal = self.app_or_stack_removal_gap();
-        let folders = self.stack_visuals.len();
-        if folders == 0 {
-            let width = if resting {
-                self.rest_apps_width_at(now)
-            } else {
-                self.live_apps_width_dips_at(now)
-            };
-            return (width - removal).max(0.0);
-        }
-        let gap = widget_gap(&self.settings);
-        let width = if resting {
-            let apps = self.rest_apps_width_at(now);
-            let stack_width = self.size_profile().cell;
-            let stacks_w = stack_width * folders as f32 + gap * folders.saturating_sub(1) as f32;
-            if apps == 0.0 {
-                stacks_w
-            } else {
-                apps + gap + stacks_w
-            }
-        } else {
-            let (slot_widths, stack_widths) = self.slot_and_stack_widths(now);
-            let apps = self.apps_width_from(&slot_widths, now);
-            let stacks_w =
-                stack_widths.iter().sum::<f32>() + gap * folders.saturating_sub(1) as f32;
-            if apps == 0.0 {
-                stacks_w
-            } else {
-                apps + gap + stacks_w
-            }
-        };
-        (width - removal).max(0.0)
-    }
-
-    /// Horizontal growth available to a hover arch (P0-1/P0-2).
-    ///
-    /// Fixed-width docks magnify in place (`0`). Expanding docks may grow up to
-    /// the largest pill the window/monitor can hold, measured against the
-    /// *resting* content, so a hover never overflows into scrolling and never
-    /// clips the trailing Tray / Recycle Bin.
-    pub(crate) fn fisheye_growth_available(&self, now: Instant) -> f32 {
-        if layout::is_vertical(effective_edge(&self.settings)) {
-            return 0.0;
-        }
-        let fisheye = fisheye_enabled(&self.settings);
-        let expands = magnification_expands_dock(&self.settings);
-        if !fisheye || !expands || (self.slots.is_empty() && self.stack_visuals.is_empty()) {
             return 0.0;
         }
         let apps_w = self.app_strip_width_at(now, true);

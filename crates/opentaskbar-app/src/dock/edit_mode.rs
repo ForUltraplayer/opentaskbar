@@ -1053,15 +1053,33 @@ impl DockState {
     }
 
     pub(super) fn close_widget_gap_placed(&self, cells: &mut [layout::PlacedCell]) {
-        let Some(r) = self.edit.removal else { return };
+        let Some(r) = self.edit.removal.as_ref() else {
+            return;
+        };
         let mut delta = 0.0;
         for cell in cells {
             let (l, rgt) = cell.axis.main_span(cell.rect);
             let (top, bottom) = cell.axis.cross_span(cell.rect);
-            if let ContentItem::Widget(index) = cell.item
-                && self.widget_visuals[index].id == r.id
-            {
-                delta = r.gap(rgt - l, widget_gap(&self.settings));
+            let matches_removed = match (&r.item, cell.item) {
+                (RemovableItem::Widget(id), ContentItem::Widget(index)) => {
+                    self.widget_visuals[index].id == *id
+                }
+                (RemovableItem::PinnedApp { key, .. }, ContentItem::App(index)) => {
+                    self.slots.get(index).is_some_and(|slot| slot.key == *key)
+                }
+                (RemovableItem::Stack { path }, ContentItem::Stack(index)) => self
+                    .stack_visuals
+                    .get(index)
+                    .is_some_and(|stack| stack.path.eq_ignore_ascii_case(path)),
+                (RemovableItem::Tray, ContentItem::Tray) => true,
+                _ => false,
+            };
+            if matches_removed {
+                let spacing = match cell.item {
+                    ContentItem::App(_) => slot_gap(&self.settings),
+                    _ => widget_gap(&self.settings),
+                };
+                delta = r.gap(rgt - l, spacing);
             } else if delta > 0.0 {
                 cell.rect = cell.axis.rect(l - delta, top, rgt - delta, bottom);
             }
