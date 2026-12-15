@@ -406,7 +406,7 @@ fn reconcile_once_with_generation(
     if !session_token_still_current(token) {
         return false;
     }
-    if desired_total_px <= 0 {
+    if desired_total_px < 0 {
         taskbar::abort_replacement();
         return false;
     }
@@ -432,7 +432,7 @@ fn reconcile_once_with_generation(
     let mut state_verified = appbar::set_and_verify_state(desired, &format!("{reason}/SetState"));
     if state_verified && !auto_hide && !releases {
         taskbar::ensure_hidden();
-        if taskbar::capture_native_bottom_height() > desired_total_px {
+        if desired_total_px > 0 && taskbar::capture_native_bottom_height() > desired_total_px {
             if !session_token_still_current(token) {
                 return false;
             }

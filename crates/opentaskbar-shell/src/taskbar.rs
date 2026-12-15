@@ -380,7 +380,7 @@ pub fn ensure_hidden() -> bool {
 }
 
 pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
-    if desired_total_px <= 0 {
+    if desired_total_px < 0 {
         if session::replacement_active() {
             teardown_replacement();
         }
@@ -915,7 +915,7 @@ pub fn update_replacement_settings(dock_hwnd: usize, auto_hide: bool, desired_to
 /// Applies a changed replacement configuration without restoring Explorer's taskbar.
 /// Reasserts both the state and work-area reservation when the config changes.
 pub fn update_appbar_height(dock_hwnd: usize, auto_hide: bool, desired_total_px: i32) {
-    if desired_total_px <= 0 {
+    if desired_total_px < 0 {
         if session::replacement_active() {
             teardown_replacement();
         }
@@ -983,7 +983,7 @@ pub(crate) fn apply_appbar_height(
         return false;
     }
     ensure_hidden();
-    if capture_native_bottom_height() > desired_total_px {
+    if desired_total_px > 0 && capture_native_bottom_height() > desired_total_px {
         if !appbar::set_and_verify_state(
             session::reconcile_desired_state(prev, true),
             "UpdateHeight/ReleaseShorter",
