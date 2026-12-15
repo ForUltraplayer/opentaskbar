@@ -520,8 +520,8 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
     assert!(!loaded.show_tray_button);
     assert!(!loaded.show_recycle_bin);
     assert!(!loaded.is_widget_enabled("clock"));
-    assert!(loaded.stack_folders.is_empty());
-    assert!(loaded.user_pinned_apps.is_empty());
+    assert_eq!(loaded.stack_folders, Vec::<String>::new());
+    assert_eq!(loaded.user_pinned_apps, Vec::<String>::new());
     assert_eq!(loaded.user_unpinned_apps, [r"C:\Windows\notepad.exe"]);
     Ok(())
 }
@@ -550,6 +550,6 @@ fn done_button_is_never_removable_and_badge_name_is_localized() {
         loc::t_fmt_culture("en-US", "DockEditRemoveItem", &["Start"]),
         "Remove: Start"
     );
-    assert!(!widget_accessible_name("clock").is_empty());
-    assert!(!widget_accessible_name("weather:1").is_empty());
+    assert_ne!(widget_accessible_name("clock"), "");
+    assert_ne!(widget_accessible_name("weather:1"), "");
 }
