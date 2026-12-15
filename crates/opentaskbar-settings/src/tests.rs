@@ -2741,6 +2741,7 @@ fn settings_dropdown_enter_selection_fires_only_the_highlighted_option(
 fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _guard = crate::window_chrome::settings_view_test_guard();
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -2857,5 +2858,326 @@ fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
     );
 
     // Drop the window-change waker while this test's scheduler is alive.
+    crate::window_chrome::reset_window_change_signal();
+}
+
+#[test]
+fn dock_position_drag_snap_clamp_keyboard_nudge_and_reset() {
+    use crate::pages::displays::{
+        DOCK_KEYBOARD_FINE_STEP, DOCK_KEYBOARD_STEP, dock_grab_offset_on_bar, dock_ratio_from_drag,
+        nudge_dock_horizontal_ratio, reset_display_dock_horizontal_position,
+        snap_dock_horizontal_ratio,
+    };
+    use opentaskbar_core::settings::DockPosition;
+
+    // Small magnet snaps near Left (0.0), Center (0.5), Right (1.0); outside magnet quantizes to 1%.
+    assert_eq!(snap_dock_horizontal_ratio(-0.4), 0.0);
+    assert_eq!(snap_dock_horizontal_ratio(0.02), 0.0);
+    assert_eq!(snap_dock_horizontal_ratio(0.04), 0.04);
+    assert_eq!(snap_dock_horizontal_ratio(0.475), 0.5);
+    assert_eq!(snap_dock_horizontal_ratio(0.525), 0.5);
+    assert_eq!(snap_dock_horizontal_ratio(0.54), 0.54);
+    assert_eq!(snap_dock_horizontal_ratio(0.98), 1.0);
+    assert_eq!(snap_dock_horizontal_ratio(1.5), 1.0);
+    assert_eq!(snap_dock_horizontal_ratio(f32::NAN), 0.5);
+
+    // Grabbing inside the dock bar preserves the grab point; dragging clamps and snaps.
+    let track_left = 100.0;
+    let track_w = 240.0;
+    let bar_w = 100.0;
+    let inset = 4.0;
+    // At ratio=0.5, usable = 240 - 100 - 8 = 132, bar_left = 100 + 4 + 66 = 170.
+    assert_eq!(
+        dock_grab_offset_on_bar(195.0, track_left, track_w, bar_w, inset, 0.5),
+        Some(25.0)
+    );
+    assert_eq!(
+        dock_grab_offset_on_bar(120.0, track_left, track_w, bar_w, inset, 0.5),
+        None
+    );
+    assert_eq!(
+        dock_ratio_from_drag(195.0, track_left, track_w, bar_w, inset, 25.0),
+        0.5
+    );
+    assert_eq!(
+        dock_ratio_from_drag(20.0, track_left, track_w, bar_w, inset, 50.0),
+        0.0
+    );
+    assert_eq!(
+        dock_ratio_from_drag(500.0, track_left, track_w, bar_w, inset, 50.0),
+        1.0
+    );
+    assert_eq!(
+        dock_ratio_from_drag(f32::NAN, track_left, track_w, bar_w, inset, 50.0),
+        0.5
+    );
+
+    // Keyboard nudge steps cleanly away from center/edges without snapping back.
+    assert_eq!(nudge_dock_horizontal_ratio(0.5, DOCK_KEYBOARD_STEP), 0.55);
+    assert_eq!(nudge_dock_horizontal_ratio(0.5, -DOCK_KEYBOARD_STEP), 0.45);
+    assert_eq!(
+        nudge_dock_horizontal_ratio(0.5, DOCK_KEYBOARD_FINE_STEP),
+        0.51
+    );
+    assert_eq!(nudge_dock_horizontal_ratio(0.0, -DOCK_KEYBOARD_STEP), 0.0);
+    assert_eq!(nudge_dock_horizontal_ratio(1.0, DOCK_KEYBOARD_STEP), 1.0);
+    assert_eq!(nudge_dock_horizontal_ratio(f32::NAN, 0.05), 0.5);
+
+    // Reset returns to center on single-dock and leaves sibling displays intact on multi-dock.
+    let mut single = DockSettings {
+        position: DockPosition::Left,
+        show_on_all_monitors: false,
+        ..Default::default()
+    };
+    single.set_display_dock_horizontal_ratio(r"\\.\DISPLAY1", 0.2);
+    reset_display_dock_horizontal_position(&mut single, r"\\.\DISPLAY1");
+    assert_eq!(single.position, DockPosition::Center);
+    assert_eq!(single.display_dock_horizontal_ratio(r"\\.\DISPLAY1"), None);
+    assert_eq!(single.effective_dock_horizontal_ratio(r"\\.\DISPLAY1"), 0.5);
+
+    let mut multi = DockSettings {
+        show_on_all_monitors: true,
+        ..Default::default()
+    };
+    multi.set_display_dock_horizontal_ratio(r"\\.\DISPLAY1", 0.2);
+    multi.set_display_dock_horizontal_ratio(r"\\.\DISPLAY2", 0.8);
+    reset_display_dock_horizontal_position(&mut multi, r"\\.\DISPLAY1");
+    assert_eq!(multi.effective_dock_horizontal_ratio(r"\\.\DISPLAY1"), 0.5);
+    assert_eq!(multi.effective_dock_horizontal_ratio(r"\\.\DISPLAY2"), 0.8);
+}
+
+#[gpui::test]
+fn displays_dock_bar_drag_and_keyboard_update_horizontal_ratio(cx: &mut gpui::TestAppContext) {
+    let _guard = crate::window_chrome::settings_view_test_guard();
+    use gpui::prelude::*;
+    use gpui::{Entity, FocusHandle, Modifiers, MouseButton, div, point, px};
+    use opentaskbar_platform::monitors::MonitorInfo;
+
+    use crate::SettingsView;
+    use crate::components::UiTheme;
+
+    struct DisplaysHost {
+        view: Entity<SettingsView>,
+        focus: FocusHandle,
+    }
+
+    impl gpui::Render for DisplaysHost {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let cards = self.view.update(cx, |view, cx| {
+                let t = UiTheme::for_settings_background(
+                    false,
+                    view.settings.settings_background,
+                    view.settings.settings_opacity,
+                );
+                view.render_displays(&t, 760.0, cx)
+            });
+            div()
+                .w(px(760.0))
+                .h(px(720.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .track_focus(&self.focus)
+                .children(cards)
+        }
+    }
+
+    let mon1 = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let mon2 = MonitorInfo {
+        handle: 2,
+        device_name: r"\\.\DISPLAY2".to_owned(),
+        stable_id: None,
+        left: 1920,
+        top: 0,
+        right: 3840,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: false,
+    };
+
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut v = SettingsView::new_with_recovery(
+                DockSettings {
+                    show_on_all_monitors: false,
+                    ..Default::default()
+                },
+                None,
+                gpui::size(px(960.0), px(760.0)),
+                window,
+                cx,
+            );
+            v.page = crate::SettingsPage::Displays;
+            v.display_monitors = vec![mon1.clone(), mon2.clone()];
+            v.selected_display = Some(mon1.device_name.clone());
+            v
+        });
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        DisplaysHost { view, focus }
+    });
+    cx.run_until_parked();
+
+    // Only the main dock card gets a draggable dock track when show_on_all_monitors is off.
+    let (dock_focus, has_secondary_track, track_bounds) = cx.update(|_, app| {
+        let view = host.read(app).view.read(app);
+        let handles = view.switch_focus.borrow();
+        let main = handles
+            .get(&gpui::ElementId::from(gpui::SharedString::from(
+                "display-dock-track-0",
+            )))
+            .cloned()
+            .expect("main dock track must be focusable");
+        let secondary = handles.contains_key(&gpui::ElementId::from(gpui::SharedString::from(
+            "display-dock-track-1",
+        )));
+        let bounds = view
+            .dock_track_test_bounds
+            .borrow()
+            .get(&0)
+            .copied()
+            .expect("main dock track bounds must be recorded");
+        (main, secondary, bounds)
+    });
+    assert!(
+        !has_secondary_track,
+        "secondary display without a dock must not expose a draggable dock track"
+    );
+
+    // Keyboard arrow nudging updates the persisted ratio on the focused dock bar.
+    cx.update(|window, cx| window.focus(&dock_focus, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| dock_focus.is_focused(window)));
+
+    cx.simulate_keystrokes("right");
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| {
+            host.read(app)
+                .view
+                .read(app)
+                .settings
+                .effective_dock_horizontal_ratio(r"\\.\DISPLAY1")
+        }),
+        0.60
+    );
+
+    cx.simulate_keystrokes("shift-left");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| {
+            host.read(app)
+                .view
+                .read(app)
+                .settings
+                .effective_dock_horizontal_ratio(r"\\.\DISPLAY1")
+        }),
+        0.59
+    );
+
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| {
+            host.read(app)
+                .view
+                .read(app)
+                .settings
+                .effective_dock_horizontal_ratio(r"\\.\DISPLAY1")
+        }),
+        0.50
+    );
+
+    // Dragging the dock bar horizontally updates the ratio live and clamps within the monitor.
+    let mid_y = track_bounds.origin.y + track_bounds.size.height * 0.5;
+    let start_x = track_bounds.origin.x + track_bounds.size.width * 0.5;
+    let nudge_x = start_x - px(8.0);
+    let drag_left_x = track_bounds.origin.x + px(4.0);
+    cx.simulate_mouse_down(point(start_x, mid_y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    // First move past threshold starts the GPUI drag; subsequent move dispatches on_drag_move.
+    cx.simulate_mouse_move(
+        point(nudge_x, mid_y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    cx.simulate_mouse_move(
+        point(drag_left_x, mid_y),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    cx.simulate_mouse_up(
+        point(drag_left_x, mid_y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let dragged_ratio = cx.update(|_, app| {
+        host.read(app)
+            .view
+            .read(app)
+            .settings
+            .effective_dock_horizontal_ratio(r"\\.\DISPLAY1")
+    });
+    assert!(
+        dragged_ratio < 0.25,
+        "dragging the dock bar left must decrease the ratio, got {dragged_ratio}"
+    );
+
+    // Segmented preset keyboard activation fires on key up and updates the ratio to Right (1.0).
+    let right_preset_focus = cx.update(|_, app| {
+        let view = host.read(app).view.read(app);
+        view.switch_focus
+            .borrow()
+            .get(&gpui::ElementId::from(gpui::SharedString::from(
+                "display-dock-preset-Right",
+            )))
+            .cloned()
+            .expect("Right dock preset button must be focusable")
+    });
+    cx.update(|window, cx| window.focus(&right_preset_focus, cx));
+    cx.run_until_parked();
+    let enter_key = gpui::Keystroke {
+        key: "enter".into(),
+        ..Default::default()
+    };
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter_key.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: enter_key,
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| {
+            host.read(app)
+                .view
+                .read(app)
+                .settings
+                .effective_dock_horizontal_ratio(r"\\.\DISPLAY1")
+        }),
+        1.0
+    );
+
     crate::window_chrome::reset_window_change_signal();
 }

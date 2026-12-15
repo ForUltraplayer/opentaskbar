@@ -93,7 +93,7 @@ impl SettingsView {
         let mut disabled_hint_focus = HashMap::new();
         let mut hint_ids = Vec::new();
         for (prefix, count) in [
-            ("hint-displays-", 8),
+            ("hint-displays-", 9),
             ("hint-island-", 25),
             ("hint-page-", 8),
             ("hint-drawer-", 4),
@@ -504,6 +504,9 @@ impl SettingsView {
             display_friendly_names: win32::friendly_monitor_names(),
             selected_display: None,
             island_drag_grab_offset: None,
+            dock_drag_grab_offset: None,
+            #[cfg(test)]
+            dock_track_test_bounds: std::cell::RefCell::new(HashMap::new()),
         };
         // Populate countries and the selected (or displayed default) country's
         // cities in the background; flags are bundled, so the picker needs no

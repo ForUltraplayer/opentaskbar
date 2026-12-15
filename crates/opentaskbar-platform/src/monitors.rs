@@ -1305,6 +1305,7 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
         "DynamicIslandDisplayEnabled",
         "DynamicIslandCustomPositions",
         opentaskbar_core::settings::DISPLAY_DOCK_SCALE_KEY,
+        opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY,
     ] {
         let Some(map) = settings
             .extra

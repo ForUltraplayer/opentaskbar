@@ -995,6 +995,7 @@ mod switch_keyboard_tests {
 
     #[gpui::test]
     fn bool_switch_is_a_stable_tab_stop_toggled_by_space_and_enter(cx: &mut TestAppContext) {
+        let _guard = crate::window_chrome::settings_view_test_guard();
         cx.update(|app| app.bind_keys([KeyBinding::new("tab", TabNext, None)]));
         let (host, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {

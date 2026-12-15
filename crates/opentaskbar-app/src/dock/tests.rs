@@ -5270,3 +5270,36 @@ fn packed_coordinates_preserve_signed_halves() {
     assert_eq!(hiword_i16(0x7fff_8000), 32767.0);
     assert_eq!(hiword_i16(-1), -1.0);
 }
+
+#[test]
+fn dock_horizontal_ratio_applies_in_window_rect_and_uses_live_reposition_path() {
+    let monitor = MonitorInfo {
+        handle: 1,
+        device_name: r"\\.\DISPLAY1".to_owned(),
+        stable_id: None,
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+        dpi_scale: 1.0,
+        is_primary: true,
+    };
+    let base = DockSettings::default();
+    let centered = compute_window_rect(&base, 4, monitor.clone());
+
+    let mut moved = base.clone();
+    moved.set_display_dock_horizontal_ratio(monitor.settings_id(), 0.20);
+    let shifted = compute_window_rect(&moved, 4, monitor.clone());
+    assert!(shifted.0 < centered.0);
+    assert!(shifted.0 >= monitor.left && shifted.0 + shifted.2 <= monitor.right);
+    assert!(
+        is_sizing_only_change(&base, &moved),
+        "horizontal dock drag must take the fast live reposition path"
+    );
+
+    let mut right_aligned = base.clone();
+    right_aligned.set_display_dock_horizontal_ratio(monitor.settings_id(), 1.0);
+    let rightmost = compute_window_rect(&right_aligned, 4, monitor.clone());
+    assert!(rightmost.0 > centered.0);
+    assert!(rightmost.0 >= monitor.left && rightmost.0 + rightmost.2 <= monitor.right);
+}

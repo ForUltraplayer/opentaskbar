@@ -80,3 +80,93 @@ fn display_dock_scale_is_stored_per_display_and_normalized() {
     settings.set_display_dock_scale(r"\\.\DISPLAY5", 1.0);
     assert!(!settings.extra.contains_key("DisplayDockScale"));
 }
+
+#[test]
+fn display_dock_horizontal_ratio_defaults_clamps_and_round_trips() {
+    use opentaskbar_core::settings::{DISPLAY_DOCK_HORIZONTAL_POSITION_KEY, DockPosition};
+
+    let mut settings = DockSettings::default();
+    assert_eq!(
+        settings.display_dock_horizontal_ratio(r"\\.\DISPLAY1"),
+        None
+    );
+    assert!((settings.effective_dock_horizontal_ratio(r"\\.\DISPLAY1") - 0.5).abs() < f32::EPSILON);
+
+    // Unset per-display ratio follows global DockPosition alignment.
+    settings.position = DockPosition::Left;
+    assert!((settings.effective_dock_horizontal_ratio(r"\\.\DISPLAY1") - 0.0).abs() < f32::EPSILON);
+    settings.position = DockPosition::Right;
+    assert!((settings.effective_dock_horizontal_ratio(r"\\.\DISPLAY1") - 1.0).abs() < f32::EPSILON);
+    settings.position = DockPosition::Center;
+
+    // Per-display ratio normalizes device names, quantizes to 1%, clamps bounds, and ignores NaN.
+    settings.set_display_dock_horizontal_ratio(r"\\.\DISPLAY2", 0.346);
+    assert_eq!(
+        settings.display_dock_horizontal_ratio("display2"),
+        Some(0.35)
+    );
+    assert_eq!(
+        settings.display_dock_horizontal_ratio(r"\\.\DISPLAY1"),
+        None
+    );
+
+    settings.set_display_dock_horizontal_ratio(r"\\.\DISPLAY3", -0.5);
+    assert_eq!(
+        settings.display_dock_horizontal_ratio(r"\\.\DISPLAY3"),
+        Some(0.0)
+    );
+    settings.set_display_dock_horizontal_ratio(r"\\.\DISPLAY3", 1.8);
+    assert_eq!(
+        settings.display_dock_horizontal_ratio(r"\\.\DISPLAY3"),
+        Some(1.0)
+    );
+    settings.set_display_dock_horizontal_ratio(r"\\.\DISPLAY3", f32::NAN);
+    assert_eq!(
+        settings.display_dock_horizontal_ratio(r"\\.\DISPLAY3"),
+        Some(1.0)
+    );
+
+    // JSON round-trip preserves stored ratios; legacy JSON without the key defaults cleanly.
+    let serialized = serde_json::to_string(&settings).expect("settings must serialize");
+    let restored: DockSettings =
+        serde_json::from_str(&serialized).expect("settings must deserialize");
+    assert_eq!(
+        restored.display_dock_horizontal_ratio(r"\\.\DISPLAY2"),
+        Some(0.35)
+    );
+    assert_eq!(
+        restored.display_dock_horizontal_ratio(r"\\.\DISPLAY3"),
+        Some(1.0)
+    );
+
+    let legacy: DockSettings =
+        serde_json::from_str(r#"{"Position":"Center"}"#).expect("legacy JSON must load");
+    assert_eq!(legacy.display_dock_horizontal_ratio(r"\\.\DISPLAY1"), None);
+    assert!((legacy.effective_dock_horizontal_ratio(r"\\.\DISPLAY1") - 0.5).abs() < f32::EPSILON);
+
+    // Clearing individual and all entries cleans up the extra map.
+    settings.clear_display_dock_horizontal_ratio(r"\\.\DISPLAY2");
+    assert_eq!(
+        settings.display_dock_horizontal_ratio(r"\\.\DISPLAY2"),
+        None
+    );
+    assert!(
+        settings
+            .extra
+            .contains_key(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+    );
+    settings.clear_display_dock_horizontal_ratio(r"\\.\DISPLAY3");
+    assert!(
+        !settings
+            .extra
+            .contains_key(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+    );
+
+    settings.set_display_dock_horizontal_ratio(r"\\.\DISPLAY1", 0.25);
+    settings.clear_all_display_dock_horizontal_ratios();
+    assert!(
+        !settings
+            .extra
+            .contains_key(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+    );
+}
