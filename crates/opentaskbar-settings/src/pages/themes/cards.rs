@@ -248,41 +248,48 @@ impl SettingsView {
             .id(SharedString::from(format!("theme-card-{card_id}")))
             .flex_1()
             .min_w_0()
-            .rounded(px(12.0))
-            .bg(rgba(t.surface))
-            .border_1()
-            .border_color(rgba(active_border))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(stage)
             .child(
-                div()
-                    .w_full()
-                    .min_h(px(42.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
+                plainui::components::Card::new()
+                    .padding_steps(0.0)
+                    .background(crate::plainui_theme::rgba_u32_to_hsla(t.surface))
+                    .style(
+                        plainui::style::Style::new()
+                            .rounded(12.0)
+                            .border_width(1.0)
+                            .border_color(
+                                crate::plainui_theme::rgba_u32_to_hsla(active_border).into(),
+                            )
+                            .gap(0.0),
+                    )
+                    .child(stage)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(fonts::scaled_size(12.5)))
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::MEDIUM
-                            })
-                            .text_color(rgba(t.text_primary))
-                            .child(title),
-                    )
-                    .child(tools),
+                            .w_full()
+                            .min_h(px(42.0))
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(fonts::scaled_size(12.5)))
+                                    .font_weight(if active {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgba(t.text_primary))
+                                    .child(title),
+                            )
+                            .child(tools),
+                    ),
             )
             .into_any_element()
     }

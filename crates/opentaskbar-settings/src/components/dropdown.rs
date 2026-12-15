@@ -18,7 +18,7 @@ fn trigger_border_color(theme: &UiTheme, open: bool) -> u32 {
     }
 }
 
-fn trigger_style_override(theme: &UiTheme, open: bool) -> ButtonStyleOverride {
+pub(super) fn trigger_style_override(theme: &UiTheme, open: bool) -> ButtonStyleOverride {
     let trigger_bg = if open {
         theme.surface_hover
     } else {
@@ -34,7 +34,7 @@ fn trigger_style_override(theme: &UiTheme, open: bool) -> ButtonStyleOverride {
     }
 }
 
-fn trigger_focus_border_color(theme: &UiTheme, open: bool) -> u32 {
+pub(super) fn trigger_focus_border_color(theme: &UiTheme, open: bool) -> u32 {
     if theme.focus_visible {
         theme.focus_indicator
     } else {
@@ -46,7 +46,7 @@ fn trigger_content_min_width(border_width: f32) -> f32 {
     (CONTROL_RAIL_WIDTH - TRIGGER_PADDING_X * 2.0 - border_width.max(0.0) * 2.0).max(0.0)
 }
 
-const fn trigger_accessibility(open: bool, is_action_menu: bool) -> AccessibilityConfig {
+pub(super) const fn trigger_accessibility(open: bool, is_action_menu: bool) -> AccessibilityConfig {
     let role = if is_action_menu {
         SemanticRole::Button
     } else {
@@ -131,7 +131,7 @@ pub fn dropdown_option_row(
     min_h: f32,
     gap: f32,
     close: Option<DropdownSelectHandler>,
-) -> gpui::Stateful<Div> {
+) -> AnyElement {
     let opt_bg = if is_active {
         theme.accent_soft
     } else {
@@ -181,42 +181,66 @@ pub fn dropdown_option_row(
             .child(opt.label.clone()),
     );
 
-    apply_focus_ring(
-        div()
-            .id(SharedString::from(format!("{id}-{opt_index}")))
-            .w_full()
-            // Rows live in a height-capped flex column: without this a wrapped
-            // two-line label would shrink the row to `min_h` and overlap its
-            // neighbours instead of scrolling.
-            .flex_shrink_0()
-            .min_h(px(fonts::control_min_height(min_h, CONTROL_FONT_SIZE, 4.0)))
-            .px(px(9.0))
-            .py(px(5.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgba(0))
-            .bg(rgba(opt_bg))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(gap))
-            .cursor_pointer()
-            .tab_index(0),
-        theme,
-        FocusPolicy::FocusVisible,
-    )
-    .hover(move |s| s.bg(rgba(opt_hover)))
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        cb(window, cx);
-        if let Some(close) = &close {
-            close(window, cx);
-        }
-    })
-    .child(left)
-    .when(opt.selected, |row| {
-        row.child(icon_glyph("\u{E73E}", 11.0, accent))
-    })
+    let row_content = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(gap))
+        .child(left)
+        .when(opt.selected, |row| {
+            row.child(icon_glyph("\u{E73E}", 11.0, accent))
+        });
+
+    let focus_border = if theme.focus_visible {
+        theme.focus_indicator
+    } else {
+        0x00000000
+    };
+
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .child(
+            Button::with_id(SharedString::from(format!("{id}-{opt_index}")), "")
+                .variant(PlainButtonVariant::Ghost)
+                .size(PlainButtonSize::Sm)
+                .full_width(true)
+                .style_override(ButtonStyleOverride {
+                    background: Some(rgba_u32_to_hsla(opt_bg)),
+                    foreground: Some(rgba_u32_to_hsla(opt_fg)),
+                    border_color: Some(rgba_u32_to_hsla(0x00000000)),
+                    hover_background: Some(rgba_u32_to_hsla(opt_hover)),
+                    active_background: Some(rgba_u32_to_hsla(opt_hover)),
+                })
+                .style(
+                    Style::new()
+                        .min_h(fonts::control_min_height(min_h, CONTROL_FONT_SIZE, 4.0))
+                        .px(9.0)
+                        .py(5.0)
+                        .rounded(6.0)
+                        .border_width(1.0),
+                )
+                .focus_style(
+                    Style::new()
+                        .border_width(1.0)
+                        .border_color(rgba_u32_to_hsla(focus_border).into()),
+                )
+                .accessibility(
+                    AccessibilityConfig::new()
+                        .role(SemanticRole::ListItem)
+                        .selected(Some(opt.selected)),
+                )
+                .content(row_content)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(window, cx);
+                    if let Some(close) = &close {
+                        close(window, cx);
+                    }
+                }),
+        )
+        .into_any_element()
 }
 
 /// Shared deferred popover shell for all three dropdown builders: viewport-aware placement

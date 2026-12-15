@@ -126,7 +126,7 @@ pub fn searchable_row(
     is_active: bool,
     accent: u32,
     close: DropdownSelectHandler,
-) -> gpui::Stateful<Div> {
+) -> AnyElement {
     dropdown_option_row(
         &format!("sdd-opt-{id}"),
         theme,
@@ -174,21 +174,11 @@ pub fn searchable_dropdown(
     let current_flag = current.and_then(|option| option.flag_path.clone());
     let current_glyph = current.and_then(|option| option.glyph);
 
-    let trigger_bg = if open {
-        theme.surface_hover
-    } else {
-        theme.surface_muted
-    };
-    let trigger_border = if open {
-        theme.line_strong
-    } else {
-        theme.border
-    };
-    let hover_bg = theme.surface_hover;
     let ring = theme.focus_indicator;
 
     let mut trigger_left = div()
         .flex()
+        .flex_1()
         .items_center()
         .gap(px(8.0))
         .min_w_0()
@@ -212,49 +202,52 @@ pub fn searchable_dropdown(
             .style(Style::new().overflow(StyleOverflow::Hidden)),
     );
 
-    let toggle_mouse = on_toggle.clone();
-    let toggle_key = on_toggle;
-    let trigger = apply_focus_ring(
-        div()
-            .id(SharedString::from(format!("sdd-trig-{id}")))
-            .min_w(px(CONTROL_RAIL_WIDTH))
-            .h(px(32.0))
-            .px(px(11.0))
-            .rounded(px(CONTROL_RADIUS))
-            .bg(rgba(trigger_bg))
-            .border_1()
-            .border_color(rgba(trigger_border))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .cursor_pointer()
-            .tab_index(0),
-        theme,
-        FocusPolicy::FocusVisible,
-    )
-    .hover(move |s| s.bg(rgba(hover_bg)))
-    .active(|s| s.opacity(0.88))
-    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-        cx.stop_propagation();
-        toggle_mouse(window, cx);
-    })
-    .on_click(move |event, window, cx| {
-        if event.is_keyboard() {
-            cx.stop_propagation();
-            toggle_key(window, cx);
-        }
-    })
-    .child(trigger_left)
-    .child(icon_glyph(
-        if open { "\u{E70E}" } else { "\u{E70D}" },
-        10.0,
-        if open {
-            theme.accent
-        } else {
-            theme.text_secondary
-        },
-    ));
+    let trigger_content = div()
+        .min_w(px((CONTROL_RAIL_WIDTH - 24.0).max(0.0)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(trigger_left)
+        .child(icon_glyph(
+            if open { "\u{E70E}" } else { "\u{E70D}" },
+            10.0,
+            if open {
+                theme.accent
+            } else {
+                theme.text_secondary
+            },
+        ));
+
+    let toggle_click = on_toggle;
+    let trigger =
+        plainui::components::Button::with_id(SharedString::from(format!("sdd-trig-{id}")), "")
+            .variant(plainui::components::ButtonVariant::Secondary)
+            .size(plainui::components::ButtonSize::Sm)
+            .style_override(super::dropdown::trigger_style_override(theme, open))
+            .style(
+                Style::new()
+                    .min_w(CONTROL_RAIL_WIDTH)
+                    .h(32.0)
+                    .px(11.0)
+                    .py(0.0)
+                    .rounded(CONTROL_RADIUS)
+                    .border_width(1.0),
+            )
+            .focus_style(
+                Style::new().border_width(1.0).border_color(
+                    crate::plainui_theme::rgba_u32_to_hsla(
+                        super::dropdown::trigger_focus_border_color(theme, open),
+                    )
+                    .into(),
+                ),
+            )
+            .accessibility(super::dropdown::trigger_accessibility(open, false))
+            .content(trigger_content)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                toggle_click(window, cx);
+            });
 
     let mut wrap = div().relative().flex_shrink_0().child(trigger);
 
@@ -356,17 +349,39 @@ pub fn searchable_dropdown(
                 }
             };
 
-        let input_text = if state.query.is_empty() {
-            Typography::new(placeholder)
-                .size(TextSize::Base)
-                .color(SemanticColor::MutedForeground)
+        let caret = opentaskbar_ui::text_input::blinking_caret(
+            SharedString::from(format!("sdd-caret-{id}")),
+            theme.text_primary,
+            true,
+        );
+        let input_value = if state.query.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(caret)
+                .child(
+                    Typography::new(placeholder)
+                        .size(TextSize::Base)
+                        .color(SemanticColor::MutedForeground),
+                )
         } else {
-            Typography::new(state.query.clone())
-                .size(TextSize::Base)
-                .color(SemanticColor::Foreground)
-                .style(Style::new().overflow(StyleOverflow::Hidden))
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    Typography::new(state.query.clone())
+                        .size(TextSize::Base)
+                        .color(SemanticColor::Foreground)
+                        .style(Style::new().overflow(StyleOverflow::Hidden)),
+                )
+                .child(caret)
         };
-        let input_value = div().flex_1().min_w_0().overflow_hidden().child(input_text);
 
         let menu_base = div()
             .relative()
