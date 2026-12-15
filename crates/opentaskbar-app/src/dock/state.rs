@@ -8,12 +8,134 @@ use opentaskbar_core::settings::{DockShellStyle, GlassRimStyle};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Critically damped spring (`omega = 24.0, zeta = 1.0`, ~220 ms settle) so the
+/// Keep Awake chip shrinks and grows smoothly without overshooting or clipping text.
+pub(crate) const SPRING_AWAKE_WIDTH: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::ScalarSpringParams {
+        omega: 24.0,
+        zeta: 1.0,
+        min_bound: 16.0,
+        max_bound: 600.0,
+        pos_eps: 0.2,
+        vel_eps: 1.0,
+    };
+
+/// Critically damped progress spring (`0.0..=1.0`) matching [`SPRING_AWAKE_WIDTH`]
+/// so icon colour and content crossfade stay locked to the chip width animation.
+pub(crate) const SPRING_AWAKE_CONTENT: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::ScalarSpringParams {
+        omega: 24.0,
+        zeta: 1.0,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        pos_eps: 0.005,
+        vel_eps: 0.02,
+    };
+
+/// Smooth width + content crossfade for the Keep Awake dock chip.
+///
+/// Active only during the ~220 ms state change; dropped on settle so resting
+/// frames pay zero CPU/GPU cost.
+#[derive(Clone, Debug)]
+pub(crate) struct AwakeChipTransition {
+    pub(crate) from: opentaskbar_ui::chip_spec::AwakeVisualState,
+    pub(crate) to: opentaskbar_ui::chip_spec::AwakeVisualState,
+    pub(crate) target_width: f32,
+    pub(crate) width_vel: f32,
+    pub(crate) content_t: f32,
+    pub(crate) content_vel: f32,
+}
+
+impl AwakeChipTransition {
+    /// Starts a transition from `from` → `to` toward `target_width`.
+    /// Returns `None` under reduced motion or when neither width nor content changed.
+    pub(crate) fn begin(
+        from: opentaskbar_ui::chip_spec::AwakeVisualState,
+        to: opentaskbar_ui::chip_spec::AwakeVisualState,
+        current_width: f32,
+        target_width: f32,
+        animate: bool,
+    ) -> Option<Self> {
+        if !animate || !current_width.is_finite() || !target_width.is_finite() {
+            return None;
+        }
+        if from == to && (target_width - current_width).abs() <= 0.5 {
+            return None;
+        }
+        let content_t = if from == to { 1.0 } else { 0.0 };
+        Some(Self {
+            from,
+            to,
+            target_width,
+            width_vel: 0.0,
+            content_t,
+            content_vel: 0.0,
+        })
+    }
+
+    /// Retargets an in-flight transition without snapping velocity.
+    pub(crate) fn retarget(
+        &mut self,
+        to: opentaskbar_ui::chip_spec::AwakeVisualState,
+        target_width: f32,
+    ) {
+        if target_width.is_finite() {
+            self.target_width = target_width;
+        }
+        if to == self.from {
+            std::mem::swap(&mut self.from, &mut self.to);
+            self.content_t = (1.0 - self.content_t).clamp(0.0, 1.0);
+            self.content_vel = -self.content_vel;
+        } else if to != self.to {
+            self.from = self.to.clone();
+            self.to = to;
+            self.content_t = 0.0;
+            self.content_vel = 0.0;
+        }
+    }
+
+    /// Advances displayed width and content progress by `dt`; returns `true` while moving.
+    pub(crate) fn step(&mut self, width_dips: &mut f32, dt: f32) -> bool {
+        let width_moving = opentaskbar_ui::motion::step_scalar_spring(
+            width_dips,
+            &mut self.width_vel,
+            self.target_width,
+            dt,
+            SPRING_AWAKE_WIDTH,
+        );
+        let content_moving = opentaskbar_ui::motion::step_scalar_spring(
+            &mut self.content_t,
+            &mut self.content_vel,
+            1.0,
+            dt,
+            SPRING_AWAKE_CONTENT,
+        );
+        width_moving || content_moving
+    }
+
+    /// Extra HWND width reserve needed so a growing chip never triggers per-frame `SetWindowPos`.
+    pub(crate) fn window_reserve(&self, current_width: f32) -> f32 {
+        (self.target_width - current_width).max(0.0)
+    }
+
+    /// Crossfade descriptor consumed by the Direct2D chip painter.
+    pub(crate) fn crossfade(&self) -> opentaskbar_ui::chip_spec::AwakeChipCrossfade {
+        opentaskbar_ui::chip_spec::AwakeChipCrossfade {
+            from: self.from.clone(),
+            to: self.to.clone(),
+            progress: self.content_t.clamp(0.0, 1.0),
+        }
+    }
+}
+
 pub struct WidgetVisual {
     pub(crate) order_token: String,
     pub(crate) id: &'static str,
     pub(crate) slide_x: f32,
     pub(crate) slide_vel_x: f32,
     pub(crate) width_dips: f32,
+    pub(crate) awake_state: Option<opentaskbar_ui::chip_spec::AwakeVisualState>,
+    pub(crate) awake_anim: Option<AwakeChipTransition>,
     pub(crate) bg: VisualNode,
     pub(crate) media_ambient: Option<Box<MediaAmbientVisuals>>,
     pub(crate) live_ambient: Option<Box<DockLiveAmbient>>,

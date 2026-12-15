@@ -297,9 +297,30 @@ impl DockState {
         if chip_geometry_changed {
             self.rebuild_theme_surfaces();
         }
-        for (index, (_, width_dips)) in self.measured_widget_widths().into_iter().enumerate() {
-            let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips;
+        let mut awake_animating = false;
+        for (index, (id, width_dips)) in self.measured_widget_widths().into_iter().enumerate() {
+            if !chip_geometry_changed
+                && widgets::registry::canonical_widget_id(id) == "awake"
+                && self.awake_motion_enabled()
+            {
+                let (animating, _) = self.sync_awake_transition(index, width_dips);
+                awake_animating |= animating;
+                if animating {
+                    self.paint_dock_widget_chip(index);
+                }
+                continue;
+            }
+            let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips
+                || self.widget_visuals[index].awake_anim.is_some();
             self.widget_visuals[index].width_dips = width_dips;
+            self.widget_visuals[index].awake_anim = None;
+            if widgets::registry::canonical_widget_id(id) == "awake" {
+                let spec = self
+                    .widget_runtime
+                    .chip_spec(id, &self.settings, self.is_dark);
+                self.widget_visuals[index].awake_state =
+                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec);
+            }
             if chip_geometry_changed || widget_geometry_changed {
                 self.paint_dock_widget_chip(index);
             }
@@ -310,6 +331,9 @@ impl DockState {
             self.rebuild_visual_tree();
         }
         self.sync_window_bounds();
+        if awake_animating {
+            self.ensure_animation();
+        }
         let max_scroll = self.live_scroll_metrics().max_scroll;
         let clamped_scroll = preserved_scroll.clamp(0.0, max_scroll);
         self.scroll_offset = clamped_scroll;

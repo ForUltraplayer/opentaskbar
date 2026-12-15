@@ -23,16 +23,70 @@ pub const AWAKE_GLYPH: u16 = 0xEC32;
 /// String form of [`AWAKE_GLYPH`] for text-based renderers.
 pub const AWAKE_GLYPH_STR: &str = "\u{EC32}";
 
+/// Width of the coffee-cup glyph slot in DIPs.
+pub const CHIP_ICON_WIDTH: f32 = 16.0;
+/// Gap between the coffee-cup glyph and the text in DIPs.
+pub const CHIP_ICON_TEXT_GAP: f32 = 6.0;
+/// Gap between the OFF label and the inline toggle switch in DIPs.
+pub const CHIP_TEXT_SWITCH_GAP: f32 = 7.0;
+
+/// Horizontal padding shared equally by the left and right edges of the chip.
+#[must_use]
+pub fn chip_side_pad(height: f32) -> f32 {
+    if height <= 42.0 { 10.0 } else { 12.0 }
+}
+
+/// Width of the inline toggle switch shown in the OFF state.
+#[must_use]
+pub fn chip_switch_width(height: f32) -> f32 {
+    if height <= 42.0 { 24.0 } else { 26.0 }
+}
+
+/// Exact content width of the Keep Awake chip without side padding.
+///
+/// - **OFF**: icon + gap + label + gap + toggle switch.
+/// - **ON** (timed or unlimited): icon + gap + remaining duration / `∞` (no switch, no extra label).
+#[must_use]
+pub fn chip_content_width(mood: CaffeineMood, text_width: f32, height: f32) -> f32 {
+    let text_width = text_width.max(0.0);
+    let base = CHIP_ICON_WIDTH + CHIP_ICON_TEXT_GAP + text_width;
+    if mood.is_active() {
+        base
+    } else {
+        base + CHIP_TEXT_SWITCH_GAP + chip_switch_width(height)
+    }
+}
+
+/// Total horizontal chip width: exact content width plus equal side padding,
+/// leaving zero dead space or trailing slack in every state.
+#[must_use]
+pub fn chip_width_for(mood: CaffeineMood, text_width: f32, height: f32) -> f32 {
+    let pad = chip_side_pad(height);
+    pad + chip_content_width(mood, text_width, height) + pad
+}
+
+/// Coffee-cup glyph colour for the dock/island chip:
+/// - **OFF**: muted secondary ink.
+/// - **Timed ON**: theme yellow/warning accent.
+/// - **Unlimited ON**: clearly red danger accent.
+#[must_use]
+pub fn chip_icon_color(mood: CaffeineMood, is_dark: bool) -> Rgb {
+    let pal = opentaskbar_design::active_palette(is_dark);
+    match mood {
+        CaffeineMood::Off => pal.text_secondary,
+        CaffeineMood::ActiveTimed => pal.warning,
+        CaffeineMood::ActiveIndefinite => pal.danger,
+    }
+}
+
 /// The compact icon-only chip has no switch target.
 pub fn chip_switch_bounds(width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
     if width < 56.0 {
         return None;
     }
-    let (pad, w, h) = if height <= 42.0 {
-        (10.0, 24.0, 14.0)
-    } else {
-        (12.0, 26.0, 16.0)
-    };
+    let pad = chip_side_pad(height);
+    let w = chip_switch_width(height);
+    let h = if height <= 42.0 { 14.0 } else { 16.0 };
     let right = width - pad;
     Some((right - w, (height - h) * 0.5, right, (height + h) * 0.5))
 }
@@ -294,15 +348,15 @@ pub fn status_badge(snapshot: &AwakeSnapshot) -> String {
     }
 }
 
-/// Mood accent used for the chip glyph and flyout icon well; AA-legible on both themes.
+/// Mood accent used for the flyout icon well; AA-legible on both themes.
 pub fn mood_accent(mood: CaffeineMood, is_dark: bool) -> Rgb {
     match (mood, is_dark) {
         (CaffeineMood::Off, true) => (0xa5, 0xb4, 0xcb),
         (CaffeineMood::Off, false) => (0x47, 0x55, 0x69),
         (CaffeineMood::ActiveTimed, true) => (0xfb, 0xbf, 0x24),
         (CaffeineMood::ActiveTimed, false) => (0x92, 0x40, 0x0e),
-        (CaffeineMood::ActiveIndefinite, true) => (0xfd, 0xba, 0x74),
-        (CaffeineMood::ActiveIndefinite, false) => (0x9a, 0x34, 0x12),
+        (CaffeineMood::ActiveIndefinite, true) => opentaskbar_design::DARK.danger,
+        (CaffeineMood::ActiveIndefinite, false) => opentaskbar_design::LIGHT.danger,
     }
 }
 

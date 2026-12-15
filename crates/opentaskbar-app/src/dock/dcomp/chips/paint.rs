@@ -246,6 +246,7 @@ fn vertical_widget_summary(
         "screenshot" => WidgetIcon::Glyph(0xE7C3),
         "groups" => WidgetIcon::Glyph(0xF0E2),
         "keyboard" => WidgetIcon::Glyph(0xE765),
+        "awake" => WidgetIcon::Glyph(crate::widgets::awake::AWAKE_GLYPH),
         "dev_plausible" => WidgetIcon::Glyph(0xE9D2),
         "dev_datafast" => WidgetIcon::Glyph(0xE9F9),
         "dev_dub" => WidgetIcon::Glyph(0xE71B),
@@ -270,6 +271,10 @@ fn vertical_widget_summary(
             (icon.clone(), color)
         }
         WidgetChipSpec::Weather { icon_color, .. } => (default_icon.clone(), *icon_color),
+        WidgetChipSpec::Awake { mood, .. } => (
+            default_icon.clone(),
+            crate::widgets::awake::chip_icon_color(*mood, is_dark),
+        ),
         _ => (default_icon.clone(), pal.widget_accent),
     };
     let icon = if let Some(icon) = vertical_widget_icon(id) {
@@ -661,20 +666,11 @@ fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
     ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD
 }
 
-/// Dock chip width for the Keep Awake chip, sized to its measured label so the
-/// switch trails the text at the standard 7 DIP gap. The static descriptor
-/// width reserved room for the longest translation, which left shorter labels
-/// (for example tr-TR "Uyanık") with a wide empty gap before the switch.
-/// Mirrors `draw_productivity_chip` (icon at `pad`, label at `pad + 22`) and
-/// `awake::chip_switch_bounds` (per-height side pads and switch track width);
-/// the label keeps a 2 DIP slack so rounding never trims its last glyph.
-fn dock_awake_width_for(label_width: f32, height: f32) -> f32 {
-    let (pad, switch_w) = if height <= 42.0 {
-        (10.0, 24.0)
-    } else {
-        (12.0, 26.0)
-    };
-    pad + 22.0 + label_width + 2.0 + 7.0 + switch_w + pad
+/// Dock chip width for the Keep Awake chip: exact measured content width plus
+/// equal left and right side padding so OFF, timed ON and unlimited ON each
+/// have zero dead space or trailing slack.
+fn dock_awake_width_for(mood: crate::widgets::CaffeineMood, text_width: f32, height: f32) -> f32 {
+    crate::widgets::awake::chip_width_for(mood, text_width, height)
 }
 
 type ChipTarget<R> =
@@ -895,10 +891,25 @@ impl DcompEngine {
         base_width.max(needed)
     }
 
-    /// Dock chip width for the Keep Awake chip: the measured label (or live
-    /// countdown) laid out exactly like `draw_productivity_chip` paints it, so
-    /// the switch sits one standard gap behind the actual text instead of the
-    /// static descriptor width that reserved room for the longest translation.
+    /// Measures the Keep Awake chip width for an explicit `(mood, text)` pair
+    /// using the exact DirectWrite format `draw_productivity_chip` paints with.
+    pub(crate) fn dock_awake_width_for_text(
+        &self,
+        mood: crate::widgets::CaffeineMood,
+        text: &str,
+        height: f32,
+        fallback: f32,
+    ) -> f32 {
+        let Ok(fmt) =
+            self.cached_text_format(design::fonts::scaled_size(12.5).min(12.5 * 1.25), true, 1)
+        else {
+            return fallback;
+        };
+        dock_awake_width_for(mood, self.measure_chip_text(text, &fmt, 40.0), height)
+    }
+
+    /// Dock chip width for the Keep Awake chip: exact content width plus equal
+    /// side padding for OFF (icon + label + switch) and ON (icon + duration / `∞`).
     pub(crate) fn dock_awake_width(
         &self,
         spec: &WidgetChipSpec,
@@ -906,19 +917,20 @@ impl DcompEngine {
         height: f32,
     ) -> f32 {
         let WidgetChipSpec::Awake {
-            label, remaining, ..
+            mood,
+            label,
+            remaining,
+            ..
         } = spec
         else {
             return base_width;
         };
-        let countdown = remaining.clone().unwrap_or_else(|| label.clone());
-        // The same chip format `draw_productivity_chip` uses for the label.
-        let Ok(fmt) =
-            self.cached_text_format(design::fonts::scaled_size(12.5).min(12.5 * 1.25), true, 1)
-        else {
-            return base_width;
+        let text = if mood.is_active() {
+            remaining.as_deref().unwrap_or(label.as_str())
+        } else {
+            label.as_str()
         };
-        dock_awake_width_for(self.measure_chip_text(&countdown, &fmt, 38.0), height)
+        self.dock_awake_width_for_text(*mood, text, height, base_width)
     }
 
     pub(crate) fn compact_island_chip_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
@@ -1165,9 +1177,10 @@ impl DcompEngine {
     }
 
     /// Renders one of the 1-to-1 reference dock widget modules at automatic `height_dips`
-    /// derived from the live dock pill height, using Slate/Aurora tokens and Windows 11 Fluent icons.
+    /// derived from the live dock pill height, using Slate/Aurora tokens and Windows 11 Fluent icons,
+    /// with explicit [`ChipPaintData`] (such as an active Keep Awake content crossfade).
     #[allow(clippy::too_many_arguments)]
-    pub fn create_widget_chip_surface(
+    pub(crate) fn create_widget_chip_surface_with_data(
         &self,
         spec: &WidgetChipSpec,
         width_dips: f32,
@@ -1178,8 +1191,9 @@ impl DcompEngine {
         border_rgb: Option<Rgb>,
         border_width_dips: f32,
         chrome: ChipChrome,
+        data: &ChipPaintData,
     ) -> Result<IDCompositionSurface> {
-        self.create_widget_chip_surface_with_chrome(
+        self.paint_widget_chip_surface(
             spec,
             width_dips,
             height_dips,
@@ -1189,6 +1203,8 @@ impl DcompEngine {
             border_rgb,
             border_width_dips,
             chrome,
+            data,
+            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
         )
     }
 
@@ -2314,11 +2330,26 @@ impl DcompEngine {
                     ..
                 } => {
                     draw_card(border_rgb)?;
-                    let chip = crate::widgets::island_productivity::ProductivityChip::Awake {
-                        countdown: remaining.clone().unwrap_or_else(|| label.clone()),
-                        active: mood.is_active(),
+                    let crossfade = match data {
+                        ChipPaintData::AwakeTransition(cf) => Some(cf),
+                        _ => None,
                     };
-                    self.draw_productivity_chip(dc, &chip, width_dips, height_dips, is_dark)?;
+                    let chip = crate::widgets::island_productivity::ProductivityChip::Awake {
+                        countdown: if mood.is_active() {
+                            remaining.clone().unwrap_or_else(|| label.clone())
+                        } else {
+                            label.clone()
+                        },
+                        mood: *mood,
+                    };
+                    self.draw_productivity_chip_with_awake_crossfade(
+                        dc,
+                        &chip,
+                        crossfade,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                    )?;
                 }
                 WidgetChipSpec::Clock {
                     layout,
@@ -5578,27 +5609,357 @@ fn dock_weather_width_accommodates_localized_labels_and_temperature_range() {
 
 #[cfg(test)]
 #[test]
-fn dock_awake_width_keeps_the_standard_label_to_switch_gap() {
+fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
+    use crate::widgets::CaffeineMood;
+    use crate::widgets::awake;
+
     for (height, pad, switch_w) in [(38.0, 10.0, 24.0), (48.0, 12.0, 26.0)] {
         let label_w = 38.0;
-        let width = dock_awake_width_for(label_w, height);
-        let Some(switch) = crate::widgets::awake::chip_switch_bounds(width, height) else {
+        let off_w = dock_awake_width_for(CaffeineMood::Off, label_w, height);
+        let Some(switch) = awake::chip_switch_bounds(off_w, height) else {
             panic!("awake switch missing at height {height}");
         };
-        // The label starts after the icon (`pad + 22`) and ends one standard
-        // 7 DIP gap before the switch track, with 2 DIP slack against trimming.
-        assert_eq!(switch.0 - 7.0 - (pad + 22.0), label_w + 2.0);
+        let text_l = pad + awake::CHIP_ICON_WIDTH + awake::CHIP_ICON_TEXT_GAP;
+        assert_eq!(switch.0 - awake::CHIP_TEXT_SWITCH_GAP - text_l, label_w);
         assert_eq!(switch.2 - switch.0, switch_w);
-        assert_eq!(switch.2, width - pad);
-        // The painter drops the label below 19 DIPs of text space; a measured
-        // chip width never crosses that threshold.
-        assert!(switch.0 - (pad + 22.0) >= 19.0);
+        assert_eq!(off_w - switch.2, pad);
+        assert!(switch.0 - text_l >= 19.0);
+
+        let timed_w = dock_awake_width_for(CaffeineMood::ActiveTimed, 18.0, height);
+        let unlimited_w = dock_awake_width_for(CaffeineMood::ActiveIndefinite, 12.0, height);
+        assert_eq!(
+            timed_w,
+            pad + awake::CHIP_ICON_WIDTH + awake::CHIP_ICON_TEXT_GAP + 18.0 + pad
+        );
+        assert_eq!(
+            unlimited_w,
+            pad + awake::CHIP_ICON_WIDTH + awake::CHIP_ICON_TEXT_GAP + 12.0 + pad
+        );
+        assert!(off_w > timed_w);
+        assert!(timed_w > unlimited_w);
     }
-    // Even an empty measurement keeps the switch above its 56 DIP threshold.
+    // Even an empty OFF measurement stays above the switch visibility floor.
     for height in [30.0, 42.0, 43.0, 56.0] {
-        let width = dock_awake_width_for(0.0, height);
-        assert!(crate::widgets::awake::chip_switch_bounds(width, height).is_some());
+        let width = dock_awake_width_for(CaffeineMood::Off, 0.0, height);
+        assert!(awake::chip_switch_bounds(width, height).is_some());
     }
+
+    // Real DirectWrite measurement + headless Direct2D pixel verification for
+    // OFF ("Uyanık"), ON-timed ("1h"), and ON-unlimited ("∞").
+    let engine = DcompEngine::for_previews().expect("headless preview DcompEngine");
+    let height = 40.0_f32;
+    let pad = awake::chip_side_pad(height);
+    let dpi = 2.0_f32;
+    let fmt = engine
+        .cached_text_format(design::fonts::scaled_size(12.5).min(12.5 * 1.25), true, 1)
+        .expect("chip text format");
+
+    let off_spec = WidgetChipSpec::Awake {
+        mood: CaffeineMood::Off,
+        label: "Uyanık".to_owned(),
+        remaining: None,
+        keep_display: true,
+    };
+    let timed_spec = WidgetChipSpec::Awake {
+        mood: CaffeineMood::ActiveTimed,
+        label: "Uyanık".to_owned(),
+        remaining: Some("1h".to_owned()),
+        keep_display: true,
+    };
+    let unlimited_spec = WidgetChipSpec::Awake {
+        mood: CaffeineMood::ActiveIndefinite,
+        label: "Uyanık".to_owned(),
+        remaining: Some("\u{221E}".to_owned()),
+        keep_display: true,
+    };
+
+    let off_text_w = engine.measure_chip_text("Uyanık", &fmt, 40.0);
+    let timed_text_w = engine.measure_chip_text("1h", &fmt, 40.0);
+    let unlimited_text_w = engine.measure_chip_text("\u{221E}", &fmt, 40.0);
+
+    let off_w = engine.dock_awake_width(&off_spec, 136.0, height);
+    let timed_w = engine.dock_awake_width(&timed_spec, 136.0, height);
+    let unlimited_w = engine.dock_awake_width(&unlimited_spec, 136.0, height);
+
+    assert_eq!(
+        off_w,
+        pad + awake::chip_content_width(CaffeineMood::Off, off_text_w, height) + pad
+    );
+    assert_eq!(
+        timed_w,
+        pad + awake::chip_content_width(CaffeineMood::ActiveTimed, timed_text_w, height) + pad
+    );
+    assert_eq!(
+        unlimited_w,
+        pad + awake::chip_content_width(CaffeineMood::ActiveIndefinite, unlimited_text_w, height)
+            + pad
+    );
+    assert!(
+        off_w > timed_w + 20.0,
+        "OFF ({off_w}) must be substantially wider than ON-timed ({timed_w})"
+    );
+    assert!(
+        timed_w >= unlimited_w,
+        "ON-timed ({timed_w}) should be at least as wide as ON-unlimited ({unlimited_w})"
+    );
+    assert!(
+        off_w > unlimited_w + 25.0,
+        "OFF ({off_w}) must be substantially wider than ON-unlimited ({unlimited_w})"
+    );
+
+    let ink_bounds_dips = |img: &image::RgbaImage| -> (f32, f32) {
+        let mut min_x = img.width();
+        let mut max_x = 0u32;
+        for y in 0..img.height() {
+            for x in 0..img.width() {
+                if img.get_pixel(x, y).0[3] > 20 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        assert!(min_x < max_x, "rendered chip had no visible ink");
+        (min_x as f32 / dpi, (max_x + 1) as f32 / dpi)
+    };
+
+    let bgra_to_rgba = |mut img: image::RgbaImage| -> image::RgbaImage {
+        for p in img.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        img
+    };
+
+    let render_bare = |spec: &WidgetChipSpec, w: f32| {
+        bgra_to_rgba(
+            engine
+                .paint_widget_chip_surface(
+                    spec,
+                    w,
+                    height,
+                    dpi,
+                    true,
+                    WidgetInteraction::Idle,
+                    None,
+                    1.0,
+                    ChipChrome::Bare,
+                    &ChipPaintData::Live,
+                    DcompEngine::preview_pixels,
+                )
+                .expect("bare awake chip render"),
+        )
+    };
+
+    let off_bare = render_bare(&off_spec, off_w);
+    let timed_bare = render_bare(&timed_spec, timed_w);
+    let unlimited_bare = render_bare(&unlimited_spec, unlimited_w);
+
+    for (name, img, w) in [
+        ("off", &off_bare, off_w),
+        ("on-timed", &timed_bare, timed_w),
+        ("on-unlimited", &unlimited_bare, unlimited_w),
+    ] {
+        let (left_ink, right_ink) = ink_bounds_dips(img);
+        let right_margin = w - right_ink;
+        eprintln!(
+            "awake {name}: width={w:.1} DIP, left_ink={left_ink:.1} DIP, right_ink={right_ink:.1} DIP, right_margin={right_margin:.1} DIP (pad={pad:.1})"
+        );
+        assert!(
+            left_ink >= pad - 2.0 && left_ink <= pad + 4.0,
+            "{name}: unexpected left margin {left_ink} DIP (pad={pad}, w={w})"
+        );
+        assert!(
+            right_margin >= pad - 2.0 && right_margin <= pad + 4.0,
+            "{name}: trailing slack detected (right margin={right_margin} DIP, pad={pad}, w={w})"
+        );
+    }
+
+    // Verify rendered coffee-cup icon pixels: timed = yellow accent, unlimited = clearly red.
+    let icon_band = (
+        (pad * dpi) as u32,
+        ((pad + awake::CHIP_ICON_WIDTH) * dpi) as u32,
+    );
+    let count_matching = |img: &image::RgbaImage, pred: fn([u8; 4]) -> bool| -> usize {
+        let mut count = 0;
+        for y in 0..img.height() {
+            for x in icon_band.0..icon_band.1.min(img.width()) {
+                if pred(img.get_pixel(x, y).0) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    let yellow_px = count_matching(&timed_bare, |p| {
+        p[3] > 120 && p[0] > 180 && p[1] > 130 && p[2] < 100
+    });
+    let red_px = count_matching(&unlimited_bare, |p| {
+        p[3] > 120 && p[0] > 180 && p[1] < 110 && p[2] < 110
+    });
+    assert!(
+        yellow_px > 20,
+        "expected yellow coffee-cup pixels in ON-timed render, found {yellow_px}"
+    );
+    assert!(
+        red_px > 20,
+        "expected red coffee-cup pixels in ON-unlimited render, found {red_px}"
+    );
+    eprintln!(
+        "awake measured @ h={height}: off={off_w:.1} (text={off_text_w:.1}), on-timed(1h)={timed_w:.1} (text={timed_text_w:.1}), on-unlimited(inf)={unlimited_w:.1} (text={unlimited_text_w:.1}); icon_px yellow={yellow_px} red={red_px}"
+    );
+
+    if let Some(out_dir) = std::env::var_os("OPENTASKBAR_KEEP_AWAKE_CHECK_DIR") {
+        let dir = std::path::PathBuf::from(out_dir);
+        std::fs::create_dir_all(&dir).expect("create keep-awake-check dir");
+        for (file, spec, w) in [
+            ("off.png", &off_spec, off_w),
+            ("on-timed.png", &timed_spec, timed_w),
+            ("on-unlimited.png", &unlimited_spec, unlimited_w),
+        ] {
+            let img = bgra_to_rgba(
+                engine
+                    .paint_widget_chip_surface(
+                        spec,
+                        w,
+                        height,
+                        dpi,
+                        true,
+                        WidgetInteraction::Idle,
+                        None,
+                        1.0,
+                        ChipChrome::FrostedPill,
+                        &ChipPaintData::Live,
+                        DcompEngine::preview_pixels,
+                    )
+                    .expect("frosted pill awake render"),
+            );
+            img.save(dir.join(file)).expect("save awake check png");
+        }
+        // Also save a mid-transition crossfade snapshot proving smooth animation.
+        let mid_w = (off_w + unlimited_w) * 0.5;
+        let mid_cf = opentaskbar_ui::chip_spec::AwakeChipCrossfade {
+            from: opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&off_spec)
+                .expect("off visual state"),
+            to: opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&unlimited_spec)
+                .expect("unlimited visual state"),
+            progress: 0.45,
+        };
+        let mid_img = bgra_to_rgba(
+            engine
+                .paint_widget_chip_surface(
+                    &unlimited_spec,
+                    mid_w,
+                    height,
+                    dpi,
+                    true,
+                    WidgetInteraction::Idle,
+                    None,
+                    1.0,
+                    ChipChrome::FrostedPill,
+                    &ChipPaintData::AwakeTransition(mid_cf),
+                    DcompEngine::preview_pixels,
+                )
+                .expect("mid-transition awake render"),
+        );
+        mid_img
+            .save(dir.join("transition-mid.png"))
+            .expect("save transition-mid png");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn awake_chip_transition_animates_smoothly_and_respects_reduced_motion() {
+    use crate::dock::state::AwakeChipTransition;
+    use crate::widgets::CaffeineMood;
+    use opentaskbar_ui::chip_spec::AwakeVisualState;
+
+    let off = AwakeVisualState {
+        mood: CaffeineMood::Off,
+        text: "Uyanık".to_owned(),
+    };
+    let on_timed = AwakeVisualState {
+        mood: CaffeineMood::ActiveTimed,
+        text: "1h".to_owned(),
+    };
+    let on_unlimited = AwakeVisualState {
+        mood: CaffeineMood::ActiveIndefinite,
+        text: "\u{221E}".to_owned(),
+    };
+
+    // Reduced motion returns None immediately so the caller snaps without frames.
+    assert!(
+        AwakeChipTransition::begin(off.clone(), on_timed.clone(), 117.0, 56.0, false).is_none()
+    );
+
+    // OFF -> ON-timed shrinks smoothly without jumping or overshooting.
+    let mut width = 117.0_f32;
+    let mut anim = AwakeChipTransition::begin(off.clone(), on_timed.clone(), width, 56.0, true)
+        .expect("shrink transition");
+    assert_eq!(anim.window_reserve(width), 0.0);
+    let mut frames = 0usize;
+    let mut prev_w = width;
+    let mut prev_t = anim.content_t;
+    while anim.step(&mut width, 1.0 / 60.0) {
+        frames += 1;
+        assert!(frames < 60, "shrink transition did not settle within 1s");
+        assert!(width <= prev_w + 1.0e-3, "shrink must be monotonic");
+        assert!(
+            width >= 56.0 - 1.0e-3,
+            "critically damped spring must not overshoot"
+        );
+        assert!(
+            anim.content_t >= prev_t - 1.0e-4,
+            "content progress must be monotonic"
+        );
+        prev_w = width;
+        prev_t = anim.content_t;
+    }
+    assert!(
+        frames >= 5,
+        "transition must span multiple frames, not jump"
+    );
+    assert!((width - 56.0).abs() < 0.25);
+    assert!((anim.content_t - 1.0).abs() < 0.01);
+
+    // ON-unlimited -> OFF grows smoothly and reserves target HWND width up front.
+    let mut width = 48.0_f32;
+    let mut anim = AwakeChipTransition::begin(on_unlimited, off.clone(), width, 117.0, true)
+        .expect("grow transition");
+    assert!((anim.window_reserve(width) - 69.0).abs() < 0.01);
+    let mut grow_frames = 0usize;
+    let mut prev_w = width;
+    while anim.step(&mut width, 1.0 / 60.0) {
+        grow_frames += 1;
+        assert!(grow_frames < 60, "grow transition did not settle within 1s");
+        assert!(width >= prev_w - 1.0e-3, "grow must be monotonic");
+        assert!(
+            width <= 117.0 + 1.0e-3,
+            "critically damped spring must not overshoot"
+        );
+        prev_w = width;
+    }
+    assert!(
+        grow_frames >= 5,
+        "grow transition must span multiple frames"
+    );
+    assert!((width - 117.0).abs() < 0.25);
+
+    // Mid-flight reversal swaps from/to cleanly and settles back at the original width.
+    let mut width = 117.0_f32;
+    let mut anim = AwakeChipTransition::begin(off.clone(), on_timed.clone(), width, 56.0, true)
+        .expect("retarget transition");
+    for _ in 0..4 {
+        assert!(anim.step(&mut width, 1.0 / 60.0));
+    }
+    assert!(width < 110.0 && width > 60.0);
+    anim.retarget(off.clone(), 117.0);
+    assert_eq!(anim.to, off);
+    let mut rev_frames = 0usize;
+    while anim.step(&mut width, 1.0 / 60.0) {
+        rev_frames += 1;
+        assert!(rev_frames < 60, "reversed transition did not settle");
+    }
+    assert!((width - 117.0).abs() < 0.25);
 }
 
 #[cfg(test)]

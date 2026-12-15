@@ -3748,16 +3748,25 @@ fn awake_only_toggles_inside_the_visible_switch() {
             );
         }
         assert!(!runtime.awake.is_active());
+        // OFF state shows the switch: clicking inside its track toggles ON.
         assert_eq!(
             runtime.handle_awake_click(70.0, 20.0, 96.0, 40.0, &settings),
             DirectClickOutcome::Handled
         );
         assert!(runtime.awake.is_active());
-        assert_eq!(
-            runtime.handle_awake_click(60.0, 24.0, 96.0, 48.0, &settings),
-            DirectClickOutcome::Handled
-        );
-        assert!(!runtime.awake.is_active());
+        // ON state hides the switch: clicking anywhere on the compact chip opens the menu.
+        for (x, y, w, h) in [
+            (14.0, 20.0, 56.0, 40.0),
+            (40.0, 20.0, 56.0, 40.0),
+            (60.0, 24.0, 96.0, 48.0),
+        ] {
+            assert_eq!(
+                runtime.handle_awake_click(x, y, w, h, &settings),
+                DirectClickOutcome::OpenFlyout
+            );
+        }
+        assert!(runtime.awake.is_active());
+        runtime.awake.deactivate();
     })
     .join()
     .expect("awake switch test thread");

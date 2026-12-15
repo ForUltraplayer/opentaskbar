@@ -349,7 +349,7 @@ impl WidgetRuntime {
                 let snap = self.awake.snapshot(settings, Instant::now());
                 ProductivityChip::Awake {
                     countdown: awake_countdown(&snap),
-                    active: snap.mood.is_active(),
+                    mood: snap.mood,
                 }
             }
             _ => return None,

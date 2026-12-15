@@ -412,6 +412,7 @@ impl DockState {
         }) || self.widget_visuals.iter().any(|widget| {
             widget.slide_x.abs() > SPRING_SLIDE.pos_eps
                 || widget.slide_vel_x.abs() > SPRING_SLIDE.vel_eps
+                || widget.awake_anim.is_some()
         }) {
             return true;
         }
@@ -1265,12 +1266,22 @@ impl DockState {
                 } else {
                     None
                 };
+                let awake_state = if widgets::registry::canonical_widget_id(wd.id) == "awake" {
+                    let spec = self
+                        .widget_runtime
+                        .chip_spec(wd.id, &self.settings, self.is_dark);
+                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec)
+                } else {
+                    None
+                };
                 self.widget_visuals.push(WidgetVisual {
                     order_token: format!("widget:{}", settings::canonical_widget_setting_id(wd.id)),
                     slide_x: 0.0,
                     slide_vel_x: 0.0,
                     id: wd.id,
                     width_dips,
+                    awake_state,
+                    awake_anim: None,
                     bg,
                     media_ambient,
                     live_ambient: widgets::LivePlatform::from_widget_id(wd.id)
@@ -1439,6 +1450,85 @@ impl DockState {
         )
     }
 
+    /// Whether the Keep Awake chip may animate its width and content.
+    /// Respects in-app animation toggle, Focus Mode, and OS reduced-motion settings.
+    pub(crate) fn awake_motion_enabled(&self) -> bool {
+        !layout::is_vertical(effective_edge(&self.settings))
+            && layout::resolve_motion_policy(
+                self.settings.animations_enabled,
+                self.settings.focus_mode,
+                win32::client_area_animations_enabled(),
+            ) == layout::MotionPolicy::Full
+    }
+
+    /// Extra HWND width reserved while an animating widget chip is growing toward
+    /// a wider target, preventing per-frame `SetWindowPos` calls mid-animation.
+    pub(crate) fn widget_width_anim_reserve(&self) -> f32 {
+        if layout::is_vertical(effective_edge(&self.settings)) {
+            return 0.0;
+        }
+        self.widget_visuals
+            .iter()
+            .filter_map(|wv| {
+                wv.awake_anim
+                    .as_ref()
+                    .map(|anim| anim.window_reserve(wv.width_dips))
+            })
+            .sum()
+    }
+
+    /// Synchronises the Keep Awake chip's smooth width + content transition against
+    /// its latest live target width. Returns `(animating, needs_window_bounds)`.
+    pub(crate) fn sync_awake_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
+        let Some(id) = self.widget_visuals.get(index).map(|wv| wv.id) else {
+            return (false, false);
+        };
+        let spec = self
+            .widget_runtime
+            .chip_spec(id, &self.settings, self.is_dark);
+        let Some(next_state) = opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec) else {
+            return (false, false);
+        };
+        let animate = self.awake_motion_enabled();
+        let wv = &mut self.widget_visuals[index];
+        if !animate {
+            let changed = (live_w - wv.width_dips).abs() > 0.5 || wv.awake_anim.is_some();
+            wv.width_dips = live_w;
+            wv.awake_anim = None;
+            wv.awake_state = Some(next_state);
+            if changed {
+                wv.last_key.clear();
+            }
+            return (false, changed);
+        }
+        let mut needs_bounds = false;
+        if let Some(anim) = wv.awake_anim.as_mut() {
+            if anim.to != next_state || (anim.target_width - live_w).abs() > 0.5 {
+                let prev_reserve = anim.window_reserve(wv.width_dips);
+                anim.retarget(next_state.clone(), live_w);
+                if anim.window_reserve(wv.width_dips) > prev_reserve + 0.5 {
+                    needs_bounds = true;
+                }
+                wv.last_key.clear();
+            }
+            wv.awake_state = Some(next_state);
+            return (true, needs_bounds);
+        }
+        let prev_state = wv.awake_state.clone().unwrap_or_else(|| next_state.clone());
+        let started =
+            AwakeChipTransition::begin(prev_state, next_state.clone(), wv.width_dips, live_w, true);
+        wv.awake_state = Some(next_state);
+        if let Some(anim) = started {
+            if anim.window_reserve(wv.width_dips) > 0.5 {
+                needs_bounds = true;
+            }
+            wv.awake_anim = Some(anim);
+            wv.last_key.clear();
+            return (true, needs_bounds);
+        }
+        (false, false)
+    }
+
     pub(crate) fn refresh_widgets(&mut self) -> bool {
         if dynamic_island::is_modal_flyout_active() {
             return false;
@@ -1466,28 +1556,43 @@ impl DockState {
         let live_widths = self.measured_widget_widths();
         let mut changed = false;
         let mut width_changed = false;
+        let mut awake_animating = false;
+        let awake_anim_allowed = self.awake_motion_enabled();
         // A resizing widget reflows the strip: its neighbours and the pill
-        // glide from where they show (captured only when a width changes).
+        // glide from where they show (captured only when a width jumps; the
+        // Keep Awake chip animates its own width smoothly so it skips FLIP).
         let reflow = if live_widths
             .iter()
             .zip(&self.widget_visuals)
-            .any(|((_, live_w), wv)| (live_w - wv.width_dips).abs() > 0.5)
-        {
+            .any(|((_, live_w), wv)| {
+                !(awake_anim_allowed && widgets::registry::canonical_widget_id(wv.id) == "awake")
+                    && (live_w - wv.width_dips).abs() > 0.5
+            }) {
             self.reflow_snapshot()
         } else {
             None
         };
-        for (index, (_, live_w)) in live_widths.into_iter().enumerate() {
-            let wv = &mut self.widget_visuals[index];
-            if (live_w - wv.width_dips).abs() > 0.5 {
-                wv.width_dips = live_w;
-                wv.last_key.clear();
-                width_changed = true;
+        for (index, (id, live_w)) in live_widths.into_iter().enumerate() {
+            let is_awake = widgets::registry::canonical_widget_id(id) == "awake";
+            if is_awake {
+                let (animating, needs_bounds) = self.sync_awake_transition(index, live_w);
+                awake_animating |= animating;
+                width_changed |= needs_bounds;
+            } else {
+                let wv = &mut self.widget_visuals[index];
+                if (live_w - wv.width_dips).abs() > 0.5 {
+                    wv.width_dips = live_w;
+                    wv.last_key.clear();
+                    width_changed = true;
+                }
             }
             changed |= self.paint_dock_widget_chip(index);
         }
         if width_changed || structure_changed {
             self.sync_window_bounds();
+        }
+        if awake_animating {
+            self.ensure_animation();
         }
         self.finish_reflow(reflow);
         if self.settings.show_recycle_bin && self.sync_recycle_bin_state() {

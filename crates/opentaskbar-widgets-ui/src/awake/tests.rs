@@ -261,3 +261,88 @@ fn status_tiles_reflect_scope_and_activity() {
     assert_eq!(off[1].1, loc::t("AwakeSleepNormal"));
     assert_eq!(off[2].1, loc::t("AwakeRemainingOff"));
 }
+
+#[test]
+fn awake_icon_color_uses_yellow_for_timed_and_red_for_unlimited() {
+    for is_dark in [true, false] {
+        let pal = opentaskbar_design::active_palette(is_dark);
+        let off = chip_icon_color(CaffeineMood::Off, is_dark);
+        let timed = chip_icon_color(CaffeineMood::ActiveTimed, is_dark);
+        let unlimited = chip_icon_color(CaffeineMood::ActiveIndefinite, is_dark);
+
+        assert_eq!(off, pal.text_secondary);
+        assert_eq!(timed, pal.warning);
+        assert_eq!(unlimited, pal.danger);
+        assert_ne!(timed, unlimited);
+        assert_ne!(off, timed);
+        assert_ne!(off, unlimited);
+
+        // Timed uses warm yellow/amber accent; unlimited is clearly red.
+        assert!(timed.0 > 180 && timed.1 > 100 && timed.2 < 60);
+        assert!(
+            unlimited.0 > 200
+                && u16::from(unlimited.0) > u16::from(unlimited.1) * 2
+                && u16::from(unlimited.0) > u16::from(unlimited.2) * 2
+        );
+        assert_eq!(
+            mood_accent(CaffeineMood::ActiveIndefinite, is_dark),
+            if is_dark {
+                opentaskbar_design::DARK.danger
+            } else {
+                opentaskbar_design::LIGHT.danger
+            }
+        );
+    }
+}
+
+#[test]
+fn awake_chip_width_has_equal_side_pads_and_no_trailing_slack() {
+    for (height, expected_pad, expected_switch_w) in [(40.0, 10.0, 24.0), (48.0, 12.0, 26.0)] {
+        assert_eq!(chip_side_pad(height), expected_pad);
+        assert_eq!(chip_switch_width(height), expected_switch_w);
+
+        let off_text_w = 44.0;
+        let timed_text_w = 18.0;
+        let unlimited_text_w = 12.0;
+
+        let off_w = chip_width_for(CaffeineMood::Off, off_text_w, height);
+        let timed_w = chip_width_for(CaffeineMood::ActiveTimed, timed_text_w, height);
+        let unlimited_w = chip_width_for(CaffeineMood::ActiveIndefinite, unlimited_text_w, height);
+
+        // Exact content width + equal side padding (zero trailing slack).
+        assert_eq!(
+            off_w,
+            expected_pad + chip_content_width(CaffeineMood::Off, off_text_w, height) + expected_pad
+        );
+        assert_eq!(
+            timed_w,
+            expected_pad
+                + chip_content_width(CaffeineMood::ActiveTimed, timed_text_w, height)
+                + expected_pad
+        );
+        assert_eq!(
+            unlimited_w,
+            expected_pad
+                + chip_content_width(CaffeineMood::ActiveIndefinite, unlimited_text_w, height)
+                + expected_pad
+        );
+
+        // OFF contains the switch with zero dead gap; ON omits the switch completely.
+        let Some(switch) = chip_switch_bounds(off_w, height) else {
+            panic!("OFF awake chip must include its toggle switch");
+        };
+        let text_l = expected_pad + CHIP_ICON_WIDTH + CHIP_ICON_TEXT_GAP;
+        assert_eq!(switch.0 - CHIP_TEXT_SWITCH_GAP - text_l, off_text_w);
+        assert_eq!(switch.2 - switch.0, expected_switch_w);
+        assert_eq!(off_w - switch.2, expected_pad);
+
+        // ON and OFF widths differ as designed: OFF > ON-timed > ON-unlimited.
+        assert!(off_w > timed_w);
+        assert!(timed_w > unlimited_w);
+        assert_eq!(
+            chip_width_for(CaffeineMood::Off, 20.0, height)
+                - chip_width_for(CaffeineMood::ActiveTimed, 20.0, height),
+            CHIP_TEXT_SWITCH_GAP + expected_switch_w
+        );
+    }
+}

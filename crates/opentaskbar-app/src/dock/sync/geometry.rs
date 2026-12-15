@@ -487,9 +487,11 @@ impl DockState {
     }
 
     pub(crate) fn sync_window_bounds(&mut self) {
-        // Feed the live resting content width (dynamic widget widths, stacks) into
-        // the window sizing so the HWND always holds the whole resting strip.
-        let live = self.rest_content_width_at(Instant::now());
+        // Feed the live resting content width (dynamic widget widths, stacks,
+        // plus any growing widget width transition reserve) into the window
+        // sizing so the HWND always holds the whole resting strip without
+        // per-frame SetWindowPos churn mid-animation.
+        let live = self.rest_content_width_at(Instant::now()) + self.widget_width_anim_reserve();
         self.effective.live_rest_content_dips = Some(live);
         if self.edit.active() {
             self.choose_done_layout();

@@ -59,9 +59,21 @@ impl DockState {
                 };
                 slot.indicator_active_vel = 0.0;
             }
-            for widget in &mut self.widget_visuals {
+            let mut awake_snapped = Vec::new();
+            for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
                 widget.slide_x = 0.0;
                 widget.slide_vel_x = 0.0;
+                if let Some(anim) = widget.awake_anim.take() {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_snapped.push(idx);
+                }
+            }
+            if !awake_snapped.is_empty() {
+                for idx in awake_snapped {
+                    self.paint_dock_widget_chip(idx);
+                }
+                self.sync_window_bounds();
             }
             self.edit.tray_slide = 0.0;
             self.edit.tray_velocity = 0.0;
@@ -547,17 +559,42 @@ impl DockState {
                 SPRING_SLIDE,
             );
         }
-        for widget in &mut self.widget_visuals {
-            if widget.slide_x == 0.0 && widget.slide_vel_x == 0.0 {
-                continue;
+        let awake_motion = self.awake_motion_enabled();
+        let mut awake_repaint = Vec::new();
+        let mut awake_settled = false;
+        for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
+            if widget.slide_x != 0.0 || widget.slide_vel_x != 0.0 {
+                moving |= step_scalar_spring(
+                    &mut widget.slide_x,
+                    &mut widget.slide_vel_x,
+                    0.0,
+                    dt,
+                    SPRING_SLIDE,
+                );
             }
-            moving |= step_scalar_spring(
-                &mut widget.slide_x,
-                &mut widget.slide_vel_x,
-                0.0,
-                dt,
-                SPRING_SLIDE,
-            );
+            if let Some(mut anim) = widget.awake_anim.take() {
+                if !awake_motion {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    awake_settled = true;
+                } else if anim.step(&mut widget.width_dips, dt) {
+                    widget.awake_anim = Some(anim);
+                    awake_repaint.push(idx);
+                    moving = true;
+                } else {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    awake_settled = true;
+                }
+            }
+        }
+        for idx in awake_repaint {
+            self.paint_dock_widget_chip(idx);
+        }
+        if awake_settled {
+            self.sync_window_bounds();
         }
         if self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             moving |= step_scalar_spring(

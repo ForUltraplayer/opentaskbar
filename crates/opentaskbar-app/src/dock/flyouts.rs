@@ -3247,6 +3247,19 @@ impl ChipPaint<'_> {
             interaction,
             self.chrome,
         );
+        let awake_crossfade = wv.awake_anim.as_ref().map(AwakeChipTransition::crossfade);
+        if let Some(cf) = &awake_crossfade {
+            use std::fmt::Write as _;
+            let _ = write!(
+                key,
+                "|aw={:?}:{}>{:?}:{}@{}",
+                cf.from.mood,
+                cf.from.text,
+                cf.to.mood,
+                cf.to.text,
+                (cf.progress.clamp(0.0, 1.0) * 100.0).round() as u32
+            );
+        }
         if self.vertical_settings.is_some() {
             key.push_str("|vertical");
         }
@@ -3269,7 +3282,11 @@ impl ChipPaint<'_> {
                 self.chrome,
             )
         } else {
-            engine.create_widget_chip_surface(
+            let paint_data = match awake_crossfade {
+                Some(cf) => dcomp::ChipPaintData::AwakeTransition(cf),
+                None => dcomp::ChipPaintData::Live,
+            };
+            engine.create_widget_chip_surface_with_data(
                 spec,
                 width / self.fit,
                 height / self.fit,
@@ -3279,6 +3296,7 @@ impl ChipPaint<'_> {
                 self.border_rgb,
                 self.border_width,
                 self.chrome,
+                &paint_data,
             )
         };
         let Ok(surface) = surface else {

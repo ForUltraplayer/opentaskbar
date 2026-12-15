@@ -2487,16 +2487,22 @@ mod productivity {
     #[test]
     fn only_a_running_timed_session_needs_the_second_tick() {
         let settings = DockSettings::default();
-        let awake = |countdown: &str, active| {
+        let awake = |countdown: &str, mood| {
             WidgetChipSpec::IslandProductivity(ProductivityChip::Awake {
                 countdown: countdown.to_owned(),
-                active,
+                mood,
             })
         };
-        assert!(chip_is_time_sensitive(&awake("00:42:18", true), &settings));
-        assert!(!chip_is_time_sensitive(&awake("\u{221E}", true), &settings));
+        assert!(chip_is_time_sensitive(
+            &awake("00:42:18", crate::widgets::CaffeineMood::ActiveTimed),
+            &settings
+        ));
         assert!(!chip_is_time_sensitive(
-            &awake("01:00:00", false),
+            &awake("\u{221E}", crate::widgets::CaffeineMood::ActiveIndefinite),
+            &settings
+        ));
+        assert!(!chip_is_time_sensitive(
+            &awake("01:00:00", crate::widgets::CaffeineMood::Off),
             &settings
         ));
     }

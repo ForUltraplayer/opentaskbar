@@ -651,6 +651,18 @@ impl DynamicIslandWindow {
                     }
                 }
                 if let Some(chip) = rt.productivity_chip(id, &self.settings) {
+                    if let widgets::island_productivity::ProductivityChip::Awake {
+                        countdown,
+                        mood,
+                    } = &chip
+                    {
+                        return sanitize_width(self.dcomp.dock_awake_width_for_text(
+                            *mood,
+                            countdown,
+                            COMPACT_HEIGHT_DIPS,
+                            widgets::island_productivity::compact_width(&chip),
+                        ));
+                    }
                     return sanitize_width(widgets::island_productivity::compact_width(&chip));
                 }
                 if let Some(pill) = rt.island_system_pill(id, &self.settings) {

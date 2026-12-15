@@ -66,6 +66,22 @@ fn to_rect(r: Rect) -> D2D_RECT_F {
     rect(r.0, r.1, r.2, r.3)
 }
 
+/// Linearly blends two RGB colours (`t` clamped to `0.0..=1.0`).
+fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    let blend = |x: u8, y: u8| -> u8 {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (blend(a.0, b.0), blend(a.1, b.1), blend(a.2, b.2))
+}
+
+fn smoothstep(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 /// Paints the productivity drawing calls with one device context and engine.
 struct Painter<'a> {
     engine: &'a DcompEngine,
@@ -243,6 +259,16 @@ impl Painter<'_> {
 
     /// Track-and-knob switch; `on` uses `on_color`.
     unsafe fn switch(&self, r: Rect, on: bool, on_color: Rgb) -> Result<()> {
+        // SAFETY: forwarded to `switch_with_alpha` on the live render target.
+        unsafe { self.switch_with_alpha(r, on, on_color, 1.0) }
+    }
+
+    /// Track-and-knob switch with an explicit overall opacity (`0.0..=1.0`).
+    unsafe fn switch_with_alpha(&self, r: Rect, on: bool, on_color: Rgb, alpha: f32) -> Result<()> {
+        let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.005 {
+            return Ok(());
+        }
         let height = r.3 - r.1;
         let radius = height * 0.5;
         // SAFETY: see `brush`.
@@ -251,14 +277,14 @@ impl Painter<'_> {
                 self.fill(
                     r,
                     radius,
-                    color_rgba(on_color.0, on_color.1, on_color.2, 1.0),
+                    color_rgba(on_color.0, on_color.1, on_color.2, alpha),
                 )?;
             } else {
-                self.fill(r, radius, self.ink.wash(0.14))?;
+                self.fill(r, radius, self.ink.wash(0.14 * alpha))?;
             }
             let knob = radius - 2.0;
             let cx = if on { r.2 - radius } else { r.0 + radius };
-            let shadow = self.brush(color_rgba(0, 0, 0, 0.18))?;
+            let shadow = self.brush(color_rgba(0, 0, 0, 0.18 * alpha))?;
             let center = |dy: f32| D2D1_ELLIPSE {
                 point: Vector2 {
                     X: cx,
@@ -268,7 +294,7 @@ impl Painter<'_> {
                 radiusY: knob,
             };
             self.dc.FillEllipse(&center(0.5), &shadow);
-            let white = self.solid((0xff, 0xff, 0xff), 1.0)?;
+            let white = self.solid((0xff, 0xff, 0xff), alpha)?;
             self.dc.FillEllipse(&center(0.0), &white);
         }
         Ok(())
@@ -455,6 +481,25 @@ impl DcompEngine {
         &self,
         dc: &ID2D1DeviceContext,
         chip: &ProductivityChip,
+        width: f32,
+        height: f32,
+        is_dark: bool,
+    ) -> Result<()> {
+        // SAFETY: forwarded to `draw_productivity_chip_with_awake_crossfade`.
+        unsafe {
+            self.draw_productivity_chip_with_awake_crossfade(dc, chip, None, width, height, is_dark)
+        }
+    }
+
+    /// Draws a compact productivity capsule with an optional Keep Awake crossfade.
+    ///
+    /// # Safety
+    /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
+    pub(crate) unsafe fn draw_productivity_chip_with_awake_crossfade(
+        &self,
+        dc: &ID2D1DeviceContext,
+        chip: &ProductivityChip,
+        awake_crossfade: Option<&opentaskbar_ui::chip_spec::AwakeChipCrossfade>,
         width: f32,
         height: f32,
         is_dark: bool,
@@ -676,43 +721,103 @@ impl DcompEngine {
                         &primary(0.98)?,
                     )?;
                 }
-                ProductivityChip::Awake { countdown, active } => {
-                    let icon = if *active { p.ink.warm } else { p.ink.secondary };
-                    let Some(switch) = crate::widgets::awake::chip_switch_bounds(width, height)
-                    else {
+                ProductivityChip::Awake { countdown, mood } => {
+                    let awake_pad = crate::widgets::awake::chip_side_pad(height);
+                    let icon_l = awake_pad;
+                    let text_l = icon_l
+                        + crate::widgets::awake::CHIP_ICON_WIDTH
+                        + crate::widgets::awake::CHIP_ICON_TEXT_GAP;
+                    let draw_layer = |layer_mood: crate::widgets::CaffeineMood,
+                                      text: &str,
+                                      alpha: f32|
+                     -> Result<()> {
+                        if layer_mood.is_active() {
+                            // ON state: coffee icon + duration/infinity only, no switch, equal side pads.
+                            let text_r = (width - awake_pad + 0.5).min(width);
+                            if text_r - text_l >= 6.0 {
+                                let ink = p.solid(p.ink.primary, 0.98 * alpha)?;
+                                p.text(
+                                    text,
+                                    &p.format(12.5, true, 1)?,
+                                    (text_l, 0.0, text_r, height),
+                                    &ink,
+                                )?;
+                            }
+                        } else if let Some(switch) =
+                            crate::widgets::awake::chip_switch_bounds(width, height)
+                        {
+                            // OFF state: compact icon + label + inline toggle switch, no dead space.
+                            p.switch_with_alpha(switch, false, p.ink.ok, alpha)?;
+                            if switch.0 - text_l >= 19.0 {
+                                let text_r =
+                                    (switch.0 - crate::widgets::awake::CHIP_TEXT_SWITCH_GAP + 0.5)
+                                        .min(switch.0 - 4.0);
+                                let ink = p.solid(p.ink.secondary, 0.95 * alpha)?;
+                                p.text(
+                                    text,
+                                    &p.format(12.5, true, 1)?,
+                                    (text_l, 0.0, text_r, height),
+                                    &ink,
+                                )?;
+                            }
+                        }
+                        Ok(())
+                    };
+
+                    if let Some(cf) = awake_crossfade.filter(|cf| cf.progress < 0.999) {
+                        let t = cf.progress.clamp(0.0, 1.0);
+                        let from_col =
+                            crate::widgets::awake::chip_icon_color(cf.from.mood, is_dark);
+                        let to_col = crate::widgets::awake::chip_icon_color(cf.to.mood, is_dark);
+                        let icon_col = lerp_rgb(from_col, to_col, t);
+                        let from_a = if cf.from.mood.is_active() { 0.98 } else { 0.96 };
+                        let to_a = if cf.to.mood.is_active() { 0.98 } else { 0.96 };
+                        let icon_a = from_a + (to_a - from_a) * t;
                         p.glyph(
                             AWAKE_GLYPH,
-                            (0.0, cy - 9.0, width, cy + 9.0),
-                            15.0,
-                            icon,
-                            if *active { 0.98 } else { 0.86 },
+                            (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                            14.5,
+                            icon_col,
+                            icon_a,
                         )?;
-                        return Ok(());
-                    };
-                    let icon_l = pad;
-                    let text_l = icon_l + 22.0;
-                    p.glyph(
-                        AWAKE_GLYPH,
-                        (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
-                        14.5,
-                        icon,
-                        0.96,
-                    )?;
-                    p.switch(switch, *active, p.ink.ok)?;
-                    let ink = if *active {
-                        primary(0.98)?
+                        if cf.from == cf.to {
+                            draw_layer(cf.to.mood, &cf.to.text, 1.0)?;
+                        } else {
+                            let out_a = smoothstep(1.0 - t / 0.45);
+                            let in_a = smoothstep((t - 0.35) / 0.65);
+                            if out_a > 0.01 {
+                                draw_layer(cf.from.mood, &cf.from.text, out_a)?;
+                            }
+                            if in_a > 0.01 {
+                                draw_layer(cf.to.mood, &cf.to.text, in_a)?;
+                            }
+                        }
                     } else {
-                        p.solid(p.ink.secondary, 0.95)?
-                    };
-                    if switch.0 - text_l < 19.0 {
-                        return Ok(());
+                        let icon_col = crate::widgets::awake::chip_icon_color(*mood, is_dark);
+                        let icon_only = if mood.is_active() {
+                            width < text_l + 6.0 + awake_pad
+                        } else {
+                            crate::widgets::awake::chip_switch_bounds(width, height).is_none()
+                        };
+                        if icon_only {
+                            p.glyph(
+                                AWAKE_GLYPH,
+                                (0.0, cy - 9.0, width, cy + 9.0),
+                                15.0,
+                                icon_col,
+                                if mood.is_active() { 0.98 } else { 0.86 },
+                            )?;
+                            return Ok(());
+                        }
+                        p.glyph(
+                            AWAKE_GLYPH,
+                            (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                            14.5,
+                            icon_col,
+                            if mood.is_active() { 0.98 } else { 0.96 },
+                        )?;
+                        draw_layer(*mood, countdown, 1.0)?;
                     }
-                    p.text(
-                        countdown,
-                        &p.format(12.5, true, 1)?,
-                        (text_l, 0.0, switch.0 - 7.0, height),
-                        &ink,
-                    )?;
                 }
             }
         }

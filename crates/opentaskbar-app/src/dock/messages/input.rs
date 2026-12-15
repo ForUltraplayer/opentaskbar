@@ -1261,7 +1261,7 @@ impl DockState {
                         self.reload_settings_live();
                     }
                     widgets::DirectClickOutcome::Handled => {
-                        self.refresh_widgets_throttled();
+                        let _ = self.refresh_widgets();
                         self.update_visuals();
                     }
                     widgets::DirectClickOutcome::Failed => {
@@ -1290,7 +1290,7 @@ impl DockState {
                             }
                             self.reload_settings_live();
                         } else {
-                            self.refresh_widgets_throttled();
+                            let _ = self.refresh_widgets();
                             self.update_visuals();
                         }
                     }

@@ -2317,8 +2317,12 @@ impl WidgetRuntime {
         height: f32,
         settings: &DockSettings,
     ) -> DirectClickOutcome {
-        if awake::chip_switch_bounds(width, height)
-            .is_some_and(|(l, t, r, b)| (l..r).contains(&x) && (t..b).contains(&y))
+        // The inline toggle switch is only rendered in the OFF state; while ON
+        // the compact chip shows only the coffee icon and remaining time, so
+        // clicking anywhere on it opens the Keep Awake menu.
+        if !self.awake.is_active()
+            && awake::chip_switch_bounds(width, height)
+                .is_some_and(|(l, t, r, b)| (l..r).contains(&x) && (t..b).contains(&y))
         {
             self.awake.toggle(settings, Instant::now());
             DirectClickOutcome::Handled

@@ -2552,8 +2552,8 @@ pub fn chip_is_time_sensitive(spec: &WidgetChipSpec, settings: &DockSettings) ->
     match spec {
         WidgetChipSpec::Timed { running, .. } => *running,
         WidgetChipSpec::Clock { .. } => settings.clock_show_seconds,
-        WidgetChipSpec::IslandProductivity(ProductivityChip::Awake { active, countdown }) => {
-            *active && countdown.contains(':')
+        WidgetChipSpec::IslandProductivity(ProductivityChip::Awake { mood, countdown }) => {
+            mood.is_active() && countdown.contains(':')
         }
         _ => false,
     }
