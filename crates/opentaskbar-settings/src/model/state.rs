@@ -344,6 +344,7 @@ impl SettingsView {
             settings_window_size,
             disabled_hint_focus,
             switch_focus: std::cell::RefCell::new(HashMap::new()),
+            plain_inputs: std::cell::RefCell::new(HashMap::new()),
             active_disabled_hint: None,
             search_text: String::new(),
             search_selection: 0..0,
