@@ -1118,7 +1118,7 @@ impl DockState {
                 (measured * self.effective.widget_density(id)).max(160.0)
             })
         } else if id == "clock" {
-            width.max(self.clock_min_width_dips().unwrap_or(0.0))
+            self.clock_min_width_dips().unwrap_or(width)
         } else if id == "weather" {
             let spec = self
                 .widget_runtime

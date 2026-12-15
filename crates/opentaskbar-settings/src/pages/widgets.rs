@@ -10,6 +10,26 @@ use plainui::tokens::Weight;
 use crate::plainui_theme::rgba_u32_to_hsla;
 use crate::*;
 
+// Keep the registry order used for dock placement independent of the catalog.
+fn pair_live_cards(cards: &mut [&widgets::WidgetDescriptor]) {
+    for platform in ["twitch", "kick"] {
+        let Some(live) = cards.iter().position(|card| card.id == platform) else {
+            continue;
+        };
+        let Some(follower) = cards
+            .iter()
+            .position(|card| card.id.strip_prefix("social_") == Some(platform))
+        else {
+            continue;
+        };
+        if follower < live {
+            cards[follower..=live].rotate_left(1);
+        } else {
+            cards[live + 1..=follower].rotate_right(1);
+        }
+    }
+}
+
 fn should_dismiss_widget_panel_on_backdrop_click(dropdown_open: bool) -> bool {
     !dropdown_open
 }
@@ -432,13 +452,16 @@ impl SettingsView {
             if !matches!(self.widget_category, "All" | "Active") && self.widget_category != cat {
                 continue;
             }
-            let items: Vec<&'static widgets::WidgetDescriptor> = widgets::catalog_widgets()
+            let mut items: Vec<&'static widgets::WidgetDescriptor> = widgets::catalog_widgets()
                 .filter(|w| w.category == cat)
                 .filter(|w| entries.is_none() || matches.contains(w.id))
                 .filter(|w| {
                     self.widget_category != "Active" || self.settings.is_widget_enabled(w.id)
                 })
                 .collect();
+            if cat == "Productivity" {
+                pair_live_cards(&mut items);
+            }
             if items.is_empty() {
                 continue;
             }
@@ -704,6 +727,18 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_cards_are_followed_by_their_follower_cards() {
+        let mut cards: Vec<_> = widgets::catalog_widgets()
+            .filter(|card| card.category == "Productivity")
+            .collect();
+        pair_live_cards(&mut cards);
+        for platform in ["twitch", "kick"] {
+            let index = cards.iter().position(|card| card.id == platform).unwrap();
+            assert_eq!(cards[index + 1].id, format!("social_{platform}"));
+        }
+    }
 
     #[test]
     fn reset_restores_only_the_selected_widget_and_preserves_activation() {
