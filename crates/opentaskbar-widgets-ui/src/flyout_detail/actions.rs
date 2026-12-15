@@ -1922,7 +1922,7 @@ impl WidgetRuntime {
                     }),
                 });
             }
-            // System stats flyout: uptime, memory, GPU, charts and top processes (union).
+            // System stats flyout: tabbed CPU/GPU/RAM 60 s interactive chart and sortable process table.
             "stats" => {
                 // Opening the flyout refreshes the top-process rows immediately and arms the
                 // live handle so `stats_flyout_open` keeps the fast 5 s sweep while it is up
@@ -1934,41 +1934,29 @@ impl WidgetRuntime {
                 flyout::set_next_live_update_handle(Some(live_handle));
                 self.ensure_system_info_async();
                 self.invalidate_top_processes();
-                let init = self.build_stats_spec(settings, is_dark);
-                show_live!("stats", init, |ev| match ev {
-                    // Process-table header sorts (ids from build_stats_spec).
-                    LiveEvent::Click(10) => {
-                        self.stats_process_sort = StatsProcessSort::Cpu;
-                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
-                    }
-                    LiveEvent::Click(11) => {
-                        self.stats_process_sort = StatsProcessSort::Memory;
-                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
-                    }
-                    LiveEvent::Click(12) => {
-                        self.stats_process_sort = StatsProcessSort::Name;
-                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
-                    }
-                    LiveEvent::Click(1) => {
-                        pins::launch("taskmgr.exe".to_owned());
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(2) => {
-                        pins::launch("perfmon.exe".to_owned());
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(3) => {
-                        self.sample_stats(settings, Instant::now());
-                        self.invalidate_top_processes();
-                        LiveOutcome::Update(self.build_stats_spec(settings, is_dark))
-                    }
-                    // WM_TIMER-driven LiveEvent::Update refreshes live values.
-                    _ => {
-                        let spec = self.live_spec("stats", settings, is_dark);
+                let reduced_motion = !resolve_motion_policy(
+                    settings.animations_enabled,
+                    settings.focus_mode,
+                    opentaskbar_platform::win32_helpers::client_area_animations_enabled(),
+                )
+                .allows_motion();
+                let mut session = StatsFlyoutSession::new(reduced_motion, self.stats_process_sort);
+                if session.paused {
+                    session.frozen_samples = Some(self.active_stats_samples(session.active_tab));
+                }
+                let init = self.build_stats_spec_with_session(&session, settings, is_dark);
+                show_live!("stats", init, |ev| {
+                    let is_update = matches!(ev, LiveEvent::Update);
+                    let outcome =
+                        handle_stats_flyout_event(self, &mut session, ev, settings, is_dark);
+                    if is_update {
                         refresh_chip(&self.chip_spec("stats", settings, is_dark));
-                        LiveOutcome::Update(spec)
                     }
+                    outcome
                 });
+                if let Ok(mut slot) = self.stats_live_update.lock() {
+                    *slot = None;
+                }
             }
             "prayer" => {
                 let handle = flyout::LiveUpdateHandle::new();
@@ -2849,44 +2837,82 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Close,
                 });
             }
-            // `NetSpeedWidget`: live throughput and top-10 per-app list.
+            // `NetSpeedWidget`: live 2-column download/upload area sparklines and connection row.
             "netspeed" => {
-                // Check/poll an already-installed helper without prompting UAC;
-                // installing still requires clicking the explicit Enable action.
-                self.net_monitor.poll(Instant::now());
-                let build =
-                    |runtime: &Self, cfg: &DockSettings| runtime.netspeed_flyout(cfg, is_dark);
-                let init = build(self, settings);
+                let build = |runtime: &Self| runtime.build_netspeed_gallery_spec(is_dark);
+                let init = build(self);
                 show_live!("netspeed", init, |ev| match ev {
-                    LiveEvent::Click(NETWORK_SETTINGS_ID) => {
-                        pins::launch("ms-settings:network".to_owned());
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Click(NET_APPS_ENABLE_ID) => {
-                        self.net_monitor.enable(Instant::now());
-                        LiveOutcome::Update(build(self, settings))
-                    }
-                    _ => {
-                        let now = Instant::now();
+                    LiveEvent::Update => {
                         // The widget tick waits while this flyout is open.
                         self.sample_net_speed();
-                        self.net_monitor.poll(now);
                         refresh_chip(&self.chip_spec("netspeed", settings, is_dark));
-                        LiveOutcome::Update(build(self, settings))
+                        LiveOutcome::Update(build(self))
                     }
+                    _ => LiveOutcome::KeepOpen,
                 });
                 return false;
             }
-            // `StorageWidget` expanded drives flyout (DriveType.Fixed && IsReady).
+            // `StorageWidget` expanded drives flyout with inline safe Disk Cleanup workflow.
             "storage" => {
-                let drives = self.poll_snapshot.fixed_drives();
-                let spec = Self::build_storage_spec(drives);
-                let first_drive = drives.first().map(|d| d.letter);
-                match show_primary!(spec) {
-                    Some(1) => pins::launch("explorer.exe".to_owned()),
-                    Some(2) => pins::launch_disk_cleanup(first_drive),
-                    _ => {}
+                let drives = self.poll_snapshot.fixed_drives().to_vec();
+                let letters: Vec<char> = drives.iter().map(|d| d.letter).collect();
+                let live_handle = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(live_handle.clone()));
+                let shared = Arc::new(Mutex::new(StorageFlyoutState::new(drives)));
+                if !letters.is_empty() {
+                    spawn_drive_media_probe(Arc::clone(&shared), letters, live_handle.clone());
                 }
+                let init = {
+                    let guard = shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    build_storage_gallery_spec(&guard, is_dark)
+                };
+                show_live!("storage", init, |ev| match ev {
+                    LiveEvent::Click(click_id) => {
+                        let (effect, next_spec) = {
+                            let mut guard = shared
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let effect = apply_storage_click(&mut guard, click_id);
+                            let spec = build_storage_gallery_spec(&guard, is_dark);
+                            drop(guard);
+                            (effect, spec)
+                        };
+                        match effect {
+                            StorageEffect::None => LiveOutcome::Update(next_spec),
+                            StorageEffect::OpenDrive(letter) => {
+                                pins::launch(format!("{letter}:\\"));
+                                LiveOutcome::Close
+                            }
+                            StorageEffect::ScanDrive(letter) => {
+                                spawn_drive_cleanup_scan(
+                                    Arc::clone(&shared),
+                                    letter,
+                                    live_handle.clone(),
+                                );
+                                LiveOutcome::Update(next_spec)
+                            }
+                            StorageEffect::CleanDrive(letter, kinds) => {
+                                spawn_drive_cleanup_execute(
+                                    Arc::clone(&shared),
+                                    letter,
+                                    kinds,
+                                    live_handle.clone(),
+                                );
+                                LiveOutcome::Update(next_spec)
+                            }
+                        }
+                    }
+                    LiveEvent::Update => {
+                        let guard = shared
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        LiveOutcome::Update(build_storage_gallery_spec(&guard, is_dark))
+                    }
+                    _ => LiveOutcome::KeepOpen,
+                });
+                return false;
             }
             // Keyboard layout switcher (`GalleryHeader` + selectable `BadgeRow` list with active checkmark)
             "keyboard" => {

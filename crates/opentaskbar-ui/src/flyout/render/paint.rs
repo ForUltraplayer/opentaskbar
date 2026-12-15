@@ -2570,61 +2570,167 @@ impl FlyoutState<'_> {
                         y += h;
                     }
                     FlyoutBlock::ProcessTable {
+                        name_header_id,
+                        cpu_header_id,
+                        memory_header_id,
+                        name_header,
                         cpu_header,
                         memory_header,
                         sorted,
+                        ascending,
+                        accent: table_accent_opt,
                         rows,
-                        ..
                     } => {
                         let header_h = sf(PROCESS_TABLE_HEADER_HEIGHT_DIPS);
                         let cpu_w = sf(PROCESS_TABLE_CPU_WIDTH_DIPS);
                         let mem_w = sf(PROCESS_TABLE_MEMORY_WIDTH_DIPS);
                         let mem_left_f = pad_f + content_wf - mem_w;
                         let cpu_left_f = mem_left_f - cpu_w;
-                        let arrow = |header: &str, active: bool| {
-                            if active {
-                                format!("{header} \u{25BE}")
-                            } else {
-                                header.to_owned()
-                            }
-                        };
-                        let name_header = match sorted {
-                            ProcessTableSort::Name => "\u{25BE}".to_owned(),
-                            _ => String::new(),
-                        };
-                        if !name_header.is_empty() {
-                            d2d.draw_text(
-                                &name_header,
-                                d2d_rect(pad_f, yf, pad_f + sf(22.0) + sf(9.0), yf + header_h),
-                                sf(11.0),
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                TextAlign::Left,
-                                muted_fg,
-                                false,
-                            );
-                        }
-                        d2d.draw_text(
-                            &arrow(cpu_header, *sorted == ProcessTableSort::Cpu),
-                            d2d_rect(cpu_left_f, yf, mem_left_f, yf + header_h),
-                            sf(11.0),
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            TextAlign::Right,
-                            muted_fg,
-                            false,
+                        let accent_rgb =
+                            system_ink.unwrap_or_else(|| table_accent_opt.unwrap_or(pal.success));
+                        let active_col = d2d_rgba(accent_rgb, 1.0);
+                        let chevron = if *ascending { '\u{E70E}' } else { '\u{E70D}' };
+                        let draw_sort_header =
+                            |d2d: &mut DcD2d,
+                             label: &str,
+                             rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F,
+                             align: TextAlign,
+                             active: bool,
+                             hovered: bool| {
+                                let col = if active || hovered {
+                                    active_col
+                                } else {
+                                    muted_fg
+                                };
+                                if !active {
+                                    d2d.draw_text(
+                                        label,
+                                        rect,
+                                        sf(12.0),
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                        align,
+                                        col,
+                                        false,
+                                    );
+                                    return;
+                                }
+                                let chev_w = sf(12.0);
+                                let gap = sf(4.0);
+                                let txt_w = d2d
+                                    .measure_text_width(
+                                        label,
+                                        sf(12.0),
+                                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                        false,
+                                    )
+                                    .min((rect.right - rect.left - chev_w - gap).max(0.0));
+                                match align {
+                                    TextAlign::Left => {
+                                        let txt_r = rect.left + txt_w;
+                                        d2d.draw_text(
+                                            label,
+                                            d2d_rect(
+                                                rect.left,
+                                                rect.top,
+                                                txt_r + sf(2.0),
+                                                rect.bottom,
+                                            ),
+                                            sf(12.0),
+                                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                            TextAlign::Left,
+                                            col,
+                                            false,
+                                        );
+                                        d2d.draw_glyph(
+                                            chevron,
+                                            d2d_rect(
+                                                txt_r + gap,
+                                                rect.top,
+                                                (txt_r + gap + chev_w).min(rect.right),
+                                                rect.bottom,
+                                            ),
+                                            sf(10.0),
+                                            col,
+                                        );
+                                    }
+                                    TextAlign::Right | TextAlign::Center => {
+                                        let chev_l = rect.right - chev_w;
+                                        d2d.draw_text(
+                                            label,
+                                            d2d_rect(
+                                                rect.left,
+                                                rect.top,
+                                                chev_l - gap,
+                                                rect.bottom,
+                                            ),
+                                            sf(12.0),
+                                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                            TextAlign::Right,
+                                            col,
+                                            false,
+                                        );
+                                        d2d.draw_glyph(
+                                            chevron,
+                                            d2d_rect(chev_l, rect.top, rect.right, rect.bottom),
+                                            sf(10.0),
+                                            col,
+                                        );
+                                    }
+                                }
+                            };
+                        draw_sort_header(
+                            d2d,
+                            name_header,
+                            d2d_rect(pad_f, yf, (cpu_left_f - sf(4.0)).max(pad_f), yf + header_h),
+                            TextAlign::Left,
+                            *sorted == ProcessTableSort::Name,
+                            hovered_id == Some(*name_header_id)
+                                || focused_id == Some(*name_header_id),
                         );
-                        d2d.draw_text(
-                            &arrow(memory_header, *sorted == ProcessTableSort::Memory),
+                        draw_sort_header(
+                            d2d,
+                            cpu_header,
+                            d2d_rect(cpu_left_f, yf, mem_left_f - sf(4.0), yf + header_h),
+                            TextAlign::Right,
+                            *sorted == ProcessTableSort::Cpu,
+                            hovered_id == Some(*cpu_header_id)
+                                || focused_id == Some(*cpu_header_id),
+                        );
+                        draw_sort_header(
+                            d2d,
+                            memory_header,
                             d2d_rect(mem_left_f, yf, pad_f + content_wf, yf + header_h),
-                            sf(11.0),
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             TextAlign::Right,
-                            muted_fg,
-                            false,
+                            *sorted == ProcessTableSort::Memory,
+                            hovered_id == Some(*memory_header_id)
+                                || focused_id == Some(*memory_header_id),
                         );
-                        let mut cy = yf + header_h;
+                        let row_sep = d2d_rgba(
+                            if is_dark { (255, 255, 255) } else { (0, 0, 0) },
+                            if is_dark { 0.09 } else { 0.10 },
+                        );
+                        let row_hover_fill =
+                            d2d_rgba(if is_dark { (255, 255, 255) } else { (0, 0, 0) }, 0.03);
+                        let load_fill = d2d_rgba(accent_rgb, if is_dark { 0.14 } else { 0.13 });
+                        let mut cy = yf + header_h + sf(4.0);
                         for row in rows {
                             let row_h = sf(PROCESS_TABLE_ROW_HEIGHT_DIPS);
-                            let icon_sz = sf(20.0);
+                            d2d.draw_line(pad_f, cy, pad_f + content_wf, cy, row_sep, 1.0);
+                            if hover_pt.is_some_and(|(hx, hy)| {
+                                hx >= pad_f
+                                    && hx <= pad_f + content_wf
+                                    && hy >= cy
+                                    && hy < cy + row_h
+                            }) {
+                                d2d.fill_rect(
+                                    pad_f,
+                                    cy + 1.0,
+                                    pad_f + content_wf,
+                                    cy + row_h,
+                                    row_hover_fill,
+                                );
+                            }
+                            let icon_sz = sf(18.0);
                             let it = cy + (row_h - icon_sz) * 0.5;
                             if let Some(ic) = &row.icon {
                                 d2d.draw_bgra_bitmap(
@@ -2633,8 +2739,18 @@ impl FlyoutState<'_> {
                                     &ic.bgra,
                                     d2d_rect(pad_f, it, pad_f + icon_sz, it + icon_sz),
                                 );
+                            } else if let Some(glyph) = row
+                                .fallback_glyph
+                                .and_then(|code| char::from_u32(u32::from(code)))
+                            {
+                                d2d.draw_glyph(
+                                    glyph,
+                                    d2d_rect(pad_f, it, pad_f + icon_sz, it + icon_sz),
+                                    sf(14.0),
+                                    muted_fg,
+                                );
                             }
-                            let text_l = pad_f + sf(22.0) + sf(9.0);
+                            let text_l = pad_f + icon_sz + sf(8.0);
                             d2d.draw_text(
                                 &row.label,
                                 d2d_rect(
@@ -2643,30 +2759,54 @@ impl FlyoutState<'_> {
                                     (cpu_left_f - sf(6.0)).max(text_l),
                                     cy + row_h,
                                 ),
-                                sf(12.0),
-                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Left,
                                 text_fg,
                                 false,
                             );
                             if let Some(cpu) = &row.cpu {
+                                let col1_fg = row
+                                    .col1_color
+                                    .map(|c| d2d_rgba(system_ink.unwrap_or(c), 1.0))
+                                    .unwrap_or(text_fg);
                                 d2d.draw_text(
                                     cpu,
-                                    d2d_rect(cpu_left_f, cy, mem_left_f, cy + row_h),
-                                    sf(12.0),
-                                    DWRITE_FONT_WEIGHT_MEDIUM,
+                                    d2d_rect(cpu_left_f, cy, mem_left_f - sf(4.0), cy + row_h),
+                                    sf(12.5),
+                                    DWRITE_FONT_WEIGHT_NORMAL,
                                     TextAlign::Right,
-                                    muted_fg,
+                                    col1_fg,
                                     true,
                                 );
                             }
+                            let cell_l = mem_left_f + sf(4.0);
+                            let cell_r = pad_f + content_wf;
+                            let cell_w = (cell_r - cell_l).max(0.0);
+                            if let Some(share) = row.share.filter(|s| s.is_finite() && *s > 0.0) {
+                                let bar_w = (cell_w * share.clamp(0.0, 1.0)).max(sf(2.0));
+                                let bar_t = cy + sf(4.0);
+                                let bar_b = cy + row_h - sf(4.0);
+                                d2d.fill_rrect(
+                                    cell_l,
+                                    bar_t,
+                                    (cell_l + bar_w).min(cell_r),
+                                    bar_b,
+                                    sf(4.0),
+                                    load_fill,
+                                );
+                            }
+                            let col2_fg = row
+                                .col2_color
+                                .map(|c| d2d_rgba(system_ink.unwrap_or(c), 1.0))
+                                .unwrap_or(text_fg);
                             d2d.draw_text(
                                 &row.memory,
-                                d2d_rect(mem_left_f, cy, pad_f + content_wf, cy + row_h),
-                                sf(12.0),
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                d2d_rect(cell_l, cy, cell_r - sf(5.0), cy + row_h),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Right,
-                                text_fg,
+                                col2_fg,
                                 true,
                             );
                             cy += row_h;
@@ -3561,7 +3701,7 @@ impl FlyoutState<'_> {
                         y = body.bottom;
                     }
                     FlyoutBlock::ButtonBar(buttons) => {
-                        let h = s(BUTTON_BAR_HEIGHT_DIPS);
+                        let h = s(button_bar_height_dips(buttons));
                         let hf = h as f32;
                         let gap = s(6.0);
                         let bw = button_bar_button_width(buttons, content_w, gap, dpi);
@@ -3569,14 +3709,58 @@ impl FlyoutState<'_> {
                         let pad_x = sf(12.0).min((bwf - sf(8.0)).max(0.0) * 0.5);
                         for (i, button) in buttons.iter().enumerate() {
                             let FlyoutButton {
-                                id, label, primary, ..
+                                id,
+                                label,
+                                primary,
+                                disabled,
+                                tone,
+                                ..
                             } = button;
                             let left = (pad + (i as i32) * (bw + gap)) as f32;
-                            let hovered = hovered_id == Some(*id) || focused_id == Some(*id);
+                            let hovered =
+                                !*disabled && (hovered_id == Some(*id) || focused_id == Some(*id));
                             let stopwatch_tint = stopwatch_dial
-                                .filter(|_| *primary)
+                                .filter(|_| *primary && !*disabled && tone.is_none())
                                 .map(|(_, sky, _)| sky.accent);
-                            let (fill, bd, fg) = if let Some(tint) = stopwatch_tint {
+                            let alpha = if *disabled { 0.45 } else { 1.0 };
+                            let (fill, bd, fg) = if let Some(rgb) = tone {
+                                let rgb = system_ink.unwrap_or(*rgb);
+                                if *primary {
+                                    let luma = 0.299 * f32::from(rgb.0)
+                                        + 0.587 * f32::from(rgb.1)
+                                        + 0.114 * f32::from(rgb.2);
+                                    let ink = if luma > 140.0 {
+                                        (0x18, 0x16, 0x10)
+                                    } else {
+                                        (0xff, 0xff, 0xff)
+                                    };
+                                    let bg_alpha = if *disabled {
+                                        0.45
+                                    } else if hovered {
+                                        0.92
+                                    } else {
+                                        1.0
+                                    };
+                                    (
+                                        d2d_rgba(rgb, bg_alpha),
+                                        d2d_rgba(rgb, bg_alpha),
+                                        d2d_rgba(ink, alpha),
+                                    )
+                                } else {
+                                    let fill = if hovered {
+                                        d2d_rgba(rgb, if is_dark { 0.12 } else { 0.10 })
+                                    } else if is_dark {
+                                        d2d_rgba((255, 255, 255), 0.03)
+                                    } else {
+                                        card_bg
+                                    };
+                                    (
+                                        fill,
+                                        d2d_rgba(rgb, if is_dark { 0.28 } else { 0.42 } * alpha),
+                                        d2d_rgba(rgb, alpha),
+                                    )
+                                }
+                            } else if let Some(tint) = stopwatch_tint {
                                 // Stopwatch Start/Pause wears the mood colour (turquoise
                                 // running, amber paused, blue ready) as a tinted glass pill.
                                 let fill_alpha = match (is_dark, hovered) {
@@ -3591,19 +3775,31 @@ impl FlyoutState<'_> {
                                     if is_dark { primary_fg } else { text_fg },
                                 )
                             } else if *primary {
-                                (
-                                    if hovered && is_dark {
-                                        d2d_rgba((0x2b, 0x40, 0x61), 1.0)
-                                    } else {
-                                        primary_fill
-                                    },
-                                    primary_stroke,
-                                    primary_fg,
-                                )
+                                let mut f = if hovered && is_dark {
+                                    d2d_rgba((0x2b, 0x40, 0x61), 1.0)
+                                } else {
+                                    primary_fill
+                                };
+                                let mut b = primary_stroke;
+                                let mut t = primary_fg;
+                                if *disabled {
+                                    f.a *= 0.45;
+                                    b.a *= 0.45;
+                                    t.a *= 0.45;
+                                }
+                                (f, b, t)
                             } else if hovered {
                                 (hover_bg, border_col, text_fg)
                             } else {
-                                (card_bg, subtle_border, text_fg)
+                                let mut f = card_bg;
+                                let mut b = subtle_border;
+                                let mut t = text_fg;
+                                if *disabled {
+                                    f.a *= 0.45;
+                                    b.a *= 0.45;
+                                    t.a *= 0.45;
+                                }
+                                (f, b, t)
                             };
                             d2d.fill_rrect_bordered(
                                 left,
@@ -4744,6 +4940,799 @@ impl FlyoutState<'_> {
                             y += rows * bh + (rows - 1).max(0) * gap + s(6.0);
                         }
                     }
+                    FlyoutBlock::PanelHeader {
+                        glyph,
+                        glyph_color,
+                        title,
+                        subtitle,
+                        action_id,
+                        action_glyph,
+                        action_active,
+                    } => {
+                        let h = if subtitle.is_some() { s(48.0) } else { s(36.0) };
+                        let row_h = (h - s(6.0)) as f32;
+                        let icon_rgb = system_ink.unwrap_or(*glyph_color);
+                        let icon_sz = sf(22.0);
+                        if let Some(ch) = char::from_u32(u32::from(*glyph)) {
+                            d2d.draw_glyph(
+                                ch,
+                                d2d_rect(pad_f, yf, pad_f + icon_sz, yf + row_h),
+                                sf(19.0),
+                                d2d_rgba(icon_rgb, 1.0),
+                            );
+                        }
+                        let right_reserve = if action_id.is_some() { sf(40.0) } else { 0.0 };
+                        let text_l = pad_f + icon_sz + sf(10.0);
+                        let text_r = (pad_f + content_wf - right_reserve).max(text_l + sf(24.0));
+                        if let Some(sub) = subtitle {
+                            d2d.draw_text(
+                                title,
+                                d2d_rect(text_l, yf, text_r, yf + sf(22.0)),
+                                sf(15.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                            d2d.draw_text(
+                                sub,
+                                d2d_rect(text_l, yf + sf(22.0), text_r, yf + row_h),
+                                sf(11.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Left,
+                                muted_fg,
+                                false,
+                            );
+                        } else {
+                            d2d.draw_text(
+                                title,
+                                d2d_rect(text_l, yf, text_r, yf + row_h),
+                                sf(15.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                        }
+                        if let (Some(aid), Some(ag)) = (action_id, action_glyph) {
+                            let btn_sz = sf(32.0);
+                            let bl = pad_f + content_wf - btn_sz;
+                            let bt = yf + (h as f32 - btn_sz) * 0.5;
+                            let hov = hovered_id == Some(*aid) || focused_id == Some(*aid);
+                            let fill = if hov {
+                                hover_bg
+                            } else if *action_active {
+                                d2d_rgba(if is_dark { (255, 255, 255) } else { (0, 0, 0) }, 0.06)
+                            } else {
+                                d2d_rgba((0, 0, 0), 0.0)
+                            };
+                            d2d.fill_rrect_bordered(
+                                bl,
+                                bt,
+                                bl + btn_sz,
+                                bt + btn_sz,
+                                sf(8.0),
+                                fill,
+                                subtle_border,
+                                1.0,
+                            );
+                            if let Some(ch) = char::from_u32(u32::from(*ag)) {
+                                d2d.draw_glyph(
+                                    ch,
+                                    d2d_rect(bl, bt, bl + btn_sz, bt + btn_sz),
+                                    sf(14.0),
+                                    if hov || *action_active {
+                                        text_fg
+                                    } else {
+                                        muted_fg
+                                    },
+                                );
+                            }
+                        }
+                        y += h;
+                    }
+                    FlyoutBlock::MetricTabs(tabs) => {
+                        if !tabs.is_empty() {
+                            let cols = (tabs.len() as i32).clamp(1, 4);
+                            let gap = s(6.0);
+                            let card_h = s(56.0);
+                            let card_hf = card_h as f32;
+                            let col_w = ((content_w - gap * (cols - 1)) / cols).max(s(24.0));
+                            let col_wf = col_w as f32;
+                            for (i, tab) in tabs.iter().enumerate() {
+                                let left = (pad + (i as i32) * (col_w + gap)) as f32;
+                                let hov = hovered_id == Some(tab.id) || focused_id == Some(tab.id);
+                                let accent_rgb = system_ink.unwrap_or(tab.accent);
+                                if tab.selected || hov {
+                                    let fill = if tab.selected {
+                                        if is_dark {
+                                            d2d_rgba((255, 255, 255), 0.04)
+                                        } else {
+                                            card_bg
+                                        }
+                                    } else {
+                                        hover_bg
+                                    };
+                                    d2d.fill_rrect_bordered(
+                                        left,
+                                        yf,
+                                        left + col_wf,
+                                        yf + card_hf,
+                                        sf(8.0),
+                                        fill,
+                                        subtle_border,
+                                        1.0,
+                                    );
+                                }
+                                if tab.selected {
+                                    let bar_h = sf(2.0).max(2.0);
+                                    d2d.fill_rrect(
+                                        left + sf(2.0),
+                                        yf + card_hf - bar_h,
+                                        left + col_wf - sf(2.0),
+                                        yf + card_hf,
+                                        sf(1.0),
+                                        d2d_rgba(accent_rgb, 1.0),
+                                    );
+                                }
+                                d2d.draw_text(
+                                    &tab.label,
+                                    d2d_rect(
+                                        left + sf(10.0),
+                                        yf + sf(7.0),
+                                        left + col_wf - sf(8.0),
+                                        yf + sf(23.0),
+                                    ),
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    TextAlign::Left,
+                                    muted_fg,
+                                    false,
+                                );
+                                d2d.draw_text(
+                                    &tab.value,
+                                    d2d_rect(
+                                        left + sf(10.0),
+                                        yf + sf(24.0),
+                                        left + col_wf - sf(8.0),
+                                        yf + card_hf - sf(6.0),
+                                    ),
+                                    sf(19.5),
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    TextAlign::Left,
+                                    d2d_rgba(accent_rgb, 1.0),
+                                    true,
+                                );
+                            }
+                        }
+                        y += s(64.0);
+                    }
+                    FlyoutBlock::InteractiveAreaPlot {
+                        samples,
+                        sample_step_secs,
+                        accent: plot_accent,
+                        axis_left,
+                        axis_mid,
+                        axis_right,
+                        latest_label,
+                        ago_fmt,
+                        avg_label,
+                        avg_value,
+                        peak_label,
+                        peak_value,
+                        detail,
+                        paused,
+                    } => {
+                        let accent_rgb = system_ink.unwrap_or(*plot_accent);
+                        let plot_top = yf;
+                        let plot_h = sf(104.0);
+                        let plot_bot = plot_top + plot_h;
+                        let grid_col = d2d_rgba(
+                            if is_dark { (255, 255, 255) } else { (0, 0, 0) },
+                            if is_dark { 0.08 } else { 0.09 },
+                        );
+                        for step in 0..=4 {
+                            let gy = plot_top + plot_h * (step as f32 / 4.0);
+                            d2d.draw_line(pad_f, gy, pad_f + content_wf, gy, grid_col, 1.0);
+                        }
+                        let curve_top = plot_top + sf(2.0);
+                        draw_area_curve(
+                            d2d,
+                            samples,
+                            (pad_f, curve_top, pad_f + content_wf, plot_bot),
+                            accent_rgb,
+                            0.32,
+                            0.02,
+                            sf(2.0).max(1.5),
+                        );
+                        let count = samples.len();
+                        let x_for = |idx: usize| -> f32 {
+                            if count <= 1 {
+                                pad_f + content_wf
+                            } else {
+                                pad_f + idx as f32 / (count - 1) as f32 * content_wf
+                            }
+                        };
+                        let y_for = |val: f32| -> f32 {
+                            plot_bot - val.clamp(0.0, 1.0) * (plot_bot - curve_top)
+                        };
+                        let hovered_idx = hover_pt.and_then(|(hx, hy)| {
+                            let in_plot = count > 0
+                                && hx >= pad_f
+                                && hx <= pad_f + content_wf
+                                && hy >= plot_top - sf(4.0)
+                                && hy <= plot_bot + sf(4.0);
+                            if !in_plot {
+                                return None;
+                            }
+                            let frac = ((hx - pad_f) / content_wf.max(1.0)).clamp(0.0, 1.0);
+                            Some(((frac * (count - 1) as f32).round() as usize).min(count - 1))
+                        });
+                        if let Some(idx) = hovered_idx {
+                            let px = x_for(idx);
+                            let py = y_for(samples[idx]);
+                            draw_dashed_vline(d2d, px, plot_top, plot_bot, accent_rgb, 0.65);
+                            d2d.fill_circle(px, py, sf(3.2).max(2.5), d2d_rgba(accent_rgb, 1.0));
+                            let pct = (samples[idx].clamp(0.0, 1.0) * 100.0).round() as u32;
+                            let pct_text = crate::chip_spec::format_percent(pct);
+                            let tip = if idx + 1 == count {
+                                format!("{latest_label} · {pct_text}")
+                            } else {
+                                let secs = (count - 1 - idx) as u32 * (*sample_step_secs).max(1);
+                                let age = ago_fmt.replace("{0}", &secs.to_string());
+                                format!("{age} · {pct_text}")
+                            };
+                            let _ = draw_tooltip_pill(
+                                d2d,
+                                &tip,
+                                px,
+                                plot_top + sf(2.0),
+                                pad_f,
+                                pad_f + content_wf,
+                                is_dark,
+                                dpi,
+                                subtle_border,
+                            );
+                        } else if count > 0 {
+                            let last = count - 1;
+                            d2d.fill_circle(
+                                x_for(last),
+                                y_for(samples[last]),
+                                sf(3.2).max(2.5),
+                                d2d_rgba(accent_rgb, 1.0),
+                            );
+                        }
+                        let axis_t = plot_bot + sf(5.0);
+                        let axis_b = axis_t + sf(16.0);
+                        d2d.draw_text(
+                            axis_left,
+                            d2d_rect(pad_f, axis_t, pad_f + content_wf * 0.4, axis_b),
+                            sf(11.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Left,
+                            muted_fg,
+                            true,
+                        );
+                        d2d.draw_text(
+                            axis_mid,
+                            d2d_rect(
+                                pad_f + content_wf * 0.3,
+                                axis_t,
+                                pad_f + content_wf * 0.7,
+                                axis_b,
+                            ),
+                            sf(11.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Center,
+                            muted_fg,
+                            true,
+                        );
+                        let right_axis = if *paused || hovered_idx.is_some() {
+                            latest_label.as_str()
+                        } else {
+                            axis_right.as_str()
+                        };
+                        d2d.draw_text(
+                            right_axis,
+                            d2d_rect(pad_f + content_wf * 0.6, axis_t, pad_f + content_wf, axis_b),
+                            sf(11.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Right,
+                            muted_fg,
+                            false,
+                        );
+                        let info_t = axis_b + sf(6.0);
+                        let info_b = info_t + sf(20.0);
+                        let accent_col = d2d_rgba(accent_rgb, 1.0);
+                        let mut cx = pad_f;
+                        let avg_lbl_w = d2d.measure_text_width(
+                            avg_label,
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            false,
+                        );
+                        d2d.draw_text(
+                            avg_label,
+                            d2d_rect(cx, info_t, cx + avg_lbl_w + sf(4.0), info_b),
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        cx += avg_lbl_w + sf(5.0);
+                        let avg_val_w = d2d.measure_text_width(
+                            avg_value,
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            true,
+                        );
+                        d2d.draw_text(
+                            avg_value,
+                            d2d_rect(cx, info_t, cx + avg_val_w + sf(4.0), info_b),
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            accent_col,
+                            true,
+                        );
+                        let detail_w = if detail.is_empty() {
+                            0.0
+                        } else {
+                            d2d.measure_text_width(
+                                detail,
+                                sf(11.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                true,
+                            ) + sf(6.0)
+                        };
+                        let peak_lbl_w = d2d.measure_text_width(
+                            peak_label,
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            false,
+                        );
+                        let peak_val_w = d2d.measure_text_width(
+                            peak_value,
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            true,
+                        );
+                        let peak_total_w = peak_lbl_w + sf(5.0) + peak_val_w;
+                        let avail_mid_l = cx + avg_val_w + sf(12.0);
+                        let avail_mid_r = pad_f + content_wf - detail_w;
+                        let peak_x =
+                            ((avail_mid_l + avail_mid_r - peak_total_w) * 0.5).max(avail_mid_l);
+                        if peak_x + peak_total_w <= avail_mid_r + sf(4.0) {
+                            d2d.draw_text(
+                                peak_label,
+                                d2d_rect(peak_x, info_t, peak_x + peak_lbl_w + sf(4.0), info_b),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                            d2d.draw_text(
+                                peak_value,
+                                d2d_rect(
+                                    peak_x + peak_lbl_w + sf(5.0),
+                                    info_t,
+                                    avail_mid_r,
+                                    info_b,
+                                ),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                accent_col,
+                                true,
+                            );
+                        }
+                        if !detail.is_empty() {
+                            d2d.draw_text(
+                                detail,
+                                d2d_rect(
+                                    pad_f + content_wf - detail_w,
+                                    info_t,
+                                    pad_f + content_wf,
+                                    info_b,
+                                ),
+                                sf(11.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Right,
+                                muted_fg,
+                                true,
+                            );
+                        }
+                        y += s(160.0);
+                    }
+                    FlyoutBlock::TrafficSplit { left, right } => {
+                        let gap = sf(18.0);
+                        let col_w = ((content_wf - gap) * 0.5).max(sf(60.0));
+                        for (idx, col) in [left, right].iter().enumerate() {
+                            let cx = pad_f + (idx as f32) * (col_w + gap);
+                            let accent_rgb = system_ink.unwrap_or(col.accent);
+                            d2d.draw_text(
+                                &col.label,
+                                d2d_rect(cx, yf, cx + col_w, yf + sf(16.0)),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Left,
+                                muted_fg,
+                                false,
+                            );
+                            d2d.draw_text(
+                                &col.speed,
+                                d2d_rect(cx, yf + sf(17.0), cx + col_w, yf + sf(41.0)),
+                                sf(16.5),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Left,
+                                d2d_rgba(accent_rgb, 1.0),
+                                true,
+                            );
+                            let peak = col
+                                .samples
+                                .iter()
+                                .copied()
+                                .filter(|v| v.is_finite() && *v >= 0.0)
+                                .fold(0.0_f32, f32::max);
+                            let scale = if peak > 0.0 { peak } else { 1.0 };
+                            let norm: Vec<f32> = if col.samples.is_empty() {
+                                vec![0.05, 0.05]
+                            } else {
+                                col.samples
+                                    .iter()
+                                    .map(|v| {
+                                        if peak > 0.0 && v.is_finite() {
+                                            (0.06 + (*v / scale).clamp(0.0, 1.0) * 0.86)
+                                                .clamp(0.0, 1.0)
+                                        } else {
+                                            0.06
+                                        }
+                                    })
+                                    .collect()
+                            };
+                            let plot_t = yf + sf(44.0);
+                            let plot_b = yf + sf(94.0);
+                            let dot_pad = sf(3.0);
+                            draw_area_curve(
+                                d2d,
+                                &norm,
+                                (cx + dot_pad, plot_t + sf(2.0), cx + col_w - dot_pad, plot_b),
+                                accent_rgb,
+                                0.22,
+                                0.0,
+                                sf(2.0).max(1.5),
+                            );
+                            if let Some(&last_v) = norm.last() {
+                                let dot_y =
+                                    plot_b - last_v.clamp(0.0, 1.0) * (plot_b - (plot_t + sf(2.0)));
+                                d2d.fill_circle(
+                                    cx + col_w - dot_pad,
+                                    dot_y,
+                                    sf(3.0).max(2.2),
+                                    d2d_rgba(accent_rgb, 1.0),
+                                );
+                            }
+                            d2d.draw_text(
+                                &col.total,
+                                d2d_rect(cx, yf + sf(98.0), cx + col_w, yf + sf(115.0)),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Left,
+                                muted_fg,
+                                true,
+                            );
+                        }
+                        y += s(118.0);
+                    }
+                    FlyoutBlock::DriveCapacity {
+                        id,
+                        letter,
+                        media_type,
+                        free_text,
+                        used_ratio,
+                        reclaimable_ratio,
+                        used_tone,
+                        reclaimable_tone,
+                        used_total_text,
+                        reclaimable_text,
+                    } => {
+                        let used_rgb = system_ink.unwrap_or(*used_tone);
+                        let reclaim_rgb = system_ink.unwrap_or(*reclaimable_tone);
+                        if let Some(id) = id
+                            && (hovered_id == Some(*id) || focused_id == Some(*id))
+                        {
+                            d2d.fill_rrect(
+                                pad_f - sf(5.0),
+                                yf - sf(3.0),
+                                pad_f + content_wf + sf(5.0),
+                                yf + sf(61.0),
+                                sf(8.0),
+                                hover_bg,
+                            );
+                        }
+                        let row1_b = yf + sf(26.0);
+                        let glyph_w = sf(18.0);
+                        d2d.draw_glyph(
+                            '\u{EDA2}',
+                            d2d_rect(pad_f, yf, pad_f + glyph_w, row1_b),
+                            sf(17.0),
+                            d2d_rgba(used_rgb, 1.0),
+                        );
+                        let letter_l = pad_f + glyph_w + sf(8.0);
+                        let letter_w = d2d.measure_text_width(
+                            letter,
+                            sf(17.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            false,
+                        );
+                        d2d.draw_text(
+                            letter,
+                            d2d_rect(letter_l, yf, letter_l + letter_w + sf(4.0), row1_b),
+                            sf(17.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        let free_w = d2d.measure_text_width(
+                            free_text,
+                            sf(13.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            true,
+                        ) + sf(6.0);
+                        let free_l = (pad_f + content_wf - free_w).max(letter_l + letter_w);
+                        if let Some(media) = media_type {
+                            let media_l = letter_l + letter_w + sf(8.0);
+                            if media_l + sf(16.0) < free_l {
+                                d2d.draw_text(
+                                    media,
+                                    d2d_rect(media_l, yf + sf(3.0), free_l - sf(4.0), row1_b),
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    TextAlign::Left,
+                                    muted_fg,
+                                    false,
+                                );
+                            }
+                        }
+                        d2d.draw_text(
+                            free_text,
+                            d2d_rect(free_l, yf, pad_f + content_wf, row1_b),
+                            sf(13.0),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Right,
+                            text_fg,
+                            true,
+                        );
+                        let bar_track = if is_dark {
+                            d2d_rgba((255, 255, 255), 0.09)
+                        } else {
+                            track_col
+                        };
+                        draw_segmented_bar(
+                            d2d,
+                            (pad_f, yf + sf(31.0), pad_f + content_wf, yf + sf(41.0)),
+                            sf(5.0),
+                            *used_ratio,
+                            *reclaimable_ratio,
+                            used_rgb,
+                            reclaim_rgb,
+                            bar_track,
+                        );
+                        let row3_t = yf + sf(44.0);
+                        let row3_b = yf + sf(60.0);
+                        let rec_w = reclaimable_text.as_deref().map_or(0.0, |txt| {
+                            d2d.measure_text_width(txt, sf(11.5), DWRITE_FONT_WEIGHT_NORMAL, true)
+                                + sf(8.0)
+                        });
+                        d2d.draw_text(
+                            used_total_text,
+                            d2d_rect(
+                                pad_f,
+                                row3_t,
+                                (pad_f + content_wf - rec_w).max(pad_f + sf(40.0)),
+                                row3_b,
+                            ),
+                            sf(11.5),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Left,
+                            muted_fg,
+                            true,
+                        );
+                        if let Some(rec) = reclaimable_text {
+                            d2d.draw_text(
+                                rec,
+                                d2d_rect(
+                                    pad_f + content_wf - rec_w,
+                                    row3_t,
+                                    pad_f + content_wf,
+                                    row3_b,
+                                ),
+                                sf(11.5),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Right,
+                                d2d_rgba(reclaim_rgb, 1.0),
+                                true,
+                            );
+                        }
+                        y += s(66.0);
+                    }
+                    FlyoutBlock::CleanupCheckbox {
+                        id,
+                        label,
+                        size_text,
+                        checked,
+                        accent: check_accent,
+                    } => {
+                        let row_h = sf(34.0);
+                        let hov = hovered_id == Some(*id) || focused_id == Some(*id);
+                        let accent_rgb = system_ink.unwrap_or(*check_accent);
+                        if hov {
+                            d2d.fill_rrect(
+                                pad_f - sf(4.0),
+                                yf,
+                                pad_f + content_wf + sf(4.0),
+                                yf + row_h,
+                                sf(6.0),
+                                hover_bg,
+                            );
+                        }
+                        let box_sz = sf(17.0);
+                        let bx = pad_f + sf(1.0);
+                        let by = yf + (row_h - box_sz) * 0.5;
+                        if *checked {
+                            d2d.fill_rrect(
+                                bx,
+                                by,
+                                bx + box_sz,
+                                by + box_sz,
+                                sf(4.0),
+                                d2d_rgba(accent_rgb, 1.0),
+                            );
+                            d2d.draw_glyph(
+                                '\u{E73E}',
+                                d2d_rect(bx, by, bx + box_sz, by + box_sz),
+                                sf(11.0),
+                                d2d_rgba((0x12, 0x1a, 0x18), 1.0),
+                            );
+                        } else {
+                            d2d.fill_rrect_bordered(
+                                bx,
+                                by,
+                                bx + box_sz,
+                                by + box_sz,
+                                sf(4.0),
+                                d2d_rgba((0, 0, 0), if is_dark { 0.25 } else { 0.04 }),
+                                subtle_border,
+                                1.2,
+                            );
+                        }
+                        let size_w = d2d.measure_text_width(
+                            size_text,
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            true,
+                        ) + sf(8.0);
+                        let text_l = bx + box_sz + sf(10.0);
+                        let text_r = (pad_f + content_wf - size_w).max(text_l + sf(24.0));
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(text_l, yf, text_r, yf + row_h),
+                            sf(13.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        d2d.draw_text(
+                            size_text,
+                            d2d_rect(text_r, yf, pad_f + content_wf, yf + row_h),
+                            sf(12.0),
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            TextAlign::Right,
+                            muted_fg,
+                            true,
+                        );
+                        y += s(36.0);
+                    }
+                    FlyoutBlock::DriveSelectorRow {
+                        label,
+                        selector_id,
+                        drive_label,
+                        multiple,
+                    } => {
+                        let row_h = sf(34.0);
+                        let pill_w = sf(64.0).min(content_wf * 0.45);
+                        let pill_h = sf(30.0);
+                        let pill_l = pad_f + content_wf - pill_w;
+                        let pill_t = yf + sf(2.0);
+                        d2d.draw_text(
+                            label,
+                            d2d_rect(pad_f, yf, pill_l - sf(8.0), yf + row_h),
+                            sf(13.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        let hov = *multiple
+                            && (hovered_id == Some(*selector_id)
+                                || focused_id == Some(*selector_id));
+                        let well_fill = if hov {
+                            hover_bg
+                        } else if is_dark {
+                            d2d_rgba((0x19, 0x1c, 0x21), 1.0)
+                        } else {
+                            card_bg
+                        };
+                        d2d.fill_rrect_bordered(
+                            pill_l,
+                            pill_t,
+                            pill_l + pill_w,
+                            pill_t + pill_h,
+                            sf(8.0),
+                            well_fill,
+                            subtle_border,
+                            1.0,
+                        );
+                        if *multiple {
+                            d2d.draw_text(
+                                drive_label,
+                                d2d_rect(
+                                    pill_l + sf(9.0),
+                                    pill_t,
+                                    pill_l + pill_w - sf(20.0),
+                                    pill_t + pill_h,
+                                ),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Left,
+                                text_fg,
+                                false,
+                            );
+                            d2d.draw_glyph(
+                                '\u{E70D}',
+                                d2d_rect(
+                                    pill_l + pill_w - sf(20.0),
+                                    pill_t,
+                                    pill_l + pill_w - sf(4.0),
+                                    pill_t + pill_h,
+                                ),
+                                sf(10.0),
+                                muted_fg,
+                            );
+                        } else {
+                            d2d.draw_text(
+                                drive_label,
+                                d2d_rect(pill_l, pill_t, pill_l + pill_w, pill_t + pill_h),
+                                sf(12.5),
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                TextAlign::Center,
+                                text_fg,
+                                false,
+                            );
+                        }
+                        y += s(36.0);
+                    }
+                    FlyoutBlock::SectionHeading(text) => {
+                        let rows = wrapped_text_rows_for(text, dpi, content_w, 13.5, 0.0).max(1);
+                        let h = if rows == 1 {
+                            s(24.0)
+                        } else {
+                            rows * s(18.0) + s(6.0)
+                        };
+                        d2d.draw_wrapped_text(
+                            text,
+                            d2d_rect(pad_f, yf + sf(1.0), pad_f + content_wf, yf + h as f32),
+                            sf(13.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                        );
+                        y += h;
+                    }
                     FlyoutBlock::Separator => {
                         let sy = yf + sf(7.0);
                         d2d.draw_line(pad_f, sy, pad_f + content_wf, sy, sep_col, 1.0);
@@ -5802,7 +6791,7 @@ impl FlyoutState<'_> {
                     0.0,
                     wf,
                     h as f32,
-                    sf(8.0),
+                    sf(14.0),
                     d2d_rgba(border.rgb, 1.0),
                     (border.width_dips * dpi).round(),
                 );
@@ -6075,6 +7064,171 @@ unsafe fn fill_area_under_curve(
         d2d.target().FillGeometry(&geom, &brush, None);
         Ok(())
     }
+}
+
+/// Renders a `FlyoutSpec` offscreen via the exact live Direct2D flyout painter
+/// without creating a Win32 window. Returns `(width_px, height_px, bgra_pixels)`
+/// in straight BGRA32 format (opaque alpha = 255) suitable for PNG export or
+/// visual regression tests.
+pub fn render_spec_to_bgra(
+    spec: &FlyoutSpec,
+    is_dark: bool,
+    dpi: f32,
+    hover_pt: Option<(f32, f32)>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Foundation::RECT as WinRect;
+    use windows::Win32::Graphics::Gdi::HDC as WinHdc;
+
+    let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi.max(0.5)
+    } else {
+        1.0
+    };
+    let s = |v: f32| (v * safe_dpi).round() as i32;
+    let width_px = resolve_flyout_width_px(spec.width_dips, 1920, safe_dpi);
+    let pad = s(FLYOUT_PAD_DIPS);
+    let (content_top_px, content_h_px, targets) = layout_flyout(spec, width_px, safe_dpi);
+    let height_px = (content_top_px + content_h_px + pad).clamp(1, 1600);
+    let viewport_h_px = (height_px - content_top_px - pad).max(1);
+    let mut border = BorderStyle::from_widget_settings(
+        is_dark,
+        &opentaskbar_core::settings::DockSettings::default(),
+    );
+    border.glass_mode = false;
+    border.glass_config.enabled = false;
+    border.rgb = if is_dark {
+        (0x36, 0x3b, 0x44)
+    } else {
+        (0xd5, 0xda, 0xe2)
+    };
+    let now = Instant::now();
+    let mut state = FlyoutState {
+        hwnd: std::ptr::null_mut(),
+        tag: String::new(),
+        dpi: safe_dpi,
+        is_dark,
+        spec: spec.clone(),
+        anchor_x_px: 0,
+        anchor_y_px: 0,
+        edge: FlyoutEdge::Bottom,
+        use_anchor_position: true,
+        screen: RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        },
+        width_px,
+        height_px,
+        x_px: 0,
+        target_y_px: 0,
+        slide_px: 0,
+        anim_start: now,
+        opacity: 1.0,
+        close_from: 1.0,
+        closing: false,
+        animating: false,
+        height_anim: None,
+        suppress_blur: false,
+        stays_open: false,
+        base_stays_open: false,
+        hook: None,
+        shadow_rings: 0,
+        wheel_slider: None,
+        wheel_any_slider_step: None,
+        on_secondary: None,
+        on_live: None,
+        live_update: None,
+        tick_enabled: false,
+        live_tick_ms: None,
+        last_battery_sample: now,
+        border,
+        spatial_glass: None,
+        dcomp_fg: None,
+        buffer: None,
+        icon_bitmaps: D2dIconBitmapCache::default(),
+        content_top_px,
+        viewport_h_px,
+        content_h_px,
+        scroll_y: 0,
+        strip_viewport: None,
+        strip_content_w_px: 0,
+        strip_scroll_x: 0,
+        targets,
+        tray_click: TrayClickState::default(),
+        hovered_id: None,
+        hover_pt,
+        hover_t: HashMap::new(),
+        hover_anim: false,
+        hover_frame: now,
+        row_drag: None,
+        dragging_slider: None,
+        editing: None,
+        keyboard_index: None,
+        keyboard_navigation: false,
+        tracking: false,
+        touch: crate::touch::TouchRecognizer::default(),
+        hover_anchor: None,
+        hover_left_since: None,
+        prev_buttons_mask: 0,
+        selected: None,
+        recorded_close: false,
+        done: AtomicBool::new(false),
+    };
+    // SAFETY: passing null screen DC creates a memory DC compatible with the primary display.
+    let buffer = unsafe { DibBuffer::new(std::ptr::null_mut(), width_px, height_px)? };
+    let mut d2d = DcD2d::create()?;
+    let win_rc = WinRect {
+        left: 0,
+        top: 0,
+        right: width_px,
+        bottom: height_px,
+    };
+    // SAFETY: `buffer.dc()` is a live memory DC backed by a 32-bit top-down DIB of
+    // `width_px x height_px`, and `EndDraw` always closes `BeginDraw`.
+    unsafe {
+        d2d.target()
+            .BindDC(WinHdc(buffer.dc() as _), &win_rc)
+            .ok()?;
+        d2d.target().BeginDraw();
+        state.paint_surface(&mut d2d, width_px, height_px, false);
+        d2d.target().EndDraw(None, None).ok()?;
+    }
+    // SAFETY: `buffer.bits()` points to `buffer.byte_len()` valid initialized BGRA bytes.
+    let raw = unsafe { std::slice::from_raw_parts(buffer.bits().cast::<u8>(), buffer.byte_len()) };
+    let mut bgra = raw.to_vec();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    drop(state);
+    drop(d2d);
+    Some((width_px as u32, height_px as u32, bgra))
+}
+
+/// Renders a `FlyoutSpec` offscreen and writes it as a PNG file to `path`.
+pub fn render_spec_to_png_file(
+    spec: &FlyoutSpec,
+    is_dark: bool,
+    dpi: f32,
+    hover_pt: Option<(f32, f32)>,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    let (w, h, bgra) = render_spec_to_bgra(spec, is_dark, dpi, hover_pt)
+        .ok_or_else(|| std::io::Error::other("Direct2D offscreen render failed"))?;
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for px in bgra.as_chunks::<4>().0 {
+        rgba.push(px[2]);
+        rgba.push(px[1]);
+        rgba.push(px[0]);
+        rgba.push(px[3]);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let img = image::RgbaImage::from_raw(w, h, rgba)
+        .ok_or_else(|| std::io::Error::other("Invalid offscreen image dimensions"))?;
+    img.save_with_format(path, image::ImageFormat::Png)
+        .map_err(std::io::Error::other)
 }
 
 fn builtin_motif_progress(spec: &FlyoutSpec) -> f32 {

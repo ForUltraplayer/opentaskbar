@@ -653,6 +653,37 @@ pub struct ProcessTableRow {
     pub label: String,
     pub cpu: Option<String>,
     pub memory: String,
+    /// Proportional load in `0.0..=1.0` drawn as a tinted bar behind the
+    /// rightmost (memory) value cell.
+    pub share: Option<f32>,
+    /// Segoe Fluent Icons code point drawn when `icon` is `None`.
+    pub fallback_glyph: Option<u16>,
+    /// Optional color override for the middle (CPU) column text.
+    pub col1_color: Option<Rgb>,
+    /// Optional color override for the rightmost (memory) column text.
+    pub col2_color: Option<Rgb>,
+}
+
+/// One tab of a [`FlyoutBlock::MetricTabs`] row: label, value, accent and
+/// selection state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MetricTab {
+    pub id: u32,
+    pub label: String,
+    pub value: String,
+    pub accent: Rgb,
+    pub selected: bool,
+}
+
+/// One column of a [`FlyoutBlock::TrafficSplit`]: a labeled, area-filled
+/// sparkline over its current speed and cumulative total.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrafficColumn {
+    pub label: String,
+    pub speed: String,
+    pub total: String,
+    pub samples: Vec<f32>,
+    pub accent: Rgb,
 }
 
 /// Which column of a [`FlyoutBlock::ProcessTable`] is sorted (descending).
@@ -666,10 +697,10 @@ pub enum ProcessTableSort {
 
 /// Column widths (DIPs) shared by `ProcessTable` paint and hit-testing so the
 /// clickable headers always line up with the drawn columns.
-pub const PROCESS_TABLE_CPU_WIDTH_DIPS: f32 = 76.0;
-pub const PROCESS_TABLE_MEMORY_WIDTH_DIPS: f32 = 96.0;
+pub const PROCESS_TABLE_CPU_WIDTH_DIPS: f32 = 78.0;
+pub const PROCESS_TABLE_MEMORY_WIDTH_DIPS: f32 = 100.0;
 pub const PROCESS_TABLE_HEADER_HEIGHT_DIPS: f32 = 24.0;
-pub const PROCESS_TABLE_ROW_HEIGHT_DIPS: f32 = 30.0;
+pub const PROCESS_TABLE_ROW_HEIGHT_DIPS: f32 = 32.0;
 
 /// Action returned by `show_flyout_interactive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -927,6 +958,14 @@ pub struct FlyoutButton {
     pub primary: bool,
     /// Segoe Fluent Icons code point drawn before the label.
     pub glyph: Option<u16>,
+    /// Disabled buttons render dimmed and register no hit target, so they can
+    /// never be clicked or keyboard-focused.
+    pub disabled: bool,
+    /// Optional accent tint. A primary button fills with it; a secondary button
+    /// draws a tinted outline and text.
+    pub tone: Option<Rgb>,
+    /// When `true` on a single-button bar, stretches across the full content width.
+    pub full_width: bool,
 }
 
 impl FlyoutButton {
@@ -937,12 +976,33 @@ impl FlyoutButton {
             label: label.into(),
             primary,
             glyph: None,
+            disabled: false,
+            tone: None,
+            full_width: false,
         }
     }
 
     #[must_use]
     pub fn with_glyph(mut self, glyph: u16) -> Self {
         self.glyph = Some(glyph);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_tone(mut self, tone: Rgb) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
         self
     }
 }
@@ -1112,9 +1172,12 @@ pub enum FlyoutBlock {
         name_header_id: u32,
         cpu_header_id: u32,
         memory_header_id: u32,
+        name_header: String,
         cpu_header: String,
         memory_header: String,
         sorted: ProcessTableSort,
+        ascending: bool,
+        accent: Option<Rgb>,
         rows: Vec<ProcessTableRow>,
     },
     /// Interactive action card with leading tinted Fluent icon glyph, title, subtitle, and badge.
@@ -1281,6 +1344,73 @@ pub enum FlyoutBlock {
         columns: u8,
     },
 
+    /// Compact panel hero: leading tinted Fluent glyph, semi-bold title with an
+    /// optional muted subtitle, and an optional right-aligned icon action button.
+    PanelHeader {
+        glyph: u16,
+        glyph_color: Rgb,
+        title: String,
+        subtitle: Option<String>,
+        action_id: Option<u32>,
+        action_glyph: Option<u16>,
+        action_active: bool,
+    },
+    /// Equal-width selectable metric tabs with a bottom accent indicator.
+    MetricTabs(Vec<MetricTab>),
+    /// Interactive normalized area plot with hover crosshair, tooltip pill and a
+    /// statistical summary row.
+    InteractiveAreaPlot {
+        samples: Vec<f32>,
+        sample_step_secs: u32,
+        accent: Rgb,
+        axis_left: String,
+        axis_mid: String,
+        axis_right: String,
+        latest_label: String,
+        ago_fmt: String,
+        avg_label: String,
+        avg_value: String,
+        peak_label: String,
+        peak_value: String,
+        detail: String,
+        paused: bool,
+    },
+    /// Two unboxed, area-filled traffic sparkline columns.
+    TrafficSplit {
+        left: TrafficColumn,
+        right: TrafficColumn,
+    },
+    /// Drive capacity card: letter + media type, segmented used/reclaimable bar,
+    /// and totals.
+    DriveCapacity {
+        id: Option<u32>,
+        letter: String,
+        media_type: Option<String>,
+        free_text: String,
+        used_ratio: f32,
+        reclaimable_ratio: f32,
+        used_tone: Rgb,
+        reclaimable_tone: Rgb,
+        used_total_text: String,
+        reclaimable_text: Option<String>,
+    },
+    /// Cleanup checklist row with an accent checkbox, label and size.
+    CleanupCheckbox {
+        id: u32,
+        label: String,
+        size_text: String,
+        checked: bool,
+        accent: Rgb,
+    },
+    /// Spread row with a bold left label and a compact bordered selector pill on the right.
+    DriveSelectorRow {
+        label: String,
+        selector_id: u32,
+        drive_label: String,
+        multiple: bool,
+    },
+    /// Bold section/status heading rendered in primary ink (wraps cleanly across lines).
+    SectionHeading(String),
     Separator,
     /// Pure vertical breathing room, in DIP.
     Spacer(f32),

@@ -3,15 +3,16 @@
 use super::telemetry::calendar_leading_blanks;
 use super::{
     DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, Duration, FLYOUT_CLASS_NAME,
-    FLYOUT_CLASS_STYLE, FlyoutBlock, FlyoutEdge, FlyoutOptions, FlyoutSpec, Instant, LiveEvent,
-    LiveOutcome, MENU_CLASS_CACHE_TTL, MENU_CLASS_PROBE, MenuClassProbe, POINT, RECT,
-    REOPEN_SUPPRESSION_WINDOW, WM_APP_MENU_CANDIDATE, WmCloseAction, anim_interval_for_fps,
-    app_row_targets, blend_rgb, block_height_px_for_width, calendar_weekday_order, draw_gdi_text,
-    flyout_available_height, flyout_origin, format_clock, is_native_menu_class, layout_flyout,
-    live_tick_allowed, live_tick_tag, pack_point, post_menu_candidate,
-    preserve_calendar_navigation, pt_in_rect, record_closed, resolve_live_outcome,
-    should_suppress_reopen, stays_open_for_external_menu, suppression_window_hit,
-    text_area_height_px, unpack_point, weekday_short_label, wm_close_action,
+    FLYOUT_CLASS_STYLE, FlyoutBlock, FlyoutButton, FlyoutEdge, FlyoutOptions, FlyoutSpec, Instant,
+    LiveEvent, LiveOutcome, MENU_CLASS_CACHE_TTL, MENU_CLASS_PROBE, MenuClassProbe, MetricTab,
+    POINT, RECT, REOPEN_SUPPRESSION_WINDOW, TrafficColumn, WM_APP_MENU_CANDIDATE, WmCloseAction,
+    anim_interval_for_fps, app_row_targets, blend_rgb, block_height_px_for_width,
+    calendar_weekday_order, draw_gdi_text, flyout_available_height, flyout_origin, format_clock,
+    is_native_menu_class, layout_flyout, live_tick_allowed, live_tick_tag, pack_point,
+    point_in_interactive_plot, post_menu_candidate, preserve_calendar_navigation, pt_in_rect,
+    record_closed, render_spec_to_bgra, resolve_live_outcome, should_suppress_reopen,
+    stays_open_for_external_menu, suppression_window_hit, text_area_height_px, unpack_point,
+    weekday_short_label, wm_close_action,
 };
 use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_KEYDOWN, WM_PAINT};
@@ -336,6 +337,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
         include_str!("layout.rs"),
         include_str!("model.rs"),
         include_str!("render.rs"),
+        include_str!("render/charts.rs"),
         include_str!("render/helpers.rs"),
         include_str!("render/methods.rs"),
         include_str!("render/paint.rs"),
@@ -1714,4 +1716,144 @@ fn clear_weather_atmosphere_never_arms_live_tick() {
         blocks: Vec::new(),
     };
     assert_eq!(live_tick_ms_for_spec(&clear), None);
+}
+
+#[test]
+fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 380.0,
+        blocks: vec![
+            FlyoutBlock::PanelHeader {
+                glyph: 0xE9D9,
+                glyph_color: (0x74, 0xe2, 0xc4),
+                title: "System meters".to_owned(),
+                subtitle: None,
+                action_id: Some(1),
+                action_glyph: Some(0xE769),
+                action_active: false,
+            },
+            FlyoutBlock::MetricTabs(vec![
+                MetricTab {
+                    id: 10,
+                    label: "CPU".to_owned(),
+                    value: "22%".to_owned(),
+                    accent: (0xa6, 0xcb, 0xff),
+                    selected: true,
+                },
+                MetricTab {
+                    id: 11,
+                    label: "GPU".to_owned(),
+                    value: "5%".to_owned(),
+                    accent: (0x74, 0xe2, 0xc4),
+                    selected: false,
+                },
+                MetricTab {
+                    id: 12,
+                    label: "RAM".to_owned(),
+                    value: "52%".to_owned(),
+                    accent: (0xff, 0xd1, 0x8a),
+                    selected: false,
+                },
+            ]),
+            FlyoutBlock::InteractiveAreaPlot {
+                samples: vec![0.15, 0.28, 0.44, 0.22, 0.14],
+                sample_step_secs: 2,
+                accent: (0xa6, 0xcb, 0xff),
+                axis_left: "60s ago".to_owned(),
+                axis_mid: "30s".to_owned(),
+                axis_right: "Now".to_owned(),
+                latest_label: "Latest".to_owned(),
+                ago_fmt: "{0}s ago".to_owned(),
+                avg_label: "Avg".to_owned(),
+                avg_value: "25%".to_owned(),
+                peak_label: "Peak".to_owned(),
+                peak_value: "44%".to_owned(),
+                detail: "8 cores".to_owned(),
+                paused: false,
+            },
+            FlyoutBlock::TrafficSplit {
+                left: TrafficColumn {
+                    label: "Download".to_owned(),
+                    speed: "347 B/s".to_owned(),
+                    total: "545 KB received".to_owned(),
+                    samples: vec![8.0, 42.0, 59.0, 12.0, 5.0],
+                    accent: (0xa6, 0xcb, 0xff),
+                },
+                right: TrafficColumn {
+                    label: "Upload".to_owned(),
+                    speed: "146 B/s".to_owned(),
+                    total: "5.9 MB sent".to_owned(),
+                    samples: vec![7.0, 42.0, 59.0, 5.0, 5.0],
+                    accent: (0x74, 0xe2, 0xc4),
+                },
+            },
+            FlyoutBlock::DriveCapacity {
+                id: Some(20),
+                letter: "C:".to_owned(),
+                media_type: Some("NVMe SSD".to_owned()),
+                free_text: "331 GB free".to_owned(),
+                used_ratio: 0.63,
+                reclaimable_ratio: 0.01,
+                used_tone: (0x74, 0xe2, 0xc4),
+                reclaimable_tone: (0xff, 0xd1, 0x8a),
+                used_total_text: "599 GB / 930 GB".to_owned(),
+                reclaimable_text: Some("6.87 GB cleanable".to_owned()),
+            },
+            FlyoutBlock::DriveSelectorRow {
+                label: "File types".to_owned(),
+                selector_id: 21,
+                drive_label: "C:".to_owned(),
+                multiple: true,
+            },
+            FlyoutBlock::CleanupCheckbox {
+                id: 22,
+                label: "Temporary files".to_owned(),
+                size_text: "3.25 GB".to_owned(),
+                checked: true,
+                accent: (0x74, 0xe2, 0xc4),
+            },
+            FlyoutBlock::SectionHeading("Free up 3.25 GB on drive C:?".to_owned()),
+            FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(30, "Disabled".to_owned(), true)
+                    .with_disabled(true)
+                    .with_full_width(true),
+            ]),
+        ],
+    };
+
+    let (content_top, content_h, targets) = layout_flyout(&spec, 380, 1.0);
+    assert_eq!(content_top, 16);
+    assert!(content_h > 500);
+    // Disabled button id=30 must not register a hit target.
+    let ids: Vec<u32> = targets.iter().map(|t| t.id).collect();
+    assert_eq!(ids, vec![1, 10, 11, 12, 20, 21, 22]);
+
+    // Plot starts after PanelHeader (36) + MetricTabs (64) = 100 below content_top (16).
+    assert!(point_in_interactive_plot(
+        &spec,
+        380,
+        1.0,
+        0,
+        (120.0, 150.0)
+    ));
+    assert!(!point_in_interactive_plot(
+        &spec,
+        380,
+        1.0,
+        0,
+        (120.0, 40.0)
+    ));
+    assert!(!point_in_interactive_plot(&spec, 380, 1.0, 0, (4.0, 150.0)));
+
+    // Headless Direct2D offscreen render succeeds and produces exact BGRA buffer.
+    let rendered = render_spec_to_bgra(&spec, true, 1.0, Some((160.0, 150.0)));
+    assert!(rendered.is_some());
+    if let Some((w, h, bgra)) = rendered {
+        assert_eq!(w, 380);
+        assert!(h > 500);
+        assert_eq!(bgra.len(), (w as usize) * (h as usize) * 4);
+    }
 }

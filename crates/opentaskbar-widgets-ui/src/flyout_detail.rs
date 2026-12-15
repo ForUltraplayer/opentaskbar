@@ -5,7 +5,9 @@ use crate::*;
 mod actions;
 mod helpers;
 mod spec;
+mod team_a_panels;
 
 pub use self::actions::*;
 pub use self::helpers::*;
 pub use self::spec::*;
+pub use self::team_a_panels::*;

@@ -719,7 +719,13 @@ fn live_spec_rebuilds_clock_and_stats_from_current_state() {
         stats
             .blocks
             .iter()
-            .any(|b| matches!(b, FlyoutBlock::SparkCardGrid(cards) if cards.len() == 4))
+            .any(|b| matches!(b, FlyoutBlock::MetricTabs(tabs) if tabs.len() >= 2))
+    );
+    assert!(
+        stats
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::InteractiveAreaPlot { .. }))
     );
     let availability_note = loc::t("StatsAvailabilityNote");
     assert!(
@@ -4497,6 +4503,16 @@ fn storage_flyout_includes_explorer_and_disk_cleanup_button_bars() {
         },
     ];
     let spec = WidgetRuntime::build_storage_spec(&drives);
+    let drive_ids: Vec<u32> = spec
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::DriveCapacity { id, .. } => *id,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drive_ids, vec![STORAGE_DRIVE_BASE, STORAGE_DRIVE_BASE + 1]);
+
     let button_bars: Vec<&[opentaskbar_ui::flyout::FlyoutButton]> = spec
         .blocks
         .iter()
@@ -4505,27 +4521,13 @@ fn storage_flyout_includes_explorer_and_disk_cleanup_button_bars() {
             _ => None,
         })
         .collect();
-    assert_eq!(button_bars.len(), 2);
+    assert_eq!(button_bars.len(), 1);
     assert_eq!(button_bars[0].len(), 1);
-    assert_eq!(button_bars[0][0].id, 1);
-    assert_eq!(button_bars[0][0].label, loc::t("OpenFileExplorer"));
+    assert_eq!(button_bars[0][0].id, STORAGE_TOGGLE_CLEANUP);
+    assert_eq!(button_bars[0][0].label, loc::t("StorageDiskCleanup"));
     assert!(!button_bars[0][0].primary);
-    assert_eq!(button_bars[1].len(), 1);
-    assert_eq!(button_bars[1][0].id, 2);
-    assert_eq!(button_bars[1][0].label, loc::t("StorageDiskCleanup"));
-    assert!(!button_bars[1][0].primary);
-    assert_eq!(button_bars[1][0].glyph, Some(0xEA99));
-
-    // The Disk Cleanup ButtonBar must appear immediately below OpenFileExplorer.
-    let explorer_idx = spec
-        .blocks
-        .iter()
-        .position(|b| matches!(b, FlyoutBlock::ButtonBar(btns) if btns.first().is_some_and(|btn| btn.id == 1)))
-        .expect("explorer button bar");
-    assert!(matches!(
-        spec.blocks.get(explorer_idx + 1),
-        Some(FlyoutBlock::ButtonBar(btns)) if btns.first().is_some_and(|btn| btn.id == 2)
-    ));
+    assert!(button_bars[0][0].full_width);
+    assert_eq!(button_bars[0][0].glyph, Some(0xEA99));
 }
 
 #[test]

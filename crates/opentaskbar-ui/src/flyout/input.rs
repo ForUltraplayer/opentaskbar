@@ -208,6 +208,41 @@ pub fn next_strip_scroll_x(
     next.clamp(0, max_scroll)
 }
 
+/// Pure geometry test: whether client-space point `pt` sits over any
+/// `FlyoutBlock::InteractiveAreaPlot` graph area so live ticks pause while
+/// the pointer inspects historical samples.
+#[must_use]
+pub fn point_in_interactive_plot(
+    spec: &FlyoutSpec,
+    width_px: i32,
+    dpi: f32,
+    scroll_y: i32,
+    pt: (f32, f32),
+) -> bool {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let pad = s(FLYOUT_PAD_DIPS);
+    let content_w = (width_px - pad * 2).max(s(120.0));
+    let (content_top, _, _) = layout_flyout(spec, width_px, dpi);
+    let (hx, hy) = pt;
+    if hx < pad as f32 || hx > (pad + content_w) as f32 {
+        return false;
+    }
+    let mut y = content_top - scroll_y;
+    let plot_h = 104.0 * dpi;
+    let tol = 4.0 * dpi;
+    for block in &spec.blocks {
+        let bh = block_height_px_for_width(block, dpi, content_w);
+        if matches!(block, FlyoutBlock::InteractiveAreaPlot { .. }) {
+            let top = y as f32;
+            if hy >= top - tol && hy <= top + plot_h + tol {
+                return true;
+            }
+        }
+        y += bh;
+    }
+    false
+}
+
 /// Resolves whether a mouse-wheel event over `hit` should dispatch `LiveEvent::Wheel`
 /// for a slider instead of scrolling the flyout.
 #[must_use]
@@ -527,6 +562,13 @@ impl FlyoutState<'_> {
     /// flyout when its callback decides the timer has expired).
     pub(crate) fn dispatch_live_tick(&mut self) {
         if self.tick_enabled && live_tick_allowed(self.closing, self.on_live.is_some()) {
+            // Freeze live chart updates while the pointer is actively inspecting
+            // a historical sample on an InteractiveAreaPlot.
+            if self.hover_pt.is_some_and(|pt| {
+                point_in_interactive_plot(&self.spec, self.width_px, self.dpi, self.scroll_y, pt)
+            }) {
+                return;
+            }
             if matches!(
                 self.spec.atmosphere,
                 Some(crate::atmosphere::SurfaceAtmosphere::Battery { flowing: true, .. })
@@ -1068,11 +1110,15 @@ impl FlyoutState<'_> {
             self.dispatch_live(event);
             return;
         }
-        let has_interactive_chart = self
-            .spec
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::HistoryChart { .. }));
+        let has_interactive_chart = self.spec.blocks.iter().any(|b| {
+            matches!(
+                b,
+                FlyoutBlock::HistoryChart { .. }
+                    | FlyoutBlock::InteractiveAreaPlot { .. }
+                    | FlyoutBlock::ProcessTable { .. }
+                    | FlyoutBlock::TrafficSplit { .. }
+            )
+        });
         let next_pt = Some((x as f32, y as f32));
         let pt_changed = self.hover_pt != next_pt;
         self.hover_pt = next_pt;

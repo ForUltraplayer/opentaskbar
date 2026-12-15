@@ -5,7 +5,7 @@
 use crate::telemetry::*;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-pub const SPARKLINE_CAPACITY: usize = 45;
+pub const SPARKLINE_CAPACITY: usize = 60;
 pub const HTTP_USER_AGENT: &str = "OpenTaskbar/1.0";
 pub const HTTPS_PORT: u16 = 443;
 pub const HTTP_MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -252,7 +252,7 @@ pub struct SystemStatsSampler {
     pub(crate) prev_user: u64,
     pub cpu_history: MetricHistory,
     pub ram_history: MetricHistory,
-    /// Real GPU utilisation history (45 samples), matching `SystemStatsWidget.gpuSparkline`.
+    /// Real GPU utilisation history (60 samples), matching `SystemStatsWidget.gpuSparkline`.
     pub gpu_history: MetricHistory,
 }
 

@@ -1529,184 +1529,11 @@ impl WidgetRuntime {
         }
     }
 
-    /// Unified `SystemStatsWidget` flyout: localized metrics, hysteresis-gated GPU meters,
-    /// `Chart`/`Sparkline` series and cached top processes (sampled off the UI thread).
+    /// Unified `SystemStatsWidget` flyout: tabbed CPU/GPU/RAM 60 s interactive
+    /// area chart, summary stats, and sortable process table.
     pub fn build_stats_spec(&self, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
-        let pal = opentaskbar_design::palette(is_dark);
-        let top = self
-            .stats_top
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default();
-        let (cpu_model, gpu_model) = self
-            .system_info
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard.as_ref().map(|info| {
-                    (
-                        (!info.cpu.is_empty()).then(|| info.cpu.clone()),
-                        info.primary_gpu_name().map(str::to_owned),
-                    )
-                })
-            })
-            .unwrap_or((None, None));
-        let (_, used_gib, total_gib) = telemetry::sample_ram_info();
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get() as u64)
-            .unwrap_or(1);
-        let cores_label = loc::t_fmt("StatsLogicalCores", &[&cores.to_string()]);
-        let cpu_col = threshold_color(&pal, self.cpu_pct, pal.widget_blue);
-        let ram_col = threshold_color(&pal, self.ram_pct, pal.widget_accent);
-        let gpu_col = threshold_color(&pal, self.gpu_pct, pal.success);
-        let temp_unit = weather_unit(settings);
-        let gpu_visible = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
-
-        let mut cpu_history = self.stats.cpu_history.as_vec();
-        if cpu_history.is_empty() {
-            cpu_history = vec![self.cpu_pct as f32 / 100.0; 2];
-        }
-        let mut ram_history = self.stats.ram_history.as_vec();
-        if ram_history.is_empty() {
-            ram_history = vec![self.ram_pct as f32 / 100.0; 2];
-        }
-        let gpu_history = if gpu_visible {
-            let history = self.stats.gpu_history.as_vec();
-            if history.is_empty() {
-                vec![self.gpu_pct as f32 / 100.0; 45]
-            } else {
-                history
-            }
-        } else {
-            Vec::new()
-        };
-        let gpu_temp_badge = self
-            .gpu_temp_c
-            .map(|temp| telemetry::format_temperature(f64::from(temp), temp_unit));
-        let uptime_meta = if gpu_visible && !self.gpu_engine_name.is_empty() {
-            format!("{cores_label} · {}", self.gpu_engine_name)
-        } else {
-            cores_label.clone()
-        };
-
-        let mut blocks = vec![FlyoutBlock::SparkCardGrid(vec![
-            flyout::SparkCard {
-                title: loc::t("StatsCpuShort"),
-                value: format_percent(self.cpu_pct),
-                subtitle: Some(cpu_model.unwrap_or(cores_label)),
-                badge: None,
-                series: cpu_history,
-                accent: cpu_col,
-            },
-            flyout::SparkCard {
-                title: loc::t("StatsGpuShort"),
-                value: if gpu_visible {
-                    format_percent(self.gpu_pct)
-                } else {
-                    "--".to_owned()
-                },
-                subtitle: gpu_model.or_else(|| {
-                    (gpu_visible && !self.gpu_engine_name.is_empty())
-                        .then(|| self.gpu_engine_name.clone())
-                }),
-                badge: gpu_temp_badge,
-                series: gpu_history,
-                accent: gpu_col,
-            },
-            flyout::SparkCard {
-                title: loc::t("StatsRamShort"),
-                value: format_percent(self.ram_pct),
-                subtitle: Some(format!(
-                    "{} / {} GB",
-                    telemetry::culture_number(f64::from(used_gib), 1),
-                    telemetry::culture_number(f64::from(total_gib), 1)
-                )),
-                badge: None,
-                series: ram_history,
-                accent: ram_col,
-            },
-            flyout::SparkCard {
-                title: loc::t("StatsUptime"),
-                value: self.stats_uptime.clone(),
-                subtitle: Some(uptime_meta),
-                badge: None,
-                series: Vec::new(),
-                accent: pal.accent,
-            },
-        ])];
-        blocks.push(FlyoutBlock::Separator);
-        if top.is_empty() {
-            // Wait for the background sampler; never do disk/process I/O on the UI thread.
-            let sampling = self.stats_top_in_flight.load(Ordering::Relaxed)
-                || self
-                    .last_stats_top
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(10));
-            blocks.push(FlyoutBlock::Note(loc::t(if sampling {
-                "StatsSamplingProcesses"
-            } else {
-                "StatsTopProcessesEmpty"
-            })));
-        } else {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("StatsTopProcesses"),
-                value: String::new(),
-            });
-            // Task Manager-style table over the stored union of heaviest and
-            // busiest processes: the header row sorts (click ids 10=Cpu,
-            // 11=Memory, 12=Name, handled by the live Stats handler), rows
-            // show the top 8 for the active sort. CPU share is of total
-            // machine CPU since the previous sweep; first-sweep and
-            // near-zero shares render blank instead of "%0" noise.
-            let mut top = top;
-            match self.stats_process_sort {
-                StatsProcessSort::Memory => top.sort_by_key(|row| std::cmp::Reverse(row.2)),
-                StatsProcessSort::Cpu => top.sort_by(|a, b| {
-                    b.3.unwrap_or(0.0)
-                        .total_cmp(&a.3.unwrap_or(0.0))
-                        .then_with(|| a.0.cmp(&b.0))
-                }),
-                StatsProcessSort::Name => top.sort_by(|a, b| a.0.cmp(&b.0)),
-            }
-            blocks.push(FlyoutBlock::ProcessTable {
-                name_header_id: 12,
-                cpu_header_id: 10,
-                memory_header_id: 11,
-                cpu_header: loc::t("StatsCpuShort"),
-                memory_header: loc::t("Memory"),
-                sorted: match self.stats_process_sort {
-                    StatsProcessSort::Name => flyout::ProcessTableSort::Name,
-                    StatsProcessSort::Cpu => flyout::ProcessTableSort::Cpu,
-                    StatsProcessSort::Memory => flyout::ProcessTableSort::Memory,
-                },
-                rows: top
-                    .into_iter()
-                    .take(8)
-                    .map(|(name, icon, bytes, cpu_percent)| flyout::ProcessTableRow {
-                        icon,
-                        label: name,
-                        cpu: cpu_percent
-                            .filter(|percent| *percent >= 0.5)
-                            .map(
-                                |percent| format_percent(percent.round().clamp(0.0, 100.0) as u32),
-                            ),
-                        memory: telemetry::format_bytes(bytes),
-                    })
-                    .collect(),
-            });
-        }
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(1, loc::t("TaskManager"), false).with_glyph(0xE9D9),
-            FlyoutButton::new(2, loc::t("ResourceMonitor"), false).with_glyph(0xE9D2),
-            FlyoutButton::new(3, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C),
-        ]));
-        FlyoutSpec {
-            atmosphere: None,
-            title: loc::t("WidgetSystemStats"),
-            subtitle: None,
-            width_dips: 420.0,
-            blocks,
-        }
+        let session = StatsFlyoutSession::new(false, self.stats_process_sort);
+        self.build_stats_spec_with_session(&session, settings, is_dark)
     }
 
     /// Compact period progress flyout for `dayprogress`, `weekprogress`, `monthprogress`,
@@ -2192,62 +2019,10 @@ pub const NET_APPS_ENABLE_ID: u32 = 22;
 const NET_APPS_LIMIT: usize = 10;
 
 impl WidgetRuntime {
-    /// The NetSpeed flyout: live download/upload sparkline cards with session
-    /// totals, top-10 per-application usage list, and Windows network settings.
+    /// The NetSpeed flyout: 2-column area-filled download/upload sparklines with
+    /// session totals and active connection row.
     pub fn netspeed_flyout(&self, _settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
-        let pal = opentaskbar_design::palette(is_dark);
-        let net = &self.net;
-        let down_series: Vec<f32> = if self.net_down_history.is_empty() {
-            vec![net.rx_bps.unwrap_or(0) as f32; 2]
-        } else {
-            self.net_down_history.iter().map(|&v| v as f32).collect()
-        };
-        let up_series: Vec<f32> = if self.net_up_history.is_empty() {
-            vec![net.tx_bps.unwrap_or(0) as f32; 2]
-        } else {
-            self.net_up_history.iter().map(|&v| v as f32).collect()
-        };
-        let mut blocks = vec![FlyoutBlock::SparkCardGrid(vec![
-            flyout::SparkCard {
-                title: loc::t("NetworkDownload"),
-                value: network_speed_text(net.rx_bps),
-                subtitle: Some(format!(
-                    "{}: {}",
-                    loc::t("NetworkSessionReceived"),
-                    network_total_text(net.session_rx, net.rx_bps.is_some())
-                )),
-                badge: None,
-                series: down_series,
-                accent: pal.widget_blue,
-            },
-            flyout::SparkCard {
-                title: loc::t("NetworkUpload"),
-                value: network_speed_text(net.tx_bps),
-                subtitle: Some(format!(
-                    "{}: {}",
-                    loc::t("NetworkSessionSent"),
-                    network_total_text(net.session_tx, net.tx_bps.is_some())
-                )),
-                badge: None,
-                series: up_series,
-                accent: pal.widget_accent,
-            },
-        ])];
-        blocks.push(FlyoutBlock::Separator);
-        blocks.append(&mut self.net_apps_blocks(is_dark));
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(NETWORK_SETTINGS_ID, loc::t("NetworkSettings"), false)
-                .with_glyph(0xE701),
-        ]));
-        FlyoutSpec {
-            atmosphere: None,
-            title: loc::t("NetworkUsageTitle"),
-            subtitle: (!net.adapter_name.is_empty())
-                .then(|| loc::t_fmt("NetworkAdapterLabel", &[&net.adapter_name])),
-            width_dips: 420.0,
-            blocks,
-        }
+        self.build_netspeed_gallery_spec(is_dark)
     }
 
     /// Per-application section of the NetSpeed flyout (shown while its widget
@@ -2339,48 +2114,8 @@ impl WidgetRuntime {
     }
 
     /// Expanded fixed-drives flyout for the Storage widget (`DriveType.Fixed && IsReady`),
-    /// with full-width File Explorer and Disk Cleanup action buttons.
+    /// matching the gallery drive capacity list and inline Disk Cleanup toggle.
     pub fn build_storage_spec(drives: &[telemetry::DriveSpace]) -> FlyoutSpec {
-        let mut blocks: Vec<FlyoutBlock> = drives
-            .iter()
-            .take(6)
-            .map(|d| {
-                let used = (d.total_gb - d.free_gb).max(0.0);
-                FlyoutBlock::ProgressBar {
-                    label: format!("{}:", d.letter),
-                    value_text: d.format_capacity_pair(),
-                    ratio: (used / d.total_gb.max(1.0)) as f32,
-                    tone: BarTone::Usage,
-                }
-            })
-            .collect();
-        if drives.len() > 6 {
-            blocks.push(FlyoutBlock::Note(format!("+{}", drives.len() - 6)));
-        }
-        if blocks.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t("StorageNoFixedDrives")));
-        }
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-            1,
-            loc::t("OpenFileExplorer"),
-            false,
-        )]));
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(2, loc::t("StorageDiskCleanup"), false).with_glyph(0xEA99),
-        ]));
-        let peak_ratio = drives
-            .iter()
-            .map(|d| ((d.total_gb - d.free_gb).max(0.0)) / d.total_gb.max(1.0))
-            .fold(0.0_f64, f64::max);
-        FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Storage(StorageMood::from_usage(
-                peak_ratio,
-            ))),
-            title: loc::t("WidgetStorage"),
-            subtitle: None,
-            width_dips: 286.0,
-            blocks,
-        }
+        build_storage_gallery_spec(&StorageFlyoutState::new(drives.to_vec()), true)
     }
 }

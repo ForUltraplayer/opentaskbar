@@ -107,10 +107,12 @@ pub struct FlyoutState<'a> {
 }
 
 // Modularized facade: implementation lives in the sibling `mod` files below.
+mod charts;
 mod helpers;
 mod methods;
 mod paint;
 
+pub use self::charts::*;
 pub use self::helpers::*;
 pub use self::methods::*;
 pub use self::paint::*;

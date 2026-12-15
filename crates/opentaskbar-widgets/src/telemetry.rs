@@ -1,6 +1,6 @@
 //! Native Win32 telemetry providers for all 23 dock widgets.
 //!
-//! Includes CPU/RAM + 45-sample sparkline history + top processes by memory, Core Audio output &
+//! Includes CPU/RAM + 60-sample sparkline history + top processes by memory, Core Audio output &
 //! input (microphone) volume/mute/device names, media transport keys, network throughput + session
 //! totals (`GetIfTable2`), system battery, Bluetooth PnP device battery, fixed storage drives,
 //! keyboard layout switcher with localized display names, day progress, cached weather (Open-Meteo),
@@ -110,6 +110,7 @@ mod seek;
 mod smtc;
 mod social;
 mod stock_market;
+mod storage_cleanup;
 mod twitch;
 mod weather;
 mod worldclock;
@@ -139,6 +140,7 @@ pub use self::seek::*;
 pub use self::smtc::*;
 pub use self::social::*;
 pub use self::stock_market::*;
+pub use self::storage_cleanup::*;
 pub use self::twitch::*;
 pub use self::weather::*;
 pub use self::worldclock::*;
