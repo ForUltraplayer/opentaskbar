@@ -6,8 +6,9 @@ use crate::flyout::*;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
 use std::cell::RefCell;
+use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    KillTimer, PM_REMOVE, PeekMessageW, PostMessageW, SetTimer, WM_CLOSE, WM_TOUCH,
+    KillTimer, PM_REMOVE, PeekMessageW, PostMessageW, SWP_NOCOPYBITS, SetTimer, WM_CLOSE, WM_TOUCH,
 };
 
 /// Focus-loss close delay; long enough for a capture overlay to take over.
@@ -936,7 +937,7 @@ impl FlyoutState<'_> {
                 self.target_y_px + dy,
                 width_px,
                 height_px,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS,
             );
         }
         if let Some(ref mut glass) = self.spatial_glass {
@@ -945,7 +946,7 @@ impl FlyoutState<'_> {
                 0.0,
                 width_px as f32,
                 height_px as f32,
-                (8.0 * self.dpi).round(),
+                (14.0 * self.dpi).round(),
                 self.dpi,
                 0.0,
                 0.0,
@@ -964,6 +965,11 @@ impl FlyoutState<'_> {
         if next_h != self.height_px {
             let margin = (10.0 * self.dpi).round() as i32;
             self.apply_window_size(self.width_px, next_h, margin);
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+                let _ = UpdateWindow(self.hwnd);
+            }
+        } else if finished {
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
