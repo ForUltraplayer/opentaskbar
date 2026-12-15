@@ -990,6 +990,8 @@ pub struct SettingsView {
     /// One stable focus handle per rendered toggle switch, keyed by element id, so
     /// Tab order and keyboard focus survive re-renders of the `&self` page builders.
     pub(crate) switch_focus: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
+    pub(crate) plain_inputs:
+        std::cell::RefCell<HashMap<String, gpui::Entity<plainui::components::TextInputState>>>,
     pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
     /// rendered caret in agreement even for non-ASCII (e.g. Turkish) text.
