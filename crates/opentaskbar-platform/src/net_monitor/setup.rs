@@ -387,61 +387,6 @@ fn read_owner_entries(owner_file: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Current user's SID as an `S-1-5-...` string, resolved from the process
-/// token. `FindPackagesByUserSecurityId` takes a SID string; passing an
-/// account name (`DOMAIN\user`, as [`current_user_id`] returns for task
-/// principals) makes it fail, and the fail-safe "present" fallback below
-/// then permanently disables the helper self-cleanup.
-fn current_user_sid() -> Option<String> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    // SAFETY: every call below is paired with its documented ownership rule —
-    // the token is closed once, the SID string is LocalFree'd exactly once,
-    // and the token buffer outlives the SID read.
-    unsafe {
-        let mut token = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
-            return None;
-        }
-        let result = (|| {
-            let mut needed = 0u32;
-            let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &raw mut needed);
-            if needed == 0 {
-                return None;
-            }
-            let mut buffer = vec![0u8; needed as usize];
-            if GetTokenInformation(
-                token,
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                buffer.len() as u32,
-                &raw mut needed,
-            ) == 0
-            {
-                return None;
-            }
-            let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
-            let mut sid_string: windows_sys::core::PWSTR = std::ptr::null_mut();
-            if ConvertSidToStringSidW(user.User.Sid, &raw mut sid_string) == 0 {
-                return None;
-            }
-            let mut len = 0usize;
-            while *sid_string.add(len) != 0 {
-                len += 1;
-            }
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid_string, len));
-            let _ = LocalFree(sid_string.cast());
-            Some(text)
-        })();
-        let _ = CloseHandle(token);
-        result
-    }
-}
-
 /// Whether a Store/sparse package registration is *actually present* for
 /// this user, via the real package-manager API (`PackageManager::
 /// FindPackagesByUserSecurityId` filtered by our family-name prefix).
@@ -450,7 +395,7 @@ fn current_user_sid() -> Option<String> {
 /// cleanup never removes a copy another install still needs.
 fn package_registration_present() -> bool {
     use windows::Management::Deployment::PackageManager;
-    let Some(user_sid) = current_user_sid() else {
+    let Some(user_sid) = crate::win32_helpers::current_user_sid() else {
         return true;
     };
     let Ok(manager) = PackageManager::new() else {

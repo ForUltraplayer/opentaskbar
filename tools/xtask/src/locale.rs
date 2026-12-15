@@ -407,6 +407,8 @@ const REQUIRED: &[&str] = &[
     "SocialStatusUnavailable",
     "SettingDescSocialYoutubeChannel",
     "SettingDescSocialYoutubeApiKey",
+    "StartupElevated",
+    "StartupElevatedDescription",
     // Command Palette / external launcher integration.
     "CommandPaletteCompat",
     "SettingDescCommandPaletteCompat",

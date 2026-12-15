@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Month/day and weekday",
     "Startup": "Start with Windows",
     "StartupDescription": "Launch OpenTaskbar when you sign in.",
+    "StartupElevated": "Request administrator privileges at sign-in",
+    "StartupElevatedDescription": "Windows asks for approval at sign-in. If you decline, OpenTaskbar starts with standard permissions. Apps it opens may inherit administrator privileges.",
     "Animations": "Animations",
     "AnimationsDescription": "Launch, hide, and transition motion.",
     "SectionSurfaces": "Surfaces",

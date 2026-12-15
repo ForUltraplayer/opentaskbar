@@ -13,7 +13,7 @@ workspace = true
 [features]
 default = []
 # Retained for the workspace `store` feature graph (channel parity).
-store = []
+store = ["opentaskbar-platform/store"]
 
 [dependencies]
 gpui.workspace = true

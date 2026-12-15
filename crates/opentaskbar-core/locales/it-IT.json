@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Mese/giorno e giorno della settimana",
     "Startup": "Avvia con Windows",
     "StartupDescription": "Avvia automaticamente OpenTaskbar all'accesso.",
+    "StartupElevated": "Richiedi privilegi di amministratore all’accesso",
+    "StartupElevatedDescription": "Windows chiede conferma all’accesso. Se rifiuti, OpenTaskbar si avvia con i permessi standard. Le app che apre possono ereditare i privilegi di amministratore.",
     "Animations": "Animazioni",
     "AnimationsDescription": "Abilita transizioni fluide per il dock e i menu a comparsa.",
     "SectionSurfaces": "Superfici",

@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "월/일 및 요일",
     "Startup": "Windows 시작 시 실행",
     "StartupDescription": "로그인할 때 OpenTaskbar를 자동으로 시작합니다.",
+    "StartupElevated": "로그인할 때 관리자 권한 요청",
+    "StartupElevatedDescription": "로그인하면 Windows에서 승인을 요청합니다. 거부해도 OpenTaskbar는 일반 권한으로 시작합니다. OpenTaskbar에서 연 앱은 관리자 권한을 상속할 수 있습니다.",
     "Animations": "애니메이션",
     "AnimationsDescription": "독 및 플라이아웃에 부드러운 전환 효과를 활성화합니다.",
     "SectionSurfaces": "표면",

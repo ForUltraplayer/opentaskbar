@@ -356,6 +356,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "SocialYoutubeApiKeyPlaceholder",
     "SettingDescSocialYoutubeChannel",
     "SettingDescSocialYoutubeApiKey",
+    "StartupElevated",
+    "StartupElevatedDescription",
     // Command Palette / external launcher integration.
     "CommandPaletteCompat",
     "SettingDescCommandPaletteCompat",

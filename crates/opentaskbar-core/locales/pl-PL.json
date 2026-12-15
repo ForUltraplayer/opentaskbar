@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Miesiąc/dzień i dzień tygodnia",
     "Startup": "Uruchamianie z systemem",
     "StartupDescription": "Uruchamiaj OpenTaskbar automatycznie po zalogowaniu do systemu Windows.",
+    "StartupElevated": "Proś o uprawnienia administratora przy logowaniu",
+    "StartupElevatedDescription": "Windows poprosi o zgodę podczas logowania. Jeśli odmówisz, OpenTaskbar uruchomi się ze zwykłymi uprawnieniami. Uruchamiane przez niego aplikacje mogą odziedziczyć uprawnienia administratora.",
     "Animations": "Animacje",
     "AnimationsDescription": "Włącz płynne animacje doku i paneli wysuwanych.",
     "SectionSurfaces": "Powierzchnie",

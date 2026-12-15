@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "月/日と曜日",
     "Startup": "Windows と共に起動",
     "StartupDescription": "サインイン時に OpenTaskbar を自動的に起動します。",
+    "StartupElevated": "サインイン時に管理者権限を要求",
+    "StartupElevatedDescription": "サインイン時に Windows が確認を求めます。許可しなくても、OpenTaskbar は通常の権限で起動します。OpenTaskbar から開いたアプリが管理者権限を引き継ぐ場合があります。",
     "Animations": "動き",
     "AnimationsDescription": "起動、非表示、切り替えの動き。",
     "SectionSurfaces": "サーフェス",

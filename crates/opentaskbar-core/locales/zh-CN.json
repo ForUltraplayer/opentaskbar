@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "月/日和星期",
     "Startup": "开机启动",
     "StartupDescription": "登录 Windows 时自动启动 OpenTaskbar。",
+    "StartupElevated": "登录时请求管理员权限",
+    "StartupElevatedDescription": "Windows 会在登录时询问是否授权。拒绝后，OpenTaskbar 仍会以普通权限启动。通过它打开的应用可能继承管理员权限。",
     "Animations": "动画效果",
     "AnimationsDescription": "为程序坞及浮窗启用平滑过渡动画。",
     "SectionSurfaces": "表面",

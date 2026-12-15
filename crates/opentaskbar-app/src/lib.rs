@@ -484,15 +484,12 @@ pub fn run() {
         // A logon-task launch can precede Explorer's taskbar. Wait before taking
         // the process mutex so a user-started instance is not silently rejected
         // while this background launch waits for Explorer.
-        let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG);
+        let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG)
+            || args.as_slice() == [platform::startup_registration::PROMPT_ARG];
         let _lock = match acquire_after_logon_readiness(
             is_logon_launch,
             platform::logon_task::should_continue_logon_launch,
-            || {
-                opentaskbar_core::single_instance::SingleInstance::acquire(
-                    opentaskbar_core::single_instance::MUTEX_NAME,
-                )
-            },
+            || platform::startup_registration::acquire_dock(is_logon_launch, &args),
         ) {
             Ok(lock) => lock,
             Err(StartupAcquireError::LogonReadinessUnavailable) => return,

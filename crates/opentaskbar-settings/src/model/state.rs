@@ -194,6 +194,7 @@ impl SettingsView {
         let accent = opentaskbar_design::active_palette(is_dark).accent;
         let brush_color = opentaskbar_design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2);
         let (startup_enabled, startup_error) = startup_registration::read();
+        let startup_elevated = startup_enabled && startup_registration::elevated();
         let uri_protocol_registered = opentaskbar_platform::uri_protocol::is_registered();
         let mut widget_input_focus = HashMap::new();
         for meta in widgets::telemetry::AI_PROVIDERS {
@@ -427,6 +428,7 @@ impl SettingsView {
             page_slide_direction: 1.0,
             open_dropdown: None,
             startup_enabled,
+            startup_elevated,
             startup_status: startup_error.map(loc::t).unwrap_or_default(),
             uri_protocol_registered,
             uri_protocol_status: String::new(),

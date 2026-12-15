@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Monat/Tag und Wochentag",
     "Startup": "Mit Windows starten",
     "StartupDescription": "OpenTaskbar beim Anmelden automatisch starten.",
+    "StartupElevated": "Beim Anmelden Administratorrechte anfordern",
+    "StartupElevatedDescription": "Windows fragt beim Anmelden nach Ihrer Zustimmung. Wenn Sie ablehnen, startet OpenTaskbar mit Standardrechten. Darüber gestartete Apps können Administratorrechte übernehmen.",
     "Animations": "Animationen",
     "AnimationsDescription": "Flüssige Übergänge für Dock und Flyouts aktivieren.",
     "SectionSurfaces": "Oberflächen",

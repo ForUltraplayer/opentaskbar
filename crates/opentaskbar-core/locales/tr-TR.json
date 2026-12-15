@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Ay/gün ve hafta günü",
     "Startup": "Windows ile başlat",
     "StartupDescription": "Oturum açtığında OpenTaskbar otomatik başlasın.",
+    "StartupElevated": "Oturum açarken yönetici izinlerini iste",
+    "StartupElevatedDescription": "Windows oturum açarken onay ister. Reddederseniz OpenTaskbar standart izinlerle başlar. OpenTaskbar'ın açtığı uygulamalar yönetici izinlerini devralabilir.",
     "Animations": "Animasyonlar",
     "AnimationsDescription": "Açılış, gizlenme ve geçiş hareketleri.",
     "SectionSurfaces": "Yüzeyler",

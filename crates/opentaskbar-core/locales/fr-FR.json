@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Mois/jour et jour de la semaine",
     "Startup": "Lancer au démarrage",
     "StartupDescription": "Démarrer OpenTaskbar automatiquement à la connexion.",
+    "StartupElevated": "Demander les droits d’administrateur à la connexion",
+    "StartupElevatedDescription": "Windows vous demande votre accord à la connexion. En cas de refus, OpenTaskbar démarre avec les droits standard. Les applications qu’il lance peuvent hériter des droits d’administrateur.",
     "Animations": "Animations",
     "AnimationsDescription": "Activer des transitions fluides pour le dock et les volets.",
     "SectionSurfaces": "Surfaces",

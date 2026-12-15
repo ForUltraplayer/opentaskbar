@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Maand/dag en weekdag",
     "Startup": "Opstarten",
     "StartupDescription": "OpenTaskbar automatisch starten bij het aanmelden bij Windows.",
+    "StartupElevated": "Beheerdersrechten vragen bij aanmelden",
+    "StartupElevatedDescription": "Windows vraagt bij het aanmelden om toestemming. Als u weigert, start OpenTaskbar met standaardrechten. Apps die het opent, kunnen beheerdersrechten overnemen.",
     "Animations": "Animaties",
     "AnimationsDescription": "Vloeiende overgangsanimaties inschakelen voor het dock en pop-ups.",
     "SectionSurfaces": "Oppervlakken",

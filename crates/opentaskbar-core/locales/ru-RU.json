@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Месяц/день и день недели",
     "Startup": "Автозапуск с Windows",
     "StartupDescription": "Автоматически запускать OpenTaskbar при входе в систему.",
+    "StartupElevated": "Запрашивать права администратора при входе",
+    "StartupElevatedDescription": "При входе Windows запросит подтверждение. При отказе OpenTaskbar запустится с обычными правами. Приложения, которые он открывает, могут унаследовать права администратора.",
     "Animations": "Анимации",
     "AnimationsDescription": "Плавные переходы для панели и всплывающих окон.",
     "SectionSurfaces": "Поверхности",

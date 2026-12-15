@@ -19,6 +19,8 @@
     "DateStyleMonthDayWeekday": "Mês/dia e dia da semana",
     "Startup": "Iniciar com o Windows",
     "StartupDescription": "Iniciar o OpenTaskbar automaticamente ao fazer login.",
+    "StartupElevated": "Solicitar permissões de administrador ao entrar",
+    "StartupElevatedDescription": "O Windows pede autorização ao entrar. Se você recusar, o OpenTaskbar será iniciado com permissões padrão. Os aplicativos que ele abrir poderão herdar permissões de administrador.",
     "Animations": "Animações",
     "AnimationsDescription": "Habilitar transições suaves no dock e menus suspensos.",
     "SectionSurfaces": "Superfícies",

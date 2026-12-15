@@ -47,6 +47,57 @@ fn is_at_least_windows_10_build_22000() -> bool {
 /// Null-terminated UTF-16 buffer for Win32/WinHTTP APIs.
 pub use opentaskbar_core::wide;
 
+/// SID of the calling process's user, independent of environment variables.
+pub(crate) fn current_user_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: every call below is paired with its documented ownership rule —
+    // the token is closed once, the SID string is LocalFree'd exactly once,
+    // and the token buffer outlives the SID read.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
+            return None;
+        }
+        let result = (|| {
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &raw mut needed);
+            if needed == 0 {
+                return None;
+            }
+            let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+            if GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &raw mut needed,
+            ) == 0
+            {
+                return None;
+            }
+            let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+            let mut sid_string: windows_sys::core::PWSTR = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &raw mut sid_string) == 0 {
+                return None;
+            }
+            let mut len = 0usize;
+            while *sid_string.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid_string, len));
+            let _ = LocalFree(sid_string.cast());
+            Some(text)
+        })();
+        let _ = CloseHandle(token);
+        result
+    }
+}
+
 /// Half-open hit test (`[left, right) x [top, bottom)`) for Win32 `RECT`s.
 #[inline]
 pub fn pt_in_rect(r: &windows_sys::Win32::Foundation::RECT, x: i32, y: i32) -> bool {
