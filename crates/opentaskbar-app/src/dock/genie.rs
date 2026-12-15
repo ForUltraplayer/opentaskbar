@@ -40,7 +40,7 @@ use windows_sys::Win32::{
 const PREPARE_LIMIT: Duration = Duration::from_millis(450);
 /// Budget for capturing a single offscreen DWM thumbnail frame when restoring an
 /// externally-minimized window that has no entry in `SHARED_CACHE`.
-const RESTORE_CAPTURE_LIMIT: Duration = Duration::from_millis(220);
+const RESTORE_CAPTURE_LIMIT: Duration = Duration::from_millis(380);
 /// If `CreateForWindow` succeeds but yields no frame within this budget, fall
 /// back to monitor-crop capture for the remainder of `PREPARE_LIMIT`.
 const WINDOW_CAPTURE_FALLBACK: Duration = Duration::from_millis(140);

@@ -106,11 +106,40 @@ pub(crate) fn post_genie_window_action(
     target_dock_hwnd: Option<usize>,
     action: GenieWindowAction,
 ) -> bool {
+    let action_hwnd = match action {
+        GenieWindowAction::Activate { hwnd, .. }
+        | GenieWindowAction::ActivateOrToggle { hwnd, .. }
+        | GenieWindowAction::Close { hwnd, .. } => hwnd,
+    };
     let dock_hwnd = target_dock_hwnd.filter(|&h| h != 0).or_else(|| {
         let guard = ACTIVE_DOCK_HWNDS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        collect_live_dock_hwnds(&guard).into_iter().next()
+        let live = collect_live_dock_hwnds(&guard);
+        drop(guard);
+        if action_hwnd != 0 && live.len() > 1 {
+            // SAFETY: MonitorFromWindow safely returns the nearest monitor handle for any HWND.
+            let target_mon = unsafe {
+                windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
+                    action_hwnd as HWND,
+                    windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            if !target_mon.is_null()
+                && let Some(&matched) = live.iter().find(|&&h| {
+                    // SAFETY: MonitorFromWindow on a live dock HWND.
+                    unsafe {
+                        windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
+                            h as HWND,
+                            windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                        ) == target_mon
+                    }
+                })
+            {
+                return Some(matched);
+            }
+        }
+        live.into_iter().next()
     });
     let Some(dock_hwnd) = dock_hwnd else {
         return false;
