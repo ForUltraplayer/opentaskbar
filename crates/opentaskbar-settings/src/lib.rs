@@ -209,6 +209,7 @@ mod model;
 mod pages;
 mod plainui_theme;
 mod render;
+mod search_motion;
 mod theme_editor;
 mod widget_cards;
 pub mod window_chrome;

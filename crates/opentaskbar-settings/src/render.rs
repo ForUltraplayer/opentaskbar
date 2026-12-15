@@ -971,6 +971,12 @@ impl Render for SettingsView {
         }
         let search_overlay_visible = self.search_transition.active || search_progress > 0.001;
         let render_search_in_animated_layer = !dedicated_gallery || search_overlay_visible;
+        if !gallery {
+            self.widget_grid = search_motion::Grid::default();
+        }
+        if !search_overlay_visible || search_query.is_empty() {
+            self.result_rows = search_motion::Rows::default();
+        }
         let mut account_choices = None;
         let effective_content_width =
             (f32::from(content_width) - root_border_width.unwrap_or(0.0) * 2.0).max(0.0);
@@ -996,7 +1002,7 @@ impl Render for SettingsView {
                         widgets::custom_widgets::manifest_hash,
                     );
                 }
-                self.render_widgets(&t, effective_content_width, cx)
+                self.render_widgets(&t, effective_content_width, window, cx)
             }
             SettingsPage::DynamicIsland => self.render_dynamic_island(&t, cx),
             SettingsPage::Displays => self.render_displays(&t, effective_content_width, cx),
@@ -1197,6 +1203,44 @@ impl Render for SettingsView {
         };
         let caret_byte = Self::byte_index_for_utf16(&self.search_text, self.search_selection.start);
         let (text_before, text_after) = self.search_text.split_at(caret_byte);
+        let family = SharedString::from(if self.settings.ui_font_family.trim().is_empty() {
+            fonts::native_ui_face().to_owned()
+        } else {
+            self.settings.ui_font_family.clone()
+        });
+        let typing = self.typing.sample(
+            &self.search_text,
+            caret_byte,
+            std::time::Instant::now(),
+            search_focused && !search_reduced,
+            |prefix| {
+                if prefix.is_empty() || prefix.contains('\n') {
+                    return 0.0;
+                }
+                let mut style = window.text_style();
+                style.font_family = family.clone();
+                let run = style.to_run(prefix.len());
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(prefix.to_owned().into(), px(field_font_size), &[run], None)
+                        .width,
+                )
+            },
+        );
+        if typing.is_some() {
+            window.request_animation_frame();
+        }
+        let caret = || match typing {
+            Some((offset, _, _)) => div()
+                .flex_shrink_0()
+                .left(px(offset))
+                .w(px(1.0))
+                .h(px(13.0))
+                .bg(rgba(t.text_primary))
+                .into_any_element(),
+            None => blinking_caret("settings-search-caret", t.text_primary, search_focused),
+        };
         let search_value = if self.search_text.is_empty() {
             div()
                 .flex_1()
@@ -1204,13 +1248,7 @@ impl Render for SettingsView {
                 .flex()
                 .items_center()
                 .overflow_hidden()
-                .when(search_focused, |line| {
-                    line.child(blinking_caret(
-                        "settings-search-caret",
-                        t.text_primary,
-                        search_focused,
-                    ))
-                })
+                .when(search_focused, |line| line.child(caret()))
                 .child(
                     div()
                         .whitespace_nowrap()
@@ -1235,15 +1273,22 @@ impl Render for SettingsView {
                     div()
                         .text_size(px(field_font_size))
                         .text_color(rgba(t.text_primary))
-                        .child(text_before.to_owned()),
+                        .child(
+                            text_before[..typing.map_or(caret_byte, |(_, start, _)| start)]
+                                .to_owned(),
+                        ),
                 )
-                .when(search_focused, |line| {
-                    line.child(blinking_caret(
-                        "settings-search-caret",
-                        t.text_primary,
-                        search_focused,
-                    ))
+                .when_some(typing, |line, (_, start, p)| {
+                    line.child(
+                        div()
+                            .text_size(px(field_font_size))
+                            .text_color(rgba(t.text_primary))
+                            .opacity(0.35 + 0.65 * p)
+                            .top(px(2.0 * (1.0 - p)))
+                            .child(text_before[start..].to_owned()),
+                    )
                 })
+                .when(search_focused, |line| line.child(caret()))
                 .child(
                     div()
                         .text_size(px(field_font_size))
@@ -1871,13 +1916,8 @@ impl Render for SettingsView {
         let search_results_panel = if search_overlay_visible && !search_query.is_empty() {
             let results_progress = ((search_progress - 0.12) / 0.88).clamp(0.0, 1.0);
             (results_progress > 0.01).then(|| {
-                let result_blocks = self.render_search_results(
-                    &search_query,
-                    self.search_selected_index,
-                    search_focused,
-                    &t,
-                    cx,
-                );
+                let result_blocks =
+                    self.render_search_results(&search_query, window, search_focused, &t, cx);
                 let results_top = search_current_rect.y
                     + search_current_rect.h
                     + SEARCH_RESULTS_GAP
@@ -2205,13 +2245,7 @@ impl Render for SettingsView {
                 root.border(px(width)).border_color(rgba(root_border_color))
             })
             .bg(rgba(t.canvas_bg))
-            .font_family(SharedString::from(
-                if self.settings.ui_font_family.trim().is_empty() {
-                    fonts::native_ui_face().to_owned()
-                } else {
-                    self.settings.ui_font_family.clone()
-                },
-            ))
+            .font_family(family)
             .text_size(px(fonts::scaled_role_size(TypeRole::Body)))
             .text_color(rgba(t.text_primary))
             .child(titlebar)

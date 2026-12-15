@@ -339,12 +339,13 @@ impl SettingsView {
         &self,
         wid: &'static str,
         in_editor: bool,
+        scale: f32,
         t: &UiTheme,
     ) -> AnyElement {
         div()
             .relative()
             .w_full()
-            .h(px(if in_editor { 116.0 } else { 104.0 }))
+            .h(px(if in_editor { 116.0 } else { 104.0 * scale }))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -363,6 +364,7 @@ impl SettingsView {
     pub(crate) fn render_widget_card(
         &self,
         wid: &'static str,
+        scale: f32,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -388,7 +390,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .flex_1()
-            .min_h(px(if list { 64.0 } else { 52.0 }))
+            .min_h(px((if list { 64.0 } else { 52.0 }) * scale))
             .gap(px(10.0))
             .px(px(14.0))
             .py(px(8.0))
@@ -440,7 +442,7 @@ impl SettingsView {
                     .bg(crate::plainui_theme::rgba_u32_to_hsla(hover).into()),
             );
         if !list {
-            card = card.child(self.widget_preview_stage(wid, false, t));
+            card = card.child(self.widget_preview_stage(wid, false, scale, t));
         }
         let open = cx.listener(move |this, (): &(), _, cx| {
             this.open_widget_editor(WidgetEditor::Widget(wid), cx);
