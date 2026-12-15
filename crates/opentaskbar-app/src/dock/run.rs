@@ -42,6 +42,34 @@ pub(crate) fn collect_live_dock_hwnds(hwnds: &[usize]) -> Vec<usize> {
     hwnds.iter().copied().filter(|&h| h != 0).collect()
 }
 
+pub(crate) fn attention_relay_targets(
+    docks: &[usize],
+    source: usize,
+) -> impl Iterator<Item = usize> + '_ {
+    docks
+        .iter()
+        .copied()
+        .filter(move |&dock| dock != 0 && dock != source)
+}
+
+/// Windows delivers shell hook attention events to the main dock. Post them
+/// to the other docks so they can update their own window slots.
+pub(crate) fn post_attention_relay(source: usize, event: usize, target_hwnd: usize) {
+    DOCK_HWNDS.with_borrow(|docks| {
+        for dock in attention_relay_targets(docks, source) {
+            // SAFETY: this only queues a message to each dock window on the UI thread.
+            unsafe {
+                let _ = PostMessageW(
+                    dock as HWND,
+                    WM_APP_ATTENTION_RELAY,
+                    event,
+                    target_hwnd as LPARAM,
+                );
+            }
+        }
+    });
+}
+
 /// Monitor that owns the active Win tap: foreground window's monitor, falling
 /// back to the cursor's monitor when no foreground window exists.
 #[must_use]
@@ -90,6 +118,8 @@ pub(crate) const WM_APP_GENIE_WINDOW_ACTION: u32 = WM_APP + 0x31;
 /// Global `EVENT_SYSTEM_MINIMIZESTART` (`lparam = 0`) / `EVENT_SYSTEM_MINIMIZEEND`
 /// (`lparam = 1`) notification for external minimize/restore snapshot capture.
 pub(crate) const WM_APP_EXTERNAL_MINIMIZE: u32 = WM_APP + 0x32;
+/// An attention flash or redraw received by the dock that owns the shell hook.
+pub(crate) const WM_APP_ATTENTION_RELAY: u32 = WM_APP + 0x33;
 
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;

@@ -933,6 +933,13 @@ unsafe extern "system" fn dock_wnd_proc(
             state.drain_notification_badges();
             0
         }
+        WM_APP_ATTENTION_RELAY => {
+            // The main dock saw an app flash; show it on this monitor's dock too.
+            if matches!(wparam, HSHELL_FLASH_CODE | HSHELL_REDRAW_CODE) {
+                state.handle_shell_hook(wparam, lparam as usize);
+            }
+            0
+        }
         WM_APP_RECYCLE_BIN_REFRESH => {
             if state.refresh_widgets() {
                 state.update_visuals();

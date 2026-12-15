@@ -562,6 +562,15 @@ pub fn format_short_date_with_weekday(culture: &str, date: &str, weekday: &str) 
     loc::t_fmt_culture(culture, "ClockDayAndShortDateFormat", &[weekday, date])
 }
 
+/// Localized month/day and short weekday. Chinese adds the word 星期 to the short form.
+pub fn format_month_day_weekday(culture: &str, month: u32, day: u32, weekday: &str) -> String {
+    loc::t_fmt_culture(
+        culture,
+        "ClockMonthDayWeekdayFormat",
+        &[&month.to_string(), &day.to_string(), weekday],
+    )
+}
+
 /// Localized weekday name. `index` is 0 = Sunday .. 6 = Saturday (Win32 convention).
 pub fn weekday_name(index: u32) -> String {
     match index {
@@ -776,7 +785,7 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
             format_date_parts(info.year, info.month, info.day, settings.date_format)
         }
         ClockDateStyle::MonthDayWeekday => {
-            format!("{}/{} {}", info.month, info.day, info.weekday_short)
+            format_month_day_weekday(loc::language(), info.month, info.day, &info.weekday_short)
         }
     };
     (time, date)

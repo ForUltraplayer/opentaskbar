@@ -32,6 +32,17 @@ fn redraw_ends_flash_phase(flashes: &mut Vec<(usize, Instant)>, hwnd: usize, now
     now.saturating_duration_since(at) <= ATTENTION_FLASH_PHASE_MAX
 }
 
+/// Only the dock that owns the shell hook forwards attention events.
+/// Redraws between flashes only affect the static highlight.
+fn relays_attention_event(owns_shell_hook: bool, event: usize, animations: bool) -> bool {
+    owns_shell_hook
+        && match event {
+            HSHELL_FLASH_CODE => true,
+            HSHELL_REDRAW_CODE => !animations,
+            _ => false,
+        }
+}
+
 fn window_attention_slot_index(slots: &[DockSlot], hwnd: usize, root: usize) -> Option<usize> {
     slots.iter().position(|slot| {
         slot.windows
@@ -168,6 +179,8 @@ impl DockState {
                 if unsafe { GetForegroundWindow() } as usize == target_hwnd {
                     return;
                 }
+                // Another dock may track a window this dock does not show.
+                self.relay_attention_event(event, target_hwnd);
                 let Some(idx) = self.find_window_attention_slot(target_hwnd) else {
                     return;
                 };
@@ -280,8 +293,21 @@ impl DockState {
                     self.update_visuals();
                 }
             }
-            HSHELL_REDRAW_CODE => self.dim_attention_between_flashes(target_hwnd),
+            HSHELL_REDRAW_CODE => {
+                self.relay_attention_event(event, target_hwnd);
+                self.dim_attention_between_flashes(target_hwnd);
+            }
             _ => {}
+        }
+    }
+
+    fn relay_attention_event(&self, event: usize, target_hwnd: usize) {
+        if relays_attention_event(
+            self.shell_hook_registered,
+            event,
+            self.animations_effective(),
+        ) {
+            crate::dock::run::post_attention_relay(self.hwnd, event, target_hwnd);
         }
     }
 

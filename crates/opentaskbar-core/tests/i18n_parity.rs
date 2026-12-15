@@ -356,6 +356,8 @@ const C3_NEW_KEYS: &[&str] = &[
     "SocialYoutubeApiKeyPlaceholder",
     "SettingDescSocialYoutubeChannel",
     "SettingDescSocialYoutubeApiKey",
+    "StartupElevated",
+    "StartupElevatedDescription",
     // Command Palette / external launcher integration.
     "CommandPaletteCompat",
     "SettingDescCommandPaletteCompat",
@@ -371,6 +373,7 @@ const C3_NEW_KEYS: &[&str] = &[
     "CalendarLongDateFormat",
     "CalendarFullDateFormat",
     "ClockDayAndShortDateFormat",
+    "ClockMonthDayWeekdayFormat",
     "ClockDateLayoutDateFirst",
     "Settings3dAltTab",
     "SettingDescEnable3dAltTab",
@@ -576,18 +579,19 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
 /// the count and fails the gate; adding a real translation only lowers it.
 // Mirrored in `tools/xtask/src/locale.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
-    ("de-DE", 104),
-    ("es-ES", 81),
-    ("fr-FR", 110),
-    ("it-IT", 103),
-    ("ja-JP", 58),
-    ("ko-KR", 57),
-    ("nl-NL", 128),
-    ("pl-PL", 82),
-    ("pt-BR", 99),
-    ("ru-RU", 50),
-    ("tr-TR", 39),
-    ("uk-UA", 52),
+    // The month/day weekday pattern matches en-US where only the abbreviation is shown.
+    ("de-DE", 105),
+    ("es-ES", 82),
+    ("fr-FR", 111),
+    ("it-IT", 104),
+    ("ja-JP", 59),
+    ("ko-KR", 58),
+    ("nl-NL", 129),
+    ("pl-PL", 83),
+    ("pt-BR", 100),
+    ("ru-RU", 51),
+    ("tr-TR", 40),
+    ("uk-UA", 53),
     ("zh-CN", 48),
     ("zh-TW", 44),
 ];

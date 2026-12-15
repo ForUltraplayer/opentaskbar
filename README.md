@@ -86,6 +86,8 @@ You need Windows 10 (version 2004 or newer) or Windows 11. See [Installing](docs
 
 To change the language or the look, open **Settings → Appearance**. There are 15 languages, including Traditional Chinese (Taiwan); see [Languages](docs/guides/localization.md).
 
+If you have trouble restoring windows that run as administrator, the MSI and portable builds offer an optional sign-in prompt. In **Settings → Preferences**, enable **Start with Windows**, then **Request administrator privileges at sign-in**. Windows asks for approval at each sign-in. Decline to start with standard permissions. Leave this off unless needed, as apps launched by an elevated dock may inherit its privileges. Manual launches are unchanged.
+
 ## Privacy and license
 
 OpenTaskbar doesn't collect anything about you. The portable build checks for updates by default; turn that off in Settings if you don't want the check. Otherwise it only goes online when you turn on a feature that needs it, such as weather, and your credentials stay on your computer. See [PRIVACY.md](PRIVACY.md). It's free under the MIT license — see [LICENSE](LICENSE).

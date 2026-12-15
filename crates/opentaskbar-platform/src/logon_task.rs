@@ -14,7 +14,8 @@ use std::time::Duration;
 use opentaskbar_core::log;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
-    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
+    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+    TASK_RUNLEVEL_LUA, TaskScheduler,
 };
 use windows::core::{BSTR, HRESULT, Interface};
 
@@ -238,6 +239,22 @@ pub(crate) fn register_task_xml(
     }
 }
 
+/// Preserve a run level explicitly configured in Task Scheduler. In
+/// particular, never copy it onto a replacement executable from HKCU.
+fn can_refresh(folder: &ITaskFolder, name: &str) -> windows::core::Result<bool> {
+    // SAFETY: the calling thread holds a COM apartment. The returned
+    // interfaces own their references and the run level is a local out value.
+    unsafe {
+        let task = match folder.GetTask(&BSTR::from(name)) {
+            Err(error) if error.code().0 == ERROR_FILE_NOT_FOUND => return Ok(true),
+            result => result?,
+        };
+        let mut level = TASK_RUNLEVEL_LUA;
+        task.Definition()?.Principal()?.RunLevel(&raw mut level)?;
+        Ok(level == TASK_RUNLEVEL_LUA)
+    }
+}
+
 /// Creates or updates the logon task for `executable`. Failures are logged:
 /// the Run key remains a working (slower) startup path.
 pub fn register(executable: &str) {
@@ -254,7 +271,13 @@ pub fn register(executable: &str) {
         log::warn("Logon task not registered: COM initialization failed.");
         return;
     };
-    let result = root_folder().and_then(|folder| register_task_xml(&folder, &task_name(), &xml));
+    let name = task_name();
+    let result = root_folder().and_then(|folder| {
+        if can_refresh(&folder, &name)? {
+            register_task_xml(&folder, &name, &xml)?;
+        }
+        Ok(())
+    });
     if let Err(error) = result {
         log::warn(format!("Logon task registration failed: {error}"));
     }

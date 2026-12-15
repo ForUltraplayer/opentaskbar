@@ -552,7 +552,6 @@ impl SettingsView {
             }
             .into_any_element(),
             setting_section(loc::t("SectionSystem"), {
-                #[cfg_attr(feature = "store", allow(unused_mut))]
                 let mut rows: Vec<AnyElement> = vec![
                     self.setting_row(
                         Some("Language"),
@@ -601,6 +600,8 @@ impl SettingsView {
                                     let (enabled, error) =
                                         resolve_startup_toggle(next, write_error, observed);
                                     this.startup_enabled = enabled;
+                                    this.startup_elevated =
+                                        enabled && startup_registration::elevated();
                                     this.startup_status = error.map(loc::t).unwrap_or_default();
                                     cx.notify();
                                 }),
@@ -610,30 +611,72 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     )
                     .into_any_element(),
-                    div()
-                        .w_full()
-                        .text_size(px(fonts::scaled_size(12.0)))
-                        .text_color(rgba(t.text_secondary))
-                        .child(self.startup_status.clone())
-                        .into_any_element(),
-                    self.setting_row(
-                        Some("CommandPaletteCompat"),
+                ];
+                if self.startup_enabled && startup_registration::supports_elevated_startup() {
+                    rows.push(self.setting_row(
+                        None,
                         t,
-                        Some("\u{E756}"),
-                        loc::t("CommandPaletteCompat"),
-                        Some(loc::t("SettingDescCommandPaletteCompat").into()),
+                        Some("\u{EA18}"),
+                        loc::t("StartupElevated"),
+                        Some(loc::t("StartupElevatedDescription").into()),
                         self.bool_switch(
-                            "sw-command-palette-compat",
+                            "sw-startup-elevated",
                             t,
-                            BoolSwitchBinding::Field {
-                                checked: self.settings.command_palette_compat_enabled,
-                                field: |s| &mut s.command_palette_compat_enabled,
+                            BoolSwitchBinding::Custom {
+                                checked: self.startup_elevated,
+                                on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                    let next = !this.startup_elevated;
+                                    let write_error = startup_registration::set_elevated(next);
+                                    let (enabled, read_error) = startup_registration::read();
+                                    if read_error.is_none() {
+                                        this.startup_enabled = enabled;
+                                    }
+                                    let observed = (
+                                        this.startup_enabled && startup_registration::elevated(),
+                                        None,
+                                    );
+                                    let (elevated, error) =
+                                        resolve_startup_toggle(next, write_error, observed);
+                                    this.startup_elevated = elevated;
+                                    this.startup_status =
+                                        error.or(read_error).map(loc::t).unwrap_or_default();
+                                    cx.notify();
+                                }),
                             },
                             cx,
                         ),
                         SettingRowLayout::Inline,
+                    ));
+                }
+                if !self.startup_status.is_empty() {
+                    rows.push(
+                        div()
+                            .w_full()
+                            .px(px(16.0))
+                            .pb(px(8.0))
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_color(rgba(t.text_secondary))
+                            .child(self.startup_status.clone())
+                            .into_any_element(),
+                    );
+                }
+                rows.push(self.setting_row(
+                    Some("CommandPaletteCompat"),
+                    t,
+                    Some("\u{E756}"),
+                    loc::t("CommandPaletteCompat"),
+                    Some(loc::t("SettingDescCommandPaletteCompat").into()),
+                    self.bool_switch(
+                        "sw-command-palette-compat",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.command_palette_compat_enabled,
+                            field: |s| &mut s.command_palette_compat_enabled,
+                        },
+                        cx,
                     ),
-                ];
+                    SettingRowLayout::Inline,
+                ));
                 if opentaskbar_platform::uri_protocol::is_supported()
                     || opentaskbar_platform::app_identity::is_packaged()
                 {

@@ -1102,6 +1102,7 @@ pub struct SettingsView {
     pub(crate) page_slide_direction: f32,
     pub open_dropdown: Option<String>,
     pub startup_enabled: bool,
+    pub(crate) startup_elevated: bool,
     /// Localized error key from the last startup write/read (empty when both succeeded).
     pub startup_status: String,
     pub uri_protocol_registered: bool,
