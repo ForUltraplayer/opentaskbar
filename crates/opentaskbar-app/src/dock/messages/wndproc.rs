@@ -287,6 +287,11 @@ unsafe extern "system" fn dock_wnd_proc(
                 mark_vsync_dropped(hwnd as usize);
             }
         }
+        if msg == WM_APP_DISMISS_POPUPS {
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            return 0;
+        }
         if msg == WM_APP_GENIE_WINDOW_ACTION {
             // Dismiss any modal flyout or context menu holding `DockWndProcGuard`
             // and re-post the Genie action once the guard unwinds so queued
@@ -849,6 +854,11 @@ unsafe extern "system" fn dock_wnd_proc(
             for command in crate::dock::run::drain_external_commands() {
                 state.execute_external_command(command);
             }
+            0
+        }
+        WM_APP_DISMISS_POPUPS => {
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
             0
         }
         WM_APP_GENIE_WINDOW_ACTION => {

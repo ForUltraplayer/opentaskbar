@@ -244,10 +244,6 @@ const ESCAPE_LONG_HOLD_MS: u128 = 100;
 pub(crate) const ESCAPE_BURST_GUARD_MS: u64 = 300;
 
 thread_local! {
-    /// `WH_KEYBOARD_LL` Escape hook state on the dock UI thread: the hook
-    /// forwarding Escape (`WM_APP_DOCK_ESCAPE`) while a dock item drag is active.
-    pub(crate) static ESCAPE_HOOK: std::cell::Cell<HHOOK> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
     /// Dock windows that currently have an active or armed item drag.
     static DRAG_ACTIVE_DOCKS: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -292,6 +288,24 @@ pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 /// `DOCK_HWNDS` is populated and cleared so `notify_start_menu_state_changed`
 /// can safely post wake messages from any caller (including WinEvent callbacks).
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Posts `WM_APP_DISMISS_POPUPS` to every live dock window so any open flyout
+/// or context menu closes immediately (for example, when 3D Alt+Tab opens).
+pub(crate) fn dismiss_active_popups() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: HWNDs were published by live dock windows on their UI thread;
+        // `PostMessageW` is thread-safe and safely fails if a window already closed.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_DISMISS_POPUPS, 0, 0);
+        }
+    }
+}
 
 /// Wakes every active dock window to repaint widget chips immediately after a
 /// background telemetry worker (such as wireless battery probing) publishes
@@ -699,7 +713,17 @@ pub fn sync_island_alert_forwarding(settings: &DockSettings) {
     }
 }
 
-/// Installs or removes the global `WH_KEYBOARD_LL` hook on the dock UI thread.
+/// Win32 thread ID of the dock UI thread, used by `escape_cancel_hook` (which
+/// runs on `DockHookThread`) to detect whether the foreground window belongs to
+/// the dock UI thread.
+static DOCK_UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+/// Win32 thread ID of the dedicated `DockHookThread` (`0` when stopped).
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+const WM_HOOK_SYNC_KEYBOARD: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 1;
+const WM_HOOK_SYNC_ESCAPE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 2;
+
+/// Installs or removes the global `WH_KEYBOARD_LL` hook on the dedicated
+/// [`DockHookThread`].
 /// The hook serves three consumers: the Win-key dock reveal (gated per event by
 /// `WIN_KEY_REVEAL_GATE`, so keystrokes are ignored while the setting is off),
 /// the `Win+1..9` dock slot shortcuts, and the hardware volume keys routed to
@@ -707,64 +731,40 @@ pub fn sync_island_alert_forwarding(settings: &DockSettings) {
 /// so the hook is installed only while at least one of these features is
 /// enabled, and removed as soon as none is.
 pub fn sync_keyboard_hook(enabled: bool) {
-    KEYBOARD_HOOK.with(|slot| {
-        let current = slot.get();
-        if enabled {
-            if current.is_null() {
-                WIN_KEY_ALONE.with(|flag| flag.set(false));
-                BUFFERED_WIN_KEY.with(|slot| slot.set(None));
-                let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-                let hook =
-                    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_key_hook), hinstance, 0) };
-                slot.set(hook);
-            }
-        } else {
-            WIN_KEY_ALONE.with(|flag| flag.set(false));
-            // A buffered press whose keyup will now pass unanswered must not
-            // leak into the next press after the hook is reinstalled.
-            BUFFERED_WIN_KEY.with(|slot| slot.set(None));
-            if !current.is_null() {
-                unsafe {
-                    let _ = UnhookWindowsHookEx(current);
-                }
-                slot.set(std::ptr::null_mut());
-            }
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: `tid` is the live `DockHookThread` message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_HOOK_SYNC_KEYBOARD,
+                usize::from(enabled),
+                0,
+            );
         }
-    });
+    }
 }
 
-/// Installs or removes the dedicated `WH_KEYBOARD_LL` hook that routes Escape to
-/// the dock windows (`WM_APP_DOCK_ESCAPE`) while a dock item drag is active (see
-/// [`sync_escape_hook_for_drag`]). A dock slot drag keeps `WM_MOUSEACTIVATE` at
-/// `MA_NOACTIVATE`, so the dock never owns `WM_KEYDOWN` while dragging and
-/// cannot rely on [`win_key_hook`] (installed only for its optional features).
-/// Failure is non-fatal and logged: every other Escape path keeps working.
+/// Installs or removes the dedicated `WH_KEYBOARD_LL` hook on [`DockHookThread`]
+/// that routes Escape to the dock windows (`WM_APP_DOCK_ESCAPE`) while a dock
+/// item drag is active (see [`sync_escape_hook_for_drag`]). A dock slot drag
+/// keeps `WM_MOUSEACTIVATE` at `MA_NOACTIVATE`, so the dock never owns
+/// `WM_KEYDOWN` while dragging and cannot rely on [`win_key_hook`] (installed
+/// only for its optional features). Failure is non-fatal and logged: every
+/// other Escape path keeps working.
 pub fn sync_escape_hook(enabled: bool) {
-    ESCAPE_HOOK.with(|slot| {
-        let current = slot.get();
-        if enabled {
-            if current.is_null() {
-                LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
-                let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-                let hook = unsafe {
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(escape_cancel_hook), hinstance, 0)
-                };
-                if hook.is_null() {
-                    // SAFETY: reading the last-error code set by the failed hook call.
-                    let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-                    opentaskbar_core::log::warn(format!(
-                        "Escape keyboard hook install failed (0x{error:08X}); Esc cannot cancel a dock drag."
-                    ));
-                }
-                slot.set(hook);
-            }
-        } else if !current.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(current);
-            }
-            slot.set(std::ptr::null_mut());
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: `tid` is the live `DockHookThread` message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_HOOK_SYNC_ESCAPE,
+                usize::from(enabled),
+                0,
+            );
         }
-    });
+    }
 }
 
 thread_local! {
@@ -840,25 +840,26 @@ pub unsafe extern "system" fn escape_cancel_hook(
     let mut pid = 0u32;
     let foreground = unsafe { GetForegroundWindow() };
     let foreground_thread = unsafe { GetWindowThreadProcessId(foreground, &mut pid) };
-    let current_thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
-    // The hook runs on the dock UI thread, so a foreground window created on this
-    // very thread is one of our dock/island/settings windows handling Escape itself.
+    let dock_ui_thread = DOCK_UI_THREAD_ID.load(Ordering::Relaxed);
+    // A foreground window created on the dock UI thread is one of our
+    // dock/island/settings windows handling Escape itself.
     let own_window = !foreground.is_null()
+        && dock_ui_thread != 0
         && keyboard_escape_owns_foreground(
             foreground_thread,
-            current_thread,
+            dock_ui_thread,
             pid,
             std::process::id(),
         );
-    if !own_window {
-        DOCK_HWNDS.with(|list| {
-            for hwnd in list.borrow().iter() {
-                // SAFETY: `hwnd` is a live dock window created on this UI thread.
+    if !own_window && let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+        for hwnd in list.iter() {
+            if *hwnd != 0 {
+                // SAFETY: `hwnd` is a live dock window; `PostMessageW` is thread-safe.
                 unsafe {
                     let _ = PostMessageW(*hwnd as HWND, WM_APP_DOCK_ESCAPE, 0, 0);
                 }
             }
-        });
+        }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -875,12 +876,14 @@ pub struct KbdLlHookStruct {
 /// Whether any live dock window sits on `target_monitor` (`0` matches every
 /// dock, mirroring the snapshotted-monitor fallback in the wndproc handlers).
 fn dock_owns_monitor(target_monitor: usize) -> bool {
-    DOCK_HWNDS.with(|list| {
-        list.borrow().iter().any(|hwnd| {
-            target_monitor == 0
+    let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() else {
+        return false;
+    };
+    list.iter().any(|hwnd| {
+        *hwnd != 0
+            && (target_monitor == 0
                 || unsafe { MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST) as usize }
-                    == target_monitor
-        })
+                    == target_monitor)
     })
 }
 
@@ -1080,30 +1083,26 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     LAST_WIN_REVEAL_POST.with(|slot| slot.set(Some(now)));
                     // One reveal + one toggle, then `return 1` before
                     // the gated branch below: neither message double-posts.
-                    DOCK_HWNDS.with(|list| {
-                        for hwnd in list.borrow().iter() {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    *hwnd as HWND,
-                                    WM_APP_WINKEY_REVEAL,
-                                    buffered.monitor,
-                                    0,
-                                );
+                    if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+                        for hwnd in list.iter() {
+                            if *hwnd != 0 {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        *hwnd as HWND,
+                                        WM_APP_WINKEY_REVEAL,
+                                        buffered.monitor,
+                                        0,
+                                    );
+                                    let _ = PostMessageW(
+                                        *hwnd as HWND,
+                                        WM_APP_WINKEY_START_TOGGLE,
+                                        buffered.monitor,
+                                        0,
+                                    );
+                                }
                             }
                         }
-                    });
-                    DOCK_HWNDS.with(|list| {
-                        for hwnd in list.borrow().iter() {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    *hwnd as HWND,
-                                    WM_APP_WINKEY_START_TOGGLE,
-                                    buffered.monitor,
-                                    0,
-                                );
-                            }
-                        }
-                    });
+                    }
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
                     opentaskbar_core::log::result(
                         "WinKeyStartToggle",
@@ -1165,9 +1164,13 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                 _ => None,
             };
             if let Some(action) = volume_action {
-                let primary = DOCK_HWNDS.with(|list| list.borrow().first().copied().unwrap_or(0));
+                let primary = ACTIVE_DOCK_HWNDS
+                    .try_lock()
+                    .ok()
+                    .and_then(|list| list.first().copied())
+                    .unwrap_or(0);
                 if primary != 0 {
-                    // SAFETY: `primary` is our live primary dock HWND on this UI thread.
+                    // SAFETY: `primary` is our live primary dock HWND; `PostMessageW` is thread-safe.
                     unsafe {
                         let _ = PostMessageW(primary as HWND, WM_APP_VOLUME_KEY, action, 0);
                     }
@@ -1200,7 +1203,11 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         {
             WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
             let shift_held = isize::from(shift_down < 0);
-            let primary = DOCK_HWNDS.with(|list| list.borrow().first().copied().unwrap_or(0));
+            let primary = ACTIVE_DOCK_HWNDS
+                .try_lock()
+                .ok()
+                .and_then(|list| list.first().copied())
+                .unwrap_or(0);
             if primary != 0 {
                 // Inject a harmless unassigned key so releasing `Win` after we swallow
                 // the digit does not cause Windows to open the Start menu.
@@ -1257,9 +1264,9 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                             false
                         }
                     });
-                    if allowed {
-                        DOCK_HWNDS.with(|list| {
-                            for hwnd in list.borrow().iter() {
+                    if allowed && let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+                        for hwnd in list.iter() {
+                            if *hwnd != 0 {
                                 unsafe {
                                     let _ = PostMessageW(
                                         *hwnd as HWND,
@@ -1269,7 +1276,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                                     );
                                 }
                             }
-                        });
+                        }
                         // No Start toggle here: alone taps that meet the
                         // toggle conditions were buffered at keydown and
                         // already answered (reveal + toggle, both swallowed)
@@ -1561,30 +1568,28 @@ pub unsafe extern "system" fn edge_reveal_hook(
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
-struct MouseHookThread {
+struct DockHookThread {
     thread_id: u32,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
-impl MouseHookThread {
+impl DockHookThread {
     fn start() -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
         let join = std::thread::Builder::new()
-            .name("dock-mouse-hook".into())
+            .name("dock-input-hook".into())
             .spawn(move || {
-                // SAFETY: installs low-level mouse hooks on a dedicated message-only
-                // thread so dock UI/GPU work never stalls Windows LowLevelHooksTimeout
-                // or causes system-wide pointer/scroll micro-stutters.
+                // SAFETY: installs low-level mouse and keyboard hooks on a dedicated
+                // message-only thread so dock UI/GPU work never stalls Windows
+                // LowLevelHooksTimeout or causes system-wide input micro-stutters.
                 unsafe {
                     let hinstance = GetModuleHandleW(std::ptr::null());
                     let wheel_hook: HHOOK =
                         SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0);
                     let edge_hook: HHOOK =
                         SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0);
-                    if wheel_hook.is_null() && edge_hook.is_null() {
-                        let _ = tx.send(None);
-                        return;
-                    }
+                    let mut keyboard_hook: HHOOK = std::ptr::null_mut();
+                    let mut escape_hook: HHOOK = std::ptr::null_mut();
                     let mut msg: MSG = std::mem::zeroed();
                     // Force message queue creation before publishing the thread ID.
                     windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(
@@ -1594,12 +1599,66 @@ impl MouseHookThread {
                         windows_sys::Win32::UI::WindowsAndMessaging::WM_USER,
                         windows_sys::Win32::UI::WindowsAndMessaging::PM_NOREMOVE,
                     );
-                    let _ = tx.send(Some(
-                        windows_sys::Win32::System::Threading::GetCurrentThreadId(),
-                    ));
+                    let tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+                    HOOK_THREAD_ID.store(tid, Ordering::Release);
+                    let _ = tx.send(Some(tid));
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_KEYBOARD {
+                            let enabled = msg.wParam != 0;
+                            WIN_KEY_ALONE.with(|flag| flag.set(false));
+                            WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+                            // A buffered press whose keyup will now pass unanswered must not
+                            // leak into the next press after the hook is reinstalled.
+                            BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+                            if enabled {
+                                if keyboard_hook.is_null() {
+                                    keyboard_hook = SetWindowsHookExW(
+                                        WH_KEYBOARD_LL,
+                                        Some(win_key_hook),
+                                        hinstance,
+                                        0,
+                                    );
+                                }
+                            } else if !keyboard_hook.is_null() {
+                                let _ = UnhookWindowsHookEx(keyboard_hook);
+                                keyboard_hook = std::ptr::null_mut();
+                            }
+                            continue;
+                        }
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_ESCAPE {
+                            let enabled = msg.wParam != 0;
+                            LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
+                            if enabled {
+                                if escape_hook.is_null() {
+                                    escape_hook = SetWindowsHookExW(
+                                        WH_KEYBOARD_LL,
+                                        Some(escape_cancel_hook),
+                                        hinstance,
+                                        0,
+                                    );
+                                    if escape_hook.is_null() {
+                                        let error =
+                                            windows_sys::Win32::Foundation::GetLastError();
+                                        opentaskbar_core::log::warn(format!(
+                                            "Escape keyboard hook install failed (0x{error:08X}); Esc cannot cancel a dock drag."
+                                        ));
+                                    }
+                                }
+                            } else if !escape_hook.is_null() {
+                                let _ = UnhookWindowsHookEx(escape_hook);
+                                escape_hook = std::ptr::null_mut();
+                            }
+                            continue;
+                        }
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
+                    }
+                    HOOK_THREAD_ID.store(0, Ordering::Release);
+                    if !keyboard_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(keyboard_hook);
+                    }
+                    if !escape_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(escape_hook);
                     }
                     if !wheel_hook.is_null() {
                         let _ = UnhookWindowsHookEx(wheel_hook);
@@ -1621,8 +1680,9 @@ impl MouseHookThread {
     }
 }
 
-impl Drop for MouseHookThread {
+impl Drop for DockHookThread {
     fn drop(&mut self) {
+        HOOK_THREAD_ID.store(0, Ordering::Release);
         // SAFETY: `thread_id` is a live Win32 thread with a message queue.
         unsafe {
             let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
@@ -2163,7 +2223,11 @@ pub fn run(mut settings: DockSettings) {
         if let Some((main_hwnd, _)) = created.first() {
             register_global_hotkeys(*main_hwnd as HWND, &settings);
         }
-        let mouse_hook_thread = MouseHookThread::start();
+        DOCK_UI_THREAD_ID.store(
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() },
+            Ordering::Relaxed,
+        );
+        let hook_thread = DockHookThread::start();
         // The Escape hook is installed on demand when a dock item drag starts.
         set_tray_keyboard_gate(&settings);
         sync_keyboard_hook(keyboard_hook_required_for(&settings));
@@ -2191,9 +2255,9 @@ pub fn run(mut settings: DockSettings) {
             settings_ui::close_spawned_settings_windows();
         }
 
-        drop(mouse_hook_thread);
         sync_keyboard_hook(false);
         clear_escape_hook_drags();
+        drop(hook_thread);
         if !alert_hook.is_null() {
             unsafe {
                 let _ = UnhookWinEvent(alert_hook);

@@ -802,6 +802,7 @@ fn handle(
         if let Some(session) = slot {
             session.navigate(step)?;
         } else {
+            crate::dock::run::dismiss_active_popups();
             *slot = Session::start(hwnd, step)?;
             if slot.is_none() {
                 ACTIVE.store(false, Ordering::Release);

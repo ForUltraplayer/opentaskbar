@@ -294,6 +294,8 @@ const WM_APP_WINKEY_START_TOGGLE: u32 = WM_APP + 0x30;
 const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
 /// Rebuild theme-dependent surfaces outside the synchronous Windows broadcast.
 const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;
+/// Dismiss any active flyout or context menu (e.g. when 3D Alt+Tab opens).
+const WM_APP_DISMISS_POPUPS: u32 = WM_APP + 0x34;
 /// Folder snapshot cache TTL for stack hover tooltips and instant stack flyout opens.
 const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).
@@ -329,9 +331,6 @@ thread_local! {
 }
 thread_local! {
     static WIN_KEY_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Active `WH_KEYBOARD_LL` hook handle on the dock UI thread (null when Win-key reveal is off).
-    pub(super) static KEYBOARD_HOOK: std::cell::Cell<HHOOK> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
 
     /// Physical left button must still be down when an Escape cancels a drag;
     /// the flag then survives until that release is answered and swallowed.
