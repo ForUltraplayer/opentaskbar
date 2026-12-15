@@ -45,6 +45,7 @@
     "LanguageDescription": "選擇 OpenTaskbar 使用的語言。",
     "ClockDateFormat": "日期格式",
     "ClockDayAndShortDateFormat": "{1} 週{0}",
+    "ClockMonthDayWeekdayFormat": "{0}/{1} 星期{2}",
     "SettingsPageDockDescription": "調整 Dock 版面配置，以及 Dock 在各顯示器上的行為。",
     "SettingsPageWidgetsDescription": "選擇要顯示在 Dock 上的小工具並進行設定。",
     "SettingsPageThemesDescription": "自訂 Dock 的色彩、材質、主題和動畫。",

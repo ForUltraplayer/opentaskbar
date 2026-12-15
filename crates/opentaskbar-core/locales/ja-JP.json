@@ -45,6 +45,7 @@
     "LanguageDescription": "OpenTaskbar の言語を選択します。",
     "ClockDateFormat": "日付形式",
     "ClockDayAndShortDateFormat": "{0} {1}",
+    "ClockMonthDayWeekdayFormat": "{0}/{1} {2}",
     "SettingsPageDockDescription": "ドックのレイアウトと画面での動作を調整します。",
     "SettingsPageWidgetsDescription": "ドックに表示するウィジェットを選択して設定します。",
     "SettingsPageThemesDescription": "ドックの色、マテリアル、テーマ、アニメーションをカスタマイズします。",

@@ -45,6 +45,7 @@
     "LanguageDescription": "Choose the language used by OpenTaskbar.",
     "ClockDateFormat": "Date format",
     "ClockDayAndShortDateFormat": "{0} {1}",
+    "ClockMonthDayWeekdayFormat": "{0}/{1} {2}",
     "SettingsPageDockDescription": "Adjust the dock layout and how it behaves on your displays.",
     "SettingsPageWidgetsDescription": "Choose which widgets appear on the dock and configure them.",
     "SettingsPageThemesDescription": "Customize dock colors, materials, themes, and animations.",

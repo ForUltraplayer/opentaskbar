@@ -45,6 +45,7 @@
     "LanguageDescription": "OpenTaskbar dilini seçin.",
     "ClockDateFormat": "Tarih biçimi",
     "ClockDayAndShortDateFormat": "{0} {1}",
+    "ClockMonthDayWeekdayFormat": "{0}/{1} {2}",
     "SettingsPageDockDescription": "Dock düzenini ve ekranlarınızdaki davranışını ayarlayın.",
     "SettingsPageWidgetsDescription": "Dock'ta hangi widget'ların görüneceğini seçin ve yapılandırın.",
     "SettingsPageThemesDescription": "Dock renklerini, malzemelerini, temalarını ve animasyonlarını özelleştirin.",

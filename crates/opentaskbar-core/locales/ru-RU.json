@@ -45,6 +45,7 @@
     "LanguageDescription": "Выберите язык OpenTaskbar.",
     "ClockDateFormat": "Формат даты",
     "ClockDayAndShortDateFormat": "{0} {1}",
+    "ClockMonthDayWeekdayFormat": "{0}/{1} {2}",
     "SettingsPageDockDescription": "Настройте расположение дока и его поведение на мониторах.",
     "SettingsPageWidgetsDescription": "Выберите, какие виджеты отображаются в доке, и настройте их.",
     "SettingsPageThemesDescription": "Настройте цвета, материалы, темы и анимации дока.",
