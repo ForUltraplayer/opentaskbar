@@ -35,6 +35,11 @@ impl Drop for DockWndProcGuard {
                 let _ = PostMessageW(hwnd as HWND, WM_APP_VSYNC, 0, 0);
             }
         }
+        if take_genie_action_dropped(hwnd) {
+            unsafe {
+                let _ = PostMessageW(hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0);
+            }
+        }
     }
 }
 

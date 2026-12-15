@@ -350,28 +350,41 @@ thread_local! {
     static VSYNC_REPOST_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VSYNC_DROPPED_HWNDS: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    /// Active dock window handles on this UI thread for `WH_MOUSE_LL` wheel routing.
-    static DOCK_HWNDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Dynamic Island windows that also receive the hook's wheel route. Kept apart
-    /// from `DOCK_HWNDS` so islands never get the dock's private `WM_APP` messages.
-    static ISLAND_WHEEL_HWNDS: std::cell::RefCell<Vec<usize>> =
+    /// Records dock windows that received `WM_APP_GENIE_WINDOW_ACTION` while a
+    /// modal flyout or context menu held `DockWndProcGuard`, so the outermost
+    /// guard re-posts the action once the modal loop unwinds.
+    static GENIE_ACTION_DROPPED_HWNDS: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Active dock window handles on this UI thread.
+    static DOCK_HWNDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+
+/// Dynamic Island windows that also receive the dedicated mouse-hook thread's
+/// wheel route. Kept apart from `ACTIVE_DOCK_HWNDS` so islands never get the
+/// dock's private `WM_APP` messages.
+pub(super) static ACTIVE_ISLAND_WHEEL_HWNDS: std::sync::Mutex<Vec<usize>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Registers a Dynamic Island window (created on this dock UI thread) for
 /// `WH_MOUSE_LL` wheel routing, so wheel input reaches the `WS_EX_NOACTIVATE`
 /// island even when Windows "scroll inactive windows" is off.
 pub(super) fn register_island_wheel_hwnd(hwnd: usize) {
-    ISLAND_WHEEL_HWNDS.with(|list| {
-        let mut list = list.borrow_mut();
-        if hwnd != 0 && !list.contains(&hwnd) {
-            list.push(hwnd);
-        }
-    });
+    if hwnd == 0 {
+        return;
+    }
+    let mut list = ACTIVE_ISLAND_WHEEL_HWNDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !list.contains(&hwnd) {
+        list.push(hwnd);
+    }
 }
 
 pub(super) fn unregister_island_wheel_hwnd(hwnd: usize) {
-    ISLAND_WHEEL_HWNDS.with(|list| list.borrow_mut().retain(|&h| h != hwnd));
+    let mut list = ACTIVE_ISLAND_WHEEL_HWNDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|&h| h != hwnd);
 }
 
 const EVENT_SYSTEM_ALERT: u32 = 0x0010;

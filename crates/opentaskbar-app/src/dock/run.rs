@@ -1445,26 +1445,26 @@ pub unsafe extern "system" fn mouse_wheel_hook(
         let delta = ((info.mouseData >> 16) & 0xffff) as u16;
         let payload = ((delta as usize) << 1) | usize::from(msg == WM_MOUSEHWHEEL);
         let point = layout::pack_cursor_point(info.pt.x, info.pt.y);
-        DOCK_HWNDS.with(|list| {
-            for hwnd in list.borrow().iter() {
+        if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+            for &hwnd in list.iter() {
                 unsafe {
                     let _ =
-                        PostMessageW(*hwnd as HWND, WM_APP_WHEEL_ROUTE, payload, point as LPARAM);
+                        PostMessageW(hwnd as HWND, WM_APP_WHEEL_ROUTE, payload, point as LPARAM);
                 }
             }
-        });
-        ISLAND_WHEEL_HWNDS.with(|list| {
-            for hwnd in list.borrow().iter() {
+        }
+        if let Ok(list) = ACTIVE_ISLAND_WHEEL_HWNDS.try_lock() {
+            for &hwnd in list.iter() {
                 unsafe {
                     let _ = PostMessageW(
-                        *hwnd as HWND,
+                        hwnd as HWND,
                         dynamic_island::WM_APP_ISLAND_WHEEL_ROUTE,
                         payload,
                         point as LPARAM,
                     );
                 }
             }
-        });
+        }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -1506,16 +1506,93 @@ pub unsafe extern "system" fn edge_reveal_hook(
         if due {
             let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
             let point = layout::pack_cursor_point(info.pt.x, info.pt.y);
-            DOCK_HWNDS.with(|list| {
-                for hwnd in list.borrow().iter() {
+            if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+                for &hwnd in list.iter() {
                     unsafe {
-                        let _ = PostMessageW(*hwnd as HWND, WM_APP_EDGE_REVEAL, 0, point as LPARAM);
+                        let _ = PostMessageW(hwnd as HWND, WM_APP_EDGE_REVEAL, 0, point as LPARAM);
                     }
                 }
-            });
+            }
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+struct MouseHookThread {
+    thread_id: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MouseHookThread {
+    fn start() -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
+        let join = std::thread::Builder::new()
+            .name("dock-mouse-hook".into())
+            .spawn(move || {
+                // SAFETY: installs low-level mouse hooks on a dedicated message-only
+                // thread so dock UI/GPU work never stalls Windows LowLevelHooksTimeout
+                // or causes system-wide pointer/scroll micro-stutters.
+                unsafe {
+                    let hinstance = GetModuleHandleW(std::ptr::null());
+                    let wheel_hook: HHOOK =
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0);
+                    let edge_hook: HHOOK =
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0);
+                    if wheel_hook.is_null() && edge_hook.is_null() {
+                        let _ = tx.send(None);
+                        return;
+                    }
+                    let mut msg: MSG = std::mem::zeroed();
+                    // Force message queue creation before publishing the thread ID.
+                    windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                        &mut msg,
+                        std::ptr::null_mut(),
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_USER,
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_USER,
+                        windows_sys::Win32::UI::WindowsAndMessaging::PM_NOREMOVE,
+                    );
+                    let _ = tx.send(Some(
+                        windows_sys::Win32::System::Threading::GetCurrentThreadId(),
+                    ));
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if !wheel_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(wheel_hook);
+                    }
+                    if !edge_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(edge_hook);
+                    }
+                }
+            })
+            .ok()?;
+        let Some(thread_id) = rx.recv().ok().flatten() else {
+            let _ = join.join();
+            return None;
+        };
+        Some(Self {
+            thread_id,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for MouseHookThread {
+    fn drop(&mut self) {
+        // SAFETY: `thread_id` is a live Win32 thread with a message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                self.thread_id,
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                0,
+                0,
+            );
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
 }
 
 pub fn external_file_drag_active() -> bool {
@@ -2043,10 +2120,7 @@ pub fn run(mut settings: DockSettings) {
         if let Some((main_hwnd, _)) = created.first() {
             register_global_hotkeys(*main_hwnd as HWND, &settings);
         }
-        let wheel_hook: HHOOK =
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0) };
-        let edge_hook: HHOOK =
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0) };
+        let mouse_hook_thread = MouseHookThread::start();
         // The Escape hook is installed on demand when a dock item drag starts.
         set_tray_keyboard_gate(&settings);
         sync_keyboard_hook(keyboard_hook_required_for(&settings));
@@ -2074,16 +2148,7 @@ pub fn run(mut settings: DockSettings) {
             settings_ui::close_spawned_settings_windows();
         }
 
-        if !wheel_hook.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(wheel_hook);
-            }
-        }
-        if !edge_hook.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(edge_hook);
-            }
-        }
+        drop(mouse_hook_thread);
         sync_keyboard_hook(false);
         clear_escape_hook_drags();
         if !alert_hook.is_null() {

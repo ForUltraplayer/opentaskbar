@@ -287,6 +287,15 @@ unsafe extern "system" fn dock_wnd_proc(
                 mark_vsync_dropped(hwnd as usize);
             }
         }
+        if msg == WM_APP_GENIE_WINDOW_ACTION {
+            // Dismiss any modal flyout or context menu holding `DockWndProcGuard`
+            // and re-post the Genie action once the guard unwinds so queued
+            // Alt+Tab window switches are never stranded.
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            mark_genie_action_dropped(hwnd as usize);
+            return 0;
+        }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     if msg == WM_CREATE {

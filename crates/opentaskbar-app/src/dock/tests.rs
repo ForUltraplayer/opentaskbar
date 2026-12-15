@@ -5404,3 +5404,32 @@ fn shell_glyph_surface_and_origin_stay_device_pixel_aligned_across_dpis() {
     let animated = flyouts::shell_glyph_origin_px(10.0, 48.0, 33.0 * 1.05, -0.9, 1.05);
     assert!((animated.fract()).abs() > 0.0);
 }
+
+#[test]
+fn genie_action_dropped_round_trip_and_reentrant_guard_handling() {
+    let hwnd = 0x51A7_usize;
+    assert!(!take_genie_action_dropped(hwnd));
+    mark_genie_action_dropped(hwnd);
+    // Duplicate marks for the same HWND must coalesce into a single pending flag.
+    mark_genie_action_dropped(hwnd);
+    assert!(take_genie_action_dropped(hwnd));
+    assert!(!take_genie_action_dropped(hwnd));
+
+    // While `DockWndProcGuard` is held for `hwnd`, a reentrant `try_enter` returns `None`,
+    // and dropping the guard consumes the dropped-action flag.
+    let guard = DockWndProcGuard::try_enter(hwnd).expect("initial guard entry");
+    assert!(DockWndProcGuard::try_enter(hwnd).is_none());
+    mark_genie_action_dropped(hwnd);
+    drop(guard);
+    assert!(
+        !take_genie_action_dropped(hwnd),
+        "DockWndProcGuard::drop must consume the dropped genie action flag"
+    );
+
+    let wndproc_src = include_str!("messages/wndproc.rs");
+    assert!(
+        wndproc_src.contains("if msg == WM_APP_GENIE_WINDOW_ACTION")
+            && wndproc_src.contains("mark_genie_action_dropped(hwnd as usize)"),
+        "reentrant dock_wnd_proc must dismiss popups and record dropped WM_APP_GENIE_WINDOW_ACTION"
+    );
+}
