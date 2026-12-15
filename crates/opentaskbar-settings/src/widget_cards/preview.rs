@@ -40,6 +40,11 @@ fn preview_width_for_spec(
     {
         return (width * density).max(160.0);
     }
+    if let Some(width) =
+        spec.count_chip_width_with(|text, size, _, _| Some(measure(text, size).ceil()))
+    {
+        return width;
+    }
     let base = match spec {
         WidgetChipSpec::Clock {
             layout,

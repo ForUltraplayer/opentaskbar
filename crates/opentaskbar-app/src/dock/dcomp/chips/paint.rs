@@ -736,10 +736,26 @@ impl DcompEngine {
         bold: bool,
         height: f32,
     ) -> Option<f32> {
+        self.measure_cached_chip_text_with_mono(text, size, bold, false, height)
+    }
+
+    pub(crate) fn measure_cached_chip_text_with_mono(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        mono: bool,
+        height: f32,
+    ) -> Option<f32> {
         if text.is_empty() {
             return Some(0.0);
         }
-        let bucket_key = ((size * 2.0) as u16, bold, height.max(16.0).round() as u16);
+        let bucket_key = (
+            (size * 2.0) as u16,
+            bold,
+            mono,
+            height.max(16.0).round() as u16,
+        );
         if let Some(&width) = self
             .chip_text_widths
             .borrow()
@@ -748,7 +764,11 @@ impl DcompEngine {
         {
             return Some(width);
         }
-        let fmt = self.cached_text_format(size, bold, 1).ok()?;
+        let fmt = if mono {
+            self.cached_mono_text_format(size).ok()?
+        } else {
+            self.cached_text_format(size, bold, 1).ok()?
+        };
         let width = self.measure_chip_text(text, &fmt, height);
         let mut cache = self.chip_text_widths.borrow_mut();
         let bucket = cache.entry(bucket_key).or_default();
@@ -757,6 +777,20 @@ impl DcompEngine {
         }
         bucket.insert(text.to_owned(), width);
         Some(width)
+    }
+
+    /// Content-sized width for numeric/count dock and island chips using cached DirectWrite
+    /// tabular text metrics so leading and trailing padding stay equal for any count length.
+    pub(crate) fn dock_count_chip_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
+        spec.count_chip_width_with(|text, base_pt, bold, mono| {
+            self.measure_cached_chip_text_with_mono(
+                text,
+                design::fonts::scaled_size(base_pt),
+                bold,
+                mono,
+                38.0,
+            )
+        })
     }
 
     /// Keep at least enough width for the fonts and columns used by the dock clock.
@@ -1975,8 +2009,8 @@ impl DcompEngine {
                                  heatmap_strip: Option<&[u8; 30]>|
              -> Result<()> {
                 draw_card(border_rgb)?;
-                let pad = 10.0_f32;
-                let right = (width_dips - pad).max(pad + 20.0);
+                let pad = opentaskbar_ui::chip_spec::DEV_PILL_PAD;
+                let right = (width_dips - pad).max(pad + 1.0);
                 let fmt_sec_r =
                     self.cached_text_format(design::fonts::scaled_size(11.5), false, 2)?;
                 let mark_col = if chrome == ChipChrome::Bare {
@@ -1988,7 +2022,7 @@ impl DcompEngine {
                     let text_w = measure_text_w(primary, &fmt_11_b_r).clamp(24.0, 56.0);
                     let show_logo = width_dips >= 150.0;
                     let strip_left = if show_logo {
-                        let mark_sz = 15.0_f32;
+                        let mark_sz = opentaskbar_ui::chip_spec::DEV_PILL_ICON;
                         let _ = design::brand_paths::draw_path_data_logo(
                             &self.d2d_factory,
                             dc,
@@ -2039,22 +2073,20 @@ impl DcompEngine {
                 } else if let (Some(sec_icon), Some(sec)) =
                     (secondary_icon, secondary.filter(|s| !s.is_empty()))
                 {
-                    let compact = width_dips < 96.0;
-                    let pad_x = if compact { 6.0_f32 } else { 8.0_f32 };
-                    let right_x = (width_dips - pad_x).max(pad_x + 20.0);
-                    let icon_sz = if compact { 10.5_f32 } else { 12.0_f32 };
-                    let icon_gap = if compact { 2.5_f32 } else { 3.5_f32 };
-                    let sep_w = if compact { 8.0_f32 } else { 10.0_f32 };
-                    let text_budget =
-                        (right_x - pad_x - icon_sz * 2.0 - icon_gap * 2.0 - sep_w).max(16.0);
-                    let dual_fmt = if measure_text_w(primary, &fmt_12_b_l)
-                        + measure_text_w(sec, &fmt_12_b_l)
-                        <= text_budget
+                    let raw_pri_w = measure_text_w(primary, &fmt_12_b_l);
+                    let raw_sec_w = measure_text_w(sec, &fmt_12_b_l);
+                    let layout = opentaskbar_ui::chip_spec::dev_pill_dual_layout(
+                        width_dips, raw_pri_w, raw_sec_w,
+                    );
+                    let icon_sz = layout.pri_icon_x.1 - layout.pri_icon_x.0;
+                    let text_budget = (layout.pri_text_x.1 - layout.pri_text_x.0)
+                        + (layout.sec_text_x.1 - layout.sec_text_x.0);
+                    let dual_fmt = if !layout.compact || raw_pri_w + raw_sec_w <= text_budget + 0.5
                     {
                         &fmt_12_b_l
                     } else if measure_text_w(primary, &fmt_11_b_l)
                         + measure_text_w(sec, &fmt_11_b_l)
-                        <= text_budget
+                        <= text_budget + 0.5
                     {
                         &fmt_11_b_l
                     } else {
@@ -2064,30 +2096,32 @@ impl DcompEngine {
                         &self.d2d_factory,
                         dc,
                         island_dev_icon_path(icon),
-                        rect(pad_x, cy - icon_sz * 0.5, pad_x + icon_sz, cy + icon_sz * 0.5),
+                        rect(
+                            layout.pri_icon_x.0,
+                            cy - icon_sz * 0.5,
+                            layout.pri_icon_x.1,
+                            cy + icon_sz * 0.5,
+                        ),
                         mark_col,
                         0.95,
                     );
-                    let pri_l = pad_x + icon_sz + icon_gap;
-                    let pri_w = measure_text_w(primary, dual_fmt)
-                        .min(text_budget * 0.55)
-                        .max(8.0);
-                    let pri_r = (pri_l + pri_w + 1.0)
-                        .min(right_x - icon_sz - icon_gap - sep_w - 8.0)
-                        .max(pri_l + 6.0);
                     let pri_brush = if matches!(primary, "–" | "—" | "…") {
                         &s_brush
                     } else {
                         &p_brush
                     };
-                    draw_text(primary, dual_fmt, rect(pri_l, 0.0, pri_r, height_dips), pri_brush);
+                    draw_text(
+                        primary,
+                        dual_fmt,
+                        rect(layout.pri_text_x.0, 0.0, layout.pri_text_x.1, height_dips),
+                        pri_brush,
+                    );
                     draw_text(
                         "·",
                         &fmt_10_c,
-                        rect(pri_r, 0.0, pri_r + sep_w, height_dips),
+                        rect(layout.sep_x.0, 0.0, layout.sep_x.1, height_dips),
                         &s_brush,
                     );
-                    let sec_icon_l = pri_r + sep_w;
                     let sec_mark_col = if chrome == ChipChrome::Bare {
                         pal.text_secondary
                     } else {
@@ -2098,15 +2132,14 @@ impl DcompEngine {
                         dc,
                         island_dev_icon_path(sec_icon),
                         rect(
-                            sec_icon_l,
+                            layout.sec_icon_x.0,
                             cy - icon_sz * 0.5,
-                            sec_icon_l + icon_sz,
+                            layout.sec_icon_x.1,
                             cy + icon_sz * 0.5,
                         ),
                         sec_mark_col,
                         0.95,
                     );
-                    let sec_l = sec_icon_l + icon_sz + icon_gap;
                     let sec_brush = if matches!(sec, "–" | "—" | "…") {
                         &s_brush
                     } else {
@@ -2115,11 +2148,11 @@ impl DcompEngine {
                     draw_text(
                         sec,
                         dual_fmt,
-                        rect(sec_l, 0.0, right_x.max(sec_l + 6.0), height_dips),
+                        rect(layout.sec_text_x.0, 0.0, layout.sec_text_x.1, height_dips),
                         sec_brush,
                     );
                 } else {
-                    let mark_sz = 15.0_f32;
+                    let mark_sz = opentaskbar_ui::chip_spec::DEV_PILL_ICON;
                     let _ = design::brand_paths::draw_path_data_logo(
                         &self.d2d_factory,
                         dc,
@@ -2128,26 +2161,10 @@ impl DcompEngine {
                         mark_col,
                         0.95,
                     );
-                    let tx = pad + mark_sz + 8.0;
+                    let tx = pad + mark_sz + opentaskbar_ui::chip_spec::DEV_PILL_ICON_GAP;
+                    let text_right = (width_dips - pad).max(tx + 1.0);
                     let pri_fmt = if primary_mono {
-                        self.dwrite_factory
-                            .CreateTextFormat(
-                                &HSTRING::from("Cascadia Mono"),
-                                None,
-                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                                DWRITE_FONT_STYLE_NORMAL,
-                                DWRITE_FONT_STRETCH_NORMAL,
-                                design::fonts::scaled_size(11.5),
-                                &HSTRING::from(design::fonts::ui_locale().as_str()),
-                            )
-                            .and_then(|fmt| {
-                                fmt.SetTextAlignment(
-                                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
-                                )?;
-                                fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                                fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                                Ok(fmt)
-                            })
+                        self.cached_mono_text_format(design::fonts::scaled_size(11.5))
                             .unwrap_or_else(|_| fmt_12_b_l.clone())
                     } else {
                         fmt_12_b_l.clone()
@@ -2158,16 +2175,21 @@ impl DcompEngine {
                         } else {
                             &fmt_sec_r
                         };
-                        let avail_w = (right - tx).max(0.0);
+                        let avail_w = (text_right - tx).max(0.0);
                         let raw_pri_w = measure_text_w(primary, &pri_fmt);
+                        let effective_pri_w = if primary_mono {
+                            raw_pri_w.min(opentaskbar_ui::chip_spec::DEV_PILL_MONO_MAX_TEXT_W)
+                        } else {
+                            raw_pri_w
+                        };
                         let raw_sec_w = measure_text_w(sec, sec_fmt);
-                        let gap = 6.0_f32;
+                        let gap = opentaskbar_ui::chip_spec::DEV_PILL_SEC_GAP;
                         if let Some(ratio) = progress {
-                            let sec_w = raw_sec_w.clamp(18.0, width_dips * 0.48);
-                            let sec_left = (right - sec_w - 2.0).max(tx + 24.0);
-                            let pri_w = raw_pri_w.clamp(24.0, 68.0);
-                            let bar_l = tx + pri_w + 8.0;
-                            let bar_r = sec_left - 8.0;
+                            let sec_w = raw_sec_w.min(width_dips * 0.48);
+                            let sec_left = (text_right - sec_w).max(tx + 24.0);
+                            let pri_w = raw_pri_w.min(68.0);
+                            let bar_l = tx + pri_w + opentaskbar_ui::chip_spec::DEV_PILL_BAR_GAP;
+                            let bar_r = sec_left - opentaskbar_ui::chip_spec::DEV_PILL_BAR_GAP;
                             draw_text(
                                 primary,
                                 &pri_fmt,
@@ -2209,24 +2231,29 @@ impl DcompEngine {
                                 draw_text(
                                     sec,
                                     sec_fmt,
-                                    rect(sec_left, 0.0, right, height_dips),
+                                    rect(sec_left, 0.0, text_right, height_dips),
                                     &ok_brush,
                                 );
                             } else {
                                 draw_text(
                                     sec,
                                     sec_fmt,
-                                    rect(sec_left, 0.0, right, height_dips),
+                                    rect(sec_left, 0.0, text_right, height_dips),
                                     &s_brush,
                                 );
                             }
-                        } else if raw_pri_w + gap + raw_sec_w <= avail_w + 1.0 {
+                        } else if effective_pri_w + gap + raw_sec_w <= avail_w + 1.0 {
                             // Both primary value and delta fit without truncating the primary count.
-                            let sec_left = (right - raw_sec_w - 2.0).max(tx + raw_pri_w + gap);
+                            let sec_left = (text_right - raw_sec_w).max(tx + effective_pri_w + gap);
                             draw_text(
                                 primary,
                                 &pri_fmt,
-                                rect(tx, 0.0, (sec_left - 2.0).max(tx + raw_pri_w), height_dips),
+                                rect(
+                                    tx,
+                                    0.0,
+                                    (sec_left - gap).max(tx + effective_pri_w),
+                                    height_dips,
+                                ),
                                 &p_brush,
                             );
                             if secondary_positive {
@@ -2237,24 +2264,34 @@ impl DcompEngine {
                                 draw_text(
                                     sec,
                                     sec_fmt,
-                                    rect(sec_left, 0.0, right, height_dips),
+                                    rect(sec_left, 0.0, text_right, height_dips),
                                     &ok_brush,
                                 );
                             } else {
                                 draw_text(
                                     sec,
                                     sec_fmt,
-                                    rect(sec_left, 0.0, right, height_dips),
+                                    rect(sec_left, 0.0, text_right, height_dips),
                                     &s_brush,
                                 );
                             }
                         } else {
                             // Narrow/compact chip: keep the primary value fully legible instead of
                             // ellipsizing it into `...` just to show the secondary delta.
-                            draw_text(primary, &pri_fmt, rect(tx, 0.0, right, height_dips), &p_brush);
+                            draw_text(
+                                primary,
+                                &pri_fmt,
+                                rect(tx, 0.0, text_right, height_dips),
+                                &p_brush,
+                            );
                         }
                     } else {
-                        draw_text(primary, &pri_fmt, rect(tx, 0.0, right, height_dips), &p_brush);
+                        draw_text(
+                            primary,
+                            &pri_fmt,
+                            rect(tx, 0.0, text_right, height_dips),
+                            &p_brush,
+                        );
                     }
                 }
                 Ok(())
@@ -3765,13 +3802,19 @@ impl DcompEngine {
                     let silent = *muted || *volume == 0;
                     let glyph = if silent { "\u{E74F}" } else if *volume < 50 { "\u{E993}" } else { "\u{E995}" };
                     let icon_col = if *muted { pal.danger } else if *volume == 0 { pal.text_secondary } else { pal.text_primary };
-                    let pad_l = if width_dips < 74.0 { 7.0 } else { 10.0 };
-                    draw_glyph(glyph, rect(pad_l, cy - 9.0, pad_l + 16.0, cy + 7.0), 15.0, icon_col, 0.96)?;
                     let txt = crate::widgets::format_percent(*volume);
+                    let natural_w =
+                        opentaskbar_ui::chip_spec::audio_chip_width(measure_text_w(&txt, &fmt_12_b_l));
+                    let compact = width_dips < natural_w - 0.5;
+                    let pad = if compact { 7.0 } else { opentaskbar_ui::chip_spec::AUDIO_CHIP_PAD };
+                    let icon_w = opentaskbar_ui::chip_spec::AUDIO_CHIP_ICON;
+                    let text_l = pad + icon_w + opentaskbar_ui::chip_spec::AUDIO_CHIP_ICON_GAP;
+                    let text_r = (width_dips - pad).max(text_l + 1.0);
+                    draw_glyph(glyph, rect(pad, cy - 9.0, pad + icon_w, cy + 7.0), 15.0, icon_col, 0.96)?;
                     draw_text(
                         &txt,
-                        if width_dips < 74.0 { &fmt_11_b_l } else { &fmt_12_b_l },
-                        rect(pad_l + 20.0, 0.0, width_dips - 6.0, height_dips - 3.0),
+                        if compact { &fmt_11_b_l } else { &fmt_12_b_l },
+                        rect(text_l, 0.0, text_r, height_dips - 3.0),
                         if silent { &s_brush } else { &p_brush },
                     );
                     // The audio chip shows the speaker glyph and percentage only; no meter bar.
@@ -4522,21 +4565,28 @@ impl DcompEngine {
                     } else {
                         pal.text_secondary
                     };
-                    let avail_w = (width_dips - 36.0).max(24.0);
-                    let label_fmt = if measure_text_w(label, &fmt_15_b_l) <= avail_w {
+                    let pad = opentaskbar_ui::chip_spec::STREAM_COUNT_PAD;
+                    let icon_sz = opentaskbar_ui::chip_spec::STREAM_COUNT_ICON;
+                    let text_l = pad + icon_sz + opentaskbar_ui::chip_spec::STREAM_COUNT_ICON_GAP;
+                    let avail_w = (width_dips - text_l - pad).max(1.0);
+                    let label_fmt = if measure_text_w(label, &fmt_15_b_l) <= avail_w + 0.5 {
                         &fmt_15_b_l
-                    } else if measure_text_w(label, &fmt_13_b_l) <= avail_w {
+                    } else if measure_text_w(label, &fmt_13_b_l) <= avail_w + 0.5 {
                         &fmt_13_b_l
                     } else {
                         &fmt_11_b_l
                     };
                     let count_w = measure_text_w(label, label_fmt);
-                    let width_dips = reserve_motif(30.0 + count_w)?;
-                    draw_brand("twitch", rect(9.0, cy - 7.5, 24.0, cy + 7.5), icon_col)?;
+                    let width_dips = reserve_motif(text_l + count_w)?;
+                    draw_brand(
+                        "twitch",
+                        rect(pad, cy - icon_sz * 0.5, pad + icon_sz, cy + icon_sz * 0.5),
+                        icon_col,
+                    )?;
                     draw_text(
                         label,
                         label_fmt,
-                        rect(30.0, 0.0, width_dips - 6.0, height_dips),
+                        rect(text_l, 0.0, (width_dips - pad).max(text_l + 1.0), height_dips),
                         &ink_brush,
                     );
                 }
@@ -4576,13 +4626,28 @@ impl DcompEngine {
                         *primary_viewers,
                         *primary_followers,
                     );
-                    let count_w = measure_text_w(&count_text, &fmt_15_b_l);
-                    let width_dips = reserve_motif(27.0 + count_w)?;
-                    draw_brand("kick", rect(9.0, cy - 7.5, 24.0, cy + 7.5), icon_col)?;
+                    let pad = opentaskbar_ui::chip_spec::STREAM_COUNT_PAD;
+                    let icon_sz = opentaskbar_ui::chip_spec::STREAM_COUNT_ICON;
+                    let text_l = pad + icon_sz + opentaskbar_ui::chip_spec::STREAM_COUNT_ICON_GAP;
+                    let avail_w = (width_dips - text_l - pad).max(1.0);
+                    let count_fmt = if measure_text_w(&count_text, &fmt_15_b_l) <= avail_w + 0.5 {
+                        &fmt_15_b_l
+                    } else if measure_text_w(&count_text, &fmt_13_b_l) <= avail_w + 0.5 {
+                        &fmt_13_b_l
+                    } else {
+                        &fmt_11_b_l
+                    };
+                    let count_w = measure_text_w(&count_text, count_fmt);
+                    let width_dips = reserve_motif(text_l + count_w)?;
+                    draw_brand(
+                        "kick",
+                        rect(pad, cy - icon_sz * 0.5, pad + icon_sz, cy + icon_sz * 0.5),
+                        icon_col,
+                    )?;
                     draw_text(
                         &count_text,
-                        &fmt_15_b_l,
-                        rect(30.0, 0.0, width_dips - 6.0, height_dips),
+                        count_fmt,
+                        rect(text_l, 0.0, (width_dips - pad).max(text_l + 1.0), height_dips),
                         &ink_brush,
                     );
                 }
@@ -5040,7 +5105,10 @@ impl DcompEngine {
                     issues_muted,
                 } => {
                     draw_card(border_rgb)?;
-                    let layout = github_pr_issues_layout(width_dips);
+                    let pr_w = measure_text_w(prs, &fmt_12_b_l);
+                    let issue_w = measure_text_w(issues, &fmt_12_b_l);
+                    let layout =
+                        opentaskbar_ui::chip_spec::pr_issues_chip_layout(width_dips, pr_w, issue_w);
                     if let Some((lx0, lx1)) = layout.logo_x {
                         let logo_sz = lx1 - lx0;
                         let _ = design::brand_paths::draw_brand_logo(
@@ -5066,9 +5134,9 @@ impl DcompEngine {
                     let pr_brush = if *available { &p_brush } else { &s_brush };
                     let issue_brush = if issue_active { &p_brush } else { &s_brush };
                     let pick_count_fmt = |text: &str, avail_w: f32| {
-                        if measure_text_w(text, &fmt_12_b_l) <= avail_w {
+                        if measure_text_w(text, &fmt_12_b_l) <= avail_w + 0.5 {
                             &fmt_12_b_l
-                        } else if measure_text_w(text, &fmt_11_b_l) <= avail_w {
+                        } else if measure_text_w(text, &fmt_11_b_l) <= avail_w + 0.5 {
                             &fmt_11_b_l
                         } else {
                             &fmt_10_b_l
@@ -5128,7 +5196,7 @@ impl DcompEngine {
                     available,
                 } => {
                     draw_card(border_rgb)?;
-                    let pad = 9.0_f32;
+                    let pad = opentaskbar_ui::chip_spec::STAR_CHIP_PAD;
                     let star_col = if is_dark {
                         (0xfb, 0xbf, 0x24)
                     } else {
@@ -5139,7 +5207,7 @@ impl DcompEngine {
                     } else {
                         (0x1a, 0x7f, 0x37)
                     };
-                    let star_sz = 13.5_f32;
+                    let star_sz = opentaskbar_ui::chip_spec::STAR_CHIP_ICON;
                     let _ = design::brand_paths::draw_path_data_logo(
                         &self.d2d_factory,
                         dc,
@@ -5148,18 +5216,31 @@ impl DcompEngine {
                         if *available { star_col } else { pal.text_secondary },
                         0.98,
                     );
-                    let show_spark = width_dips >= 112.0;
+                    let tx = pad + star_sz + opentaskbar_ui::chip_spec::STAR_CHIP_ICON_GAP;
+                    let stars_w = measure_text_w(stars, &fmt_12_b_l);
+                    let delta_w = delta
+                        .as_deref()
+                        .filter(|d| !d.is_empty())
+                        .map_or(0.0, |d| measure_text_w(d, &fmt_10_b_l));
+                    let text_w = stars_w.max(delta_w);
+                    let show_spark = !sparkline.is_empty()
+                        && width_dips
+                            >= opentaskbar_ui::chip_spec::star_chip_width(text_w, true) - 0.5;
                     let sw = if show_spark {
-                        (width_dips * 0.34).clamp(36.0, 52.0)
+                        (width_dips
+                            - (tx
+                                + text_w
+                                + opentaskbar_ui::chip_spec::STAR_CHIP_SPARK_GAP
+                                + pad))
+                            .clamp(opentaskbar_ui::chip_spec::STAR_CHIP_SPARK_W, 52.0)
                     } else {
                         0.0
                     };
                     let sx = width_dips - pad - sw;
-                    let tx = pad + star_sz + 5.5;
                     let text_right = if show_spark {
-                        (sx - 6.0).max(tx + 24.0)
+                        (sx - opentaskbar_ui::chip_spec::STAR_CHIP_SPARK_GAP).max(tx + 1.0)
                     } else {
-                        (width_dips - pad).max(tx + 24.0)
+                        (width_dips - pad).max(tx + 1.0)
                     };
                     let text_brush = if *available { &p_brush } else { &s_brush };
                     if let Some(delta_text) = delta {
@@ -5807,11 +5888,23 @@ mod vertical_icon_tests {
     }
 
     #[test]
-    fn github_pr_issues_leads_with_mark_only_on_wide_chips() {
-        assert!(!github_pr_issues_show_logo(104.0));
-        assert!(!github_pr_issues_show_logo(125.0));
-        assert!(github_pr_issues_show_logo(126.0));
-        assert!(github_pr_issues_show_logo(148.0));
+    fn pr_issues_leads_with_mark_only_when_wide_chip_has_extra_room() {
+        use opentaskbar_ui::chip_spec::{pr_issues_chip_layout, pr_issues_chip_width};
+
+        let tight_w = pr_issues_chip_width(8.0, 8.0);
+        assert!(pr_issues_chip_layout(tight_w, 8.0, 8.0).logo_x.is_none());
+        assert!(pr_issues_chip_layout(104.0, 8.0, 8.0).logo_x.is_none());
+        assert!(pr_issues_chip_layout(125.0, 8.0, 8.0).logo_x.is_none());
+        assert!(pr_issues_chip_layout(126.0, 8.0, 8.0).logo_x.is_some());
+        assert!(pr_issues_chip_layout(148.0, 8.0, 8.0).logo_x.is_some());
+        // Wide counts that reach >= 126 DIP on their own do not inject the mark and clip digits.
+        let wide_counts_w = pr_issues_chip_width(32.0, 32.0);
+        assert!(wide_counts_w >= 126.0);
+        assert!(
+            pr_issues_chip_layout(wide_counts_w, 32.0, 32.0)
+                .logo_x
+                .is_none()
+        );
     }
 
     #[test]
@@ -5842,32 +5935,31 @@ mod vertical_icon_tests {
     }
 
     #[test]
-    fn github_pr_issues_layout_keeps_icons_divider_and_counts_inside_bounds() {
-        for width in [88.0_f32, 104.0, 148.0] {
-            let layout = github_pr_issues_layout(width);
-            if let Some((lx0, lx1)) = layout.logo_x {
-                assert!(lx0 >= 0.0 && lx1 > lx0);
-                assert!(lx1 < layout.pr_icon_x.0);
+    fn pr_issues_layout_keeps_icons_divider_and_counts_inside_bounds() {
+        use opentaskbar_ui::chip_spec::{pr_issues_chip_layout, pr_issues_chip_width};
+
+        for (pr_w, issue_w) in [(8.0_f32, 8.0), (15.0, 22.0), (28.0, 28.0)] {
+            let natural = pr_issues_chip_width(pr_w, issue_w);
+            for width in [natural * 0.84, natural, 148.0] {
+                let layout = pr_issues_chip_layout(width, pr_w, issue_w);
+                if let Some((lx0, lx1)) = layout.logo_x {
+                    assert!(lx0 >= 0.0 && lx1 > lx0);
+                    assert!(lx1 < layout.pr_icon_x.0);
+                }
+                assert!(layout.pr_icon_x.0 >= 0.0);
+                assert!(layout.pr_icon_x.1 > layout.pr_icon_x.0);
+                assert!(layout.pr_icon_x.1 < layout.pr_text_x.0);
+                assert!(layout.pr_text_x.1 < layout.div_x);
+                assert!(layout.div_x < layout.issue_icon_x.0);
+                assert!(layout.issue_icon_x.1 > layout.issue_icon_x.0);
+                assert!(layout.issue_icon_x.1 < layout.issue_text_x.0);
+                assert!(layout.issue_text_x.1 <= width + 0.01);
             }
-            assert!(layout.pr_icon_x.0 >= 0.0);
-            assert!(layout.pr_icon_x.1 > layout.pr_icon_x.0);
-            assert!(layout.pr_icon_x.1 < layout.pr_text_x.0);
-            assert!(layout.pr_text_x.1 < layout.div_x);
-            assert!(layout.div_x < layout.issue_icon_x.0);
-            assert!(layout.issue_icon_x.1 > layout.issue_icon_x.0);
-            assert!(layout.issue_icon_x.1 < layout.issue_text_x.0);
-            assert!(layout.issue_text_x.1 <= width);
-            // Both count cells must stay wide enough for 4-character values like `1.2k` at 10 pt.
-            assert!(
-                layout.pr_text_x.1 - layout.pr_text_x.0 >= 21.0,
-                "pr text rect too narrow at {width} DIP: {:?}",
-                layout.pr_text_x
-            );
-            assert!(
-                layout.issue_text_x.1 - layout.issue_text_x.0 >= 21.0,
-                "issue text rect too narrow at {width} DIP: {:?}",
-                layout.issue_text_x
-            );
+            // At natural width, leading and trailing padding match exactly.
+            let layout = pr_issues_chip_layout(natural, pr_w, issue_w);
+            assert!((layout.pr_icon_x.0 - (natural - layout.issue_text_x.1)).abs() < 1e-4);
+            assert!(((layout.pr_text_x.1 - layout.pr_text_x.0) - pr_w).abs() < 1e-4);
+            assert!(((layout.issue_text_x.1 - layout.issue_text_x.0) - issue_w).abs() < 1e-4);
         }
     }
 }
@@ -5909,52 +6001,5 @@ fn stacked_heatmap_layout(
         origin_x,
         origin_y,
         radius,
-    }
-}
-
-fn github_pr_issues_show_logo(width_dips: f32) -> bool {
-    width_dips >= 126.0
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(clippy::struct_field_names)] // every field is a horizontal span
-struct GitHubPrIssuesLayout {
-    logo_x: Option<(f32, f32)>,
-    pr_icon_x: (f32, f32),
-    pr_text_x: (f32, f32),
-    div_x: f32,
-    issue_icon_x: (f32, f32),
-    issue_text_x: (f32, f32),
-}
-
-fn github_pr_issues_layout(width_dips: f32) -> GitHubPrIssuesLayout {
-    let compact = width_dips < 96.0;
-    let pad = if compact { 6.0_f32 } else { 8.0_f32 };
-    let icon_sz = if compact { 10.5_f32 } else { 11.5_f32 };
-    let icon_gap = if compact { 2.5_f32 } else { 3.0_f32 };
-    let div_pad_l = if compact { 3.0_f32 } else { 3.5_f32 };
-    let div_pad_r = if compact { 3.5_f32 } else { 4.5_f32 };
-    let (logo_x, rx) = if github_pr_issues_show_logo(width_dips) {
-        let logo_sz = 14.0_f32;
-        (Some((pad, pad + logo_sz)), pad + logo_sz + 6.0)
-    } else {
-        (None, pad)
-    };
-    let right = (width_dips - pad).max(rx + 40.0);
-    let div_x = rx + (right - rx) * 0.5;
-    let pr_icon_x = (rx, rx + icon_sz);
-    let pr_text_l = pr_icon_x.1 + icon_gap;
-    let pr_text_r = (div_x - div_pad_l).max(pr_text_l + 1.0);
-    let ix = div_x + div_pad_r;
-    let issue_icon_x = (ix, ix + icon_sz);
-    let issue_text_l = issue_icon_x.1 + icon_gap;
-    let issue_text_r = right.max(issue_text_l + 1.0);
-    GitHubPrIssuesLayout {
-        logo_x,
-        pr_icon_x,
-        pr_text_x: (pr_text_l, pr_text_r),
-        div_x,
-        issue_icon_x,
-        issue_text_x: (issue_text_l, issue_text_r),
     }
 }

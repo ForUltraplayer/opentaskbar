@@ -1112,9 +1112,11 @@ impl DockState {
             let spec = self
                 .widget_runtime
                 .chip_spec(id, &self.settings, self.is_dark);
-            self.dcomp.live_pill_width(&spec).map_or(width, |measured| {
-                (measured * self.effective.widget_density(id)).max(160.0)
-            })
+            self.dcomp
+                .live_pill_width(&spec)
+                .map(|measured| (measured * self.effective.widget_density(id)).max(160.0))
+                .or_else(|| self.dcomp.dock_count_chip_width(&spec))
+                .unwrap_or(width)
         } else if id == "clock" {
             self.clock_min_width_dips().unwrap_or(width)
         } else if id == "weather" {
@@ -1139,6 +1141,13 @@ impl DockState {
                 .chip_spec(id, &self.settings, self.is_dark);
             self.dcomp
                 .dock_awake_width(&spec, width, self.size_profile().cell)
+        } else if opentaskbar_ui::chip_spec::is_content_sized_count_widget(
+            widgets::registry::canonical_widget_id(id),
+        ) {
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp.dock_count_chip_width(&spec).unwrap_or(width)
         } else {
             width
         };

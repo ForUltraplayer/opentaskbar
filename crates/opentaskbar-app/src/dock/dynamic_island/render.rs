@@ -640,18 +640,28 @@ impl DynamicIslandWindow {
                     );
                 }
                 // A live channel or a playing video sizes its pill to the measured content.
-                if widgets::LivePlatform::from_widget_id(id).is_some()
-                    && let Some(width) =
-                        self.dcomp
-                            .live_pill_width(&rt.chip_spec(id, &self.settings, self.is_dark))
-                {
-                    return sanitize_width(width);
+                if widgets::LivePlatform::from_widget_id(id).is_some() {
+                    let spec = rt.chip_spec(id, &self.settings, self.is_dark);
+                    if let Some(width) = self
+                        .dcomp
+                        .live_pill_width(&spec)
+                        .or_else(|| self.dcomp.dock_count_chip_width(&spec))
+                    {
+                        return sanitize_width(width);
+                    }
                 }
                 if let Some(chip) = rt.productivity_chip(id, &self.settings) {
                     return sanitize_width(widgets::island_productivity::compact_width(&chip));
                 }
                 if let Some(pill) = rt.island_system_pill(id, &self.settings) {
                     return sanitize_width(self.dcomp.system_pill_width(&pill));
+                }
+                let canonical = registry::canonical_widget_id(id);
+                if opentaskbar_ui::chip_spec::is_content_sized_count_widget(canonical) {
+                    let spec = rt.island_chip_spec(id, &self.settings, self.is_dark);
+                    if let Some(width) = self.dcomp.dock_count_chip_width(&spec) {
+                        return sanitize_width(width);
+                    }
                 }
                 let width = if self.compact_widget(id) {
                     let canonical = registry::canonical_widget_id(id);

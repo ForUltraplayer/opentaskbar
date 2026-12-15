@@ -450,8 +450,8 @@ impl PillNodes {
     }
 }
 
-/// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, height_px)` then text.
-pub(crate) type ChipTextWidthCache = HashMap<(u16, bool, u16), HashMap<String, f32>>;
+/// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
+pub(crate) type ChipTextWidthCache = HashMap<(u16, bool, bool, u16), HashMap<String, f32>>;
 
 pub struct DcompEngine {
     pub(crate) dirty: Rc<Cell<bool>>,
@@ -467,8 +467,8 @@ pub struct DcompEngine {
     pub(crate) fallback_format: IDWriteTextFormat,
     /// Chip typography is a fixed set; creating 21 formats on every chip redraw cost ~300+
     /// COM object constructions/sec during the 15 Hz battery animation.
-    pub(crate) text_formats: Mutex<HashMap<(u16, bool, u8), IDWriteTextFormat>>,
-    /// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, height_px)` then text.
+    pub(crate) text_formats: Mutex<HashMap<(u16, bool, bool, u8), IDWriteTextFormat>>,
+    /// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
     /// Cleared whenever UI font settings change (`clear_text_format_cache`).
     pub(crate) chip_text_widths: RefCell<ChipTextWidthCache>,
     /// Cached OpenType `tnum` (tabular lining figures) typography, immutable for factory lifetime.

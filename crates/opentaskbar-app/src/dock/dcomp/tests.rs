@@ -221,3 +221,430 @@ fn ai_dual_geometry_reserves_the_measured_label_width() {
     assert!(bar_l_wide > bar_l);
     assert!(bar_l_wide > lbl_r_wide);
 }
+
+#[test]
+fn count_chips_match_exact_measured_directwrite_width_and_equal_padding() {
+    use opentaskbar_ui::chip_spec::{
+        AUDIO_CHIP_ICON, AUDIO_CHIP_ICON_GAP, AUDIO_CHIP_PAD, DEV_PILL_DUAL_ICON,
+        DEV_PILL_DUAL_ICON_GAP, DEV_PILL_DUAL_PAD, DEV_PILL_DUAL_SEP, DEV_PILL_ICON,
+        DEV_PILL_ICON_GAP, DEV_PILL_PAD, DEV_PILL_SEC_GAP, PR_ISSUES_DIV_GAP, PR_ISSUES_DIV_WIDTH,
+        PR_ISSUES_ICON, PR_ISSUES_ICON_GAP, PR_ISSUES_PAD, STAR_CHIP_ICON, STAR_CHIP_ICON_GAP,
+        STAR_CHIP_PAD, STREAM_COUNT_ICON, STREAM_COUNT_ICON_GAP, STREAM_COUNT_PAD,
+        dev_pill_dual_layout, pr_issues_chip_layout,
+    };
+
+    let engine = DcompEngine::for_previews().expect("DcompEngine::for_previews");
+    let measure_ui = |text: &str, pt: f32, bold: bool| {
+        engine
+            .measure_cached_chip_text(text, design::fonts::scaled_size(pt), bold, 38.0)
+            .expect("DirectWrite text width")
+    };
+
+    // 1. Star count chip (single count pill) for "0", "2", "10", "100", "728", "9999", "1.2k".
+    let sample_counts = ["0", "2", "10", "100", "728", "9999", "1.2k"];
+    let mut star_widths = Vec::new();
+    for val in sample_counts {
+        let spec = WidgetChipSpec::IslandDevPill {
+            icon: crate::widgets::IslandDevIcon::Star,
+            primary: val.to_owned(),
+            secondary: None,
+            secondary_icon: None,
+            secondary_positive: false,
+            primary_mono: false,
+            progress: None,
+            heatmap_strip: None,
+        };
+        let text_w = measure_ui(val, 12.0, true);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("star count chip must measure width");
+        let expected = DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + text_w + DEV_PILL_PAD;
+        assert!(
+            (width - expected).abs() < 1e-3,
+            "star chip '{val}': width={width} != expected={expected} (text_w={text_w})"
+        );
+        let trailing = width - (DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + text_w);
+        assert!((trailing - DEV_PILL_PAD).abs() < 1e-3);
+        println!("star_pill[{val}]: text_w={text_w:.1} chip_w={width:.1}");
+        star_widths.push(width);
+    }
+    // Tabular digits: "0" == "2" < "10" < "100" == "728" < "9999".
+    assert_eq!(star_widths[0], star_widths[1]);
+    assert!(star_widths[1] < star_widths[2]);
+    assert!(star_widths[2] < star_widths[3]);
+    assert_eq!(star_widths[3], star_widths[4]);
+    assert!(star_widths[4] < star_widths[5]);
+
+    // 2. Dual-count PR & Issues chip.
+    let pr_issue_pairs = [
+        ("0", "2"),
+        ("0", "10"),
+        ("10", "100"),
+        ("100", "728"),
+        ("728", "9999"),
+    ];
+    let mut pr_widths = Vec::new();
+    for (prs, issues) in pr_issue_pairs {
+        let spec = WidgetChipSpec::GitHubPrIssues {
+            prs: prs.to_owned(),
+            issues: issues.to_owned(),
+            available: true,
+            issues_muted: false,
+        };
+        let pr_w = measure_ui(prs, 12.0, true);
+        let issue_w = measure_ui(issues, 12.0, true);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("pr/issues chip must measure width");
+        let expected = PR_ISSUES_PAD
+            + PR_ISSUES_ICON
+            + PR_ISSUES_ICON_GAP
+            + pr_w
+            + PR_ISSUES_DIV_GAP
+            + PR_ISSUES_DIV_WIDTH
+            + PR_ISSUES_DIV_GAP
+            + PR_ISSUES_ICON
+            + PR_ISSUES_ICON_GAP
+            + issue_w
+            + PR_ISSUES_PAD;
+        assert!(
+            (width - expected).abs() < 1e-3,
+            "pr_issues '{prs}/{issues}': width={width} != expected={expected}"
+        );
+        let layout = pr_issues_chip_layout(width, pr_w, issue_w);
+        assert_eq!(layout.logo_x, None);
+        assert!((layout.pr_icon_x.0 - PR_ISSUES_PAD).abs() < 1e-3);
+        assert!(((width - layout.issue_text_x.1) - PR_ISSUES_PAD).abs() < 1e-3);
+        assert!(
+            ((layout.div_x - layout.pr_text_x.1)
+                - (layout.issue_icon_x.0 - (layout.div_x + PR_ISSUES_DIV_WIDTH)))
+                .abs()
+                < 1e-3
+        );
+        println!(
+            "pr_issues[{prs}|{issues}]: pr_w={pr_w:.1} issue_w={issue_w:.1} chip_w={width:.1}"
+        );
+        pr_widths.push(width);
+    }
+    for pair in pr_widths.windows(2) {
+        assert!(
+            pair[0] < pair[1],
+            "expected strictly growing widths: {pr_widths:?}"
+        );
+    }
+
+    // 3. Dual-icon island count pill.
+    let mut island_dual_widths = Vec::new();
+    for (prs, issues) in [("0", "2"), ("10", "100"), ("728", "9999")] {
+        let spec = WidgetChipSpec::IslandDevPill {
+            icon: crate::widgets::IslandDevIcon::PullRequest,
+            primary: prs.to_owned(),
+            secondary: Some(issues.to_owned()),
+            secondary_icon: Some(crate::widgets::IslandDevIcon::Issue),
+            secondary_positive: false,
+            primary_mono: false,
+            progress: None,
+            heatmap_strip: None,
+        };
+        let pr_w = measure_ui(prs, 12.0, true);
+        let issue_w = measure_ui(issues, 12.0, true);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("island dual pill must measure width");
+        let expected = DEV_PILL_DUAL_PAD
+            + DEV_PILL_DUAL_ICON
+            + DEV_PILL_DUAL_ICON_GAP
+            + pr_w
+            + DEV_PILL_DUAL_SEP
+            + DEV_PILL_DUAL_ICON
+            + DEV_PILL_DUAL_ICON_GAP
+            + issue_w
+            + DEV_PILL_DUAL_PAD;
+        assert!((width - expected).abs() < 1e-3);
+        let layout = dev_pill_dual_layout(width, pr_w, issue_w);
+        assert!(!layout.compact);
+        assert!((layout.pri_icon_x.0 - DEV_PILL_DUAL_PAD).abs() < 1e-3);
+        assert!(((width - layout.sec_text_x.1) - DEV_PILL_DUAL_PAD).abs() < 1e-3);
+        island_dual_widths.push(width);
+    }
+    assert!(
+        island_dual_widths[0] < island_dual_widths[1]
+            && island_dual_widths[1] < island_dual_widths[2]
+    );
+
+    // 4. Analytics / label+count pills.
+    let mut analytics_widths = Vec::new();
+    for val in ["0", "10", "728", "9999"] {
+        let spec = WidgetChipSpec::Analytics {
+            provider_id: "dev_dub",
+            brand_color: (255, 255, 255),
+            label: "Short · 7d".to_owned(),
+            value_text: val.to_owned(),
+            trend_text: None,
+            trend_positive: None,
+            active: true,
+        };
+        let pri_w = measure_ui("Short", 12.0, true);
+        let sec_w = measure_ui(val, 11.5, false);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("analytics count pill must measure width");
+        let expected = DEV_PILL_PAD
+            + DEV_PILL_ICON
+            + DEV_PILL_ICON_GAP
+            + pri_w
+            + DEV_PILL_SEC_GAP
+            + sec_w
+            + DEV_PILL_PAD;
+        assert!((width - expected).abs() < 1e-3);
+        println!("analytics[{val}]: pri_w={pri_w:.1} sec_w={sec_w:.1} chip_w={width:.1}");
+        analytics_widths.push(width);
+    }
+    for pair in analytics_widths.windows(2) {
+        assert!(pair[0] < pair[1]);
+    }
+
+    // 5. Offline stream count chip.
+    let mut stream_widths = Vec::new();
+    for val in ["0", "2", "10", "100", "728", "9999"] {
+        let spec = WidgetChipSpec::Twitch {
+            live_count: 0,
+            configured: true,
+            label: val.to_owned(),
+            live: None,
+        };
+        let count_w = measure_ui(val, 15.0, true);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("offline stream count chip must measure width");
+        let expected = STREAM_COUNT_PAD
+            + STREAM_COUNT_ICON
+            + STREAM_COUNT_ICON_GAP
+            + count_w
+            + STREAM_COUNT_PAD;
+        assert!((width - expected).abs() < 1e-3);
+        println!("stream[{val}]: text_w={count_w:.1} chip_w={width:.1}");
+        stream_widths.push(width);
+    }
+    assert_eq!(stream_widths[0], stream_widths[1]);
+    assert!(stream_widths[1] < stream_widths[2]);
+    assert!(stream_widths[2] < stream_widths[3]);
+    assert_eq!(stream_widths[3], stream_widths[4]);
+    assert!(stream_widths[4] < stream_widths[5]);
+
+    // 6. Audio volume chip.
+    let mut audio_widths = Vec::new();
+    for vol in [0u32, 5, 67, 100] {
+        let spec = WidgetChipSpec::Audio {
+            volume: vol,
+            muted: false,
+        };
+        let txt = crate::widgets::format_percent(vol);
+        let text_w = measure_ui(&txt, 12.0, true);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("audio chip must measure width");
+        let expected =
+            AUDIO_CHIP_PAD + AUDIO_CHIP_ICON + AUDIO_CHIP_ICON_GAP + text_w + AUDIO_CHIP_PAD;
+        assert!((width - expected).abs() < 1e-3);
+        println!("audio[{txt}]: text_w={text_w:.1} chip_w={width:.1}");
+        audio_widths.push(width);
+    }
+    assert_eq!(audio_widths[0], audio_widths[1]);
+    assert!(audio_widths[1] < audio_widths[2]);
+    assert!(audio_widths[2] < audio_widths[3]);
+
+    // 7. Standalone star chip without sparkline.
+    let mut standalone_star_widths = Vec::new();
+    for val in ["0", "10", "728", "9999"] {
+        let spec = WidgetChipSpec::GitHubStars {
+            stars: val.to_owned(),
+            delta: None,
+            sparkline: Vec::new(),
+            available: true,
+        };
+        let text_w = measure_ui(val, 12.0, true);
+        let width = engine
+            .dock_count_chip_width(&spec)
+            .expect("star chip must measure width");
+        let expected = STAR_CHIP_PAD + STAR_CHIP_ICON + STAR_CHIP_ICON_GAP + text_w + STAR_CHIP_PAD;
+        assert!((width - expected).abs() < 1e-3);
+        standalone_star_widths.push(width);
+    }
+    for pair in standalone_star_widths.windows(2) {
+        assert!(pair[0] < pair[1]);
+    }
+
+    // 8. Pixel-level proof via Direct2D readback on transparent (Bare) chrome:
+    // verify rendered icon + glyphs have balanced left and right margins with zero trailing void.
+    let measure_ink_margins = |spec: &WidgetChipSpec, width_dips: f32| -> (f32, f32) {
+        let scale = 2.0_f32;
+        let img = engine
+            .paint_widget_chip_surface(
+                spec,
+                width_dips,
+                38.0,
+                scale,
+                true,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::Bare,
+                &opentaskbar_ui::chip_spec::ChipPaintData::Live,
+                DcompEngine::preview_pixels,
+            )
+            .expect("paint bare chip");
+        let mut min_x = img.width();
+        let mut max_x = 0u32;
+        for (x, _, px) in img.enumerate_pixels() {
+            if px.0[3] > 8 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+            }
+        }
+        assert!(min_x < max_x, "chip rendered no visible pixels");
+        let left_margin = min_x as f32 / scale;
+        let right_margin = (img.width() - 1 - max_x) as f32 / scale;
+        (left_margin, right_margin)
+    };
+
+    for val in ["0", "10", "728", "9999"] {
+        let spec = WidgetChipSpec::IslandDevPill {
+            icon: crate::widgets::IslandDevIcon::Star,
+            primary: val.to_owned(),
+            secondary: None,
+            secondary_icon: None,
+            secondary_positive: false,
+            primary_mono: false,
+            progress: None,
+            heatmap_strip: None,
+        };
+        let w = engine.dock_count_chip_width(&spec).unwrap();
+        let (left_m, right_m) = measure_ink_margins(&spec, w);
+        println!("pixel_margins star[{val}] w={w:.1}: left={left_m:.1} right={right_m:.1}");
+        assert!(
+            (left_m - right_m).abs() <= 3.5,
+            "star[{val}] unbalanced ink margins: left={left_m:.1} right={right_m:.1} at width={w:.1}"
+        );
+    }
+
+    for (prs, issues) in [("0", "2"), ("10", "100"), ("728", "9999")] {
+        let spec = WidgetChipSpec::GitHubPrIssues {
+            prs: prs.to_owned(),
+            issues: issues.to_owned(),
+            available: true,
+            issues_muted: false,
+        };
+        let w = engine.dock_count_chip_width(&spec).unwrap();
+        let (left_m, right_m) = measure_ink_margins(&spec, w);
+        println!(
+            "pixel_margins pr_issues[{prs}|{issues}] w={w:.1}: left={left_m:.1} right={right_m:.1}"
+        );
+        assert!(
+            (left_m - right_m).abs() <= 3.5,
+            "pr_issues[{prs}|{issues}] unbalanced ink margins: left={left_m:.1} right={right_m:.1} at width={w:.1}"
+        );
+    }
+
+    if std::env::var_os("OPENTASKBAR_DUMP_CHIP_CHECK").is_some() {
+        let out_dir = std::path::Path::new(r"C:\AIS\OpenTaskbar\artifacts-pool-d\chip-check");
+        std::fs::create_dir_all(out_dir).expect("create chip-check dir");
+        let save = |name: &str, spec: &WidgetChipSpec| {
+            let width = engine.dock_count_chip_width(spec).expect("chip width");
+            let bgra = engine
+                .paint_widget_chip_surface(
+                    spec,
+                    width,
+                    38.0,
+                    2.0,
+                    true,
+                    WidgetInteraction::Idle,
+                    None,
+                    1.0,
+                    ChipChrome::FrostedPill,
+                    &opentaskbar_ui::chip_spec::ChipPaintData::Live,
+                    DcompEngine::preview_pixels,
+                )
+                .expect("paint frosted chip");
+            let pad = 16u32;
+            let mut canvas = image::RgbaImage::from_pixel(
+                bgra.width() + pad * 2,
+                bgra.height() + pad * 2,
+                image::Rgba([28, 38, 28, 255]),
+            );
+            for (x, y, px) in bgra.enumerate_pixels() {
+                let [b, g, r, a] = px.0;
+                let dst = canvas.get_pixel_mut(x + pad, y + pad);
+                let af = f32::from(a) / 255.0;
+                let inv = 1.0 - af;
+                dst.0[0] = (f32::from(r) * af + f32::from(dst.0[0]) * inv).round() as u8;
+                dst.0[1] = (f32::from(g) * af + f32::from(dst.0[1]) * inv).round() as u8;
+                dst.0[2] = (f32::from(b) * af + f32::from(dst.0[2]) * inv).round() as u8;
+                dst.0[3] = 255;
+            }
+            canvas.save(out_dir.join(name)).expect("save after png");
+        };
+
+        for (file, val) in [
+            ("after_stars_0.png", "0"),
+            ("after_stars_728.png", "728"),
+            ("after_stars_9999.png", "9999"),
+        ] {
+            save(
+                file,
+                &WidgetChipSpec::IslandDevPill {
+                    icon: crate::widgets::IslandDevIcon::Star,
+                    primary: val.to_owned(),
+                    secondary: None,
+                    secondary_icon: None,
+                    secondary_positive: false,
+                    primary_mono: false,
+                    progress: None,
+                    heatmap_strip: None,
+                },
+            );
+        }
+        for (file, prs, issues) in [
+            ("after_pr_issues_0_2.png", "0", "2"),
+            ("after_pr_issues_728_9999.png", "728", "9999"),
+        ] {
+            save(
+                file,
+                &WidgetChipSpec::GitHubPrIssues {
+                    prs: prs.to_owned(),
+                    issues: issues.to_owned(),
+                    available: true,
+                    issues_muted: false,
+                },
+            );
+        }
+        save(
+            "after_stream_0.png",
+            &WidgetChipSpec::Twitch {
+                live_count: 0,
+                configured: true,
+                label: "0".to_owned(),
+                live: None,
+            },
+        );
+        save(
+            "after_audio_5.png",
+            &WidgetChipSpec::Audio {
+                volume: 5,
+                muted: false,
+            },
+        );
+        save(
+            "after_analytics_0.png",
+            &WidgetChipSpec::Analytics {
+                provider_id: "dev_dub",
+                brand_color: (255, 255, 255),
+                label: "Links · 7d".to_owned(),
+                value_text: "0".to_owned(),
+                trend_text: None,
+                trend_positive: None,
+                active: true,
+            },
+        );
+    }
+}

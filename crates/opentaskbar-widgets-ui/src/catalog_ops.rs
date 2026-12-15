@@ -306,21 +306,13 @@ pub fn kick_chip_label(
     primary_viewers: u64,
     primary_followers: Option<u64>,
 ) -> String {
-    if !configured {
-        "—".to_owned()
-    } else if channel_count == 1 {
-        if live_count > 0 {
-            format!("● {}", super::telemetry::format_kick_count(primary_viewers))
-        } else if let Some(followers) = primary_followers {
-            super::telemetry::format_kick_count(followers)
-        } else {
-            "0".to_owned()
-        }
-    } else if live_count > 0 {
-        format!("● {live_count}")
-    } else {
-        "0".to_owned()
-    }
+    opentaskbar_ui::chip_spec::stream_offline_count_label(
+        configured,
+        live_count,
+        channel_count,
+        primary_viewers,
+        primary_followers,
+    )
 }
 
 /// Writes a settings key through JSON so it lands in a typed field when one has

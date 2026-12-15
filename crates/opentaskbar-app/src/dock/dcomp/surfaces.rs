@@ -810,7 +810,22 @@ impl DcompEngine {
         bold: bool,
         align: u8,
     ) -> Result<IDWriteTextFormat> {
-        let key = ((size * 2.0) as u16, bold, align);
+        self.cached_text_format_with_mono(size, bold, false, align)
+    }
+
+    /// Returns a cached monospace chip text format (Cascadia Mono SemiBold, leading aligned).
+    pub(crate) fn cached_mono_text_format(&self, size: f32) -> Result<IDWriteTextFormat> {
+        self.cached_text_format_with_mono(size, true, true, 1)
+    }
+
+    fn cached_text_format_with_mono(
+        &self,
+        size: f32,
+        bold: bool,
+        mono: bool,
+        align: u8,
+    ) -> Result<IDWriteTextFormat> {
+        let key = ((size * 2.0) as u16, bold, mono, align);
         if let Some(cached) = self
             .text_formats
             .lock()
@@ -819,12 +834,14 @@ impl DcompEngine {
         {
             return Ok(cached.clone());
         }
+        let family = if mono {
+            "Cascadia Mono".to_owned()
+        } else {
+            design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
+        };
         unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(
-                    design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
-                        .as_str(),
-                ),
+                &HSTRING::from(family.as_str()),
                 None,
                 if bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD

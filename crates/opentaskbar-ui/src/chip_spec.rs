@@ -1417,6 +1417,446 @@ impl WidgetChipSpec {
             _ => None,
         }
     }
+
+    /// Content-sized width for numeric/count chips, shared across the dock,
+    /// Dynamic Island, and settings gallery preview. Only text measurement
+    /// differs between DirectWrite and GPUI.
+    ///
+    /// `measure(text, base_pt, bold, mono)` returns the measured text width in DIPs.
+    pub fn count_chip_width_with(
+        &self,
+        measure: impl Fn(&str, f32, bool, bool) -> Option<f32>,
+    ) -> Option<f32> {
+        match self {
+            Self::GitHubPrIssues { prs, issues, .. } => {
+                let pr_w = measure(prs, 12.0, true, false)?;
+                let issue_w = measure(issues, 12.0, true, false)?;
+                Some(pr_issues_chip_width(pr_w, issue_w))
+            }
+            Self::GitHubStars {
+                stars,
+                delta,
+                sparkline,
+                ..
+            } => {
+                let stars_w = measure(stars, 12.0, true, false)?;
+                let delta_w = match delta.as_deref() {
+                    Some(d) if !d.is_empty() => measure(d, 10.0, true, false)?,
+                    _ => 0.0,
+                };
+                Some(star_chip_width(stars_w.max(delta_w), !sparkline.is_empty()))
+            }
+            Self::IslandDevPill {
+                primary,
+                secondary,
+                secondary_icon,
+                secondary_positive,
+                primary_mono,
+                progress,
+                heatmap_strip,
+                ..
+            } => {
+                if heatmap_strip.is_some() {
+                    return None;
+                }
+                let sec = secondary.as_deref().filter(|s| !s.is_empty());
+                if let (Some(_), Some(sec)) = (secondary_icon, sec) {
+                    let pri_w = measure(primary, 12.0, true, false)?;
+                    let sec_w = measure(sec, 12.0, true, false)?;
+                    return Some(dev_pill_dual_width(pri_w, sec_w));
+                }
+                let pri_pt = if *primary_mono { 11.5 } else { 12.0 };
+                let mut pri_w = measure(primary, pri_pt, true, *primary_mono)?;
+                if *primary_mono {
+                    pri_w = pri_w.min(DEV_PILL_MONO_MAX_TEXT_W);
+                }
+                if let Some(sec) = sec {
+                    let sec_pt = if *secondary_positive { 11.0 } else { 11.5 };
+                    let sec_w = measure(sec, sec_pt, *secondary_positive, false)?;
+                    if progress.is_some() {
+                        Some(dev_pill_progress_width(pri_w.min(68.0), sec_w))
+                    } else {
+                        Some(dev_pill_pair_width(pri_w, sec_w))
+                    }
+                } else {
+                    Some(dev_pill_single_width(pri_w))
+                }
+            }
+            Self::Analytics {
+                label,
+                value_text,
+                trend_positive,
+                ..
+            } => {
+                let short_name = label.split(" · ").next().unwrap_or(label).trim();
+                let pri_w = measure(short_name, 12.0, true, false)?;
+                if value_text.is_empty() {
+                    Some(dev_pill_single_width(pri_w))
+                } else {
+                    let positive = trend_positive.unwrap_or(false);
+                    let sec_pt = if positive { 11.0 } else { 11.5 };
+                    let sec_w = measure(value_text, sec_pt, positive, false)?;
+                    Some(dev_pill_pair_width(pri_w, sec_w))
+                }
+            }
+            Self::Twitch {
+                label, live: None, ..
+            } => {
+                let count_w = measure(label, 15.0, true, false)?;
+                Some(stream_count_chip_width(count_w))
+            }
+            Self::Kick {
+                live_count,
+                configured,
+                channel_count,
+                primary_viewers,
+                primary_followers,
+                live: None,
+            } => {
+                let label = stream_offline_count_label(
+                    *configured,
+                    *live_count,
+                    *channel_count,
+                    *primary_viewers,
+                    *primary_followers,
+                );
+                let count_w = measure(&label, 15.0, true, false)?;
+                Some(stream_count_chip_width(count_w))
+            }
+            Self::Audio { volume, .. } => {
+                let txt = format_percent(*volume);
+                let text_w = measure(&txt, 12.0, true, false)?;
+                Some(audio_chip_width(text_w))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Canonical widget IDs whose dock chip sizes directly to measured count/label text.
+#[must_use]
+pub fn is_content_sized_count_widget(canonical_id: &str) -> bool {
+    matches!(
+        canonical_id,
+        "dev_github_notifications"
+            | "githubactivity"
+            | "dev_github_overview"
+            | "dev_resend"
+            | "dev_supabase"
+            | "dev_leetcode"
+            | "dev_linear"
+            | "gitstatus"
+            | "dev_plausible"
+            | "dev_datafast"
+            | "dev_dub"
+            | "audio"
+    )
+}
+
+/// Compact readout for single- or multi-channel offline/count stream chips.
+#[must_use]
+pub fn stream_offline_count_label(
+    configured: bool,
+    live_count: u16,
+    channel_count: u16,
+    primary_viewers: u64,
+    primary_followers: Option<u64>,
+) -> String {
+    if !configured {
+        "—".to_owned()
+    } else if channel_count == 1 {
+        if live_count > 0 {
+            format!(
+                "● {}",
+                opentaskbar_widgets::telemetry::format_kick_count(primary_viewers)
+            )
+        } else if let Some(followers) = primary_followers {
+            opentaskbar_widgets::telemetry::format_kick_count(followers)
+        } else {
+            "0".to_owned()
+        }
+    } else if live_count > 0 {
+        format!("● {live_count}")
+    } else {
+        "0".to_owned()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Content-sized count chip layout geometry (equal leading and trailing padding).
+// ---------------------------------------------------------------------------
+
+pub const PR_ISSUES_PAD: f32 = 10.0;
+pub const PR_ISSUES_ICON: f32 = 12.0;
+pub const PR_ISSUES_ICON_GAP: f32 = 4.0;
+pub const PR_ISSUES_DIV_GAP: f32 = 7.0;
+pub const PR_ISSUES_DIV_WIDTH: f32 = 1.0;
+pub const PR_ISSUES_LOGO: f32 = 14.0;
+pub const PR_ISSUES_LOGO_GAP: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)]
+pub struct PrIssuesChipLayout {
+    pub logo_x: Option<(f32, f32)>,
+    pub pr_icon_x: (f32, f32),
+    pub pr_text_x: (f32, f32),
+    pub div_x: f32,
+    pub issue_icon_x: (f32, f32),
+    pub issue_text_x: (f32, f32),
+}
+
+#[must_use]
+pub fn pr_issues_chip_width(pr_text_w: f32, issue_text_w: f32) -> f32 {
+    let pr_w = pr_text_w.max(0.0);
+    let issue_w = issue_text_w.max(0.0);
+    PR_ISSUES_PAD
+        + PR_ISSUES_ICON
+        + PR_ISSUES_ICON_GAP
+        + pr_w
+        + PR_ISSUES_DIV_GAP
+        + PR_ISSUES_DIV_WIDTH
+        + PR_ISSUES_DIV_GAP
+        + PR_ISSUES_ICON
+        + PR_ISSUES_ICON_GAP
+        + issue_w
+        + PR_ISSUES_PAD
+}
+
+/// Content-sized horizontal layout for dual-count PR & Issues chips.
+///
+/// At `width_dips == pr_issues_chip_width(pr_w, issue_w)` both leading and trailing
+/// paddings equal [`PR_ISSUES_PAD`] and the divider sits symmetrically between the
+/// first count and the second icon. Wider surfaces center the block so leading and
+/// trailing paddings stay equal (adding the leading mark only when an explicit wide
+/// card leaves room for it); narrower overflow-compacted surfaces fall back to compact
+/// padding and allocate text spans proportionally.
+#[must_use]
+pub fn pr_issues_chip_layout(
+    width_dips: f32,
+    pr_text_w: f32,
+    issue_text_w: f32,
+) -> PrIssuesChipLayout {
+    let pr_w = pr_text_w.max(0.0);
+    let issue_w = issue_text_w.max(0.0);
+    let natural_w = pr_issues_chip_width(pr_w, issue_w);
+    if width_dips >= natural_w - 0.5 {
+        let logo_extra = PR_ISSUES_LOGO + PR_ISSUES_LOGO_GAP;
+        let show_logo = width_dips >= 126.0 && width_dips >= natural_w + logo_extra;
+        let inner_w = (natural_w - 2.0 * PR_ISSUES_PAD) + if show_logo { logo_extra } else { 0.0 };
+        let start_x = ((width_dips - inner_w) * 0.5).max(PR_ISSUES_PAD);
+        let (logo_x, rx) = if show_logo {
+            (
+                Some((start_x, start_x + PR_ISSUES_LOGO)),
+                start_x + logo_extra,
+            )
+        } else {
+            (None, start_x)
+        };
+        let pr_icon_x = (rx, rx + PR_ISSUES_ICON);
+        let pr_text_l = pr_icon_x.1 + PR_ISSUES_ICON_GAP;
+        let pr_text_r = pr_text_l + pr_w;
+        let div_x = pr_text_r + PR_ISSUES_DIV_GAP;
+        let ix = div_x + PR_ISSUES_DIV_WIDTH + PR_ISSUES_DIV_GAP;
+        let issue_icon_x = (ix, ix + PR_ISSUES_ICON);
+        let issue_text_l = issue_icon_x.1 + PR_ISSUES_ICON_GAP;
+        let issue_text_r = issue_text_l + issue_w;
+        return PrIssuesChipLayout {
+            logo_x,
+            pr_icon_x,
+            pr_text_x: (pr_text_l, pr_text_r),
+            div_x,
+            issue_icon_x,
+            issue_text_x: (issue_text_l, issue_text_r),
+        };
+    }
+
+    // Overflow-compacted fallback when the dock shrinks the chip below its natural width.
+    let pad = 6.0_f32;
+    let icon_sz = 10.5_f32;
+    let icon_gap = 2.5_f32;
+    let div_gap = 4.0_f32;
+    let fixed = 2.0 * pad + 2.0 * (icon_sz + icon_gap) + 2.0 * div_gap + PR_ISSUES_DIV_WIDTH;
+    let avail_text = (width_dips - fixed).max(12.0);
+    let weight_pr = pr_w.max(6.0);
+    let weight_issue = issue_w.max(6.0);
+    let pr_alloc = (avail_text * (weight_pr / (weight_pr + weight_issue))).max(6.0);
+    let issue_alloc = (avail_text - pr_alloc).max(6.0);
+    let pr_icon_x = (pad, pad + icon_sz);
+    let pr_text_l = pr_icon_x.1 + icon_gap;
+    let pr_text_r = pr_text_l + pr_alloc;
+    let div_x = pr_text_r + div_gap;
+    let ix = div_x + PR_ISSUES_DIV_WIDTH + div_gap;
+    let issue_icon_x = (ix, ix + icon_sz);
+    let issue_text_l = issue_icon_x.1 + icon_gap;
+    let issue_text_r = (issue_text_l + issue_alloc).min((width_dips - pad).max(issue_text_l + 1.0));
+    PrIssuesChipLayout {
+        logo_x: None,
+        pr_icon_x,
+        pr_text_x: (pr_text_l, pr_text_r),
+        div_x,
+        issue_icon_x,
+        issue_text_x: (issue_text_l, issue_text_r),
+    }
+}
+
+pub const DEV_PILL_PAD: f32 = 10.0;
+pub const DEV_PILL_ICON: f32 = 15.0;
+pub const DEV_PILL_ICON_GAP: f32 = 8.0;
+pub const DEV_PILL_SEC_GAP: f32 = 6.0;
+pub const DEV_PILL_BAR_GAP: f32 = 8.0;
+pub const DEV_PILL_BAR_WIDTH: f32 = 32.0;
+pub const DEV_PILL_MONO_MAX_TEXT_W: f32 = 110.0;
+
+#[must_use]
+pub fn dev_pill_single_width(primary_w: f32) -> f32 {
+    DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + primary_w.max(0.0) + DEV_PILL_PAD
+}
+
+#[must_use]
+pub fn dev_pill_pair_width(primary_w: f32, secondary_w: f32) -> f32 {
+    DEV_PILL_PAD
+        + DEV_PILL_ICON
+        + DEV_PILL_ICON_GAP
+        + primary_w.max(0.0)
+        + DEV_PILL_SEC_GAP
+        + secondary_w.max(0.0)
+        + DEV_PILL_PAD
+}
+
+#[must_use]
+pub fn dev_pill_progress_width(primary_w: f32, secondary_w: f32) -> f32 {
+    DEV_PILL_PAD
+        + DEV_PILL_ICON
+        + DEV_PILL_ICON_GAP
+        + primary_w.max(0.0)
+        + DEV_PILL_BAR_GAP
+        + DEV_PILL_BAR_WIDTH
+        + DEV_PILL_BAR_GAP
+        + secondary_w.max(0.0)
+        + DEV_PILL_PAD
+}
+
+pub const DEV_PILL_DUAL_PAD: f32 = 10.0;
+pub const DEV_PILL_DUAL_ICON: f32 = 12.0;
+pub const DEV_PILL_DUAL_ICON_GAP: f32 = 3.5;
+pub const DEV_PILL_DUAL_SEP: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::struct_field_names)]
+pub struct DevPillDualLayout {
+    pub compact: bool,
+    pub pri_icon_x: (f32, f32),
+    pub pri_text_x: (f32, f32),
+    pub sep_x: (f32, f32),
+    pub sec_icon_x: (f32, f32),
+    pub sec_text_x: (f32, f32),
+}
+
+#[must_use]
+pub fn dev_pill_dual_width(primary_w: f32, secondary_w: f32) -> f32 {
+    DEV_PILL_DUAL_PAD
+        + DEV_PILL_DUAL_ICON
+        + DEV_PILL_DUAL_ICON_GAP
+        + primary_w.max(0.0)
+        + DEV_PILL_DUAL_SEP
+        + DEV_PILL_DUAL_ICON
+        + DEV_PILL_DUAL_ICON_GAP
+        + secondary_w.max(0.0)
+        + DEV_PILL_DUAL_PAD
+}
+
+#[must_use]
+pub fn dev_pill_dual_layout(
+    width_dips: f32,
+    primary_w: f32,
+    secondary_w: f32,
+) -> DevPillDualLayout {
+    let pri_w = primary_w.max(0.0);
+    let sec_w = secondary_w.max(0.0);
+    let natural_w = dev_pill_dual_width(pri_w, sec_w);
+    if width_dips >= natural_w - 0.5 {
+        let inner_w = natural_w - 2.0 * DEV_PILL_DUAL_PAD;
+        let start_x = ((width_dips - inner_w) * 0.5).max(DEV_PILL_DUAL_PAD);
+        let pri_icon_x = (start_x, start_x + DEV_PILL_DUAL_ICON);
+        let pri_text_l = pri_icon_x.1 + DEV_PILL_DUAL_ICON_GAP;
+        let pri_text_r = pri_text_l + pri_w;
+        let sep_x = (pri_text_r, pri_text_r + DEV_PILL_DUAL_SEP);
+        let sec_icon_x = (sep_x.1, sep_x.1 + DEV_PILL_DUAL_ICON);
+        let sec_text_l = sec_icon_x.1 + DEV_PILL_DUAL_ICON_GAP;
+        let sec_text_r = sec_text_l + sec_w;
+        return DevPillDualLayout {
+            compact: false,
+            pri_icon_x,
+            pri_text_x: (pri_text_l, pri_text_r),
+            sep_x,
+            sec_icon_x,
+            sec_text_x: (sec_text_l, sec_text_r),
+        };
+    }
+
+    let pad = 6.0_f32;
+    let icon_sz = 10.5_f32;
+    let icon_gap = 2.5_f32;
+    let sep_w = 8.0_f32;
+    let fixed = 2.0 * pad + 2.0 * (icon_sz + icon_gap) + sep_w;
+    let avail_text = (width_dips - fixed).max(12.0);
+    let weight_pri = pri_w.max(6.0);
+    let weight_sec = sec_w.max(6.0);
+    let pri_alloc = (avail_text * (weight_pri / (weight_pri + weight_sec))).max(6.0);
+    let sec_alloc = (avail_text - pri_alloc).max(6.0);
+    let pri_icon_x = (pad, pad + icon_sz);
+    let pri_text_l = pri_icon_x.1 + icon_gap;
+    let pri_text_r = pri_text_l + pri_alloc;
+    let sep_x = (pri_text_r, pri_text_r + sep_w);
+    let sec_icon_x = (sep_x.1, sep_x.1 + icon_sz);
+    let sec_text_l = sec_icon_x.1 + icon_gap;
+    let sec_text_r = (sec_text_l + sec_alloc).min((width_dips - pad).max(sec_text_l + 1.0));
+    DevPillDualLayout {
+        compact: true,
+        pri_icon_x,
+        pri_text_x: (pri_text_l, pri_text_r),
+        sep_x,
+        sec_icon_x,
+        sec_text_x: (sec_text_l, sec_text_r),
+    }
+}
+
+pub const STAR_CHIP_PAD: f32 = 10.0;
+pub const STAR_CHIP_ICON: f32 = 13.5;
+pub const STAR_CHIP_ICON_GAP: f32 = 5.5;
+pub const STAR_CHIP_SPARK_GAP: f32 = 6.0;
+pub const STAR_CHIP_SPARK_W: f32 = 40.0;
+
+#[must_use]
+pub fn star_chip_width(text_w: f32, has_sparkline: bool) -> f32 {
+    let spark = if has_sparkline {
+        STAR_CHIP_SPARK_GAP + STAR_CHIP_SPARK_W
+    } else {
+        0.0
+    };
+    STAR_CHIP_PAD + STAR_CHIP_ICON + STAR_CHIP_ICON_GAP + text_w.max(0.0) + spark + STAR_CHIP_PAD
+}
+
+pub const STREAM_COUNT_PAD: f32 = 10.0;
+pub const STREAM_COUNT_ICON: f32 = 15.0;
+pub const STREAM_COUNT_ICON_GAP: f32 = 6.0;
+
+#[must_use]
+pub fn stream_count_chip_width(count_w: f32) -> f32 {
+    STREAM_COUNT_PAD
+        + STREAM_COUNT_ICON
+        + STREAM_COUNT_ICON_GAP
+        + count_w.max(0.0)
+        + STREAM_COUNT_PAD
+}
+
+pub const AUDIO_CHIP_PAD: f32 = 10.0;
+pub const AUDIO_CHIP_ICON: f32 = 16.0;
+pub const AUDIO_CHIP_ICON_GAP: f32 = 4.0;
+
+#[must_use]
+pub fn audio_chip_width(text_w: f32) -> f32 {
+    AUDIO_CHIP_PAD + AUDIO_CHIP_ICON + AUDIO_CHIP_ICON_GAP + text_w.max(0.0) + AUDIO_CHIP_PAD
 }
 
 impl ProductivityChip {
@@ -1554,4 +1994,180 @@ pub enum ChipPaintData {
     Live,
     Media(MediaChipHint),
     Storage(HashMap<String, f32>),
+}
+
+#[cfg(test)]
+mod count_chip_layout_tests {
+    use super::*;
+
+    fn synthetic_measure(text: &str, base_pt: f32, _bold: bool, _mono: bool) -> Option<f32> {
+        let digit_w = (base_pt * 0.6).ceil();
+        let width: f32 = text
+            .chars()
+            .map(|c| match c {
+                '.' => (base_pt * 0.25).ceil(),
+                ' ' => (base_pt * 0.3).ceil(),
+                _ => digit_w,
+            })
+            .sum();
+        Some(width)
+    }
+
+    #[test]
+    fn single_count_pill_grows_with_digits_and_keeps_equal_side_padding() {
+        let values = ["0", "2", "10", "100", "728", "9999"];
+        let mut widths = Vec::new();
+        for val in values {
+            let spec = WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::Star,
+                primary: val.to_owned(),
+                secondary: None,
+                secondary_icon: None,
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            };
+            let text_w = synthetic_measure(val, 12.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let expected = DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + text_w + DEV_PILL_PAD;
+            assert!(
+                (width - expected).abs() < 1e-4,
+                "value {val}: {width} != {expected}"
+            );
+            let trailing = width - (DEV_PILL_PAD + DEV_PILL_ICON + DEV_PILL_ICON_GAP + text_w);
+            assert!((trailing - DEV_PILL_PAD).abs() < 1e-4);
+            widths.push(width);
+        }
+        // "0" == "2" < "10" < "100" == "728" < "9999"
+        assert_eq!(widths[0], widths[1]);
+        assert!(widths[1] < widths[2]);
+        assert!(widths[2] < widths[3]);
+        assert_eq!(widths[3], widths[4]);
+        assert!(widths[4] < widths[5]);
+    }
+
+    #[test]
+    fn dual_count_pr_issues_chip_grows_with_counts_and_keeps_equal_padding() {
+        let pairs = [
+            ("0", "2"),
+            ("0", "10"),
+            ("10", "100"),
+            ("100", "728"),
+            ("728", "9999"),
+        ];
+        let mut widths = Vec::new();
+        for (prs, issues) in pairs {
+            let spec = WidgetChipSpec::GitHubPrIssues {
+                prs: prs.to_owned(),
+                issues: issues.to_owned(),
+                available: true,
+                issues_muted: false,
+            };
+            let pr_w = synthetic_measure(prs, 12.0, true, false).unwrap();
+            let issue_w = synthetic_measure(issues, 12.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let expected = PR_ISSUES_PAD
+                + PR_ISSUES_ICON
+                + PR_ISSUES_ICON_GAP
+                + pr_w
+                + PR_ISSUES_DIV_GAP
+                + PR_ISSUES_DIV_WIDTH
+                + PR_ISSUES_DIV_GAP
+                + PR_ISSUES_ICON
+                + PR_ISSUES_ICON_GAP
+                + issue_w
+                + PR_ISSUES_PAD;
+            assert!((width - expected).abs() < 1e-4);
+
+            let layout = pr_issues_chip_layout(width, pr_w, issue_w);
+            assert_eq!(layout.logo_x, None);
+            let leading = layout.pr_icon_x.0;
+            let trailing = width - layout.issue_text_x.1;
+            assert!((leading - PR_ISSUES_PAD).abs() < 1e-4);
+            assert!((trailing - leading).abs() < 1e-4);
+            // Divider sits symmetrically between the first count and second icon.
+            let left_div_gap = layout.div_x - layout.pr_text_x.1;
+            let right_div_gap = layout.issue_icon_x.0 - (layout.div_x + PR_ISSUES_DIV_WIDTH);
+            assert!((left_div_gap - right_div_gap).abs() < 1e-4);
+            widths.push(width);
+        }
+        for pair in widths.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "expected strictly growing widths: {widths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_count_chips_size_to_measured_text_with_equal_padding() {
+        // Dual-icon island pill
+        let mut dual_widths = Vec::new();
+        for (a, b) in [("0", "2"), ("10", "100"), ("728", "9999")] {
+            let spec = WidgetChipSpec::IslandDevPill {
+                icon: IslandDevIcon::PullRequest,
+                primary: a.to_owned(),
+                secondary: Some(b.to_owned()),
+                secondary_icon: Some(IslandDevIcon::Issue),
+                secondary_positive: false,
+                primary_mono: false,
+                progress: None,
+                heatmap_strip: None,
+            };
+            let aw = synthetic_measure(a, 12.0, true, false).unwrap();
+            let bw = synthetic_measure(b, 12.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let layout = dev_pill_dual_layout(width, aw, bw);
+            assert!(!layout.compact);
+            assert!((layout.pri_icon_x.0 - DEV_PILL_DUAL_PAD).abs() < 1e-4);
+            assert!(((width - layout.sec_text_x.1) - DEV_PILL_DUAL_PAD).abs() < 1e-4);
+            dual_widths.push(width);
+        }
+        assert!(dual_widths[0] < dual_widths[1] && dual_widths[1] < dual_widths[2]);
+
+        // Offline stream count chips
+        let mut stream_widths = Vec::new();
+        for val in ["0", "10", "728", "9999"] {
+            let spec = WidgetChipSpec::Twitch {
+                live_count: 0,
+                configured: true,
+                label: val.to_owned(),
+                live: None,
+            };
+            let tw = synthetic_measure(val, 15.0, true, false).unwrap();
+            let width = spec.count_chip_width_with(synthetic_measure).unwrap();
+            let expected = STREAM_COUNT_PAD
+                + STREAM_COUNT_ICON
+                + STREAM_COUNT_ICON_GAP
+                + tw
+                + STREAM_COUNT_PAD;
+            assert!((width - expected).abs() < 1e-4);
+            stream_widths.push(width);
+        }
+        for pair in stream_widths.windows(2) {
+            assert!(pair[0] < pair[1]);
+        }
+
+        // Audio volume chip
+        let w_0 = WidgetChipSpec::Audio {
+            volume: 0,
+            muted: false,
+        }
+        .count_chip_width_with(synthetic_measure)
+        .unwrap();
+        let w_50 = WidgetChipSpec::Audio {
+            volume: 50,
+            muted: false,
+        }
+        .count_chip_width_with(synthetic_measure)
+        .unwrap();
+        let w_100 = WidgetChipSpec::Audio {
+            volume: 100,
+            muted: false,
+        }
+        .count_chip_width_with(synthetic_measure)
+        .unwrap();
+        assert!(w_0 < w_50 && w_50 < w_100);
+    }
 }
