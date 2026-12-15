@@ -520,6 +520,11 @@ pub fn catalog(
                     "selected display dock size scale percent monitor ekran",
                 ),
                 (
+                    "DisplayDockHorizontalPosition",
+                    "",
+                    "selected display dock position horizontal left center right reset drag monitor ekran konum",
+                ),
+                (
                     "DisplayIslandEnabled",
                     "",
                     "selected display dynamic island enable disable monitor",

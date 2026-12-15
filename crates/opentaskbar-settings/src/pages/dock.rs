@@ -38,6 +38,7 @@ impl SettingsView {
             self.settings.position,
             |this, pos, cx| {
                 this.settings.position = pos;
+                this.settings.clear_all_display_dock_horizontal_ratios();
                 this.auto_save(cx);
             },
             cx,

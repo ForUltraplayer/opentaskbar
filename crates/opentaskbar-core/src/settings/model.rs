@@ -15,6 +15,19 @@ pub enum DockPosition {
     Unknown,
 }
 
+impl DockPosition {
+    /// Normalized horizontal anchor along a bottom edge (`0.0` = left,
+    /// `0.5` = center, `1.0` = right).
+    #[must_use]
+    pub fn horizontal_ratio(self) -> f32 {
+        match self {
+            Self::Left => 0.0,
+            Self::Center | Self::Unknown => 0.5,
+            Self::Right => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DockEdge {
     #[default]

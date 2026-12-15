@@ -1217,6 +1217,11 @@ pub struct SettingsView {
     pub selected_display: Option<String>,
     /// Grab offset inside the Dynamic Island preview capsule, preserved across rerenders during drag.
     pub island_drag_grab_offset: Option<(String, f32)>,
+    /// Grab offset inside the Dock preview bar, preserved across rerenders during drag.
+    pub dock_drag_grab_offset: Option<(String, f32)>,
+    #[cfg(test)]
+    pub(crate) dock_track_test_bounds:
+        std::cell::RefCell<HashMap<usize, gpui::Bounds<gpui::Pixels>>>,
 }
 
 pub struct DisabledHintState<'a> {

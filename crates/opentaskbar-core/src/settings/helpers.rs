@@ -4,6 +4,8 @@ use crate::settings::*;
 pub const DISPLAY_DOCK_SCALE_KEY: &str = "DisplayDockScale";
 /// Smallest and largest per-display dock size multiplier.
 pub const DISPLAY_DOCK_SCALE_RANGE: (f64, f64) = (0.5, 1.5);
+/// `extra` key of the per-display dock horizontal position map (display key -> `0.0..=1.0`).
+pub const DISPLAY_DOCK_HORIZONTAL_POSITION_KEY: &str = "DisplayDockHorizontalPosition";
 
 pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> bool {
     if reference.trim().is_empty() {
@@ -547,6 +549,74 @@ impl DockSettings {
             self.extra
                 .insert(DISPLAY_DOCK_SCALE_KEY.to_owned(), Value::Object(map));
         }
+    }
+
+    /// Optional per-display normalized horizontal dock position (`0.0` = left,
+    /// `0.5` = center, `1.0` = right). Stored under `extra` so existing configs
+    /// default safely to `None` and fall back to [`Self::position`].
+    #[must_use]
+    pub fn display_dock_horizontal_ratio(&self, device: &str) -> Option<f32> {
+        let key = Self::island_position_key(device);
+        self.extra
+            .get(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(&key))
+            .and_then(Value::as_f64)
+            .filter(|ratio| ratio.is_finite())
+            .map(|ratio| (ratio as f32).clamp(0.0, 1.0))
+    }
+
+    /// Effective normalized horizontal dock position (`0.0..=1.0`) for `device`,
+    /// falling back to the global [`Self::position`] alignment when unset.
+    #[must_use]
+    pub fn effective_dock_horizontal_ratio(&self, device: &str) -> f32 {
+        self.display_dock_horizontal_ratio(device)
+            .unwrap_or_else(|| self.position.horizontal_ratio())
+    }
+
+    /// Stores a clamped, 1%-quantized horizontal dock ratio for `device`.
+    pub fn set_display_dock_horizontal_ratio(&mut self, device: &str, ratio: f32) {
+        let key = Self::island_position_key(device);
+        if !valid_monitor_reference(&key, 64) || !ratio.is_finite() {
+            return;
+        }
+        let mut map = self
+            .extra
+            .get(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if map.len() >= 16 && !map.contains_key(&key) {
+            return;
+        }
+        let quantized = (f64::from(ratio.clamp(0.0, 1.0)) * 100.0).round() / 100.0;
+        map.insert(key, Value::from(quantized));
+        self.extra.insert(
+            DISPLAY_DOCK_HORIZONTAL_POSITION_KEY.to_owned(),
+            Value::Object(map),
+        );
+    }
+
+    /// Removes any saved per-display horizontal dock ratio for `device`.
+    pub fn clear_display_dock_horizontal_ratio(&mut self, device: &str) {
+        let key = Self::island_position_key(device);
+        let Some(map) = self
+            .extra
+            .get_mut(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        map.remove(&key);
+        if map.is_empty() {
+            self.extra.remove(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY);
+        }
+    }
+
+    /// Removes all saved per-display horizontal dock ratios so the global
+    /// [`Self::position`] alignment takes effect everywhere.
+    pub fn clear_all_display_dock_horizontal_ratios(&mut self) {
+        self.extra.remove(DISPLAY_DOCK_HORIZONTAL_POSITION_KEY);
     }
 
     /// A dragged island's saved landing spot: `(device, dx_dips, dy_dips)`.

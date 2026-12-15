@@ -2490,3 +2490,45 @@ fn urgent_window_snapshots_force_a_fresh_pass() {
     // A shared pass must stay well inside one poll interval.
     assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < WINDOW_SNAPSHOT_MIN_INTERVAL);
 }
+
+#[test]
+fn horizontal_dock_origin_x_interpolates_and_clamps_inside_monitor() {
+    let mon = monitor();
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.0), 12);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.5), 660);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 1.0), 1308);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.25), 336);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.75), 984);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, -1.0), 12);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 2.0), 1308);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, f32::NAN), 660);
+
+    // Negative monitor coordinates stay within the monitor bounds.
+    let left_mon = MonitorInfo {
+        left: -1920,
+        right: 0,
+        ..mon.clone()
+    };
+    let (x, _, w, _) = window_rect_for_edge_with_ratio(
+        DockEdge::Bottom,
+        left_mon.clone(),
+        DockPosition::Center,
+        Some(0.25),
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(x, -1920 + 336);
+    assert!(x >= left_mon.left && x + w <= left_mon.right);
+
+    // A dock wider than `monitor.width() - 2 * margin` still clamps inside the monitor.
+    for ratio in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let x = horizontal_dock_origin_x(&mon, 1916, 12, ratio);
+        assert!(
+            x >= mon.left && x + 1916 <= mon.right,
+            "ratio {ratio}: x={x}"
+        );
+    }
+    assert_eq!(horizontal_dock_origin_x(&mon, 1920, 12, 1.0), mon.left);
+}

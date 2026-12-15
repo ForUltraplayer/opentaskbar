@@ -383,6 +383,38 @@ pub fn hide_offset(edge: DockEdge, cross_size_dips: f32) -> f32 {
     }
 }
 
+/// Computes the horizontal window origin along a bottom dock's monitor for a
+/// normalized `0.0..=1.0` ratio, keeping the window inside `[monitor.left, monitor.right]`
+/// with `margin_px` edge inset whenever the dock is narrower than the inset span.
+pub fn horizontal_dock_origin_x(
+    monitor: &MonitorInfo,
+    window_w: i32,
+    margin_px: i32,
+    ratio: f32,
+) -> i32 {
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let max_unclamped = monitor.right - window_w;
+    if max_unclamped <= monitor.left {
+        return monitor.left;
+    }
+    let centered = monitor.left + (monitor.width() - window_w) / 2;
+    if (ratio - 0.5).abs() < f32::EPSILON {
+        return centered.clamp(monitor.left, max_unclamped);
+    }
+    let margin = margin_px.max(0);
+    let min_x = (monitor.left + margin).min(centered);
+    let max_x = (monitor.right - window_w - margin)
+        .max(centered)
+        .min(max_unclamped);
+    let span = (max_x - min_x).max(0);
+    let x = min_x + (span as f32 * ratio).round() as i32;
+    x.clamp(monitor.left, max_unclamped)
+}
+
 /// Computes exact signed physical window coordinates for a monitor.
 /// `along_dips` is the strip length (width on Bottom, height on Left/Right);
 /// `cross_dips` is its thickness (height on Bottom, width on Left/Right).
@@ -390,6 +422,24 @@ pub fn window_rect_for_edge(
     edge: DockEdge,
     monitor: MonitorInfo,
     position: DockPosition,
+    along_dips: f32,
+    cross_dips: f32,
+    margin_px: i32,
+    full_width: bool,
+) -> (i32, i32, i32, i32) {
+    window_rect_for_edge_with_ratio(
+        edge, monitor, position, None, along_dips, cross_dips, margin_px, full_width,
+    )
+}
+
+/// Same as [`window_rect_for_edge`] with an optional per-display normalized
+/// horizontal ratio (`0.0..=1.0`) for bottom docks.
+#[allow(clippy::too_many_arguments)]
+pub fn window_rect_for_edge_with_ratio(
+    edge: DockEdge,
+    monitor: MonitorInfo,
+    position: DockPosition,
+    horizontal_ratio: Option<f32>,
     along_dips: f32,
     cross_dips: f32,
     margin_px: i32,
@@ -428,13 +478,8 @@ pub fn window_rect_for_edge(
             along_px.max(1)
         };
         let h = cross_px;
-        let x = match position {
-            DockPosition::Left => monitor.left + margin_px,
-            DockPosition::Center | DockPosition::Unknown => {
-                monitor.left + (monitor.width() - w) / 2
-            }
-            DockPosition::Right => monitor.right - w - margin_px,
-        };
+        let ratio = horizontal_ratio.unwrap_or_else(|| position.horizontal_ratio());
+        let x = horizontal_dock_origin_x(&monitor, w, margin_px, ratio);
         (x, monitor.bottom - h, w, h)
     }
 }

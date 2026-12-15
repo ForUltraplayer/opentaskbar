@@ -126,6 +126,7 @@ pub fn is_sizing_only_change(current: &DockSettings, next: &DockSettings) -> boo
         return false;
     }
     let mut probe = current.clone();
+    probe.position = next.position;
     probe.size = next.size;
     probe.dock_height_mode = next.dock_height_mode;
     probe.dock_scale = next.dock_scale;
@@ -140,6 +141,22 @@ pub fn is_sizing_only_change(current: &DockSettings, next: &DockSettings) -> boo
     probe.dock_width_mode = next.dock_width_mode;
     probe.dock_custom_width_dips = next.dock_custom_width_dips;
     probe.edge = next.edge;
+    match next
+        .extra
+        .get(opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY)
+    {
+        Some(value) => {
+            probe.extra.insert(
+                opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY.to_owned(),
+                value.clone(),
+            );
+        }
+        None => {
+            probe
+                .extra
+                .remove(opentaskbar_core::settings::DISPLAY_DOCK_HORIZONTAL_POSITION_KEY);
+        }
+    }
     probe == *next
 }
 

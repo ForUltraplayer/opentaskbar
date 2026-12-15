@@ -2326,10 +2326,12 @@ pub fn compute_window_rect_with(
         let y = available_top + (available_height - height) / 2;
         return (x, y, w, height);
     }
-    let rect = layout::window_rect_for_edge(
+    let horizontal_ratio = settings.display_dock_horizontal_ratio(monitor.settings_id());
+    let rect = layout::window_rect_for_edge_with_ratio(
         edge,
         monitor,
         settings.position,
+        horizontal_ratio,
         width_dips,
         height_dips,
         margin_px,

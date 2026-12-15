@@ -166,6 +166,14 @@ const PREVIEW_MIN_CANVAS_H: f32 = 156.0;
 const PREVIEW_MAX_CANVAS_H: f32 = 280.0;
 const PREVIEW_PADDING: f32 = 16.0;
 const ISLAND_TRACK_INSET: f32 = 6.0;
+const DOCK_TRACK_INSET: f32 = 4.0;
+/// Magnet snap radius (normalized `0.0..=1.0` ratio) around Left (`0.0`),
+/// Center (`0.5`), and Right (`1.0`) when dragging the dock preview bar.
+pub const DOCK_SNAP_MAGNET: f32 = 0.03;
+/// Horizontal ratio step applied per Left/Right arrow press on a focused dock bar.
+pub const DOCK_KEYBOARD_STEP: f32 = 0.05;
+/// Finer horizontal ratio step when Shift is held with Left/Right arrow keys.
+pub const DOCK_KEYBOARD_FINE_STEP: f32 = 0.01;
 /// Corner radius of the preview chassis (the stage box hosting the monitor tiles).
 const PREVIEW_CHASSIS_RADIUS: f32 = 12.0;
 /// Corner radius of the crisp hairline bezel ring drawn inside the chassis.
@@ -265,6 +273,12 @@ impl DisplaysSnapshot {
 struct IslandCapsuleDrag {
     device: String,
     capsule_w: f32,
+}
+
+#[derive(Clone)]
+struct DockBarDrag {
+    device: String,
+    bar_w: f32,
 }
 
 /// Resolves which monitor is currently selected in the Displays UI.
@@ -470,6 +484,83 @@ pub fn resolve_drag_grab_offset(
         .map_or(capsule_w * 0.5, |(_, offset)| offset.clamp(0.0, capsule_w))
 }
 
+/// Quantizes a normalized `0.0..=1.0` dock horizontal ratio to 1% and snaps
+/// within [`DOCK_SNAP_MAGNET`] to Left (`0.0`), Center (`0.5`), or Right (`1.0`).
+pub fn snap_dock_horizontal_ratio(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return 0.5;
+    }
+    let clamped = raw.clamp(0.0, 1.0);
+    for anchor in [0.0_f32, 0.5, 1.0] {
+        if (clamped - anchor).abs() <= DOCK_SNAP_MAGNET {
+            return anchor;
+        }
+    }
+    (clamped * 100.0).round() / 100.0
+}
+
+/// Returns the grab offset inside the dock preview bar when `pointer_x` lands on
+/// the bar itself (preventing an initial jump on drag), or `None` when the pointer
+/// clicked elsewhere on the track.
+pub fn dock_grab_offset_on_bar(
+    pointer_x: f32,
+    track_left: f32,
+    track_w: f32,
+    bar_w: f32,
+    inset: f32,
+    current_ratio: f32,
+) -> Option<f32> {
+    island_grab_offset_on_capsule(pointer_x, track_left, track_w, bar_w, inset, current_ratio)
+}
+
+/// Maps a pointer x-coordinate and preserved `grab_offset` inside the dock bar to a
+/// clamped, magnet-snapped `0.0..=1.0` dock horizontal ratio.
+pub fn dock_ratio_from_drag(
+    pointer_x: f32,
+    track_left: f32,
+    track_w: f32,
+    bar_w: f32,
+    inset: f32,
+    grab_offset: f32,
+) -> f32 {
+    if !(pointer_x.is_finite()
+        && track_left.is_finite()
+        && track_w.is_finite()
+        && bar_w.is_finite()
+        && inset.is_finite()
+        && grab_offset.is_finite())
+    {
+        return 0.5;
+    }
+    let usable = (track_w - bar_w - inset * 2.0).max(1.0);
+    let next_left = pointer_x - grab_offset;
+    let raw = ((next_left - track_left - inset) / usable).clamp(0.0, 1.0);
+    snap_dock_horizontal_ratio(raw)
+}
+
+/// Nudges a normalized dock horizontal ratio by `delta`, clamping to `0.0..=1.0`
+/// and quantizing to 1% so keyboard arrow navigation steps cleanly away from anchors.
+pub fn nudge_dock_horizontal_ratio(current: f32, delta: f32) -> f32 {
+    if !(current.is_finite() && delta.is_finite()) {
+        return 0.5;
+    }
+    let next = (current + delta).clamp(0.0, 1.0);
+    (next * 100.0).round() / 100.0
+}
+
+/// Resets `device`'s dock horizontal position to center/default without disturbing
+/// other displays when per-display docks are enabled.
+pub fn reset_display_dock_horizontal_position(settings: &mut DockSettings, device: &str) {
+    if !settings.show_on_all_monitors {
+        settings.position = DockPosition::Center;
+        settings.clear_display_dock_horizontal_ratio(device);
+    } else if settings.position == DockPosition::Center {
+        settings.clear_display_dock_horizontal_ratio(device);
+    } else {
+        settings.set_display_dock_horizontal_ratio(device, 0.5);
+    }
+}
+
 /// Computes the dock preview bar's proportional span along its edge using the shared
 /// dock width policy (`full_width_active`, `DockShellStyle::FullWidthBar`, and
 /// `settings::effective_width`) without starting any renderer.
@@ -517,6 +608,8 @@ impl SettingsView {
         let canvas_w = preview_stage_width(content_width, t.border_width);
         let layout = compute_monitor_layout(monitors, canvas_w, PREVIEW_MAX_CANVAS_H);
         let dock_edge = effective_edge(&self.settings);
+        let is_horizontal_dock = !matches!(dock_edge, DockEdge::Left | DockEdge::Right);
+        let dock_full_width = opentaskbar_ui::layout::themed_full_width_active(&self.settings);
 
         let mut canvas = div()
             .relative()
@@ -770,53 +863,6 @@ impl SettingsView {
                 tile = tile.child(track);
             }
 
-            // Effective Dock bar indicator reflecting width mode, Full Width, edge, and role.
-            if dock_role != MonitorDockRole::None {
-                let dock_color = match dock_role {
-                    MonitorDockRole::Main => t.accent,
-                    MonitorDockRole::Mirrored => (t.accent & 0xffff_ff00) | 0x8c,
-                    MonitorDockRole::Secondary => t.line_strong,
-                    MonitorDockRole::None => 0,
-                };
-                let frac = preview_dock_bar_fraction(&self.settings, mon, dock_edge);
-                let dock_bar = match dock_edge {
-                    DockEdge::Bottom | DockEdge::Unknown => {
-                        let bar_w = (rect.width * frac).clamp(18.0, (rect.width - 8.0).max(10.0));
-                        div()
-                            .absolute()
-                            .bottom(px(4.0))
-                            .left(px((rect.width - bar_w) * 0.5))
-                            .w(px(bar_w))
-                            .h(px(5.0))
-                            .rounded(px(2.5))
-                            .bg(rgba(dock_color))
-                    }
-                    DockEdge::Left => {
-                        let bar_h = (rect.height * frac).clamp(18.0, (rect.height - 8.0).max(10.0));
-                        div()
-                            .absolute()
-                            .left(px(4.0))
-                            .top(px((rect.height - bar_h) * 0.5))
-                            .w(px(5.0))
-                            .h(px(bar_h))
-                            .rounded(px(2.5))
-                            .bg(rgba(dock_color))
-                    }
-                    DockEdge::Right => {
-                        let bar_h = (rect.height * frac).clamp(18.0, (rect.height - 8.0).max(10.0));
-                        div()
-                            .absolute()
-                            .right(px(4.0))
-                            .top(px((rect.height - bar_h) * 0.5))
-                            .w(px(5.0))
-                            .h(px(bar_h))
-                            .rounded(px(2.5))
-                            .bg(rgba(dock_color))
-                    }
-                };
-                tile = tile.child(dock_bar);
-            }
-
             // Adaptive center label so narrow/many-monitor tiles stay legible without clipping.
             let friendly = monitor_display_name(mon, &self.display_friendly_names);
             let dpi_pct = (mon.dpi_scale * 100.0).round() as i32;
@@ -841,7 +887,7 @@ impl SettingsView {
                 .h_full()
                 .px(px(6.0))
                 .pt(px(16.0))
-                .pb(px(12.0))
+                .pb(px(18.0))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -918,6 +964,317 @@ impl SettingsView {
             }
 
             tile = tile.child(center);
+            // Effective Dock bar indicator reflecting width mode, Full Width, edge, and role.
+            if dock_role != MonitorDockRole::None {
+                let dock_color = match dock_role {
+                    MonitorDockRole::Main => t.accent,
+                    MonitorDockRole::Mirrored => (t.accent & 0xffff_ff00) | 0x8c,
+                    MonitorDockRole::Secondary => t.line_strong,
+                    MonitorDockRole::None => 0,
+                };
+                let frac = preview_dock_bar_fraction(&self.settings, mon, dock_edge);
+                match dock_edge {
+                    DockEdge::Bottom | DockEdge::Unknown => {
+                        let dock_draggable = !dock_full_width;
+                        let bar_w = (rect.width * frac)
+                            .clamp(18.0, (rect.width - DOCK_TRACK_INSET * 2.0).max(10.0));
+                        let dock_ratio = if dock_full_width {
+                            0.5
+                        } else {
+                            self.settings.effective_dock_horizontal_ratio(&device)
+                        };
+                        let bar_left = DOCK_TRACK_INSET
+                            + (rect.width - bar_w - DOCK_TRACK_INSET * 2.0).max(0.0) * dock_ratio;
+
+                        let dock_track_bounds: Rc<Cell<Option<(f32, f32)>>> =
+                            Rc::new(Cell::new(None));
+                        let measure_dock_bounds = dock_track_bounds.clone();
+                        #[cfg(test)]
+                        let test_bounds_entity = cx.entity().downgrade();
+                        #[cfg(test)]
+                        let test_bounds_idx = rect.index;
+                        let dock_track_id =
+                            SharedString::from(format!("display-dock-track-{}", rect.index));
+
+                        let mut dock_track = div()
+                            .id(dock_track_id.clone())
+                            .absolute()
+                            .bottom(px(0.0))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .h(px(20.0))
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, _, _app| {
+                                        measure_dock_bounds.set(Some((
+                                            f32::from(bounds.origin.x),
+                                            f32::from(bounds.size.width).max(1.0),
+                                        )));
+                                        #[cfg(test)]
+                                        if let Some(view) = test_bounds_entity.upgrade() {
+                                            view.read(_app)
+                                                .dock_track_test_bounds
+                                                .borrow_mut()
+                                                .insert(test_bounds_idx, bounds);
+                                        }
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            );
+
+                        if dock_draggable {
+                            dock_track = dock_track
+                                // Center alignment hairline.
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(0.0))
+                                        .left(px(rect.width * 0.5 - 0.5))
+                                        .h(px(12.0))
+                                        .flex()
+                                        .child(Separator::new().orientation(Orientation::Vertical)),
+                                )
+                                // Full-width hairline under the bar keeps the drag range
+                                // readable on every theme, including High Contrast.
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(6.5))
+                                        .left(px(0.0))
+                                        .right(px(0.0))
+                                        .h(px(1.0))
+                                        .bg(rgba(t.separator)),
+                                );
+                        }
+
+                        dock_track = dock_track.child(
+                            div()
+                                .absolute()
+                                .bottom(px(4.0))
+                                .left(px(bar_left))
+                                .w(px(bar_w))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(rgba(dock_color))
+                                .when(dock_draggable, |bar| {
+                                    bar.border_1().border_color(rgba(
+                                        if dock_role == MonitorDockRole::Main {
+                                            t.accent_fg
+                                        } else {
+                                            t.accent
+                                        },
+                                    ))
+                                }),
+                        );
+
+                        if dock_draggable {
+                            let dock_focus =
+                                self.switch_focus_handle(&gpui::ElementId::from(dock_track_id), cx);
+                            let down_bounds = dock_track_bounds;
+                            let down_device = device.clone();
+                            let drag_start_device = device.clone();
+                            let drag_move_device = device.clone();
+                            let key_dock_device = device.clone();
+
+                            dock_track = apply_focus_ring(dock_track, t, FocusPolicy::FocusVisible)
+                                .track_focus(&dock_focus)
+                                .cursor_ew_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                        this.selected_display = Some(down_device.clone());
+                                        if let Some((left, width)) = down_bounds.get() {
+                                            let pointer_x = f32::from(ev.position.x);
+                                            if let Some(offset) = dock_grab_offset_on_bar(
+                                                pointer_x,
+                                                left,
+                                                width,
+                                                bar_w,
+                                                DOCK_TRACK_INSET,
+                                                dock_ratio,
+                                            ) {
+                                                this.dock_drag_grab_offset =
+                                                    Some((down_device.clone(), offset));
+                                                cx.notify();
+                                            } else {
+                                                let center_offset = bar_w * 0.5;
+                                                this.dock_drag_grab_offset =
+                                                    Some((down_device.clone(), center_offset));
+                                                let next = dock_ratio_from_drag(
+                                                    pointer_x,
+                                                    left,
+                                                    width,
+                                                    bar_w,
+                                                    DOCK_TRACK_INSET,
+                                                    center_offset,
+                                                );
+                                                if (this
+                                                    .settings
+                                                    .effective_dock_horizontal_ratio(&down_device)
+                                                    - next)
+                                                    .abs()
+                                                    >= 0.005
+                                                {
+                                                    this.settings
+                                                        .set_display_dock_horizontal_ratio(
+                                                            &down_device,
+                                                            next,
+                                                        );
+                                                    this.auto_save(cx);
+                                                } else {
+                                                    cx.notify();
+                                                }
+                                            }
+                                        }
+                                    }),
+                                )
+                                .on_drag(
+                                    DockBarDrag {
+                                        device: drag_start_device,
+                                        bar_w,
+                                    },
+                                    |_, _, _, cx| cx.new(|_| gpui::Empty),
+                                )
+                                .on_drag_move::<DockBarDrag>(cx.listener(
+                                    move |this, ev: &gpui::DragMoveEvent<DockBarDrag>, _, cx| {
+                                        let payload = ev.drag(cx);
+                                        if !payload.device.eq_ignore_ascii_case(&drag_move_device) {
+                                            return;
+                                        }
+                                        let left = f32::from(ev.bounds.origin.x);
+                                        let width = f32::from(ev.bounds.size.width).max(1.0);
+                                        let pointer_x = f32::from(ev.event.position.x);
+                                        let grab = resolve_drag_grab_offset(
+                                            this.dock_drag_grab_offset.as_ref(),
+                                            &drag_move_device,
+                                            payload.bar_w,
+                                        );
+                                        let next = dock_ratio_from_drag(
+                                            pointer_x,
+                                            left,
+                                            width,
+                                            payload.bar_w,
+                                            DOCK_TRACK_INSET,
+                                            grab,
+                                        );
+                                        this.selected_display = Some(drag_move_device.clone());
+                                        if (this
+                                            .settings
+                                            .effective_dock_horizontal_ratio(&drag_move_device)
+                                            - next)
+                                            .abs()
+                                            >= 0.005
+                                        {
+                                            this.settings.set_display_dock_horizontal_ratio(
+                                                &drag_move_device,
+                                                next,
+                                            );
+                                            this.live_save(cx);
+                                        }
+                                    },
+                                ))
+                                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                    let step = if ev.keystroke.modifiers.shift {
+                                        DOCK_KEYBOARD_FINE_STEP
+                                    } else {
+                                        DOCK_KEYBOARD_STEP
+                                    };
+                                    let cur = this
+                                        .settings
+                                        .effective_dock_horizontal_ratio(&key_dock_device);
+                                    match ev.keystroke.key.as_str() {
+                                        "left" => {
+                                            let next = nudge_dock_horizontal_ratio(cur, -step);
+                                            this.selected_display = Some(key_dock_device.clone());
+                                            if (cur - next).abs() >= 0.005 {
+                                                this.settings.set_display_dock_horizontal_ratio(
+                                                    &key_dock_device,
+                                                    next,
+                                                );
+                                                this.auto_save(cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                            cx.stop_propagation();
+                                        }
+                                        "right" => {
+                                            let next = nudge_dock_horizontal_ratio(cur, step);
+                                            this.selected_display = Some(key_dock_device.clone());
+                                            if (cur - next).abs() >= 0.005 {
+                                                this.settings.set_display_dock_horizontal_ratio(
+                                                    &key_dock_device,
+                                                    next,
+                                                );
+                                                this.auto_save(cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                            cx.stop_propagation();
+                                        }
+                                        "home" => {
+                                            this.selected_display = Some(key_dock_device.clone());
+                                            this.settings.set_display_dock_horizontal_ratio(
+                                                &key_dock_device,
+                                                0.0,
+                                            );
+                                            this.auto_save(cx);
+                                            cx.stop_propagation();
+                                        }
+                                        "end" => {
+                                            this.selected_display = Some(key_dock_device.clone());
+                                            this.settings.set_display_dock_horizontal_ratio(
+                                                &key_dock_device,
+                                                1.0,
+                                            );
+                                            this.auto_save(cx);
+                                            cx.stop_propagation();
+                                        }
+                                        "backspace" | "delete" => {
+                                            this.selected_display = Some(key_dock_device.clone());
+                                            reset_display_dock_horizontal_position(
+                                                &mut this.settings,
+                                                &key_dock_device,
+                                            );
+                                            this.auto_save(cx);
+                                            cx.stop_propagation();
+                                        }
+                                        _ => {}
+                                    }
+                                }));
+                        }
+                        tile = tile.child(dock_track);
+                    }
+                    DockEdge::Left => {
+                        let bar_h = (rect.height * frac).clamp(18.0, (rect.height - 8.0).max(10.0));
+                        tile = tile.child(
+                            div()
+                                .absolute()
+                                .left(px(4.0))
+                                .top(px((rect.height - bar_h) * 0.5))
+                                .w(px(5.0))
+                                .h(px(bar_h))
+                                .rounded(px(2.5))
+                                .bg(rgba(dock_color)),
+                        );
+                    }
+                    DockEdge::Right => {
+                        let bar_h = (rect.height * frac).clamp(18.0, (rect.height - 8.0).max(10.0));
+                        tile = tile.child(
+                            div()
+                                .absolute()
+                                .right(px(4.0))
+                                .top(px((rect.height - bar_h) * 0.5))
+                                .w(px(5.0))
+                                .h(px(bar_h))
+                                .rounded(px(2.5))
+                                .bg(rgba(dock_color)),
+                        );
+                    }
+                }
+            }
+
             let mut info = plainui::accessibility::AccessibilityInfo::for_role(
                 plainui::accessibility::SemanticRole::RadioButton,
             );
@@ -1198,6 +1555,157 @@ impl SettingsView {
                         loc::t("DisplayDockScale"),
                         Some(loc::t("DisplayDockScaleDesc").into()),
                         scale_controls,
+                        SettingRowLayout::Inline,
+                    ),
+                    self.disabled_hint_state(),
+                    cx,
+                )
+                .into_any_element(),
+            );
+
+            // Per-display Dock horizontal position presets + percentage readout + reset.
+            let sel_dock_ratio = if dock_full_width {
+                0.5
+            } else {
+                self.settings.effective_dock_horizontal_ratio(&sel_device)
+            };
+            let dock_pos_enabled = has_dock && is_horizontal_dock && !dock_full_width;
+            let dock_segmented = div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .p(px(3.0))
+                .rounded(px(CONTROL_RADIUS + 2.0))
+                .bg(rgba(t.surface_muted))
+                .border_1()
+                .border_color(rgba(t.border))
+                .children(
+                    [
+                        (0.0_f32, "Left", DockPosition::Left),
+                        (0.5, "Center", DockPosition::Center),
+                        (1.0, "Right", DockPosition::Right),
+                    ]
+                    .into_iter()
+                    .map(|(target, label, dock_pos)| {
+                        let preset_device = sel_device.clone();
+                        let key_preset_device = sel_device.clone();
+                        let active = (sel_dock_ratio - target).abs() < 0.025;
+                        let hover_bg = if active {
+                            t.accent_hover
+                        } else {
+                            t.surface_hover
+                        };
+                        let hover_fg = if active { t.accent_fg } else { t.text_primary };
+                        let btn_id = SharedString::from(format!("display-dock-preset-{label}"));
+                        let btn = div()
+                            .id(btn_id.clone())
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .font_weight(if active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .bg(rgba(if active { t.accent } else { 0x0000_0000 }))
+                            .text_color(rgba(if active {
+                                t.accent_fg
+                            } else {
+                                t.text_secondary
+                            }));
+                        let btn = if dock_pos_enabled {
+                            let btn_focus =
+                                self.switch_focus_handle(&gpui::ElementId::from(btn_id), cx);
+                            apply_focus_ring(btn, t, FocusPolicy::FocusVisible)
+                                .track_focus(&btn_focus)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgba(hover_bg)).text_color(rgba(hover_fg)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings
+                                        .set_display_dock_horizontal_ratio(&preset_device, target);
+                                    if !this.settings.show_on_all_monitors {
+                                        this.settings.position = dock_pos;
+                                    }
+                                    this.auto_save(cx);
+                                }))
+                                .on_key_up(cx.listener(
+                                    move |this, ev: &gpui::KeyUpEvent, _, cx| {
+                                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                            this.settings.set_display_dock_horizontal_ratio(
+                                                &key_preset_device,
+                                                target,
+                                            );
+                                            if !this.settings.show_on_all_monitors {
+                                                this.settings.position = dock_pos;
+                                            }
+                                            this.auto_save(cx);
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
+                        } else {
+                            btn
+                        };
+                        btn.child(loc::t(label))
+                    }),
+                );
+
+            let reset_dock_device = sel_device.clone();
+            let reset_dock_pos_entity = cx.entity().downgrade();
+            let dock_pos_controls = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(badge(
+                    t,
+                    loc::t_fmt(
+                        "OpacityPercent",
+                        &[&format!("{:.0}", sel_dock_ratio * 100.0)],
+                    ),
+                    false,
+                ))
+                .child(dock_segmented)
+                .child(
+                    Button::with_id("display-dock-reset", loc::t("Reset"))
+                        .variant(PlainButtonVariant::Secondary)
+                        .size(ButtonSize::Md)
+                        .style_override(crate::plainui_theme::secondary_button_override(t))
+                        .disabled(!dock_pos_enabled)
+                        .on_click(move |_, _, app| {
+                            let _ = reset_dock_pos_entity.update(app, |this, cx| {
+                                reset_display_dock_horizontal_position(
+                                    &mut this.settings,
+                                    &reset_dock_device,
+                                );
+                                this.auto_save(cx);
+                            });
+                        }),
+                );
+
+            selected_rows.push(
+                disabled_hint(
+                    SharedString::from("hint-displays-8"),
+                    t,
+                    !dock_pos_enabled,
+                    DisabledReasons::from_reasons(
+                        [
+                            (!has_dock).then(|| loc::t("DisabledReasonDockHidden")),
+                            (!is_horizontal_dock).then(|| loc::t("DisabledReasonDockSideEdge")),
+                            dock_full_width.then(|| loc::t("DisabledReasonDockFullWidth")),
+                        ]
+                        .into_iter()
+                        .flatten(),
+                    ),
+                    self.setting_row(
+                        Some("DisplayDockHorizontalPosition"),
+                        t,
+                        Some("\u{E8E3}"),
+                        loc::t("DisplayDockHorizontalPosition"),
+                        Some(loc::t("DisplayDockPositionDesc").into()),
+                        dock_pos_controls,
                         SettingRowLayout::Inline,
                     ),
                     self.disabled_hint_state(),
