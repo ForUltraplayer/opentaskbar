@@ -2449,6 +2449,7 @@ impl SettingsView {
                         let len = next.encode_utf16().count();
                         this.social_id_buffers.insert(wid, next);
                         this.social_id_selections.insert(wid, len..len);
+                        this.social_test_status.remove(wid);
                         this.auto_save(cx);
                     }),
                 ));
@@ -2570,39 +2571,6 @@ impl SettingsView {
                     .detach();
                 }),
             ));
-        rows.push(
-            self.setting_row(
-                None,
-                t,
-                Some("\u{E774}"),
-                loc::t("WidgetDetailStatus"),
-                None,
-                status_controls,
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-        );
-
-        if let Some((ok, msg)) = self.social_test_status.get(wid) {
-            rows.push(
-                div()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(6.0))
-                    .child(status_banner(
-                        t,
-                        if *ok {
-                            StatusBannerKind::Success
-                        } else {
-                            StatusBannerKind::Error
-                        },
-                        msg.clone(),
-                        None,
-                    ))
-                    .into_any_element(),
-            );
-        }
-
         if is_youtube && let Some(id_focus) = self.social_id_focus.get(wid).cloned() {
             let raw_id = self
                 .social_id_buffers
@@ -2761,12 +2729,34 @@ impl SettingsView {
                 window,
                 cx,
             );
+            let (hint, portal) = match wid {
+                widgets::telemetry::SOCIAL_YOUTUBE_ID => (
+                    "SocialYoutubeKeyHint",
+                    "https://console.cloud.google.com/apis/credentials",
+                ),
+                widgets::telemetry::SOCIAL_INSTAGRAM_ID => (
+                    "SocialInstagramTokenHint",
+                    "https://developers.facebook.com/apps/",
+                ),
+                _ => ("SocialSetupTokenHint", "https://console.x.com/"),
+            };
             let secret_controls = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .justify_end()
                 .gap(px(6.0))
+                .child(button(
+                    SharedString::from(format!("social-portal-{wid}")),
+                    t,
+                    loc::t(if is_youtube {
+                        "SocialCreateKey"
+                    } else {
+                        "SocialCreateToken"
+                    }),
+                    ButtonVariant::Secondary,
+                    cx.listener(move |_, _, _, _| pins::launch(portal.to_owned())),
+                ))
                 .child(secret_input)
                 .child(button_with_state(
                     SharedString::from(format!("social-secret-save-{wid}")),
@@ -2853,10 +2843,43 @@ impl SettingsView {
                 } else {
                     "SocialFollowerTokenLabel"
                 }),
-                Some(loc::t("SocialSetupTokenHint").into()),
+                Some(loc::t(hint).into()),
                 secret_controls,
                 SettingRowLayout::Inline,
             ));
+        }
+
+        rows.push(
+            self.setting_row(
+                None,
+                t,
+                Some("\u{E774}"),
+                loc::t("WidgetDetailStatus"),
+                None,
+                status_controls,
+                SettingRowLayout::Inline,
+            )
+            .into_any_element(),
+        );
+
+        if let Some((ok, msg)) = self.social_test_status.get(wid) {
+            rows.push(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .child(status_banner(
+                        t,
+                        if *ok {
+                            StatusBannerKind::Success
+                        } else {
+                            StatusBannerKind::Error
+                        },
+                        msg.clone(),
+                        None,
+                    ))
+                    .into_any_element(),
+            );
         }
 
         rows

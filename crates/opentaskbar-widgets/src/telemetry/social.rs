@@ -131,6 +131,8 @@ pub enum SocialError {
     NotConfigured,
     ApiKeyRequired,
     Unauthorized,
+    Restricted,
+    AccountMismatch,
     NotFound,
     RateLimited { retry_after_secs: Option<u32> },
     Network,
@@ -144,6 +146,8 @@ impl SocialError {
             Self::NotConfigured => "SocialStatusConfigure",
             Self::ApiKeyRequired => "SocialStatusApiKeyRequired",
             Self::Unauthorized => "SocialStatusAuthError",
+            Self::Restricted => "SocialStatusRestricted",
+            Self::AccountMismatch => "SocialAccountMismatch",
             Self::NotFound => "SocialStatusNotFound",
             Self::RateLimited { .. } => "SocialStatusRateLimited",
             Self::Network | Self::InvalidResponse => "SocialStatusUnavailable",
@@ -422,7 +426,9 @@ pub fn build_youtube_channels_path(channel_input: &str) -> Option<String> {
     if channel.is_empty() || channel.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    if let Some(handle) = channel.strip_prefix('@') {
+    // Channel IDs are 24 characters long. Bare usernames work like @handles.
+    if !(channel.starts_with("UC") && channel.len() == 24) {
+        let handle = channel.strip_prefix('@').unwrap_or(channel);
         if handle.is_empty() {
             return None;
         }
@@ -519,6 +525,8 @@ pub fn social_retry_delay(error: SocialError) -> Duration {
                 u64::from(s).clamp(SOCIAL_RATE_LIMIT_MIN_SECS, SOCIAL_RATE_LIMIT_MAX_SECS)
             }),
         SocialError::Unauthorized
+        | SocialError::Restricted
+        | SocialError::AccountMismatch
         | SocialError::NotFound
         | SocialError::NotConfigured
         | SocialError::ApiKeyRequired => SOCIAL_AUTH_ERROR_RETRY_SECS,
@@ -542,7 +550,31 @@ pub fn fetch_youtube_stats(channel_id: &str, api_key: &str) -> Result<YouTubeSta
         None,
     )
     .ok_or(SocialError::Network)?;
-    classify_social_http_response(status, &body, retry_after, parse_youtube_channels_response)
+    classify_youtube_response(status, &body, retry_after)
+}
+
+fn classify_youtube_response(
+    status: u32,
+    body: &str,
+    retry_after: Option<u32>,
+) -> Result<YouTubeStats, SocialError> {
+    if status == 403
+        && let Ok(payload) = serde_json::from_str::<Value>(body)
+    {
+        match payload
+            .pointer("/error/errors/0/reason")
+            .and_then(Value::as_str)
+        {
+            Some("quotaExceeded" | "rateLimitExceeded" | "dailyLimitExceeded") => {
+                return Err(SocialError::RateLimited {
+                    retry_after_secs: retry_after,
+                });
+            }
+            Some("channelForbidden") => return Err(SocialError::Restricted),
+            _ => {}
+        }
+    }
+    classify_social_http_response(status, body, retry_after, parse_youtube_channels_response)
 }
 
 fn prepare_refresh<T>(
@@ -630,6 +662,8 @@ fn apply_refresh_result<T>(
                 err,
                 SocialError::NotConfigured
                     | SocialError::ApiKeyRequired
+                    | SocialError::Restricted
+                    | SocialError::AccountMismatch
                     | SocialError::Unauthorized
                     | SocialError::NotFound
             ) {
@@ -761,11 +795,15 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
 pub fn parse_x_user_metrics_response(body: &str) -> Result<SocialFollowerStats, SocialError> {
     let root: Value = serde_json::from_str(body).map_err(|_| SocialError::InvalidResponse)?;
     let Some(data) = root.get("data").and_then(Value::as_object) else {
-        return Err(if root.get("errors").is_some() {
-            SocialError::NotFound
-        } else {
-            SocialError::InvalidResponse
-        });
+        return Err(
+            match root.pointer("/errors/0/type").and_then(Value::as_str) {
+                Some(kind) if kind.ends_with("/not-authorized-for-resource") => {
+                    SocialError::Restricted
+                }
+                Some(kind) if kind.ends_with("/resource-not-found") => SocialError::NotFound,
+                _ => SocialError::InvalidResponse,
+            },
+        );
     };
     let username = data
         .get("username")
@@ -799,7 +837,7 @@ pub fn parse_x_user_metrics_response(body: &str) -> Result<SocialFollowerStats, 
 /// Parses an Instagram Graph API user profile payload (`followers_count`, `follows_count`, `username`).
 pub fn parse_instagram_metrics_response(
     body: &str,
-    fallback_handle: &str,
+    expected_handle: &str,
 ) -> Result<SocialFollowerStats, SocialError> {
     let root: Value = serde_json::from_str(body).map_err(|_| SocialError::InvalidResponse)?;
     if root.get("error").is_some() {
@@ -810,7 +848,11 @@ pub fn parse_instagram_metrics_response(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_handle);
+        .ok_or(SocialError::InvalidResponse)?;
+    // Instagram /me always describes the account that issued the token.
+    if !username.eq_ignore_ascii_case(expected_handle.trim_start_matches('@')) {
+        return Err(SocialError::AccountMismatch);
+    }
     let display_name = root
         .get("name")
         .and_then(Value::as_str)

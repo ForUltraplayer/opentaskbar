@@ -46,6 +46,10 @@ fn youtube_query_builder_switches_between_for_handle_and_id_without_embedding_ke
     assert!(!by_handle.contains("key="));
 
     // Reject blank inputs, bare `@`, and whitespace/control characters.
+    assert_eq!(
+        build_youtube_channels_path("GoogleDevelopers"),
+        Some(by_handle)
+    );
     assert!(build_youtube_channels_path("").is_none());
     assert!(build_youtube_channels_path("@").is_none());
     assert!(build_youtube_channels_path("@bad handle").is_none());
@@ -465,4 +469,43 @@ fn social_is_configured_distinguishes_keyless_and_token_platforms() {
     assert!(!social_is_configured(SOCIAL_INSTAGRAM_ID, "   "));
     assert!(!social_is_configured(SOCIAL_X_ID, "@"));
     assert!(!social_is_configured("unknown_social", "@demo"));
+}
+
+#[test]
+fn social_errors_keep_access_limits_and_missing_accounts_distinct() {
+    let quota = r#"{"error":{"errors":[{"reason":"quotaExceeded"}]}}"#;
+    assert_eq!(
+        classify_youtube_response(403, quota, Some(120)),
+        Err(SocialError::RateLimited {
+            retry_after_secs: Some(120)
+        })
+    );
+    let private = r#"{"error":{"errors":[{"reason":"channelForbidden"}]}}"#;
+    assert_eq!(
+        classify_youtube_response(403, private, None),
+        Err(SocialError::Restricted)
+    );
+    let missing =
+        r#"{"errors":[{"type":"https://api.twitter.com/2/problems/resource-not-found"}]}"#;
+    assert_eq!(
+        parse_x_user_metrics_response(missing),
+        Err(SocialError::NotFound)
+    );
+    let restricted =
+        r#"{"errors":[{"type":"https://api.twitter.com/2/problems/not-authorized-for-resource"}]}"#;
+    assert_eq!(
+        parse_x_user_metrics_response(restricted),
+        Err(SocialError::Restricted)
+    );
+    let profile = r#"{"username":"arda.dev","followers_count":0}"#;
+    assert_eq!(
+        parse_instagram_metrics_response(profile, "other"),
+        Err(SocialError::AccountMismatch)
+    );
+    assert_eq!(
+        parse_instagram_metrics_response(profile, "@Arda.Dev")
+            .unwrap()
+            .followers,
+        0
+    );
 }
