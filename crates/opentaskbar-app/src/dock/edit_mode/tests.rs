@@ -215,7 +215,7 @@ fn badge_hit_priority_and_target_size() {
 #[test]
 fn badge_press_is_cancelled_by_travel_not_turned_into_a_drag() {
     let press = Press {
-        control: Control::Remove("clock"),
+        control: Control::Remove(RemovableItem::Widget("clock")),
         x: 50.0,
         y: 20.0,
     };
@@ -286,7 +286,7 @@ fn dragged_widget_lift_is_mode_independent_and_inward() {
 fn removal_closes_the_gap_on_the_same_clock_as_the_fade() {
     let start = Instant::now();
     let mut removal = Removal {
-        id: "clock",
+        item: RemovableItem::Widget("clock"),
         start,
         progress: 0.0,
     };
@@ -305,12 +305,12 @@ fn removal_closes_the_gap_on_the_same_clock_as_the_fade() {
 #[test]
 fn removal_gap_of_the_last_widget_includes_the_lead() {
     let removal = Removal {
-        id: "clock",
+        item: RemovableItem::Widget("clock"),
         start: Instant::now(),
         progress: 1.0,
     };
-    assert_eq!(removal_gap_for(removal, 90.0, 6.0, 8.0, 1), 104.0);
-    assert_eq!(removal_gap_for(removal, 90.0, 6.0, 8.0, 2), 96.0);
+    assert_eq!(removal_gap_for(&removal, 90.0, 6.0, 8.0, 1), 104.0);
+    assert_eq!(removal_gap_for(&removal, 90.0, 6.0, 8.0, 2), 96.0);
 }
 
 #[test]
@@ -365,4 +365,191 @@ fn settings_never_drive_edit_mode_and_edit_drags_keep_merge() {
     let visuals = include_str!("../sync/visuals.rs");
     assert!(visuals.contains("            if let Some(cand) = drag_merge_zone_target("));
     assert!(!visuals.contains("!self.edit.active()\n                && let Some(cand)"));
+}
+
+fn sample_slot(pinned: bool, running: bool, group_index: Option<usize>) -> DockSlot {
+    DockSlot {
+        key: "notepad".to_owned(),
+        pinned,
+        label: "Notepad".to_owned(),
+        launch_path: r"C:\Windows\notepad.exe".to_owned(),
+        aumid: None,
+        icon_source: String::new(),
+        icon_candidates: Vec::new(),
+        rep_hwnd: running.then_some(101),
+        windows: if running {
+            vec![PreviewItem {
+                hwnd: 101,
+                pid: 42,
+                title: "Untitled".to_owned(),
+            }]
+        } else {
+            Vec::new()
+        },
+        is_foreground: false,
+        scale: 1.0,
+        scale_velocity: 0.0,
+        slide_x: 0.0,
+        slide_vel_x: 0.0,
+        press_scale: 1.0,
+        press_vel: 0.0,
+        bounce_started: None,
+        bounce_kind: BounceKind::Launch,
+        open_started: None,
+        close_started: None,
+        open_duration: Duration::ZERO,
+        close_duration: Duration::ZERO,
+        indicator_presence: 0.0,
+        indicator_presence_vel: 0.0,
+        indicator_active: 0.0,
+        indicator_active_vel: 0.0,
+        attention_started: None,
+        attention_active: false,
+        attention_dimmed: false,
+        alert_badge: 0,
+        badge: 0,
+        group_index,
+        group_members: Vec::new(),
+        group_id: String::new(),
+        secondary_icon_source: None,
+    }
+}
+
+#[test]
+fn badge_eligibility_distinguishes_pinned_vs_running_only_apps() {
+    let pinned_idle = sample_slot(true, false, None);
+    let item = app_slot_removable(&pinned_idle, 2).expect("pinned app must get a remove badge");
+    assert_eq!(
+        item,
+        RemovableItem::PinnedApp {
+            slot_index: 2,
+            key: "notepad".to_owned(),
+            pin_target: r"C:\Windows\notepad.exe".to_owned(),
+            running: false,
+        }
+    );
+    assert!(item.collapses_cell());
+
+    let pinned_running = sample_slot(true, true, None);
+    let running_item =
+        app_slot_removable(&pinned_running, 3).expect("running pinned app must get a remove badge");
+    assert!(!running_item.collapses_cell());
+
+    let running_only = sample_slot(false, true, None);
+    assert_eq!(
+        app_slot_removable(&running_only, 4),
+        None,
+        "running-only app must never get a remove badge"
+    );
+
+    let grouped = sample_slot(true, false, Some(0));
+    assert_eq!(
+        app_slot_removable(&grouped, 5),
+        None,
+        "app group slot is not an unpinnable single app"
+    );
+
+    let mut exiting = sample_slot(false, true, None);
+    exiting.close_started = Some(Instant::now());
+    assert!(exiting.is_exiting());
+    assert_eq!(app_slot_removable(&exiting, 6), None);
+}
+
+#[test]
+fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Result<()> {
+    let mut settings = DockSettings {
+        show_start_button: true,
+        show_search_button: true,
+        show_task_view_button: true,
+        show_tray_button: true,
+        show_recycle_bin: true,
+        user_pinned_apps: vec![r"C:\Windows\notepad.exe".to_owned()],
+        stack_folders: vec![r"C:\Users\Public\Downloads".to_owned()],
+        ..DockSettings::default()
+    };
+    settings.set_widget_enabled("clock", true);
+
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::PinnedApp {
+            slot_index: 0,
+            key: "notepad".to_owned(),
+            pin_target: r"C:\Windows\notepad.exe".to_owned(),
+            running: false,
+        }
+    ));
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::Shell(ShellButton::Start)
+    ));
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::Shell(ShellButton::Search)
+    ));
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::Shell(ShellButton::TaskView)
+    ));
+    assert!(apply_item_removal(&mut settings, &RemovableItem::Tray));
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::RecycleBin
+    ));
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::Stack {
+            path: r"C:\Users\Public\Downloads".to_owned(),
+        }
+    ));
+    assert!(apply_item_removal(
+        &mut settings,
+        &RemovableItem::Widget("clock")
+    ));
+
+    let path = std::env::temp_dir().join(format!(
+        "otb-edit-mode-remove-all-{}.json",
+        std::process::id()
+    ));
+    settings::save_to(&path, &settings)?;
+    let loaded = settings::try_load_from(&path)?;
+    std::fs::remove_file(path)?;
+
+    assert!(!loaded.show_start_button);
+    assert!(!loaded.show_search_button);
+    assert!(!loaded.show_task_view_button);
+    assert!(!loaded.show_tray_button);
+    assert!(!loaded.show_recycle_bin);
+    assert!(!loaded.is_widget_enabled("clock"));
+    assert_eq!(loaded.stack_folders, Vec::<String>::new());
+    assert_eq!(loaded.user_pinned_apps, Vec::<String>::new());
+    assert_eq!(loaded.user_unpinned_apps, [r"C:\Windows\notepad.exe"]);
+    Ok(())
+}
+
+#[test]
+fn done_button_is_never_removable_and_badge_name_is_localized() {
+    // Done is a dedicated control distinct from every RemovableItem variant.
+    assert_ne!(Control::Done, Control::Remove(RemovableItem::Tray));
+    assert_ne!(
+        Control::Done,
+        Control::Remove(RemovableItem::Shell(ShellButton::Start))
+    );
+    let chrome_src = include_str!("chrome.rs");
+    assert!(
+        !chrome_src.contains("done_rect")
+            || !chrome_src.contains("Badge::new(done")
+                && !chrome_src.contains("Badge::new(v.done_rect"),
+        "Done button must never receive a remove badge"
+    );
+
+    assert_eq!(
+        loc::t_fmt_culture("tr-TR", "DockEditRemoveItem", &["Başlat"]),
+        "Kaldır: Başlat"
+    );
+    assert_eq!(
+        loc::t_fmt_culture("en-US", "DockEditRemoveItem", &["Start"]),
+        "Remove: Start"
+    );
+    assert_ne!(widget_accessible_name("clock"), "");
+    assert_ne!(widget_accessible_name("weather:1"), "");
 }

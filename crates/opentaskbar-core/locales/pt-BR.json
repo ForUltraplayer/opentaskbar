@@ -1731,6 +1731,7 @@
     "DockEditEnter": "Editar dock",
     "DockEditDone": "Concluído",
     "DockEditRemoveWidget": "Remover widget",
+    "DockEditRemoveItem": "Remover: {0}",
     "TaskbarReplacementConsentTitle": "Substituir a barra de tarefas do Windows?",
     "TaskbarReplacementConsentMessage": "O OpenTaskbar pode ocultar a barra de tarefas do Windows e usar o dock no lugar dela.\n\nA barra de tarefas do Windows volta automaticamente quando o OpenTaskbar é fechado, e você pode restaurá-la a qualquer momento com \"Restaurar a barra de tarefas do Windows\" nas Configurações.\n\nEscolha Sim para ocultar a barra de tarefas do Windows ou Não para mantê-la e usar o dock ao lado dela. Iniciar, Pesquisar e Configurações rápidas também se moverão para junto do dock ao abrir."
   },

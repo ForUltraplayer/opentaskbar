@@ -1731,6 +1731,7 @@
     "DockEditEnter": "编辑停靠栏",
     "DockEditDone": "完成",
     "DockEditRemoveWidget": "移除小组件",
+    "DockEditRemoveItem": "移除：{0}",
     "TaskbarReplacementConsentTitle": "要替换 Windows 任务栏吗？",
     "TaskbarReplacementConsentMessage": "OpenTaskbar 可以隐藏 Windows 任务栏，并用 Dock 代替它。\n\n退出 OpenTaskbar 时，Windows 任务栏会自动恢复；你也可以随时在设置中使用“还原 Windows 任务栏”将其恢复。\n\n选择“是”隐藏 Windows 任务栏，或选择“否”保留它并同时使用 Dock。 开始菜单、搜索和快速设置打开时也会移动到 Dock 旁边。"
   },

@@ -1731,6 +1731,7 @@
     "DockEditEnter": "Dock'u düzenle",
     "DockEditDone": "Bitti",
     "DockEditRemoveWidget": "Widget'ı kaldır",
+    "DockEditRemoveItem": "Kaldır: {0}",
     "TaskbarReplacementConsentTitle": "Windows görev çubuğu değiştirilsin mi?",
     "TaskbarReplacementConsentMessage": "OpenTaskbar, Windows görev çubuğunu gizleyip onun yerine dock'u kullanabilir.\n\nOpenTaskbar kapandığında Windows görev çubuğu otomatik olarak geri gelir; ayrıca Ayarlar'daki \"Windows görev çubuğunu geri yükle\" ile istediğiniz zaman geri getirebilirsiniz.\n\nWindows görev çubuğunu gizlemek için Evet'i, korumak ve dock'u yanında kullanmak için Hayır'ı seçin. Başlat, Arama ve Hızlı Ayarlar da açıldığında dock'un yanına taşınır."
   },

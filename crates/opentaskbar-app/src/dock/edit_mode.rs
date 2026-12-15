@@ -143,9 +143,44 @@ impl DoneLayout {
     }
 }
 
-#[derive(Clone, Copy)]
+/// Any dock item that displays a remove ("−") badge in edit mode.
+/// The Done button is deliberately excluded and never receives a badge.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum RemovableItem {
+    Widget(&'static str),
+    PinnedApp {
+        slot_index: usize,
+        key: String,
+        pin_target: String,
+        running: bool,
+    },
+    Stack {
+        path: String,
+    },
+    Shell(ShellButton),
+    Tray,
+    RecycleBin,
+}
+
+impl RemovableItem {
+    /// Whether removing this item collapses its cell on the dock during the
+    /// 220 ms removal animation. A pinned app that is also running stays on
+    /// the dock as a running-only icon, so only its badge fades out.
+    fn collapses_cell(&self) -> bool {
+        !matches!(self, Self::PinnedApp { running: true, .. })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum RemovalCommit {
+    None,
+    SettingsMutated,
+    AlreadySaved,
+}
+
+#[derive(Clone)]
 struct Removal {
-    id: &'static str,
+    item: RemovableItem,
     start: Instant,
     progress: f32,
 }
@@ -160,11 +195,11 @@ impl Removal {
         self.progress >= 1.0
     }
 
-    fn pose(self) -> (f32, f32) {
+    fn pose(&self) -> (f32, f32) {
         (1.0 - 0.35 * self.progress, 1.0 - self.progress)
     }
 
-    fn gap(self, size: f32, spacing: f32) -> f32 {
+    fn gap(&self, size: f32, spacing: f32) -> f32 {
         (size + spacing) * self.progress
     }
 }
@@ -174,15 +209,15 @@ fn eased(now: Instant, start: Instant, duration: Duration) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Control {
     Done,
-    Remove(&'static str),
+    Remove(RemovableItem),
     /// Empty pill or a shell button: releasing here leaves edit mode.
     Empty,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Press {
     control: Control,
     x: f32,
@@ -191,7 +226,7 @@ struct Press {
 
 impl Press {
     /// Travel turns a control press into a no-op. It never becomes a drag.
-    fn cancelled_by(self, x: f32, y: f32) -> bool {
+    fn cancelled_by(&self, x: f32, y: f32) -> bool {
         (x - self.x).hypot(y - self.y) >= DRAG_THRESHOLD_PX
     }
 }
@@ -208,6 +243,7 @@ pub(super) struct EditMode {
     removal: Option<Removal>,
     pressed: Option<Press>,
     hovered: Option<ContentItem>,
+    hovered_removable: Option<RemovableItem>,
     hovered_control: Option<Control>,
     visuals: Option<Visuals>,
     shadows: chrome::Shadows,
@@ -227,7 +263,7 @@ impl EditMode {
     pub(super) fn moving(&self) -> bool {
         !self.chrome.settled_at(self.chrome_target())
             || !self.reserve.settled_at(self.reserve_goal)
-            || self.removal.is_some_and(|r| r.progress < 1.0)
+            || self.removal.as_ref().is_some_and(|r| r.progress < 1.0)
     }
 
     /// Main-axis span the Done slot currently takes from the grown pill.
@@ -236,7 +272,60 @@ impl EditMode {
     }
 
     pub(super) fn removal_pose(&self, id: &str) -> Option<(f32, f32)> {
-        self.removal.filter(|r| r.id == id).map(Removal::pose)
+        self.removal
+            .as_ref()
+            .filter(|r| matches!(r.item, RemovableItem::Widget(wid) if wid == id))
+            .map(Removal::pose)
+    }
+
+    pub(super) fn app_removal_pose(&self, key: &str) -> Option<(f32, f32)> {
+        self.removal
+            .as_ref()
+            .filter(|r| {
+                matches!(
+                    &r.item,
+                    RemovableItem::PinnedApp {
+                        key: rem_key,
+                        running: false,
+                        ..
+                    } if rem_key == key
+                )
+            })
+            .map(Removal::pose)
+    }
+
+    pub(super) fn stack_removal_pose(&self, path: &str) -> Option<(f32, f32)> {
+        self.removal
+            .as_ref()
+            .filter(|r| {
+                matches!(
+                    &r.item,
+                    RemovableItem::Stack { path: rem_path }
+                        if rem_path.eq_ignore_ascii_case(path)
+                )
+            })
+            .map(Removal::pose)
+    }
+
+    pub(super) fn shell_removal_pose(&self, kind: ShellButton) -> Option<(f32, f32)> {
+        self.removal
+            .as_ref()
+            .filter(|r| r.item == RemovableItem::Shell(kind))
+            .map(Removal::pose)
+    }
+
+    pub(super) fn tray_removal_pose(&self) -> Option<(f32, f32)> {
+        self.removal
+            .as_ref()
+            .filter(|r| r.item == RemovableItem::Tray)
+            .map(Removal::pose)
+    }
+
+    pub(super) fn recycle_bin_removal_pose(&self) -> Option<(f32, f32)> {
+        self.removal
+            .as_ref()
+            .filter(|r| r.item == RemovableItem::RecycleBin)
+            .map(Removal::pose)
     }
 
     fn step(&mut self, dt: f32, animate: bool) {
@@ -258,8 +347,10 @@ impl EditMode {
             return None;
         }
         visuals.items.iter().find_map(|item| {
-            let (id, badge) = item.badge_hit?;
-            badge.contains(x, y).then_some(Control::Remove(id))
+            let (target, badge, _) = item.badge_hit.as_ref()?;
+            badge
+                .contains(x, y)
+                .then(|| Control::Remove(target.clone()))
         })
     }
 
@@ -273,6 +364,17 @@ impl EditMode {
             .iter()
             .filter_map(|cell| cell.hit)
             .find(|&(_, rect)| DockState::hit_rect(Some(rect), x, y))
+    }
+
+    fn removable_at(&self, x: f32, y: f32) -> Option<RemovableItem> {
+        let visuals = self.visuals.as_ref()?;
+        if !Self::inside_strip(visuals, x, y) {
+            return None;
+        }
+        visuals.items.iter().find_map(|cell| {
+            let (target, rect) = cell.removable_rect.as_ref()?;
+            DockState::hit_rect(Some(*rect), x, y).then(|| target.clone())
+        })
     }
 
     fn inside_strip(visuals: &Visuals, x: f32, y: f32) -> bool {
@@ -297,15 +399,15 @@ impl EditMode {
     pub(super) fn tooltip(&self) -> Option<(String, f32)> {
         let visuals = self.visuals.as_ref()?;
         let (axis, ..) = visuals.viewport;
-        match self.hovered_control? {
-            Control::Remove(id) => {
-                let (_, badge) = visuals
+        match self.hovered_control.as_ref()? {
+            Control::Remove(target) => {
+                let (_, badge, label) = visuals
                     .items
                     .iter()
-                    .filter_map(|item| item.badge_hit)
-                    .find(|(badge_id, _)| *badge_id == id)?;
+                    .filter_map(|item| item.badge_hit.as_ref())
+                    .find(|(badge_target, _, _)| badge_target == target)?;
                 Some((
-                    loc::t("DockEditRemoveWidget"),
+                    remove_badge_accessible_name(label),
                     axis.main_coordinate(badge.x, badge.y),
                 ))
             }
@@ -314,6 +416,81 @@ impl EditMode {
                 Some((loc::t("DockEditDone"), (l + r) * 0.5))
             }
             Control::Done | Control::Empty => None,
+        }
+    }
+}
+
+pub(super) fn remove_badge_accessible_name(item_name: &str) -> String {
+    loc::t_fmt("DockEditRemoveItem", &[item_name])
+}
+
+pub(super) fn widget_accessible_name(id: &str) -> String {
+    let base = crate::widgets::island_productivity::split_instance(id).0;
+    let canonical = crate::widgets::registry::canonical_widget_id(base);
+    widgets::registry::widget_descriptor(canonical)
+        .or_else(|| widgets::registry::widget_descriptor(base))
+        .map(|wd| loc::t(wd.name_key))
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub(super) fn app_slot_removable(slot: &DockSlot, slot_index: usize) -> Option<RemovableItem> {
+    if slot.is_exiting() || !slot.pinned || slot.group_index.is_some() {
+        return None;
+    }
+    let pin_target = slot_pin_target(slot, pins::chrome_pin_target)?;
+    Some(RemovableItem::PinnedApp {
+        slot_index,
+        key: slot.key.clone(),
+        pin_target,
+        running: !slot.windows.is_empty(),
+    })
+}
+
+pub(super) fn apply_item_removal(settings: &mut DockSettings, item: &RemovableItem) -> bool {
+    match item {
+        RemovableItem::Widget(id) => {
+            remove_widget(settings, id);
+            true
+        }
+        RemovableItem::PinnedApp { pin_target, .. } => {
+            settings
+                .user_pinned_apps
+                .retain(|entry| !pin_specs_match(entry, pin_target));
+            if !settings
+                .user_unpinned_apps
+                .iter()
+                .any(|entry| pin_specs_match(entry, pin_target))
+            {
+                settings.user_unpinned_apps.push(pin_target.clone());
+            }
+            true
+        }
+        RemovableItem::Stack { path } => {
+            let before = settings.stack_folders.len();
+            settings
+                .stack_folders
+                .retain(|entry| !entry.eq_ignore_ascii_case(path));
+            settings.stack_folders.len() != before
+        }
+        RemovableItem::Shell(ShellButton::Start) => {
+            settings.show_start_button = false;
+            true
+        }
+        RemovableItem::Shell(ShellButton::Search) => {
+            settings.show_search_button = false;
+            true
+        }
+        RemovableItem::Shell(ShellButton::TaskView) => {
+            settings.show_task_view_button = false;
+            true
+        }
+        RemovableItem::Tray => {
+            settings.show_tray_button = false;
+            true
+        }
+        RemovableItem::RecycleBin => {
+            settings.show_recycle_bin = false;
+            true
         }
     }
 }
@@ -423,6 +600,7 @@ impl DockState {
         self.cancel_active_drag();
         self.cancel_edit_press();
         self.edit.hovered = None;
+        self.edit.hovered_removable = None;
         self.edit.hovered_control = None;
         self.transition_edit_mode();
         true
@@ -659,16 +837,21 @@ impl DockState {
     /// Pointer motion with no item drag in flight: hover and press cancel.
     pub(super) fn edit_move(&mut self, x: f32, y: f32) {
         let mut changed = false;
-        if let Some(press) = self.edit.pressed
+        if let Some(press) = self.edit.pressed.as_ref()
             && press.cancelled_by(x, y)
         {
             self.edit.pressed = None;
             changed = true;
         }
         let hovered = self.edit.item_at(x, y).map(|(item, _)| item);
+        let hovered_removable = self.edit.removable_at(x, y);
         let control = self.edit.control_at(x, y);
-        if hovered != self.edit.hovered || control != self.edit.hovered_control {
+        if hovered != self.edit.hovered
+            || hovered_removable != self.edit.hovered_removable
+            || control != self.edit.hovered_control
+        {
             self.edit.hovered = hovered;
+            self.edit.hovered_removable = hovered_removable;
             self.edit.hovered_control = control;
             changed = true;
         }
@@ -678,7 +861,10 @@ impl DockState {
     }
 
     pub(super) fn edit_mouse_leave(&mut self) {
-        if self.edit.hovered.take().is_some() | self.edit.hovered_control.take().is_some() {
+        if self.edit.hovered.take().is_some()
+            | self.edit.hovered_removable.take().is_some()
+            | self.edit.hovered_control.take().is_some()
+        {
             self.update_visuals();
         }
     }
@@ -698,13 +884,14 @@ impl DockState {
             Some(Control::Empty) => {
                 self.dismiss_edit_mode();
             }
-            Some(control) if self.edit.control_at(x, y) == Some(control) => match control {
+            Some(control) if self.edit.control_at(x, y).as_ref() == Some(&control) => match control
+            {
                 Control::Done => {
                     self.dismiss_edit_mode();
                 }
-                Control::Remove(id) if self.edit.removal.is_none() => {
+                Control::Remove(item) if self.edit.removal.is_none() => {
                     self.edit.removal = Some(Removal {
-                        id,
+                        item,
                         start: Instant::now(),
                         progress: 0.0,
                     });
@@ -761,25 +948,48 @@ impl DockState {
         }
     }
 
-    pub(super) fn commit_widget_removal(&mut self) -> bool {
-        if let Some(r) = self.edit.removal
-            && r.progress >= 1.0
-        {
-            self.edit.removal = None;
-            if self.size_settle_pending {
-                self.cancel_size_settle();
-            }
-            remove_widget(&mut self.settings, r.id);
-            return true;
+    pub(super) fn commit_widget_removal(&mut self) -> RemovalCommit {
+        let Some(r) = self.edit.removal.as_ref().filter(|r| r.progress >= 1.0) else {
+            return RemovalCommit::None;
+        };
+        let item = r.item.clone();
+        self.edit.removal = None;
+        if self.size_settle_pending {
+            self.cancel_size_settle();
         }
-        false
+        match item {
+            RemovableItem::PinnedApp {
+                slot_index,
+                key,
+                pin_target,
+                ..
+            } => {
+                let resolved_idx = self
+                    .slots
+                    .iter()
+                    .position(|slot| slot.key == key)
+                    .unwrap_or(slot_index);
+                self.set_dock_pin(resolved_idx, &pin_target, false);
+                RemovalCommit::AlreadySaved
+            }
+            other => {
+                if apply_item_removal(&mut self.settings, &other) {
+                    RemovalCommit::SettingsMutated
+                } else {
+                    RemovalCommit::None
+                }
+            }
+        }
     }
 
     pub(super) fn removal_gap(&self, before: f32, spacing: f32) -> f32 {
-        let Some(r) = self.edit.removal else {
+        let Some(r) = self.edit.removal.as_ref() else {
             return 0.0;
         };
-        let Some(w) = self.widget_visuals.iter().find(|w| w.id == r.id) else {
+        let RemovableItem::Widget(id) = r.item else {
+            return 0.0;
+        };
+        let Some(w) = self.widget_visuals.iter().find(|w| w.id == id) else {
             return 0.0;
         };
         removal_gap_for(
@@ -791,16 +1001,51 @@ impl DockState {
         )
     }
 
+    pub(super) fn app_or_stack_removal_gap(&self) -> f32 {
+        let Some(r) = self.edit.removal.as_ref() else {
+            return 0.0;
+        };
+        let base = self.size_profile().cell;
+        match &r.item {
+            RemovableItem::PinnedApp { running: false, .. } => {
+                r.gap(base, slot_gap(&self.settings))
+            }
+            RemovableItem::Stack { .. } => r.gap(base, widget_gap(&self.settings)),
+            _ => 0.0,
+        }
+    }
+
     pub(super) fn close_widget_gap(&self, cells: &mut [ContentCell]) {
-        let Some(r) = self.edit.removal else { return };
+        let Some(r) = self.edit.removal.as_ref() else {
+            return;
+        };
+        if !r.item.collapses_cell() {
+            return;
+        }
         let mut delta = 0.0;
         for cell in cells {
             let (l, rgt) = cell.axis.main_span(cell.rect);
             let (top, bottom) = cell.axis.cross_span(cell.rect);
-            if let ContentItem::Widget(index) = cell.item
-                && self.widget_visuals[index].id == r.id
-            {
-                delta = r.gap(rgt - l, widget_gap(&self.settings));
+            let matches_removed = match (&r.item, cell.item) {
+                (RemovableItem::Widget(id), ContentItem::Widget(index)) => {
+                    self.widget_visuals[index].id == *id
+                }
+                (RemovableItem::PinnedApp { key, .. }, ContentItem::App(index)) => {
+                    self.slots.get(index).is_some_and(|slot| slot.key == *key)
+                }
+                (RemovableItem::Stack { path }, ContentItem::Stack(index)) => self
+                    .stack_visuals
+                    .get(index)
+                    .is_some_and(|stack| stack.path.eq_ignore_ascii_case(path)),
+                (RemovableItem::Tray, ContentItem::Tray) => true,
+                _ => false,
+            };
+            if matches_removed {
+                let spacing = match cell.item {
+                    ContentItem::App(_) => slot_gap(&self.settings),
+                    _ => widget_gap(&self.settings),
+                };
+                delta = r.gap(rgt - l, spacing);
             } else if delta > 0.0 {
                 cell.rect = cell.axis.rect(l - delta, top, rgt - delta, bottom);
             }
@@ -809,7 +1054,7 @@ impl DockState {
 }
 
 /// The last widget also takes the lead gap before the widget section with it.
-fn removal_gap_for(r: Removal, size: f32, spacing: f32, before: f32, widgets: usize) -> f32 {
+fn removal_gap_for(r: &Removal, size: f32, spacing: f32, before: f32, widgets: usize) -> f32 {
     let lead = if widgets == 1 { before } else { 0.0 };
     r.gap(size, spacing + lead)
 }

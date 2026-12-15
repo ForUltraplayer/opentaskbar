@@ -380,6 +380,7 @@ const C3_NEW_KEYS: &[&str] = &[
     "DockEditEnter",
     "DockEditDone",
     "DockEditRemoveWidget",
+    "DockEditRemoveItem",
     // Period progress chip display modes.
     "PeriodProgressChipMode",
     "PeriodProgressChipModeBoth",
