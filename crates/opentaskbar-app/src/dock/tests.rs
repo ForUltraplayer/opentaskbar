@@ -3414,9 +3414,18 @@ fn group_flyout_columns_balance_small_and_large_groups() {
     assert_eq!(group_flyout_columns(0), 1);
     assert_eq!(group_flyout_columns(1), 1);
     assert_eq!(group_flyout_columns(2), 2);
-    assert_eq!(group_flyout_columns(3), 3);
+    assert_eq!(group_flyout_columns(3), 3, "three tiles use three columns");
     assert_eq!(group_flyout_columns(4), 2, "four tiles form a balanced 2x2");
+    assert_eq!(group_flyout_columns(5), 3, "ceil(sqrt(5)) = 3");
+    assert_eq!(group_flyout_columns(9), 3);
+    assert_eq!(group_flyout_columns(10), 4, "ceil(sqrt(10)) = 4");
     assert_eq!(group_flyout_columns(12), 4);
+    assert_eq!(
+        group_flyout_columns(25),
+        5,
+        "large groups cap at five columns"
+    );
+    assert_eq!(group_flyout_columns(64), 5);
 }
 
 #[test]
@@ -3510,6 +3519,54 @@ fn collapse_sets_stable_group_id_on_the_group_slot() {
     assert_eq!(slots[0].key, "group:tools");
     assert_eq!(slots[0].group_index, Some(0));
     assert_eq!(slots[0].group_id, "tools");
+}
+
+#[test]
+fn one_member_group_renders_as_a_single_icon_group_tile() {
+    let pin_a = PinnedApp {
+        name: "A".into(),
+        launch_path: r"C:\Apps\a.exe".into(),
+        target_exe: Some(r"C:\Apps\a.exe".into()),
+        aumid: None,
+        icon_source: r"C:\Apps\a.exe".into(),
+    };
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "solo".to_owned(),
+            name: "Solo".to_owned(),
+            executable_paths: vec![r"C:\Apps\a.exe".to_owned()],
+        }],
+        ..DockSettings::default()
+    };
+    let slots = build_slots_for(&[pin_a], &[], &[], &settings);
+    assert_eq!(slots.len(), 1, "the single member becomes one group tile");
+    assert_eq!(slots[0].group_index, Some(0));
+    assert_eq!(slots[0].group_id, "solo");
+    assert_eq!(slots[0].group_members.len(), 1);
+    // One member means no secondary mosaic icon; the primary icon stays the
+    // centered one drawn at full tile size.
+    assert_eq!(slots[0].secondary_icon_source, None);
+    assert_eq!(group_mosaic_cells(1).len(), 1);
+}
+
+#[test]
+fn one_member_group_without_a_pin_still_collapses() {
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "solo".to_owned(),
+            name: "Solo".to_owned(),
+            executable_paths: vec![r"C:\Apps\a.exe".to_owned()],
+        }],
+        ..DockSettings::default()
+    };
+    let slots = build_slots_for(&[], &[], &[], &settings);
+    assert_eq!(
+        slots.len(),
+        1,
+        "the unpinned member still produces the group tile"
+    );
+    assert_eq!(slots[0].group_members.len(), 1);
+    assert_eq!(slots[0].secondary_icon_source, None);
 }
 
 #[test]
@@ -5432,4 +5489,264 @@ fn genie_action_dropped_round_trip_and_reentrant_guard_handling() {
             && wndproc_src.contains("mark_genie_action_dropped(hwnd as usize)"),
         "reentrant dock_wnd_proc must dismiss popups and record dropped WM_APP_GENIE_WINDOW_ACTION"
     );
+}
+
+#[test]
+fn group_slot_identity_is_deterministic_across_rebuilds() {
+    let alpha = r"C:\Apps\Alpha.exe";
+    let lnk = r"C:\Apps\Alpha.lnk";
+    let calc = r"shell:AppsFolder\Example.Calculator_0a1b2c3d4e5f6!App";
+    let pins = vec![
+        PinnedApp {
+            name: "Alpha".into(),
+            launch_path: alpha.into(),
+            target_exe: None,
+            aumid: None,
+            icon_source: alpha.into(),
+        },
+        PinnedApp {
+            name: "Beta".into(),
+            launch_path: r"C:\Apps\Beta.exe".into(),
+            target_exe: None,
+            aumid: None,
+            icon_source: r"C:\Apps\Beta.exe".into(),
+        },
+    ];
+    let win = |hwnd: usize, exe: &str| RunningWindow {
+        hwnd,
+        pid: 4000 + hwnd as u32,
+        title: format!("Window {hwnd}"),
+        exe_path: exe.to_owned(),
+        aumid: String::new(),
+        is_foreground: false,
+    };
+    let running = vec![
+        win(101, alpha),
+        win(102, r"C:\Apps\Zeta.exe"),
+        win(103, r"C:\Apps\Epsilon.exe"),
+    ];
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "g1".into(),
+            name: "Grp".into(),
+            executable_paths: vec![lnk.into(), r"C:\Apps\Epsilon.exe".into(), calc.into()],
+        }],
+        ..DockSettings::default()
+    };
+
+    let first = build_slots_for(&pins, &running, &[], &settings);
+    let second = build_slots_for(&pins, &running, &first, &settings);
+    let third = build_slots_for(&pins, &running, &second, &settings);
+    for (idx, (a, b)) in second.iter().zip(first.iter()).enumerate() {
+        assert!(
+            !slot_identity_changed(a, b),
+            "slot {idx} churned between identical rebuilds: \
+             key=({:?},{:?}) win=({},{}) open=({:?},{:?}) badge=({},{}) \
+             icon=({:?},{:?}) aumid=({:?},{:?}) rep=({:?},{:?}) sec=({:?},{:?})",
+            a.key,
+            b.key,
+            a.windows.len(),
+            b.windows.len(),
+            a.open_started,
+            b.open_started,
+            a.badge,
+            b.badge,
+            a.icon_source,
+            b.icon_source,
+            a.aumid,
+            b.aumid,
+            a.rep_hwnd,
+            b.rep_hwnd,
+            a.secondary_icon_source,
+            b.secondary_icon_source
+        );
+    }
+    assert!(
+        !third
+            .iter()
+            .zip(second.iter())
+            .any(|(a, b)| slot_identity_changed(a, b)),
+        "third rebuild must be identical to the second"
+    );
+
+    // Z-order reversal must not restyle any slot (window picks are lowest-HWND).
+    let mut reversed = running.clone();
+    reversed.reverse();
+    let fourth = build_slots_for(&pins, &reversed, &third, &settings);
+    let group_of =
+        |slots: &[DockSlot]| -> usize { slots.iter().filter(|s| s.group_index.is_some()).count() };
+    assert_eq!(group_of(&third), 1);
+    assert_eq!(group_of(&fourth), 1);
+    let g3 = third.iter().find(|s| s.group_index.is_some()).unwrap();
+    let g4 = fourth.iter().find(|s| s.group_index.is_some()).unwrap();
+    assert_eq!(g3.group_members.len(), g4.group_members.len());
+    for (x, y) in g3.group_members.iter().zip(g4.group_members.iter()) {
+        assert_eq!(x.icon_source, y.icon_source);
+        assert_eq!(x.rep_hwnd, y.rep_hwnd);
+        assert_eq!(x.icon_candidates, y.icon_candidates);
+    }
+    assert!(
+        !fourth
+            .iter()
+            .zip(third.iter())
+            .any(|(a, b)| slot_identity_changed(a, b)),
+        "z-order reversal must not report a structural change"
+    );
+}
+
+/// Writes a real `.lnk` shortcut through the shell link COM object.
+fn write_test_shortcut(path: &std::path::Path, target: &std::path::Path) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+    let _com = opentaskbar_platform::com::ComApartment::sta();
+    // SAFETY: COM STA initialized above; all interfaces are released on scope exit.
+    unsafe {
+        let link = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .expect("shell link object");
+        link.SetPath(&HSTRING::from(target.as_os_str()))
+            .expect("shortcut target");
+        let persist = link.cast::<IPersistFile>().expect("IPersistFile");
+        persist
+            .Save(&HSTRING::from(path.as_os_str()), true)
+            .expect("shortcut save");
+    }
+}
+
+#[test]
+fn group_member_matching_is_equivalent_across_cold_and_warm_resolutions() {
+    let root = std::env::temp_dir().join(format!("otb-match-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let app_exe = root.join("OtbApp.exe");
+    std::fs::write(&app_exe, b"").unwrap();
+    let app_lnk = root.join("OtbApp.lnk");
+    write_test_shortcut(&app_lnk, &app_exe);
+    // The shell link may store its target in 8.3 form; build every exe fixture
+    // from the shortcut's resolved target so the forms agree.
+    let exe = opentaskbar_platform::pins::pin_from_path(&app_lnk.to_string_lossy())
+        .and_then(|pin| pin.target_exe)
+        .filter(|target| !target.trim().is_empty())
+        .unwrap_or_else(|| app_exe.to_string_lossy().into_owned());
+    let lnk = app_lnk.to_string_lossy().into_owned();
+    let other_exe = root.join("OtbOther.exe");
+    std::fs::write(&other_exe, b"").unwrap();
+    let other = other_exe.to_string_lossy().into_owned();
+
+    // Synthetic packaged install: a real WindowsApps tree with a manifest.
+    let package_root = root
+        .join("WindowsApps")
+        .join("OtbMatch.Test_1.0.0.0_x64__abcdefghjk1me");
+    std::fs::create_dir_all(package_root.join("App")).unwrap();
+    let packaged_exe = package_root.join("App").join("OtbMatch.exe");
+    std::fs::write(&packaged_exe, b"").unwrap();
+    std::fs::write(
+        package_root.join("AppxManifest.xml"),
+        r#"<?xml version="1.0" encoding="utf-8"?><Package><Applications><Application Id="App" Executable="App\OtbMatch.exe"/></Applications></Package>"#,
+    )
+    .unwrap();
+    let packaged_exe_path = packaged_exe.to_string_lossy().into_owned();
+    let packaged_spec = r"shell:AppsFolder\OtbMatch.Test_abcdefghjk1me!App".to_owned();
+    let calc_spec = r"shell:AppsFolder\Example.Calculator_0a1b2c3d4e5f6!App".to_owned();
+
+    let pin = |launch: &str| PinnedApp {
+        name: "Pin".into(),
+        launch_path: launch.to_owned(),
+        target_exe: None,
+        aumid: None,
+        icon_source: launch.to_owned(),
+    };
+    let pins = vec![pin(&exe), pin(&calc_spec)];
+    let win = |hwnd: usize, exe_path: &str, aumid: &str| RunningWindow {
+        hwnd,
+        pid: 5000 + hwnd as u32,
+        title: "T".into(),
+        exe_path: exe_path.to_owned(),
+        aumid: aumid.to_owned(),
+        is_foreground: false,
+    };
+    let running = vec![
+        win(201, &exe, ""),
+        win(202, &other, ""),
+        win(203, &packaged_exe_path, ""),
+    ];
+    let settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "eq".into(),
+            name: "Eq".into(),
+            executable_paths: vec![
+                lnk.clone(),
+                packaged_spec.clone(),
+                r"C:\Apps\OtbUnrelated.exe".to_owned(),
+            ],
+        }],
+        ..DockSettings::default()
+    };
+
+    // Cold pass: memo freshly invalidated, so the matrix exercises real
+    // filesystem/COM-backed matching. Warm pass: identical inputs must give
+    // identical verdicts with the identity memo already populated.
+    let mut cold_results = Vec::new();
+    let mut warm_results = Vec::new();
+    for pass in 0..2 {
+        if pass == 0 {
+            pins::invalidate_identity_memos();
+        }
+        let slots = build_slots_for(&pins, &running, &[], &settings);
+        let exe_slot = slots.iter().find(|s| s.launch_path == exe).unwrap();
+        let calc_slot = slots.iter().find(|s| s.launch_path == calc_spec).unwrap();
+        let other_slot = slots.iter().find(|s| s.launch_path == other).unwrap();
+        let results = vec![
+            group_member_matches_slot(&lnk, exe_slot, &pins, &running),
+            group_member_matches_slot(&exe, exe_slot, &pins, &running),
+            group_member_matches_slot(&calc_spec, calc_slot, &pins, &running),
+            group_member_matches_slot(&other, other_slot, &pins, &running),
+            group_member_matches_slot(&lnk, other_slot, &pins, &running),
+            group_member_matches_slot(r"C:\Apps\OtbUnrelated.exe", other_slot, &pins, &running),
+            group_member_matches_window(&packaged_spec, &running[2]),
+            group_member_matches_window(&exe, &running[2]),
+            pin_specs_match(&lnk, &exe),
+            pin_specs_match(&exe, &lnk),
+            pin_specs_match(&packaged_spec, &packaged_exe_path),
+            pin_specs_match(&calc_spec, &calc_spec),
+        ];
+        if pass == 0 {
+            cold_results = results;
+        } else {
+            warm_results = results;
+        }
+    }
+    assert_eq!(cold_results.len(), warm_results.len());
+    for (idx, (cold, warm)) in cold_results.iter().zip(warm_results.iter()).enumerate() {
+        assert_eq!(
+            cold, warm,
+            "warm (memoized) matching diverged from cold matching at case {idx}"
+        );
+    }
+    assert!(cold_results[0], ".lnk member must match its exe slot");
+    assert!(cold_results[1], "exe member matches its own slot");
+    assert!(cold_results[2], "AppsFolder member matches its pin slot");
+    assert!(cold_results[3], "exe member matches its running slot");
+    assert!(
+        !cold_results[4],
+        ".lnk member must not match an unrelated slot"
+    );
+    assert!(!cold_results[5], "unrelated member must not match any slot");
+    assert!(
+        cold_results[6],
+        "AppsFolder member must match its WindowsApps window"
+    );
+    assert!(
+        !cold_results[7],
+        "classic exe member must not match a packaged window"
+    );
+    assert!(
+        cold_results[8] && cold_results[9],
+        ".lnk and exe forms must be equal"
+    );
+    assert!(
+        cold_results[10],
+        "AppsFolder spec must match its WindowsApps exe path"
+    );
+    assert!(cold_results[11], "identical AppsFolder specs must match");
+    let _ = std::fs::remove_dir_all(&root);
 }

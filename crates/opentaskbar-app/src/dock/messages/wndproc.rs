@@ -1823,12 +1823,16 @@ impl DockState {
                 AppContextAction::RunAsAdmin => pins::launch_app(slot.launch_path, window, true),
                 AppContextAction::TogglePin => self.toggle_pin_for_slot(idx),
                 AppContextAction::CreateGroup => {
-                    // No name prompt and no invisible single-member group:
-                    // pick the partner app first, then let the shared merge
-                    // path create/join the group and save it. A one-member
-                    // group renders as a plain slot, so creating one here
-                    // would look like nothing happened.
-                    self.open_group_picker(idx);
+                    // Open the editor with this app preselected instead of the
+                    // old partner picker; the editor owns naming and selection.
+                    self.open_app_group_editor(None, vec![slot.launch_path.clone()]);
+                }
+                AppContextAction::EditGroup => {
+                    if let Some(gidx) = slot.group_index
+                        && let Some(group) = self.settings.app_groups.get(gidx)
+                    {
+                        self.open_app_group_editor(Some(group.id.clone()), Vec::new());
+                    }
                 }
                 AppContextAction::RenameGroup => {
                     if let Some(gidx) = slot.group_index
@@ -1858,6 +1862,21 @@ impl DockState {
                             }
                             self.reload_settings_live();
                         }
+                    }
+                }
+                AppContextAction::Ungroup => {
+                    if let Some(gidx) = slot.group_index
+                        && let Some(group_id) =
+                            self.settings.app_groups.get(gidx).map(|g| g.id.clone())
+                        && opentaskbar_core::settings::ungroup(&mut self.settings, &group_id)
+                    {
+                        if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                            opentaskbar_core::log::error(format!(
+                                "Could not save app group ungroup: {error}"
+                            ));
+                            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
+                        }
+                        self.reload_settings_live();
                     }
                 }
                 AppContextAction::Minimize => {
@@ -2007,6 +2026,7 @@ impl DockState {
                 }
                 self.reload_settings_live();
             }
+            ContextAction::NewGroup => self.open_app_group_editor(None, Vec::new()),
             ContextAction::EditDock => self.enter_edit_mode(),
             ContextAction::Settings => settings_ui::spawn_settings_window(),
             ContextAction::TaskManager => pins::launch("taskmgr.exe".to_owned()),

@@ -1,6 +1,6 @@
 use super::*;
 use super::{
-    ContextAction, MENU_CONTROL_CENTER, MENU_EDIT_DOCK, MENU_EXIT, MENU_FOCUS_MODE,
+    ContextAction, MENU_CONTROL_CENTER, MENU_EDIT_DOCK, MENU_EXIT, MENU_FOCUS_MODE, MENU_NEW_GROUP,
     MENU_NOTIFICATION_CENTER, MENU_RESTORE, MENU_SEARCH, MENU_SETTINGS, MENU_SHOW_DESKTOP,
     MENU_STACK_ADD_CUSTOM, MENU_TASKMGR, MENU_TRAY_OVERFLOW, MENU_WIDGET_REMOVE,
     MENU_WIDGET_SETTINGS, MenuEntry, MenuIcon, STACK_MENU_ADD, STACK_MENU_MANAGE, STACK_MENU_OPEN,
@@ -178,6 +178,7 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
         ContextAction::Notifications
     );
     assert_eq!(map_context_action(MENU_EDIT_DOCK), ContextAction::EditDock);
+    assert_eq!(map_context_action(MENU_NEW_GROUP), ContextAction::NewGroup);
 
     // Sanity-check key items across groups exist in order.
     let ordered_ids: Vec<u32> = entries
@@ -191,6 +192,7 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
         ordered_ids,
         vec![
             MENU_FOCUS_MODE,
+            MENU_NEW_GROUP,
             MENU_EDIT_DOCK,
             MENU_SETTINGS,
             MENU_SEARCH,
@@ -476,10 +478,11 @@ fn native_commands_keep_their_original_ids_and_internal_separators() {
 #[test]
 fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     use super::{
-        APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_MINIMIZE,
-        APP_MENU_NEW_WINDOW, APP_MENU_RENAME_GROUP, APP_MENU_RESTORE, APP_MENU_TERMINATE,
-        APP_MENU_TOGGLE_PIN, APP_NATIVE_MENU_ID_BASE, JUMPLIST_ID_BASE,
-        build_app_context_menu_sections, remap_app_native_entries,
+        APP_MENU_ADMIN, APP_MENU_CLOSE, APP_MENU_CREATE_GROUP, APP_MENU_EDIT_GROUP,
+        APP_MENU_MINIMIZE, APP_MENU_NEW_WINDOW, APP_MENU_RENAME_GROUP, APP_MENU_RESTORE,
+        APP_MENU_TERMINATE, APP_MENU_TOGGLE_PIN, APP_MENU_UNGROUP, APP_NATIVE_MENU_ID_BASE,
+        JUMPLIST_ID_BASE, build_app_context_menu_sections, group_member_menu_entries,
+        remap_app_native_entries,
     };
     use std::collections::HashMap;
 
@@ -519,19 +522,55 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             .iter()
             .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_MINIMIZE))
     );
-    // A group slot offers Rename group instead of Create group.
+    // A group slot offers edit, rename and ungroup instead of Create group.
     let (_, bottom_group) =
         build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true);
+    let group_ids: Vec<u32> = bottom_group
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert!(group_ids.contains(&APP_MENU_EDIT_GROUP));
+    assert!(group_ids.contains(&APP_MENU_RENAME_GROUP));
+    assert!(group_ids.contains(&APP_MENU_UNGROUP));
+    assert!(group_ids.contains(&APP_MENU_TERMINATE));
     assert!(
-        bottom_group.iter().any(
-            |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_RENAME_GROUP)
-        )
+        !group_ids.contains(&APP_MENU_CREATE_GROUP),
+        "a group tile must not offer Create group"
     );
     assert!(
-        !bottom_group.iter().any(
-            |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_CREATE_GROUP)
-        )
+        group_ids.iter().position(|id| *id == APP_MENU_EDIT_GROUP)
+            < group_ids.iter().position(|id| *id == APP_MENU_RENAME_GROUP),
+        "Edit group comes before Rename group"
     );
+    assert!(
+        group_ids.iter().position(|id| *id == APP_MENU_RENAME_GROUP)
+            < group_ids.iter().position(|id| *id == APP_MENU_UNGROUP),
+        "Ungroup comes after Rename group"
+    );
+    assert!(matches!(
+        bottom_group
+            .iter()
+            .find(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_UNGROUP)),
+        Some(MenuEntry::Item {
+            destructive: true,
+            ..
+        })
+    ));
+    // The member tile menu carries the localized remove action.
+    let member_entries = group_member_menu_entries();
+    assert_eq!(member_entries.len(), 1);
+    assert!(matches!(
+        &member_entries[0],
+        MenuEntry::Item {
+            id,
+            label,
+            destructive: true,
+            ..
+        } if *id == super::GROUP_MEMBER_MENU_REMOVE && *label == loc::t("AppGroupRemoveMember")
+    ));
     // Pin label dynamically reflects pinned state, and Terminate stays destructive.
     assert!(matches!(
         &bottom_running[2],

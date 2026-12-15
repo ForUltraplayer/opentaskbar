@@ -2146,91 +2146,10 @@ impl DockState {
             .map(flyout_icon_from_tuple)
     }
 
-    /// Partner picker behind the context menu's "Create group": lists the
-    /// other dock apps; choosing one merges the two slots through
-    /// `merge_slots_into_app_group` (which creates or joins a group and
-    /// saves). A group formed this way always has two members, so the
-    /// stack is visible immediately — unlike a one-member group, which
-    /// collapses to a plain slot and looks like nothing happened.
-    pub(crate) fn open_group_picker(&mut self, source_idx: usize) {
-        if self.hover_flyout_open {
-            return;
-        }
-        let candidates: Vec<usize> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(i, slot)| {
-                *i != source_idx && !slot.launch_path.trim().is_empty() && !slot.is_exiting()
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if candidates.is_empty() {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorAppGroupNoPartner"));
-            return;
-        }
-        let mut blocks = Vec::new();
-        for (offset, &cand_idx) in candidates.iter().enumerate() {
-            let slot = &self.slots[cand_idx];
-            blocks.push(FlyoutBlock::ActionRow {
-                id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
-                title: slot.label.clone(),
-                subtitle: Some(format!(
-                    "{} · {}",
-                    slot.windows.len(),
-                    loc::t("WidgetInstalled")
-                )),
-                badge: None,
-                icon: self.resolve_group_member_flyout_icon(&slot.launch_path.clone()),
-                destructive: false,
-            });
-        }
-        let spec = FlyoutSpec {
-            atmosphere: None,
-            title: loc::t("NewGroup"),
-            subtitle: None,
-            width_dips: 316.0,
-            blocks,
-        };
-        let (anchor_x, anchor_y) = {
-            let cx = self.rest_slot_center_x(source_idx);
-            let cell = self.size_profile().cell;
-            let (_, pill_top, _, pill_h) = self.live_pill_geometry();
-            self.flyout_anchor_px((
-                cx - cell * 0.5,
-                pill_top,
-                cx + cell * 0.5,
-                pill_top + pill_h,
-            ))
-        };
-        self.hide_tooltip_for_flyout();
-        self.hover_flyout_open = true;
-        let action = {
-            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
-            crate::ui::flyout::show_primary_with_options(
-                self.hwnd,
-                self.is_dark,
-                anchor_x,
-                anchor_y,
-                spec,
-                BorderStyle::from_menu_settings(self.is_dark, &self.settings),
-                FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
-            )
-        };
-        self.hover_flyout_open = false;
-        if let Some(id) = action
-            && id >= GROUP_FLYOUT_ROW_ID_BASE
-            && let Some(&cand_idx) = candidates.get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
-            && !self.merge_slots_into_app_group(source_idx, cand_idx)
-        {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
-        }
-    }
-
-    /// Group flyout: a compact adaptive grid of the group's real app icons
-    /// with short names underneath. No header/count chrome — the shared
-    /// flyout surface (theme, radius, material) carries it, and the engine
-    /// clamps/scrolls it inside the work area on small screens.
+    /// Group flyout: the group name and app count as the flyout header, a
+    /// compact adaptive grid of the real app icons with short names, and an
+    /// edit action that opens the group editor in edit mode.
+    /// Right-clicking a member tile offers removing it from the group.
     pub(crate) fn open_group_flyout(&mut self, group_index: usize, slot_path: &str) {
         if self.hover_flyout_open {
             return;
@@ -2263,26 +2182,46 @@ impl DockState {
         let width_dips = 2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
             + cols as f32 * crate::ui::flyout::APP_TILE_W_DIPS
             + (cols.saturating_sub(1)) as f32 * 8.0;
+        let title = if group.name.trim().is_empty() {
+            loc::t("AppGroups")
+        } else {
+            group.name.clone()
+        };
+        let subtitle = loc::t_fmt(
+            "AppGroupAppsCount",
+            &[&group.executable_paths.len().to_string()],
+        );
+        let accent = design::palette(self.is_dark).accent;
         let build_spec = |order: &[String]| FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
-            subtitle: None,
+            title: title.clone(),
+            subtitle: Some(subtitle.clone()),
             width_dips,
-            blocks: vec![FlyoutBlock::AppTileGrid(
-                order
-                    .iter()
-                    .enumerate()
-                    .map(|(offset, path)| crate::ui::flyout::AppTile {
-                        id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
-                        title: titles.get(path).cloned().unwrap_or_default(),
-                        icon: icons.get(path).cloned().flatten(),
-                        running: running.get(path).copied().unwrap_or(false),
-                    })
-                    .collect(),
-            )],
+            blocks: vec![
+                FlyoutBlock::AppTileGrid(
+                    order
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, path)| crate::ui::flyout::AppTile {
+                            id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
+                            title: titles.get(path).cloned().unwrap_or_default(),
+                            icon: icons.get(path).cloned().flatten(),
+                            running: running.get(path).copied().unwrap_or(false),
+                        })
+                        .collect(),
+                ),
+                FlyoutBlock::GlyphActionRow {
+                    id: GROUP_FLYOUT_EDIT_ACTION_ID,
+                    glyph: 0xE70F,
+                    glyph_color: accent,
+                    title: loc::t("AppGroupEditGroup"),
+                    subtitle: None,
+                    badge: None,
+                },
+            ],
         };
-        let mut order = group.executable_paths.clone();
-        let spec = build_spec(&order);
+        let order = std::rc::Rc::new(std::cell::RefCell::new(group.executable_paths.clone()));
+        let spec = build_spec(&order.borrow());
         let group_tag = group.id.clone();
         let (anchor_x, anchor_y) = self
             .slots
@@ -2308,20 +2247,52 @@ impl DockState {
         self.hide_tooltip_for_flyout();
         self.hover_flyout_open = true;
         let mut chosen: Option<String> = None;
+        let mut remove_target: Option<String> = None;
+        let mut edit_requested = false;
         {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
+            let mut on_secondary = |id: u32| -> bool {
+                if id < GROUP_FLYOUT_ROW_ID_BASE {
+                    return false;
+                }
+                let Some(path) = order
+                    .borrow()
+                    .get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
+                    .cloned()
+                else {
+                    return false;
+                };
+                let remove = crate::platform::win32::show_group_member_context_menu(
+                    self.hwnd,
+                    self.is_dark,
+                    &self.settings,
+                    None,
+                );
+                if remove {
+                    remove_target = Some(path);
+                }
+                remove
+            };
             let mut on_live = |event: crate::ui::flyout::LiveEvent| {
                 use crate::ui::flyout::{LiveEvent, LiveOutcome};
                 match event {
+                    LiveEvent::Click(GROUP_FLYOUT_EDIT_ACTION_ID) => {
+                        edit_requested = true;
+                        LiveOutcome::Close
+                    }
                     LiveEvent::Click(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
-                        chosen = order.get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize).cloned();
+                        chosen = order
+                            .borrow()
+                            .get((id - GROUP_FLYOUT_ROW_ID_BASE) as usize)
+                            .cloned();
                         LiveOutcome::Close
                     }
                     LiveEvent::Reorder { from, to, .. } => {
-                        order = layout::group_reorder(&order, from, to);
-                        LiveOutcome::Update(build_spec(&order))
+                        let mut current = order.borrow_mut();
+                        *current = layout::group_reorder(&current, from, to);
+                        LiveOutcome::Update(build_spec(&current))
                     }
-                    _ => LiveOutcome::Update(build_spec(&order)),
+                    _ => LiveOutcome::Update(build_spec(&order.borrow())),
                 }
             };
             let _ = crate::ui::flyout::show_flyout_interactive_live_with_options(
@@ -2331,21 +2302,36 @@ impl DockState {
                 anchor_x,
                 anchor_y,
                 spec,
-                None,
+                Some(&mut on_secondary),
                 BorderStyle::from_menu_settings(self.is_dark, &self.settings),
                 FlyoutOptions::stack().with_edge(self.dock_flyout_edge()),
                 &mut on_live,
             );
         }
         self.hover_flyout_open = false;
-        if order != group.executable_paths {
-            if let Some(member) = self.settings.app_groups.get_mut(group_index) {
-                member.executable_paths.clone_from(&order);
-            }
+        let order = order.borrow().clone();
+        // A drag reorder is persisted first so a member removal or the editor
+        // (which reads the saved file) never starts from the stale order.
+        let reordered = order != group.executable_paths;
+        if reordered && let Some(member) = self.settings.app_groups.get_mut(group_index) {
+            member.executable_paths.clone_from(&order);
+        }
+        let removed = remove_target.is_some_and(|path| {
+            opentaskbar_core::settings::remove_member(&mut self.settings, &group_tag, &path)
+        });
+        if reordered || removed {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
-                opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
+                opentaskbar_core::log::error(format!("Could not save app group change: {error}"));
+                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
             }
             self.reload_settings_live();
+        }
+        if removed {
+            return;
+        }
+        if edit_requested {
+            self.open_app_group_editor(Some(group_tag), Vec::new());
+            return;
         }
         if let Some(path) = chosen {
             self.activate_group_member(&path);

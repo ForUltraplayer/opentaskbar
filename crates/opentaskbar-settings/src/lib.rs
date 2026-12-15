@@ -205,6 +205,7 @@ pub(crate) fn resolve_detected_location(
 
 mod backup;
 pub mod components;
+pub(crate) mod group_editor;
 mod model;
 mod pages;
 mod plainui_theme;
@@ -215,6 +216,7 @@ mod widget_cards;
 pub mod window_chrome;
 
 pub use self::backup::*;
+pub use self::group_editor::run_app_group_editor;
 pub use self::model::*;
 pub use self::theme_editor::*;
 pub use self::widget_cards::*;

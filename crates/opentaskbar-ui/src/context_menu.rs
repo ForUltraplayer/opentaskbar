@@ -59,6 +59,7 @@ const MENU_CONTROL_CENTER: u32 = 1020;
 const MENU_SCHEDULE_SHUTDOWN_PC: u32 = 1021;
 const MENU_TRAY_OVERFLOW: u32 = 1022;
 const MENU_EDIT_DOCK: u32 = 1023;
+const MENU_NEW_GROUP: u32 = 1024;
 
 const MENU_PROFILE_APPLY_BASE: u32 = 6000;
 const MENU_PROFILE_APPLY_MAX: u32 = 6199;
@@ -79,6 +80,8 @@ const APP_MENU_CREATE_GROUP: u32 = 2007;
 const APP_MENU_RENAME_GROUP: u32 = 2008;
 const APP_MENU_MINIMIZE: u32 = 2009;
 const APP_MENU_RESTORE: u32 = 2010;
+const APP_MENU_EDIT_GROUP: u32 = 2011;
+const APP_MENU_UNGROUP: u32 = 2012;
 const JUMPLIST_ID_BASE: u32 = 2300;
 const JUMPLIST_ID_MAX: u32 = 2399;
 /// The clicked app's own `GetMenu` / `GetSystemMenu` commands are remapped into
@@ -143,6 +146,9 @@ const MENU_ISLAND_TOGGLE_DETAILS: u32 = 5104;
 const MENU_ISLAND_TOGGLE_PIN: u32 = 5105;
 const MENU_ISLAND_DISPLAY_BASE: u32 = 5200;
 const MENU_ISLAND_DISPLAY_MAX: u32 = 5299;
+
+/// Group member tile right-click menu (group flyout).
+const GROUP_MEMBER_MENU_REMOVE: u32 = 4200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WidgetContextAction {
@@ -387,6 +393,8 @@ pub enum ContextAction {
     AddCustomFolderStack,
     RemoveStack(usize),
     ToggleFocusMode,
+    /// Opens the app-group editor to create a new group.
+    NewGroup,
     /// Enters dock edit mode on the dock that opened the menu.
     EditDock,
     Settings,
@@ -423,7 +431,11 @@ pub enum AppContextAction {
     RunAsAdmin,
     TogglePin,
     CreateGroup,
+    /// Opens the app-group editor in edit mode for the clicked group tile.
+    EditGroup,
     RenameGroup,
+    /// Dissolves the clicked group while keeping its apps on the dock.
+    Ungroup,
     Minimize,
     Restore,
     Close,
@@ -457,6 +469,7 @@ fn map_context_action(id: u32) -> ContextAction {
             ContextAction::RemoveStack((id - MENU_STACK_REMOVE_BASE) as usize)
         }
         MENU_FOCUS_MODE => ContextAction::ToggleFocusMode,
+        MENU_NEW_GROUP => ContextAction::NewGroup,
         MENU_EDIT_DOCK => ContextAction::EditDock,
         MENU_SETTINGS => ContextAction::Settings,
         MENU_TASKMGR => ContextAction::TaskManager,
@@ -581,6 +594,7 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
                 loc::t("FocusMode")
             },
         ),
+        MenuEntry::item(MENU_NEW_GROUP, MenuIcon::Layers, loc::t("NewGroup")),
         MenuEntry::item(MENU_EDIT_DOCK, MenuIcon::Layers, loc::t("DockEditEnter")),
         MenuEntry::item(MENU_SETTINGS, MenuIcon::Settings, loc::t("Settings")),
     ]);
@@ -1054,9 +1068,19 @@ pub(crate) fn build_app_context_menu_sections(
     ];
     if is_group {
         bottom.push(MenuEntry::item(
+            APP_MENU_EDIT_GROUP,
+            MenuIcon::Settings,
+            loc::t("AppGroupEditGroup"),
+        ));
+        bottom.push(MenuEntry::item(
             APP_MENU_RENAME_GROUP,
             MenuIcon::Layers,
             loc::t("RenameGroup"),
+        ));
+        bottom.push(MenuEntry::destructive(
+            APP_MENU_UNGROUP,
+            MenuIcon::Close,
+            loc::t("AppGroupUngroup"),
         ));
     } else {
         bottom.push(MenuEntry::item(
@@ -1288,7 +1312,9 @@ pub fn show_app_context_menu(
         APP_MENU_ADMIN => AppContextAction::RunAsAdmin,
         APP_MENU_TOGGLE_PIN => AppContextAction::TogglePin,
         APP_MENU_CREATE_GROUP => AppContextAction::CreateGroup,
+        APP_MENU_EDIT_GROUP => AppContextAction::EditGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
+        APP_MENU_UNGROUP => AppContextAction::Ungroup,
         APP_MENU_MINIMIZE => AppContextAction::Minimize,
         APP_MENU_RESTORE => AppContextAction::Restore,
         APP_MENU_CLOSE => AppContextAction::Close,
@@ -1314,6 +1340,33 @@ pub fn show_app_context_menu(
             act => AppContextAction::Dock(act),
         },
     }
+}
+
+/// Entries of the small menu shown when a group member tile is right-clicked.
+fn group_member_menu_entries() -> Vec<MenuEntry> {
+    vec![MenuEntry::destructive(
+        GROUP_MEMBER_MENU_REMOVE,
+        MenuIcon::Close,
+        loc::t("AppGroupRemoveMember"),
+    )]
+}
+
+/// Group member tile right-click menu. Returns `true` when the user asked to
+/// remove that member from the group.
+pub fn show_group_member_context_menu(
+    hwnd: usize,
+    is_dark: bool,
+    settings: &DockSettings,
+    anchor: Option<crate::menu::MenuAnchor>,
+) -> bool {
+    menu::show_popup_menu_with_anchor(
+        hwnd,
+        is_dark,
+        &group_member_menu_entries(),
+        BorderStyle::from_menu_settings(is_dark, settings),
+        anchor,
+    )
+    .is_some_and(|id| id == GROUP_MEMBER_MENU_REMOVE)
 }
 
 pub fn show_taskview_context_menu(

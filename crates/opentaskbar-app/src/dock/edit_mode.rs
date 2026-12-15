@@ -154,6 +154,13 @@ pub(super) enum RemovableItem {
         pin_target: String,
         running: bool,
     },
+    /// An app-group tile: removing it dissolves the group while keeping its
+    /// apps pinned on the dock.
+    Group {
+        slot_index: usize,
+        group_id: String,
+        name: String,
+    },
     Stack {
         path: String,
     },
@@ -406,10 +413,11 @@ impl EditMode {
                     .iter()
                     .filter_map(|item| item.badge_hit.as_ref())
                     .find(|(badge_target, _, _)| badge_target == target)?;
-                Some((
-                    remove_badge_accessible_name(label),
-                    axis.main_coordinate(badge.x, badge.y),
-                ))
+                let text = match target {
+                    RemovableItem::Group { name, .. } => loc::t_fmt("DockEditUngroupItem", &[name]),
+                    _ => remove_badge_accessible_name(label),
+                };
+                Some((text, axis.main_coordinate(badge.x, badge.y)))
             }
             Control::Done if self.layout.compact => {
                 let (l, r) = axis.main_span(visuals.done_rect);
@@ -434,8 +442,18 @@ pub(super) fn widget_accessible_name(id: &str) -> String {
 }
 
 pub(super) fn app_slot_removable(slot: &DockSlot, slot_index: usize) -> Option<RemovableItem> {
-    if slot.is_exiting() || !slot.pinned || slot.group_index.is_some() {
+    if slot.is_exiting() || !slot.pinned {
         return None;
+    }
+    if slot.group_index.is_some() {
+        if slot.group_id.trim().is_empty() {
+            return None;
+        }
+        return Some(RemovableItem::Group {
+            slot_index,
+            group_id: slot.group_id.clone(),
+            name: slot.label.clone(),
+        });
     }
     let pin_target = slot_pin_target(slot, pins::chrome_pin_target)?;
     Some(RemovableItem::PinnedApp {
@@ -464,6 +482,9 @@ pub(super) fn apply_item_removal(settings: &mut DockSettings, item: &RemovableIt
                 settings.user_unpinned_apps.push(pin_target.clone());
             }
             true
+        }
+        RemovableItem::Group { group_id, .. } => {
+            opentaskbar_core::settings::ungroup(settings, group_id)
         }
         RemovableItem::Stack { path } => {
             let before = settings.stack_folders.len();
@@ -1010,6 +1031,7 @@ impl DockState {
             RemovableItem::PinnedApp { running: false, .. } => {
                 r.gap(base, slot_gap(&self.settings))
             }
+            RemovableItem::Group { .. } => r.gap(base, slot_gap(&self.settings)),
             RemovableItem::Stack { .. } => r.gap(base, widget_gap(&self.settings)),
             _ => 0.0,
         }
@@ -1032,6 +1054,20 @@ impl DockState {
                 }
                 (RemovableItem::PinnedApp { key, .. }, ContentItem::App(index)) => {
                     self.slots.get(index).is_some_and(|slot| slot.key == *key)
+                }
+                (
+                    RemovableItem::Group {
+                        slot_index,
+                        group_id,
+                        ..
+                    },
+                    ContentItem::App(index),
+                ) => {
+                    index == *slot_index
+                        || self
+                            .slots
+                            .get(index)
+                            .is_some_and(|slot| slot.group_id.eq_ignore_ascii_case(group_id))
                 }
                 (RemovableItem::Stack { path }, ContentItem::Stack(index)) => self
                     .stack_visuals
@@ -1066,6 +1102,20 @@ impl DockState {
                 }
                 (RemovableItem::PinnedApp { key, .. }, ContentItem::App(index)) => {
                     self.slots.get(index).is_some_and(|slot| slot.key == *key)
+                }
+                (
+                    RemovableItem::Group {
+                        slot_index,
+                        group_id,
+                        ..
+                    },
+                    ContentItem::App(index),
+                ) => {
+                    index == *slot_index
+                        || self
+                            .slots
+                            .get(index)
+                            .is_some_and(|slot| slot.group_id.eq_ignore_ascii_case(group_id))
                 }
                 (RemovableItem::Stack { path }, ContentItem::Stack(index)) => self
                     .stack_visuals

@@ -56,6 +56,10 @@ const RULES: &[(&str, &[&str])] = &[
             "Taskbar",
             " tray",
             "Tray",
+            "AppGroupEditor",
+            "AppGroupEditGroup",
+            "AppGroupUngroup",
+            "AppGroupRemoveMember",
         ],
     ),
     (
@@ -213,6 +217,9 @@ mod tests {
         assert_eq!(category_for("Calendar"), "other");
         assert_eq!(category_for("CalendarJoinProvider"), "widgets");
         assert_eq!(category_for("MiddleClickClose"), "dock");
+        assert_eq!(category_for("AppGroupEditorCreateTitle"), "dock");
+        assert_eq!(category_for("AppGroupUngroup"), "dock");
+        assert_eq!(category_for("DockEditUngroupItem"), "dock");
         assert_eq!(category_for("ThemeFieldName"), "themes");
         assert_eq!(path_for("BrightnessLinkAll"), "widgets.BrightnessLinkAll");
         assert_eq!(category_for("CompletelyUnknown"), "other");

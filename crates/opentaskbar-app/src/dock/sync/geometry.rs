@@ -44,6 +44,35 @@ fn tracked_window_is_live(window: &RunningWindow) -> bool {
     tracked_window_is_alive(window.hwnd, window.pid) && tracked_window_is_visible(window.hwnd)
 }
 
+/// Structural identity comparison between two reconciliations of the same dock
+/// position: keys, window counts, animation state, badges, icon identity and
+/// the first four group-member icons. Unchanged groups must never report a
+/// change here, or every poll tick triggers a full visual rebuild and icon
+/// re-request.
+pub(crate) fn slot_identity_changed(a: &DockSlot, b: &DockSlot) -> bool {
+    a.key != b.key
+        || a.windows.len() != b.windows.len()
+        || a.open_started != b.open_started
+        || a.close_started != b.close_started
+        || a.badge != b.badge
+        || a.icon_source != b.icon_source
+        || a.icon_candidates != b.icon_candidates
+        || a.aumid != b.aumid
+        || a.rep_hwnd != b.rep_hwnd
+        || a.group_index != b.group_index
+        || a.secondary_icon_source != b.secondary_icon_source
+        || a.group_members.len() != b.group_members.len()
+        || a.group_members
+            .iter()
+            .zip(&b.group_members)
+            .take(4)
+            .any(|(x, y)| {
+                x.icon_source != y.icon_source
+                    || x.rep_hwnd != y.rep_hwnd
+                    || x.icon_candidates != y.icon_candidates
+            })
+}
+
 /// Physical screen rect of a shell button from its resting DIP cell. An empty
 /// result (hidden button) never overwrites a real anchor.
 pub(crate) fn shell_button_screen_anchor_in(
@@ -318,29 +347,10 @@ impl DockState {
         });
         let changed = len_changed
             || indicator_or_state_changed
-            || next.iter().zip(self.slots.iter()).any(|(a, b)| {
-                a.key != b.key
-                    || a.windows.len() != b.windows.len()
-                    || a.open_started != b.open_started
-                    || a.close_started != b.close_started
-                    || a.badge != b.badge
-                    || a.icon_source != b.icon_source
-                    || a.icon_candidates != b.icon_candidates
-                    || a.aumid != b.aumid
-                    || a.rep_hwnd != b.rep_hwnd
-                    || a.group_index != b.group_index
-                    || a.secondary_icon_source != b.secondary_icon_source
-                    || a.group_members.len() != b.group_members.len()
-                    || a.group_members
-                        .iter()
-                        .zip(&b.group_members)
-                        .take(4)
-                        .any(|(x, y)| {
-                            x.icon_source != y.icon_source
-                                || x.rep_hwnd != y.rep_hwnd
-                                || x.icon_candidates != y.icon_candidates
-                        })
-            });
+            || next
+                .iter()
+                .zip(self.slots.iter())
+                .any(|(a, b)| slot_identity_changed(a, b));
         // Purge cached EVENT_SYSTEM_ALERT counts for any slot that became foreground or closed
         // so stale counts cannot reappear on the next alert.
         if let Ok(mut counts) = NOTIFICATION_COUNTS.lock() {
@@ -1878,6 +1888,39 @@ impl DockState {
             DockEdge::Left => FlyoutEdge::Left,
             DockEdge::Right => FlyoutEdge::Right,
         }
+    }
+
+    /// Spawn arguments for the app-group editor filled with this dock's
+    /// monitor work area and, on a bottom dock, the room the dock occupies at
+    /// the bottom of that work area.
+    pub(crate) fn app_group_editor_args(
+        &self,
+        group_id: Option<String>,
+        seed_specs: Vec<String>,
+    ) -> opentaskbar_core::settings::AppGroupEditorArgs {
+        let center_x = self.monitor.left + self.monitor.width() / 2;
+        let center_y = self.monitor.top + self.monitor.height() / 2;
+        let (work, _) = crate::ui::flyout::monitor_work_area_at(center_x, center_y);
+        let work_area = (work.left, work.top, work.right, work.bottom);
+        let (_, dock_top, _, _) = self.dock_screen_rect();
+        let gap_px = (8.0 * self.dpi).round() as i32;
+        let dock_reserve_px = group_editor_dock_reserve(
+            self.dock_flyout_edge() == FlyoutEdge::Bottom,
+            dock_top,
+            work_area.3,
+            gap_px,
+        );
+        opentaskbar_core::settings::AppGroupEditorArgs {
+            group_id,
+            seed_specs,
+            monitor_work_area: Some(work_area),
+            dock_reserve_px,
+        }
+    }
+
+    /// Spawns the app-group editor for this dock.
+    pub(crate) fn open_app_group_editor(&self, group_id: Option<String>, seed_specs: Vec<String>) {
+        spawn_app_group_editor(&self.app_group_editor_args(group_id, seed_specs));
     }
 
     /// Screen anchor for a flyout opened from the dock item `rect` (DIPs).

@@ -32,6 +32,7 @@ pub mod google_auth;
 pub mod http;
 pub mod hud_monitor;
 pub mod icon_cache;
+pub mod installed_apps;
 pub mod jumplist;
 pub mod keep_awake;
 pub mod live_tray;

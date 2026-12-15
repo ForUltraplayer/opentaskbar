@@ -410,7 +410,7 @@ fn sample_slot(pinned: bool, running: bool, group_index: Option<usize>) -> DockS
         badge: 0,
         group_index,
         group_members: Vec::new(),
-        group_id: String::new(),
+        group_id: group_index.map_or_else(String::new, |index| format!("group-{index}")),
         secondary_icon_source: None,
     }
 }
@@ -443,11 +443,21 @@ fn badge_eligibility_distinguishes_pinned_vs_running_only_apps() {
     );
 
     let grouped = sample_slot(true, false, Some(0));
+    let group_item =
+        app_slot_removable(&grouped, 5).expect("a group tile must get an ungroup remove badge");
     assert_eq!(
-        app_slot_removable(&grouped, 5),
-        None,
-        "app group slot is not an unpinnable single app"
+        group_item,
+        RemovableItem::Group {
+            slot_index: 5,
+            group_id: "group-0".to_owned(),
+            name: "Notepad".to_owned(),
+        }
     );
+    assert!(group_item.collapses_cell());
+    // A group slot without a stable id cannot be ungrouped from the badge.
+    let mut id_less = sample_slot(true, false, Some(0));
+    id_less.group_id.clear();
+    assert_eq!(app_slot_removable(&id_less, 5), None);
 
     let mut exiting = sample_slot(false, true, None);
     exiting.close_started = Some(Instant::now());
@@ -527,6 +537,42 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
 }
 
 #[test]
+fn ungrouping_a_group_tile_keeps_its_apps_on_the_dock() {
+    let mut settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "tools".to_owned(),
+            name: "Tools".to_owned(),
+            executable_paths: vec![
+                r"C:\Apps\editor.exe".to_owned(),
+                r"C:\Apps\calculator.exe".to_owned(),
+            ],
+        }],
+        ..DockSettings::default()
+    };
+    let removed = RemovableItem::Group {
+        slot_index: 0,
+        group_id: "tools".to_owned(),
+        name: "Tools".to_owned(),
+    };
+    assert!(apply_item_removal(&mut settings, &removed));
+    assert_eq!(settings.app_groups.len(), 0);
+    assert!(
+        settings
+            .user_pinned_apps
+            .iter()
+            .any(|app| app.eq_ignore_ascii_case(r"C:\Apps\editor.exe"))
+    );
+    assert!(
+        settings
+            .user_pinned_apps
+            .iter()
+            .any(|app| app.eq_ignore_ascii_case(r"C:\Apps\calculator.exe"))
+    );
+    // Unknown group ids are a no-op instead of a panic.
+    assert!(!apply_item_removal(&mut settings, &removed));
+}
+
+#[test]
 fn done_button_is_never_removable_and_badge_name_is_localized() {
     // Done is a dedicated control distinct from every RemovableItem variant.
     assert_ne!(Control::Done, Control::Remove(RemovableItem::Tray));
@@ -549,6 +595,10 @@ fn done_button_is_never_removable_and_badge_name_is_localized() {
     assert_eq!(
         loc::t_fmt_culture("en-US", "DockEditRemoveItem", &["Start"]),
         "Remove: Start"
+    );
+    assert_eq!(
+        loc::t_fmt_culture("en-US", "DockEditUngroupItem", &["Tools"]),
+        "Ungroup: Tools"
     );
     assert_ne!(widget_accessible_name("clock"), "");
     assert_ne!(widget_accessible_name("weather:1"), "");

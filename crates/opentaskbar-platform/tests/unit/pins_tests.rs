@@ -361,3 +361,74 @@ fn registered_app_name_misses_unregistered_classic_ids() {
         None
     );
 }
+
+/// Serializes the tests that invalidate the process-wide identity memo, so one
+/// cannot clear it between another test's warm lookup and its assertion.
+static IDENTITY_MEMO_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn windowsapps_aumid_resolution_is_memoized_until_invalidation() {
+    let _guard = IDENTITY_MEMO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let root = std::env::temp_dir().join(format!("otb-memo-{}", std::process::id()));
+    let package_root = root
+        .join("WindowsApps")
+        .join("OtbMemo.Test_1.2.3.4_x64__abcdefghjk1me");
+    let app_dir = package_root.join("App");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let exe = app_dir.join("OtbApp.exe");
+    let manifest = r#"<?xml version="1.0" encoding="utf-8"?><Package><Applications><Application Id="App" Executable="App\OtbApp.exe"/></Applications></Package>"#;
+    std::fs::write(&exe, b"").unwrap();
+    std::fs::write(package_root.join("AppxManifest.xml"), manifest).unwrap();
+    let exe_path = exe.to_string_lossy().into_owned();
+
+    let first = resolve_windowsapps_aumid(&exe_path);
+    assert_eq!(
+        first.as_deref(),
+        Some("OtbMemo.Test_abcdefghjk1me!App"),
+        "fresh resolution must read the manifest"
+    );
+
+    // Change the manifest on disk: a warm memo hit must still return the
+    // resolved-at-insertion identity.
+    std::fs::write(
+        package_root.join("AppxManifest.xml"),
+        manifest.replace("Id=\"App\"", "Id=\"Other\""),
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_windowsapps_aumid(&exe_path).as_deref(),
+        Some("OtbMemo.Test_abcdefghjk1me!App"),
+        "memoized resolution must not reread the manifest"
+    );
+
+    invalidate_identity_memos();
+    assert_eq!(
+        resolve_windowsapps_aumid(&exe_path).as_deref(),
+        Some("OtbMemo.Test_abcdefghjk1me!Other"),
+        "invalidation must re-resolve from the manifest"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn packaged_app_resolution_is_stable_across_memo_warmup() {
+    let _guard = IDENTITY_MEMO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    invalidate_identity_memos();
+    let aumid = "OtbMemo.Test_abcdefghjk1me!App";
+    let first = resolve_packaged_app(aumid);
+    let second = resolve_packaged_app(aumid);
+    invalidate_identity_memos();
+    let third = resolve_packaged_app(aumid);
+    for pin in [&second, &third] {
+        let first = first.as_ref().unwrap();
+        let pin = pin.as_ref().unwrap();
+        assert_eq!(pin.launch_path, first.launch_path);
+        assert_eq!(pin.aumid, first.aumid);
+        assert_eq!(pin.icon_source, first.icon_source);
+        assert_eq!(pin.target_exe, first.target_exe);
+    }
+}

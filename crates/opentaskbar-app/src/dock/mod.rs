@@ -157,6 +157,7 @@ mod slots;
 mod stacks;
 mod state;
 mod sync;
+pub(crate) use self::sync::slot_identity_changed;
 mod visual;
 mod worker_queue;
 
@@ -299,6 +300,8 @@ const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
 const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
+/// Group flyout edit action row; it sits below the member tile id range.
+const GROUP_FLYOUT_EDIT_ACTION_ID: u32 = 99;
 /// Folder-stack flyout: footer "Open in File Explorer" button and item rows.
 const STACK_FLYOUT_OPEN_FOLDER_ID: u32 = 1;
 const STACK_FLYOUT_ROW_ID_BASE: u32 = 100;

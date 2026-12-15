@@ -1053,26 +1053,7 @@ impl DockState {
                 ("", b) => b.to_owned(),
                 (a, b) => format!("{a} + {b}"),
             };
-            let base_id = name
-                .to_lowercase()
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect::<String>();
-            let mut id = if base_id.trim_matches('-').is_empty() {
-                format!("group-{}", self.settings.app_groups.len() + 1)
-            } else {
-                base_id
-            };
-            let mut suffix = 2usize;
-            while self
-                .settings
-                .app_groups
-                .iter()
-                .any(|g| g.id.eq_ignore_ascii_case(&id))
-            {
-                id = format!("group-{suffix}");
-                suffix += 1;
-            }
+            let id = opentaskbar_core::settings::unique_group_id(&self.settings, &name);
             self.settings
                 .app_groups
                 .push(opentaskbar_core::settings::DockAppGroup {

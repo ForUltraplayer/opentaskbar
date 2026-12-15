@@ -484,6 +484,49 @@ pub(crate) fn spawn_settings_for_widget(widget_id: &str) {
     }
 }
 
+/// Spawns the app-group editor process (`--app-group-editor ...`).
+///
+/// Mirrors [`spawn_settings_for_widget`]: the editor is a separate short-lived
+/// process that reads settings, applies the draft and broadcasts the dock
+/// reload message before exiting. Failures are logged like the settings
+/// spawner because the user can retry from the same menu.
+pub(crate) fn spawn_app_group_editor(args: &opentaskbar_core::settings::AppGroupEditorArgs) {
+    let Ok(exe) = std::env::current_exe() else {
+        opentaskbar_core::log::error("Cannot open app group editor: current_exe failed.");
+        return;
+    };
+    match std::process::Command::new(exe)
+        .arg(opentaskbar_core::settings::APP_GROUP_EDITOR_ARG)
+        .args(args.to_args())
+        .spawn()
+    {
+        Ok(child) => {
+            // The dock owns the foreground after the menu click; hand that
+            // right to the editor so its window opens focused.
+            // SAFETY: plain Win32 call with a process id; no pointers.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+            }
+        }
+        Err(error) => {
+            opentaskbar_core::log::error(format!("Cannot open app group editor: {error}"));
+        }
+    }
+}
+
+/// Vertical room the dock occupies at the bottom of a work area, in physical
+/// px: the distance from the dock window's top edge down to the work-area
+/// bottom plus a small gap. `None` on every edge except the bottom one.
+#[must_use]
+pub(crate) fn group_editor_dock_reserve(
+    dock_on_bottom: bool,
+    dock_top_px: i32,
+    work_area_bottom_px: i32,
+    gap_px: i32,
+) -> Option<i32> {
+    dock_on_bottom.then(|| (work_area_bottom_px - dock_top_px + gap_px).max(0))
+}
+
 pub(crate) fn hotkey_signature(hwnd: usize, settings: &DockSettings) -> HotkeySignature {
     let launcher = settings.launcher_binding();
     let dock = settings.dock_binding();
@@ -2218,7 +2261,10 @@ pub fn run(mut settings: DockSettings) {
 
 #[cfg(test)]
 mod run_fix_tests {
-    use super::{hotkey_signature, replace_volume_osd_enabled, win_key_reveal_debounce_allowed};
+    use super::{
+        group_editor_dock_reserve, hotkey_signature, replace_volume_osd_enabled,
+        win_key_reveal_debounce_allowed,
+    };
     use opentaskbar_core::hotkey::HotkeyChoice;
     use opentaskbar_core::settings::DockSettings;
     use std::time::{Duration, Instant};
@@ -2237,6 +2283,16 @@ mod run_fix_tests {
             hotkey_signature(100, &settings),
             hotkey_signature(200, &settings)
         );
+    }
+
+    #[test]
+    fn group_editor_reserve_measures_the_dock_only_on_the_bottom_edge() {
+        // Dock window top at 1000, work-area bottom at 1080, 8 px gap.
+        assert_eq!(group_editor_dock_reserve(true, 1000, 1080, 8), Some(88));
+        // The reserve never goes negative when the work area already excludes
+        // the dock (rcWork bottom above the dock top).
+        assert_eq!(group_editor_dock_reserve(true, 1080, 1000, 8), Some(0));
+        assert_eq!(group_editor_dock_reserve(false, 1000, 1080, 8), None);
     }
 
     #[test]

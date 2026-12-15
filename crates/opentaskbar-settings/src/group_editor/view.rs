@@ -1,0 +1,2032 @@
+//! The app-group editor window (`--app-group-editor`).
+//!
+//! A borderless, topmost, transparent window covers the dock monitor's work
+//! area: it paints the dimming scrim and centres the dialog above the dock.
+//! Installed apps are enumerated and matched on a worker thread while the
+//! dialog already accepts a name; icons stream in afterwards. Saving re-reads
+//! the settings under the write lock, applies one core edit, broadcasts the
+//! dock reload and exits.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Div, Entity,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
+    MouseButton, ParentElement, Render, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, actions, div, img, point, prelude::FluentBuilder, px,
+    rgba,
+};
+use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::{self, AppGroupEditorArgs, AppTheme};
+use opentaskbar_design::fonts;
+use plainui::components::text_input::TextInputState;
+
+use super::catalog::{self, Catalog, EditTarget};
+use super::layout::{self, Palette};
+use super::model::{EditorModel, NavMove, SelectionSummary};
+use super::persist::{self, EditorCommit};
+
+actions!(
+    app_group_editor,
+    [FocusNextControl, FocusPreviousControl, DismissEditor]
+);
+
+/// Window title; also how a second launch finds the open editor.
+const WINDOW_TITLE: &str = "OpenTaskbar app group editor";
+/// Named mutex that keeps the editor single-instance per session.
+const INSTANCE_MUTEX: &str = "Local\\OpenTaskbarAppGroupEditor";
+
+// Fluent icon glyphs.
+const GLYPH_GROUP: &str = "\u{ECA5}";
+const GLYPH_CLOSE: &str = "\u{E711}";
+const GLYPH_SEARCH: &str = "\u{E721}";
+const GLYPH_SORT: &str = "\u{E8CB}";
+const GLYPH_CHECK: &str = "\u{E73E}";
+const GLYPH_CHEVRON_DOWN: &str = "\u{E70D}";
+const GLYPH_CHEVRON_UP: &str = "\u{E70E}";
+const GLYPH_DELETE: &str = "\u{E74D}";
+
+/// Opens the editor and runs until it closes. Returns immediately when an
+/// editor is already open (that one is focused) or the edited group is gone.
+pub fn run_app_group_editor(args: AppGroupEditorArgs) {
+    let Some(_instance) = acquire_instance() else {
+        opentaskbar_core::log::info("App group editor: focused the open editor");
+        return;
+    };
+    let path = settings::settings_path();
+    let snapshot = settings::load_with_recovery(&path).settings;
+    let Ok(target) = catalog::edit_target(&snapshot, &args) else {
+        opentaskbar_core::log::warn(format!(
+            "App group editor: group '{}' no longer exists",
+            args.group_id.as_deref().unwrap_or_default()
+        ));
+        return;
+    };
+    let is_dark = match snapshot.theme {
+        AppTheme::Dark => true,
+        AppTheme::Light => false,
+        AppTheme::System | AppTheme::Unknown => {
+            opentaskbar_design::windows_palette::system_is_dark()
+        }
+    };
+    let palette = Palette::for_dark(is_dark);
+    let family = SharedString::from(if snapshot.ui_font_family.trim().is_empty() {
+        fonts::native_ui_face().to_owned()
+    } else {
+        snapshot.ui_font_family.clone()
+    });
+    let work_area = args
+        .monitor_work_area
+        .or_else(win32::cursor_work_area)
+        .or_else(win32::primary_work_area);
+    let dock_reserve_px = args.dock_reserve_px.unwrap_or(0).max(0) as f32;
+    let reduced_motion = !opentaskbar_platform::win32_helpers::client_area_animations_enabled();
+    let platform = match gpui_platform_windows::WindowsPlatform::new(false) {
+        Ok(platform) => platform,
+        Err(error) => {
+            opentaskbar_core::log::error(format!(
+                "App group editor: failed to initialize the platform: {error:#}"
+            ));
+            return;
+        }
+    };
+    gpui::Application::with_platform(std::rc::Rc::new(platform))
+        .with_assets(fonts::EmbeddedAssets)
+        .run(move |cx: &mut App| {
+            let _ = fonts::load_bundled_fonts(cx);
+            plainui::components::text_input::bind_keys(cx);
+            cx.bind_keys([
+                KeyBinding::new("tab", FocusNextControl, None),
+                KeyBinding::new("shift-tab", FocusPreviousControl, None),
+                KeyBinding::new("escape", DismissEditor, None),
+            ]);
+            plainui::theme::set_global_theme(input_theme(&palette, is_dark));
+            let placement = work_area.and_then(|area| win32::locate_display(cx, area));
+            let bounds = placement
+                .as_ref()
+                .map(|(_, bounds)| *bounds)
+                .unwrap_or_else(|| {
+                    gpui::Bounds::centered(None, gpui::size(px(900.0), px(700.0)), cx)
+                });
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(WINDOW_TITLE.into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                focus: true,
+                show: true,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                display_id: placement.as_ref().map(|(id, _)| *id),
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            };
+            let snapshot = snapshot.clone();
+            let target = target.clone();
+            let seeds = args.seed_specs.clone();
+            let family = family.clone();
+            let opened = cx.open_window(options, move |window, cx| {
+                if let Some(area) = work_area {
+                    win32::cover_work_area(window, area);
+                }
+                let config = EditorConfig {
+                    settings_path: settings::settings_path(),
+                    palette,
+                    family,
+                    reduced_motion,
+                    dock_reserve_px,
+                    target,
+                };
+                let view = cx.new(|cx| EditorView::new(config, window, cx));
+                view.update(cx, |view, cx| {
+                    view.start_worker(snapshot, seeds, window, cx);
+                });
+                view
+            });
+            cx.spawn(async move |cx| {
+                let result = opened.await;
+                cx.update(|cx| match result {
+                    Ok(handle) => {
+                        cx.activate(true);
+                        let _ = handle.update(cx, |view, window, cx| {
+                            window.activate_window();
+                            view.focus_initial(window, cx);
+                        });
+                    }
+                    Err(error) => {
+                        opentaskbar_core::log::error(format!(
+                            "App group editor: window creation failed: {error}"
+                        ));
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
+        });
+}
+
+/// PlainUI theme for the two text inputs, built from the dialog palette.
+fn input_theme(palette: &Palette, is_dark: bool) -> plainui::theme::Theme {
+    let mut theme = if is_dark {
+        plainui::theme::Theme::dark()
+    } else {
+        plainui::theme::Theme::light()
+    };
+    let colors = &mut theme.colors;
+    colors.input = hsla(palette.field);
+    colors.input_foreground = hsla(palette.text);
+    colors.input_border = hsla(palette.line);
+    colors.focus_ring = hsla(palette.accent);
+    colors.muted_foreground = hsla(palette.placeholder);
+    colors.selection = hsla((palette.accent & 0xffff_ff00) | 0x55);
+    colors.primary = hsla(palette.accent);
+    theme
+}
+
+fn hsla(color: u32) -> gpui::Hsla {
+    rgba(color).into()
+}
+
+/// Converts the icon cache's premultiplied BGRA to the straight-alpha BGRA
+/// GPUI expects, in place.
+pub(crate) fn unpremultiply_bgra(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+}
+
+fn render_image(width: u32, height: u32, mut bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    unpremultiply_bgra(&mut bgra);
+    let image = image::RgbaImage::from_raw(width, height, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
+}
+
+/// Worker output shared with the UI thread.
+#[derive(Default)]
+struct WorkerShared {
+    catalog: Mutex<Option<Catalog>>,
+    icons: Mutex<Vec<(String, Arc<RenderImage>)>>,
+    done: AtomicBool,
+}
+
+/// Fixed inputs of the view.
+struct EditorConfig {
+    /// Settings file the editor commits to.
+    settings_path: std::path::PathBuf,
+    palette: Palette,
+    family: SharedString,
+    reduced_motion: bool,
+    dock_reserve_px: f32,
+    target: Option<EditTarget>,
+}
+
+/// Keyboard-reachable controls, in Tab order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Control {
+    Close,
+    Name,
+    Search,
+    Sort,
+    Grid,
+    Summary,
+    Delete,
+    Cancel,
+    Primary,
+    ConfirmKeep,
+    ConfirmDelete,
+}
+
+struct Handles {
+    close: FocusHandle,
+    sort: FocusHandle,
+    grid: FocusHandle,
+    summary: FocusHandle,
+    delete: FocusHandle,
+    cancel: FocusHandle,
+    primary: FocusHandle,
+    confirm_keep: FocusHandle,
+    confirm_delete: FocusHandle,
+}
+
+pub(crate) struct EditorView {
+    config: EditorConfig,
+    model: Option<EditorModel>,
+    icons: HashMap<String, Arc<RenderImage>>,
+    shared: Arc<WorkerShared>,
+    name_input: Entity<TextInputState>,
+    search_input: Entity<TextInputState>,
+    handles: Handles,
+    grid_scroll: ScrollHandle,
+    columns: usize,
+    error: Option<SharedString>,
+    confirming_delete: bool,
+    saving: bool,
+    /// Set once the editor has asked the app to quit.
+    closed: bool,
+}
+
+impl EditorView {
+    fn new(config: EditorConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let palette = config.palette;
+        let view = cx.entity().downgrade();
+        let name_value = config
+            .target
+            .as_ref()
+            .map(|target| target.name.clone())
+            .unwrap_or_default();
+        let name_input = {
+            let on_change = view.clone();
+            let on_submit = view.clone();
+            cx.new(|cx| {
+                let mut input = TextInputState::new(cx)
+                    .placeholder(loc::t("AppGroupEditorNamePlaceholder"))
+                    .character_limit(opentaskbar_core::settings::GROUP_NAME_MAX_CHARS)
+                    .accessible_label(loc::t("AppGroupEditorNameLabel"))
+                    .style(input_style(&palette, 48.0, 13.0))
+                    .on_change(move |value, _, app| {
+                        let _ = on_change.update(app, |this, cx| {
+                            if let Some(model) = this.model.as_mut() {
+                                model.set_name(value);
+                            }
+                            this.error = None;
+                            cx.notify();
+                        });
+                    })
+                    .on_submit(move |_, window, app| {
+                        let _ = on_submit.update(app, |this, cx| this.submit(window, cx));
+                    });
+                let _ = input.set_value(name_value);
+                input
+            })
+        };
+        let search_input = {
+            let on_change = view.clone();
+            let on_submit = view;
+            cx.new(|cx| {
+                TextInputState::new(cx)
+                    .placeholder(loc::t("AppGroupEditorSearchLabel"))
+                    .accessible_label(loc::t("AppGroupEditorSearchLabel"))
+                    .style(input_style(&palette, 42.0, 10.0).pl(40.0))
+                    .on_change(move |value, _, app| {
+                        let _ = on_change.update(app, |this, cx| {
+                            if let Some(model) = this.model.as_mut() {
+                                model.set_query(value);
+                            }
+                            this.scroll_grid_to_top();
+                            cx.notify();
+                        });
+                    })
+                    .on_submit(move |_, window, app| {
+                        let _ = on_submit.update(app, |this, cx| this.submit(window, cx));
+                    })
+            })
+        };
+        let _ = window;
+        Self {
+            config,
+            model: None,
+            icons: HashMap::new(),
+            shared: Arc::new(WorkerShared::default()),
+            name_input,
+            search_input,
+            handles: Handles {
+                close: cx.focus_handle(),
+                sort: cx.focus_handle(),
+                grid: cx.focus_handle(),
+                summary: cx.focus_handle(),
+                delete: cx.focus_handle(),
+                cancel: cx.focus_handle(),
+                primary: cx.focus_handle(),
+                confirm_keep: cx.focus_handle(),
+                confirm_delete: cx.focus_handle(),
+            },
+            grid_scroll: ScrollHandle::new(),
+            columns: 5,
+            error: None,
+            confirming_delete: false,
+            saving: false,
+            closed: false,
+        }
+    }
+
+    /// Enumerates and matches apps, then rasterizes icons, off the UI
+    /// thread; a short UI-side poll installs whatever has arrived.
+    fn start_worker(
+        &mut self,
+        snapshot: opentaskbar_core::settings::DockSettings,
+        seeds: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let icon_px = (layout::TILE_ICON * window.scale_factor())
+            .round()
+            .max(16.0) as u32;
+        let shared = Arc::clone(&self.shared);
+        let target = self.config.target.clone();
+        let spawned = std::thread::Builder::new()
+            .name("app-group-editor-catalog".into())
+            .spawn(move || {
+                let _com = opentaskbar_platform::com::ComApartment::sta();
+                let started = std::time::Instant::now();
+                let apps = opentaskbar_platform::installed_apps::enumerate_installed_apps();
+                let catalog = catalog::build_catalog(
+                    &apps,
+                    &snapshot,
+                    target.as_ref(),
+                    &seeds,
+                    opentaskbar_platform::installed_apps::AppIdentityKeys::matches_spec,
+                    catalog::resolve_pin,
+                );
+                opentaskbar_core::log::info(format!(
+                    "App group editor: {} apps ready in {} ms",
+                    apps.len(),
+                    started.elapsed().as_millis()
+                ));
+                // Selected apps first: they also feed the dock-icon preview.
+                let mut sources = catalog.icon_sources.clone();
+                let selected: std::collections::HashSet<String> = catalog
+                    .model
+                    .entries()
+                    .iter()
+                    .filter(|entry| entry.selected)
+                    .map(|entry| entry.key.clone())
+                    .collect();
+                sources.sort_by_key(|(key, _)| !selected.contains(key));
+                if let Ok(mut slot) = shared.catalog.lock() {
+                    *slot = Some(catalog);
+                }
+                for (key, source) in sources {
+                    let image =
+                        opentaskbar_platform::installed_apps::rasterize_app_icon(&source, icon_px)
+                            .and_then(|(width, height, bgra)| render_image(width, height, bgra));
+                    if let Some(image) = image
+                        && let Ok(mut icons) = shared.icons.lock()
+                    {
+                        icons.push((key, image));
+                    }
+                }
+                shared.done.store(true, Ordering::Release);
+            });
+        if let Err(error) = spawned {
+            opentaskbar_core::log::error(format!(
+                "App group editor: worker thread failed to start: {error}"
+            ));
+            self.shared.done.store(true, Ordering::Release);
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let keep_polling = this.update(cx, Self::drain_worker).unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Installs worker output; returns whether more is expected.
+    fn drain_worker(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if self.model.is_none() {
+            let catalog = self
+                .shared
+                .catalog
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take());
+            if let Some(catalog) = catalog {
+                self.install_catalog(catalog, cx);
+                changed = true;
+            }
+        }
+        let done = self.shared.done.load(Ordering::Acquire);
+        if let Ok(mut icons) = self.shared.icons.lock()
+            && !icons.is_empty()
+        {
+            self.icons.extend(icons.drain(..));
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+        !(done && self.model.is_some() && self.shared_icons_empty())
+    }
+
+    /// Takes over the worker's model, keeping what the user typed while the
+    /// list was loading.
+    fn install_catalog(&mut self, catalog: Catalog, cx: &mut Context<Self>) {
+        let mut model = catalog.model;
+        model.set_name(self.name_input.read(cx).value());
+        let query = self.search_input.read(cx).value().to_owned();
+        if !query.is_empty() {
+            model.set_query(&query);
+        }
+        let count = model.search_placeholder_count().to_string();
+        self.search_input.update(cx, |input, cx| {
+            if input.set_placeholder(loc::t_fmt("AppGroupEditorSearchPlaceholder", &[&count])) {
+                cx.notify();
+            }
+        });
+        self.model = Some(model);
+        cx.notify();
+    }
+
+    /// Asks the app to quit once (tests only record the request).
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.closed = true;
+        #[cfg(not(test))]
+        cx.quit();
+        #[cfg(test)]
+        cx.notify();
+    }
+
+    fn shared_icons_empty(&self) -> bool {
+        self.shared
+            .icons
+            .lock()
+            .map(|icons| icons.is_empty())
+            .unwrap_or(true)
+    }
+
+    fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.name_input.focus_handle(cx);
+        handle.focus(window, cx);
+    }
+
+    // ------------------------------------------------------------------
+    // Actions
+    // ------------------------------------------------------------------
+
+    fn is_edit(&self) -> bool {
+        self.config.target.is_some()
+    }
+
+    fn can_submit(&self) -> bool {
+        !self.saving && self.model.as_ref().is_some_and(EditorModel::can_submit)
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_submit() || self.confirming_delete {
+            return;
+        }
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        self.run_commit(EditorCommit::Upsert(model.submit()), cx);
+    }
+
+    fn run_commit(&mut self, commit: EditorCommit, cx: &mut Context<Self>) {
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        let path = self.config.settings_path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { persist::commit(&path, &commit) })
+                .await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(id) => {
+                    opentaskbar_core::log::info(format!("App group editor: saved group '{id}'"));
+                    #[cfg(not(test))]
+                    crate::notify_docks_reload();
+                    view.close(cx);
+                }
+                Err(error) => {
+                    opentaskbar_core::log::error(format!(
+                        "App group editor: saving failed: {error}"
+                    ));
+                    view.saving = false;
+                    view.confirming_delete = false;
+                    view.error = Some(loc::t("AppGroupEditorSaveError").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.saving {
+            self.close(cx);
+        }
+    }
+
+    fn toggle_sort(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = self.model.as_mut() {
+            model.toggle_sort();
+            self.scroll_grid_to_top();
+            cx.notify();
+        }
+    }
+
+    fn toggle_selected_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        if model.selected_count() == 0 {
+            return;
+        }
+        let on = !model.selected_only();
+        model.set_selected_only(on);
+        // The filter clears the search text, like the prototype.
+        self.search_input.update(cx, |input, cx| {
+            if input.set_value("") {
+                cx.notify();
+            }
+        });
+        self.scroll_grid_to_top();
+        let _ = window;
+        cx.notify();
+    }
+
+    fn toggle_visible(&mut self, visible_index: usize, cx: &mut Context<Self>) {
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        let was_filtered = model.selected_only();
+        if model.toggle_visible(visible_index).is_some() {
+            if was_filtered && !model.selected_only() {
+                self.search_input.update(cx, |input, cx| {
+                    if input.set_value("") {
+                        cx.notify();
+                    }
+                });
+            }
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn request_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_edit() || self.saving {
+            return;
+        }
+        self.confirming_delete = true;
+        // The safe choice takes focus.
+        self.handles.confirm_keep.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirming_delete = false;
+        self.handles.delete.focus(window, cx);
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.config.target.as_ref() else {
+            return;
+        };
+        let id = target.id.clone();
+        self.run_commit(EditorCommit::Ungroup(id), cx);
+    }
+
+    fn scroll_grid_to_top(&self) {
+        self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    fn move_grid_focus(&mut self, direction: NavMove, cx: &mut Context<Self>) {
+        let columns = self.columns.max(1);
+        let Some(model) = self.model.as_mut() else {
+            return;
+        };
+        if model.move_focus(direction)
+            && let Some(index) = model.focus_index()
+        {
+            self.grid_scroll.scroll_to_item(index / columns);
+        }
+        cx.notify();
+    }
+
+    fn on_grid_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.control || keystroke.modifiers.alt {
+            return;
+        }
+        let direction = match keystroke.key.as_str() {
+            "left" => Some(NavMove::Left),
+            "right" => Some(NavMove::Right),
+            "up" => Some(NavMove::Up),
+            "down" => Some(NavMove::Down),
+            "home" => Some(NavMove::Home),
+            "end" => Some(NavMove::End),
+            "pageup" => Some(NavMove::PageUp),
+            "pagedown" => Some(NavMove::PageDown),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            self.move_grid_focus(direction, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if matches!(keystroke.key.as_str(), "space" | "enter") {
+            let focused = self.model.as_ref().and_then(EditorModel::focus_index);
+            match focused {
+                Some(index) => self.toggle_visible(index, cx),
+                None => self.move_grid_focus(NavMove::Home, cx),
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Focus order
+    // ------------------------------------------------------------------
+
+    fn focus_order(&self) -> Vec<Control> {
+        if self.confirming_delete {
+            return vec![Control::ConfirmKeep, Control::ConfirmDelete];
+        }
+        let mut order = vec![
+            Control::Close,
+            Control::Name,
+            Control::Search,
+            Control::Sort,
+            Control::Grid,
+        ];
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|model| model.selected_count() > 0)
+        {
+            order.push(Control::Summary);
+        }
+        if self.is_edit() {
+            order.push(Control::Delete);
+        }
+        order.push(Control::Cancel);
+        if self.can_submit() {
+            order.push(Control::Primary);
+        }
+        order
+    }
+
+    fn handle_for(&self, control: Control, cx: &App) -> FocusHandle {
+        match control {
+            Control::Close => self.handles.close.clone(),
+            Control::Name => self.name_input.focus_handle(cx),
+            Control::Search => self.search_input.focus_handle(cx),
+            Control::Sort => self.handles.sort.clone(),
+            Control::Grid => self.handles.grid.clone(),
+            Control::Summary => self.handles.summary.clone(),
+            Control::Delete => self.handles.delete.clone(),
+            Control::Cancel => self.handles.cancel.clone(),
+            Control::Primary => self.handles.primary.clone(),
+            Control::ConfirmKeep => self.handles.confirm_keep.clone(),
+            Control::ConfirmDelete => self.handles.confirm_delete.clone(),
+        }
+    }
+
+    fn cycle_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.focus_order();
+        if order.is_empty() {
+            return;
+        }
+        let current = order
+            .iter()
+            .position(|control| self.handle_for(*control, cx).contains_focused(window, cx));
+        let next = match (current, forward) {
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+            (Some(index), true) => (index + 1) % order.len(),
+            (Some(index), false) => (index + order.len() - 1) % order.len(),
+        };
+        let control = order[next];
+        if control == Control::Grid
+            && let Some(model) = self.model.as_mut()
+            && model.focus_index().is_none()
+        {
+            model.focus_visible(0);
+        }
+        self.handle_for(control, cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirming_delete {
+            self.close_delete_confirm(window, cx);
+            return;
+        }
+        let search_focused = self
+            .search_input
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        if search_focused && !self.search_input.read(cx).value().is_empty() {
+            self.search_input.update(cx, |input, cx| {
+                if input.set_value("") {
+                    cx.notify();
+                }
+            });
+            if let Some(model) = self.model.as_mut() {
+                model.set_query("");
+            }
+            self.scroll_grid_to_top();
+            cx.notify();
+            return;
+        }
+        self.cancel(cx);
+    }
+
+    // ------------------------------------------------------------------
+    // Rendering
+    // ------------------------------------------------------------------
+
+    fn ring_visible(&self, handle: &FocusHandle, window: &Window) -> bool {
+        handle.is_focused(window) && window.shows_focus_visible()
+    }
+
+    /// A focusable button shell: Space/Enter activate, focus-visible ring.
+    #[allow(clippy::too_many_arguments)]
+    fn button_shell(
+        &self,
+        id: &'static str,
+        handle: &FocusHandle,
+        enabled: bool,
+        radius: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+        activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) -> gpui::Stateful<Div> {
+        let palette = self.config.palette;
+        let ring = enabled && self.ring_visible(handle, window);
+        let on_key = activate.clone();
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .when(enabled, |shell| {
+                shell
+                    .track_focus(handle)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                            on_key(this, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
+            .when(ring, |shell| {
+                shell.child(focus_ring(radius, palette.accent))
+            })
+    }
+
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.config.palette;
+        let title = if self.is_edit() {
+            loc::t("AppGroupEditorEditTitle")
+        } else {
+            loc::t("AppGroupEditorCreateTitle")
+        };
+        let close = self
+            .button_shell(
+                "close",
+                &self.handles.close,
+                true,
+                10.0,
+                window,
+                cx,
+                |this, _, cx| this.cancel(cx),
+            )
+            .size(px(36.0))
+            .hover(move |style| style.bg(rgba(palette.hover)))
+            .tooltip(tooltip(loc::t("Close"), palette))
+            .child(glyph(GLYPH_CLOSE, 15.0, palette.text));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(13.0))
+            .pt(px(20.0))
+            .pb(px(18.0))
+            .px(px(layout::PAD))
+            .child(glyph(GLYPH_GROUP, 23.0, palette.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(20.7))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_ellipsis()
+                    .child(title),
+            )
+            .child(close)
+            .into_any_element()
+    }
+
+    fn render_preview(&self) -> AnyElement {
+        let palette = self.config.palette;
+        // The dock mosaic shows the first four apps in selection order.
+        let selected: Vec<Option<Arc<RenderImage>>> = self
+            .model
+            .as_ref()
+            .map(|model| {
+                model
+                    .selected_keys()
+                    .iter()
+                    .take(4)
+                    .map(|key| self.icons.get(key).cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let slots = layout::mosaic_slots(selected.len());
+        let inner = div().relative().size(px(38.0));
+        let inner = if slots.is_empty() {
+            inner.flex().items_center().justify_center().child(glyph(
+                GLYPH_GROUP,
+                24.0,
+                palette.muted,
+            ))
+        } else {
+            inner.children(slots.into_iter().zip(selected).map(|((x, y, edge), icon)| {
+                let slot = div().absolute().left(px(x)).top(px(y)).size(px(edge));
+                match icon {
+                    Some(icon) => slot.child(img(icon).size(px(edge))).into_any_element(),
+                    None => slot
+                        .rounded(px(edge * 0.22))
+                        .bg(rgba(palette.hover))
+                        .into_any_element(),
+                }
+            }))
+        };
+        div()
+            .id("preview")
+            .debug_selector(|| "app-group-preview".to_owned())
+            .size(px(layout::PREVIEW_TILE))
+            .flex_none()
+            .p(px(4.0))
+            .rounded(px(13.0))
+            .border_1()
+            .border_color(rgba(palette.tile_border))
+            .bg(gpui::linear_gradient(
+                180.0,
+                gpui::linear_color_stop(hsla(palette.tile_top), 0.0),
+                gpui::linear_color_stop(hsla(palette.tile_bottom), 1.0),
+            ))
+            .shadow(vec![BoxShadow {
+                color: hsla(palette.shadow_near),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .tooltip(tooltip(loc::t("AppGroupEditorPreviewLabel"), palette))
+            .child(inner)
+            .into_any_element()
+    }
+
+    fn render_input(
+        &self,
+        input: &Entity<TextInputState>,
+        leading: Option<&'static str>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let palette = self.config.palette;
+        let focused = input.focus_handle(cx).contains_focused(window, cx);
+        div()
+            .relative()
+            .w_full()
+            .child(input.clone())
+            .when_some(leading, |field, leading| {
+                field.child(
+                    div()
+                        .absolute()
+                        .left(px(14.0))
+                        .top_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .child(glyph(leading, 16.0, palette.muted)),
+                )
+            })
+            // The prototype's focus underline: 2 px accent inside the bottom edge.
+            .when(focused, |field| {
+                field.child(
+                    div()
+                        .absolute()
+                        .left(px(1.0))
+                        .right(px(1.0))
+                        .bottom(px(1.0))
+                        .h(px(2.0))
+                        .rounded_b(px(9.0))
+                        .bg(rgba(palette.accent)),
+                )
+            })
+    }
+
+    fn render_identity(&self, window: &Window, cx: &App) -> AnyElement {
+        div()
+            .mx(px(layout::PAD))
+            .flex()
+            .items_end()
+            .gap(px(14.0))
+            .child(self.render_preview())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(loc::t("AppGroupEditorNameLabel")),
+                    )
+                    .child(div().mt(px(7.0)).child(self.render_input(
+                        &self.name_input,
+                        None,
+                        window,
+                        cx,
+                    ))),
+            )
+            .into_any_element()
+    }
+
+    fn render_tools(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.config.palette;
+        let descending = self
+            .model
+            .as_ref()
+            .is_some_and(EditorModel::sort_descending);
+        let label = if descending {
+            loc::t("AppGroupEditorSortDescending")
+        } else {
+            loc::t("AppGroupEditorSortAscending")
+        };
+        let loaded = self.model.is_some();
+        let sort = self
+            .button_shell(
+                "sort",
+                &self.handles.sort,
+                loaded,
+                10.0,
+                window,
+                cx,
+                |this, _, cx| this.toggle_sort(cx),
+            )
+            .h(px(42.0))
+            .px(px(13.0))
+            .gap(px(9.0))
+            .bg(rgba(palette.tool_bg))
+            .border_1()
+            .border_color(rgba(palette.line))
+            .font_weight(FontWeight::MEDIUM)
+            .when(loaded, |sort| {
+                sort.hover(move |style| style.bg(rgba(palette.hover)))
+            })
+            .when(!loaded, |sort| sort.text_color(rgba(palette.muted)))
+            .tooltip(tooltip(loc::t("AppGroupEditorSortTooltip"), palette))
+            .child(glyph(GLYPH_SORT, 16.0, palette.text))
+            .child(label);
+        div()
+            .mx(px(layout::PAD))
+            .mt(px(16.0))
+            .mb(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_1().min_w_0().child(self.render_input(
+                &self.search_input,
+                Some(GLYPH_SEARCH),
+                window,
+                cx,
+            )))
+            .child(sort)
+            .into_any_element()
+    }
+
+    fn render_tile(
+        &self,
+        visible_index: usize,
+        focused: bool,
+        ring: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.config.palette;
+        let motion = !self.config.reduced_motion;
+        let Some(entry) = self
+            .model
+            .as_ref()
+            .and_then(|model| model.visible_entry(visible_index))
+        else {
+            return div().flex_1().min_w_0().into_any_element();
+        };
+        let selectable = entry.selectable();
+        let selected = entry.selected;
+        let key = entry.key.clone();
+        let icon = self.icons.get(&key).cloned();
+        let group = SharedString::from(format!("tile-{key}"));
+        let icon_element = {
+            let base = div()
+                .relative()
+                .size(px(layout::TILE_ICON))
+                .flex_none()
+                .when(!selectable, |icon| icon.opacity(0.5));
+            let base = match icon {
+                Some(icon) => base.child(img(icon).size(px(layout::TILE_ICON))),
+                None => base
+                    .rounded(px(9.0))
+                    .bg(rgba(palette.hover))
+                    .child(glyph(GLYPH_GROUP, 18.0, palette.muted).size_full()),
+            };
+            if motion && selectable {
+                base.group_hover(group.clone(), |style| style.top(px(-2.0)))
+            } else {
+                base
+            }
+        };
+        let (bg, hover_bg, border) = if selected {
+            (palette.selected_bg, palette.selected_hover, palette.accent)
+        } else {
+            (0x0000_0000, palette.hover, 0x0000_0000)
+        };
+        let mut tile = div()
+            .id(SharedString::from(format!("tile-{key}")))
+            .group(group)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(layout::TILE_HEIGHT))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.0))
+            .pt(px(12.0))
+            .px(px(3.0))
+            .pb(px(5.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(rgba(border))
+            .bg(rgba(bg))
+            .child(icon_element)
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(13.0))
+                    .line_height(px(16.0))
+                    .line_clamp(if selectable { 2 } else { 1 })
+                    .text_color(rgba(if selectable {
+                        palette.text
+                    } else {
+                        palette.muted
+                    }))
+                    .child(entry.display_name.clone()),
+            );
+        if let Some(owner) = entry.owner_group_name.as_ref() {
+            tile = tile.child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(11.5))
+                    .line_height(px(14.0))
+                    .line_clamp(1)
+                    .text_color(rgba(palette.muted))
+                    .child(loc::t_fmt("AppGroupEditorInOtherGroup", &[owner])),
+            );
+        }
+        if selectable {
+            tile = tile
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgba(hover_bg)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        if let Some(model) = this.model.as_mut() {
+                            model.focus_visible(visible_index);
+                        }
+                        this.handles.grid.focus(window, cx);
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_visible(visible_index, cx);
+                }));
+        }
+        if selected {
+            let badge = div()
+                .absolute()
+                .top(px(6.0))
+                .right(px(6.0))
+                .size(px(18.0))
+                .rounded_full()
+                .bg(rgba(palette.accent))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph(GLYPH_CHECK, 11.0, palette.check_fg).font_weight(FontWeight::BOLD));
+            tile = tile.child(if motion {
+                badge
+                    .with_animation(
+                        SharedString::from(format!("check-{key}")),
+                        Animation::new(Duration::from_millis(140))
+                            .with_easing(|t: f32| 1.0 - (1.0 - t).powi(3)),
+                        gpui::Styled::opacity,
+                    )
+                    .into_any_element()
+            } else {
+                badge.into_any_element()
+            });
+        }
+        if focused && ring {
+            tile = tile.child(focus_ring(10.0, palette.accent));
+        }
+        tile.into_any_element()
+    }
+
+    fn render_grid(
+        &mut self,
+        grid_height: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.config.palette;
+        let columns = self.columns.max(1);
+        let grid_focused = self.handles.grid.is_focused(window);
+        let ring = grid_focused && window.shows_focus_visible();
+        let body: AnyElement = match self.model.as_ref() {
+            None => self.render_loading(columns),
+            Some(model) if model.visible().is_empty() => div()
+                .w_full()
+                .pt(px(35.0))
+                .text_center()
+                .text_color(rgba(palette.muted))
+                .child(loc::t("AppGroupEditorNoResults"))
+                .into_any_element(),
+            Some(model) => {
+                let count = model.visible().len();
+                let focus = if grid_focused {
+                    model.focus_index()
+                } else {
+                    None
+                };
+                let rows = count.div_ceil(columns);
+                let mut row_elements = Vec::with_capacity(rows);
+                for row in 0..rows {
+                    let mut tiles = Vec::with_capacity(columns);
+                    for column in 0..columns {
+                        let index = row * columns + column;
+                        tiles.push(if index < count {
+                            self.render_tile(index, focus == Some(index), ring, cx)
+                        } else {
+                            div().flex_1().min_w_0().into_any_element()
+                        });
+                    }
+                    row_elements.push(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(layout::TILE_GAP))
+                            .children(tiles)
+                            .into_any_element(),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(layout::TILE_GAP))
+                    .children(row_elements)
+                    .into_any_element()
+            }
+        };
+        div()
+            .id("grid")
+            .debug_selector(|| "app-group-grid".to_owned())
+            .relative()
+            .mx(px(9.0))
+            .mb(px(14.0))
+            .h(px(grid_height))
+            .flex_none()
+            .track_focus(&self.handles.grid)
+            .on_key_down(cx.listener(Self::on_grid_key))
+            .child(
+                div()
+                    .id("grid-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.grid_scroll)
+                    .px(px(12.0))
+                    .py(px(layout::GRID_PADDING_Y / 2.0))
+                    .child(body),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .right(px(1.0))
+                    .child(
+                        plainui::components::Scrollbar::vertical(
+                            SharedString::from("grid-scrollbar"),
+                            self.grid_scroll.clone(),
+                        )
+                        .visibility(plainui::components::ScrollbarVisibility::Auto)
+                        .thickness(px(6.0))
+                        .thumb_color(hsla(palette.scrollbar)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_loading(&self, columns: usize) -> AnyElement {
+        let palette = self.config.palette;
+        let motion = !self.config.reduced_motion;
+        let skeleton_row = |row: usize| {
+            div()
+                .flex()
+                .gap(px(layout::TILE_GAP))
+                .children((0..columns).map(move |column| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(layout::TILE_HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.0))
+                        .pt(px(12.0))
+                        .child(
+                            div()
+                                .size(px(layout::TILE_ICON))
+                                .rounded(px(9.0))
+                                .bg(rgba(palette.hover)),
+                        )
+                        .child(
+                            div()
+                                .w(px(54.0 + ((row * 7 + column * 13) % 20) as f32))
+                                .h(px(10.0))
+                                .rounded(px(5.0))
+                                .bg(rgba(palette.hover)),
+                        )
+                }))
+        };
+        let skeleton = div()
+            .flex()
+            .flex_col()
+            .gap(px(layout::TILE_GAP))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgba(palette.muted))
+                    .pb(px(4.0))
+                    .child(loc::t("AppGroupEditorLoading")),
+            )
+            .child(skeleton_row(0))
+            .child(skeleton_row(1));
+        if motion {
+            skeleton
+                .with_animation(
+                    "loading-pulse",
+                    Animation::new(Duration::from_millis(1100))
+                        .repeat()
+                        .with_easing(gpui::pulsating_between(0.45, 1.0)),
+                    gpui::Styled::opacity,
+                )
+                .into_any_element()
+        } else {
+            skeleton.into_any_element()
+        }
+    }
+
+    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.config.palette;
+        let selected = self.model.as_ref().map_or(0, EditorModel::selected_count);
+        let filtered = self.model.as_ref().is_some_and(EditorModel::selected_only);
+        let total = self.model.as_ref().map_or(0, |model| model.entries().len());
+        let summary_text = if filtered {
+            loc::t_fmt("AppGroupEditorShowAll", &[&total.to_string()])
+        } else {
+            match self.model.as_ref().map(EditorModel::selection_summary) {
+                Some(SelectionSummary::One) => loc::t("AppGroupEditorOneSelected"),
+                Some(SelectionSummary::Many(count)) => {
+                    loc::t_fmt("AppGroupEditorSelectedCount", &[&count.to_string()])
+                }
+                Some(SelectionSummary::None) | None => loc::t("AppGroupEditorNoneSelected"),
+            }
+        };
+        let summary_enabled = selected > 0;
+        let summary_tip = if filtered {
+            loc::t("AppGroupEditorShowAll").replace(" ({0})", "")
+        } else {
+            loc::t("AppGroupEditorShowSelectedOnly")
+        };
+        let summary = self
+            .button_shell(
+                "summary",
+                &self.handles.summary,
+                summary_enabled,
+                10.0,
+                window,
+                cx,
+                Self::toggle_selected_only,
+            )
+            .gap(px(8.0))
+            .text_size(px(13.2))
+            .font_weight(FontWeight::MEDIUM)
+            .when(summary_enabled, |summary| {
+                summary
+                    .p(px(6.0))
+                    .text_color(rgba(palette.accent))
+                    .when(filtered, |summary| {
+                        summary.bg(rgba(palette.summary_pressed))
+                    })
+                    .hover(move |style| style.bg(rgba(palette.hover)))
+                    .tooltip(tooltip(summary_tip, palette))
+            })
+            .when(!summary_enabled, |summary| {
+                summary
+                    .text_color(rgba(palette.muted))
+                    .font_weight(FontWeight::NORMAL)
+            })
+            .child(summary_text)
+            .when(summary_enabled, |summary| {
+                summary.child(glyph(
+                    if filtered {
+                        GLYPH_CHEVRON_UP
+                    } else {
+                        GLYPH_CHEVRON_DOWN
+                    },
+                    12.0,
+                    palette.accent,
+                ))
+            });
+        let can_submit = self.can_submit();
+        let primary_label = if self.is_edit() {
+            loc::t("Save")
+        } else {
+            loc::t("AppGroupEditorCreate")
+        };
+        let primary = self
+            .button_shell(
+                "primary",
+                &self.handles.primary,
+                can_submit,
+                10.0,
+                window,
+                cx,
+                Self::submit,
+            )
+            .px(px(18.0))
+            .min_h(px(39.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(can_submit, |primary| {
+                primary
+                    .bg(rgba(palette.accent))
+                    .text_color(rgba(palette.on_accent))
+                    .hover(move |style| style.bg(brighten(palette.accent, 1.09)))
+            })
+            .when(!can_submit, |primary| {
+                primary
+                    .bg(rgba(palette.disabled_bg))
+                    .text_color(rgba(palette.disabled_fg))
+            })
+            .child(primary_label);
+        let cancel = self
+            .button_shell(
+                "cancel",
+                &self.handles.cancel,
+                true,
+                10.0,
+                window,
+                cx,
+                |this, _, cx| this.cancel(cx),
+            )
+            .px(px(18.0))
+            .min_h(px(39.0))
+            .border_1()
+            .border_color(rgba(palette.line))
+            .bg(rgba(palette.action_bg))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |style| style.bg(rgba(palette.hover)))
+            .child(loc::t("Cancel"));
+        let delete = self.is_edit().then(|| {
+            self.button_shell(
+                "delete",
+                &self.handles.delete,
+                !self.saving,
+                10.0,
+                window,
+                cx,
+                Self::request_delete,
+            )
+            .size(px(36.0))
+            .hover(move |style| style.bg(rgba(palette.hover)))
+            .tooltip(tooltip(loc::t("AppGroupEditorDelete"), palette))
+            .child(glyph(GLYPH_DELETE, 15.0, palette.danger))
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(layout::PAD))
+            .py(px(16.0))
+            .bg(rgba(palette.footer))
+            .border_t_1()
+            .border_color(rgba(palette.line))
+            .child(div().mr_auto().flex().items_center().child(summary))
+            .children(delete)
+            .child(cancel)
+            .child(primary)
+            .into_any_element()
+    }
+
+    fn render_confirm(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.config.palette;
+        let name = self
+            .config
+            .target
+            .as_ref()
+            .map(|target| target.name.clone())
+            .unwrap_or_default();
+        let keep = self
+            .button_shell(
+                "confirm-keep",
+                &self.handles.confirm_keep,
+                true,
+                10.0,
+                window,
+                cx,
+                Self::close_delete_confirm,
+            )
+            .px(px(18.0))
+            .min_h(px(39.0))
+            .border_1()
+            .border_color(rgba(palette.line))
+            .bg(rgba(palette.action_bg))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |style| style.bg(rgba(palette.hover)))
+            .child(loc::t("Cancel"));
+        let delete = self
+            .button_shell(
+                "confirm-delete",
+                &self.handles.confirm_delete,
+                !self.saving,
+                10.0,
+                window,
+                cx,
+                |this, _, cx| this.confirm_delete(cx),
+            )
+            .px(px(18.0))
+            .min_h(px(39.0))
+            .border_1()
+            .border_color(rgba(palette.danger))
+            .text_color(rgba(palette.danger))
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |style| style.bg(rgba(palette.hover)))
+            .child(loc::t("AppGroupEditorDelete"));
+        div()
+            .id("confirm")
+            .absolute()
+            .inset_0()
+            .rounded(px(20.0))
+            .bg(rgba((palette.surface & 0xffff_ff00) | 0xf0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(layout::PAD))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .max_w(px(420.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.0))
+                    .p(px(22.0))
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(rgba(palette.dialog_border))
+                    .bg(rgba(palette.surface))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.0))
+                            .child(glyph(GLYPH_DELETE, 20.0, palette.danger))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(loc::t_fmt("AppGroupEditorDeleteConfirm", &[&name])),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(10.0))
+                            .child(keep)
+                            .child(delete),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for EditorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.config.palette;
+        let viewport = window.viewport_size();
+        let area_width = f32::from(viewport.width);
+        let area_height = f32::from(viewport.height);
+        let short = layout::is_short_area(area_height);
+        let reserve = if short {
+            0.0
+        } else {
+            self.config.dock_reserve_px / window.scale_factor().max(0.5)
+        };
+        let dialog_width = layout::dialog_width(area_width);
+        let max_height = layout::dialog_max_height(area_height, reserve);
+        let grid_height = layout::grid_height(max_height);
+        self.columns = layout::grid_columns(dialog_width);
+        if let Some(model) = self.model.as_mut() {
+            model.set_grid_geometry(self.columns, layout::rows_per_page(grid_height));
+        }
+        let header = self.render_header(window, cx);
+        let identity = self.render_identity(window, cx);
+        let tools = self.render_tools(window, cx);
+        let grid = self.render_grid(grid_height, window, cx);
+        let footer = self.render_footer(window, cx);
+        let confirm = self
+            .confirming_delete
+            .then(|| self.render_confirm(window, cx));
+        let error = self.error.clone().map(|error| {
+            div()
+                .mx(px(layout::PAD))
+                .mb(px(8.0))
+                .text_color(rgba(palette.error))
+                .child(error)
+        });
+        let dialog = div()
+            .id("dialog")
+            .debug_selector(|| "app-group-dialog".to_owned())
+            .relative()
+            .w(px(dialog_width))
+            .max_h(px(max_height))
+            .flex()
+            .flex_col()
+            .rounded(px(20.0))
+            .border_1()
+            .border_color(rgba(palette.dialog_border))
+            .bg(rgba(palette.surface))
+            .shadow(vec![
+                BoxShadow {
+                    color: hsla(palette.shadow_far),
+                    offset: point(px(0.0), px(26.0)),
+                    blur_radius: px(80.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: hsla(palette.shadow_near),
+                    offset: point(px(0.0), px(3.0)),
+                    blur_radius: px(12.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ])
+            .overflow_hidden()
+            // Clicks inside the dialog never reach the cancelling scrim.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(identity)
+            .child(tools)
+            .child(grid)
+            .children(error)
+            .child(footer)
+            .children(confirm);
+        let dialog: AnyElement = if self.config.reduced_motion {
+            dialog.into_any_element()
+        } else {
+            dialog
+                .with_animation(
+                    "dialog-reveal",
+                    Animation::new(Duration::from_millis(150))
+                        .with_easing(|t: f32| 1.0 - (1.0 - t).powi(3)),
+                    |dialog, delta| dialog.opacity(delta).top(px(7.0 * (1.0 - delta))),
+                )
+                .into_any_element()
+        };
+        div()
+            .id("scrim")
+            .key_context("AppGroupEditor")
+            .size_full()
+            .relative()
+            .font_family(self.config.family.clone())
+            .text_size(px(14.0))
+            .line_height(px(19.6))
+            .text_color(rgba(palette.text))
+            .bg(rgba(if short {
+                palette.scrim_short
+            } else {
+                palette.scrim
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+                this.cycle_focus(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
+                this.cycle_focus(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissEditor, window, cx| {
+                this.dismiss(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.confirming_delete {
+                        this.cancel(cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(reserve))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(dialog),
+            )
+    }
+}
+
+fn input_style(palette: &Palette, height: f32, padding_y: f32) -> plainui::style::Style {
+    plainui::style::Style::new()
+        .h(height)
+        .px(13.0)
+        .py(padding_y)
+        .rounded(10.0)
+        .font_size(14.0)
+        .bg(hsla(palette.field).into())
+        .border_width(1.0)
+        .border_color(hsla(palette.line).into())
+        .text_color(hsla(palette.text).into())
+}
+
+fn glyph(code: &'static str, size: f32, color: u32) -> Div {
+    div()
+        .font_family(opentaskbar_design::icons::icon_font_family())
+        .font_weight(FontWeight::NORMAL)
+        .text_size(px(size))
+        .line_height(px(size))
+        .text_color(rgba(color))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .child(code)
+}
+
+/// The prototype's `:focus-visible` outline: 2 px accent, 2 px offset.
+fn focus_ring(radius: f32, accent: u32) -> Div {
+    div()
+        .absolute()
+        .top(px(-4.0))
+        .left(px(-4.0))
+        .right(px(-4.0))
+        .bottom(px(-4.0))
+        .rounded(px(radius + 4.0))
+        .border_2()
+        .border_color(rgba(accent))
+}
+
+fn brighten(color: u32, factor: f32) -> gpui::Hsla {
+    let mut hsla = hsla(color);
+    hsla.l = (hsla.l * factor).min(1.0);
+    hsla
+}
+
+/// Plain text tooltip bubble.
+struct TooltipView {
+    text: SharedString,
+    palette: Palette,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        div()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgba(palette.dialog_border))
+            .bg(rgba(palette.footer))
+            .text_color(rgba(palette.text))
+            .text_size(px(12.0))
+            .child(self.text.clone())
+    }
+}
+
+fn tooltip(
+    text: impl Into<SharedString>,
+    palette: Palette,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| {
+        cx.new(|_| TooltipView {
+            text: text.clone(),
+            palette,
+        })
+        .into()
+    }
+}
+
+/// Process single-instance guard: holds the named mutex until exit.
+struct InstanceGuard {
+    _handle: usize,
+}
+
+fn acquire_instance() -> Option<InstanceGuard> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = INSTANCE_MUTEX.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: NUL-terminated name; the handle stays open for the process
+    // lifetime and the OS releases it on exit.
+    let (handle, exists) = unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        (handle, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if !exists {
+        return Some(InstanceGuard {
+            _handle: handle as usize,
+        });
+    }
+    win32::focus_window_titled(WINDOW_TITLE);
+    None
+}
+
+mod win32 {
+    use gpui::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        MonitorFromPoint, MonitorFromRect,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetCursorPos, HWND_TOPMOST, SW_RESTORE, SWP_NOACTIVATE, SetForegroundWindow,
+        SetWindowPos, ShowWindow,
+    };
+
+    fn monitor_info(monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> Option<MONITORINFO> {
+        if monitor.is_null() {
+            return None;
+        }
+        // SAFETY: MONITORINFO is plain old data; all-zero is a valid value.
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        // SAFETY: valid monitor handle and an initialized, sized buffer.
+        (unsafe { GetMonitorInfoW(monitor, &raw mut info) } != 0).then_some(info)
+    }
+
+    /// Work area of the monitor under the cursor, in physical px.
+    pub(super) fn cursor_work_area() -> Option<(i32, i32, i32, i32)> {
+        let mut cursor = POINT { x: 0, y: 0 };
+        // SAFETY: read-only cursor and monitor queries into owned buffers.
+        let monitor = unsafe {
+            if GetCursorPos(&raw mut cursor) == 0 {
+                return None;
+            }
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        };
+        let work = monitor_info(monitor)?.rcWork;
+        Some((work.left, work.top, work.right, work.bottom))
+    }
+
+    /// Work area of the primary monitor, in physical px; the last resort
+    /// when neither the dock nor the cursor names a monitor.
+    pub(super) fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+        // SAFETY: read-only monitor lookup by value.
+        let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        let work = monitor_info(monitor)?.rcWork;
+        Some((work.left, work.top, work.right, work.bottom))
+    }
+
+    /// The GPUI display showing the physical work `area`, and that area in
+    /// the display's logical coordinates.
+    pub(super) fn locate_display(
+        cx: &App,
+        area: (i32, i32, i32, i32),
+    ) -> Option<(DisplayId, Bounds<Pixels>)> {
+        let rect = RECT {
+            left: area.0,
+            top: area.1,
+            right: area.2,
+            bottom: area.3,
+        };
+        // SAFETY: read-only monitor lookup by value.
+        let monitor = unsafe { MonitorFromRect(&raw const rect, MONITOR_DEFAULTTONEAREST) };
+        let screen = monitor_info(monitor)?.rcMonitor;
+        let screen = (screen.left, screen.top, screen.right, screen.bottom);
+        cx.displays().into_iter().find_map(|display| {
+            let bounds = display.bounds();
+            let logical = logical_work_bounds(
+                screen,
+                area,
+                (
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                ),
+            )?;
+            Some((display.id(), logical))
+        })
+    }
+
+    /// The physical work `area` in the logical coordinates of the display
+    /// whose logical rectangle `(x, y, width, height)` shows the physical
+    /// `screen` rectangle `(left, top, right, bottom)`; `None` for any other
+    /// monitor. The scale follows from the width ratio, so fractional DPI
+    /// scales round-trip.
+    pub(super) fn logical_work_bounds(
+        screen: (i32, i32, i32, i32),
+        area: (i32, i32, i32, i32),
+        display: (f32, f32, f32, f32),
+    ) -> Option<Bounds<Pixels>> {
+        let screen_width = (screen.2 - screen.0) as f32;
+        let screen_height = (screen.3 - screen.1) as f32;
+        if screen_width <= 0.0 || screen_height <= 0.0 || display.2 < 1.0 {
+            return None;
+        }
+        let scale = screen_width / display.2;
+        let matches = (display.0 * scale - screen.0 as f32).abs() < 2.0
+            && (display.1 * scale - screen.1 as f32).abs() < 2.0
+            && (display.3 * scale - screen_height).abs() < 2.0;
+        matches.then(|| Bounds {
+            origin: point(px(area.0 as f32 / scale), px(area.1 as f32 / scale)),
+            size: size(
+                px((area.2 - area.0) as f32 / scale),
+                px((area.3 - area.1) as f32 / scale),
+            ),
+        })
+    }
+
+    fn hwnd_of(window: &Window) -> Option<HWND> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+            _ => None,
+        }
+    }
+
+    /// Snaps the window to the exact physical work area (logical bounds
+    /// round on fractional scales) and keeps it above the dock.
+    pub(super) fn cover_work_area(window: &Window, area: (i32, i32, i32, i32)) {
+        let Some(hwnd) = hwnd_of(window) else {
+            return;
+        };
+        // SAFETY: the HWND belongs to this live GPUI window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                area.0,
+                area.1,
+                area.2 - area.0,
+                area.3 - area.1,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Brings an already-open editor to the front.
+    pub(super) fn focus_window_titled(title: &str) {
+        let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: NUL-terminated title; the handle is only used for
+        // foreground requests.
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod view_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_area_converts_to_logical_bounds_per_dpi() {
+        // 150 % display: 2880x1620 physical shown as 1920x1080 logical, work
+        // area minus a 120 px physical bottom strip.
+        let screen = (0, 0, 2880, 1620);
+        let area = (0, 0, 2880, 1500);
+        let bounds = win32::logical_work_bounds(screen, area, (0.0, 0.0, 1920.0, 1080.0))
+            .expect("same monitor matches");
+        assert_eq!(f32::from(bounds.origin.x), 0.0);
+        assert_eq!(f32::from(bounds.size.width), 1920.0);
+        assert_eq!(f32::from(bounds.size.height), 1000.0);
+    }
+
+    #[test]
+    fn work_area_keeps_secondary_monitor_offset_in_logical_space() {
+        // 200 % monitor left of the primary: physical x -3840..0, logical
+        // origin -1920, work area starts 40 px below the top.
+        let screen = (-3840, 0, 0, 2160);
+        let area = (-3840, 40, 0, 2160);
+        let bounds = win32::logical_work_bounds(screen, area, (-1920.0, 0.0, 1920.0, 1080.0))
+            .expect("secondary monitor matches");
+        assert_eq!(f32::from(bounds.origin.x), -1920.0);
+        assert_eq!(f32::from(bounds.origin.y), 20.0);
+        assert_eq!(f32::from(bounds.size.height), 1060.0);
+    }
+
+    #[test]
+    fn work_area_rejects_other_monitors() {
+        let area = (1920, 0, 3840, 1040);
+        // The primary display (origin 0,0) is not the dock's monitor.
+        let other =
+            win32::logical_work_bounds((1920, 0, 3840, 1080), area, (0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(other.map(|_| ()), None);
+        let empty = win32::logical_work_bounds((0, 0, 0, 0), area, (0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(empty.map(|_| ()), None);
+    }
+
+    #[test]
+    fn unpremultiply_restores_straight_alpha() {
+        let mut pixels = vec![
+            0, 0, 0, 0, // transparent stays
+            255, 128, 0, 255, // opaque stays
+            64, 32, 0, 128, // half alpha doubles
+        ];
+        unpremultiply_bgra(&mut pixels);
+        assert_eq!(pixels, vec![0, 0, 0, 0, 255, 128, 0, 255, 128, 64, 0, 128]);
+    }
+
+    #[test]
+    fn render_image_rejects_short_buffers() {
+        assert_eq!(render_image(2, 2, vec![0; 8]).map(|_| ()), None);
+        assert_eq!(render_image(1, 1, vec![0; 4]).map(|_| ()), Some(()));
+    }
+}
