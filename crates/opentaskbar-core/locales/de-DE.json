@@ -831,6 +831,7 @@
     "DeveloperRateLimited": "Ratenlimit erreicht. Neuer Versuch später",
     "DeveloperCached": "Zwischengespeicherte Daten",
     "DeveloperHealthy": "Funktionsfähig",
+    "DeveloperCurrentStreak": "{0} T.",
     "DeveloperDays": "{0} T.",
     "DeveloperSentWeek": "Gesendet in 7 Tagen",
     "DeveloperDelivered": "Zugestellt",

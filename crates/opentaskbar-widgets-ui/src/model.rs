@@ -88,6 +88,7 @@ pub enum IslandDevBadgeTone {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IslandDevListItem {
+    pub url: Option<String>,
     pub is_pr: bool,
     pub title: String,
     pub number: String,
@@ -113,6 +114,7 @@ pub struct IslandGitHubColumn {
 pub enum IslandDevBody {
     /// GitHub PR & Issues list (`dev_github_notifications`).
     GitHubList {
+        repo_url: Option<String>,
         items: Vec<IslandDevListItem>,
         empty_message: Option<String>,
     },
@@ -146,6 +148,22 @@ pub enum IslandDevBody {
         /// Optional line sparkline below the stat grid (e.g. Plausible / DataFast / Dub).
         sparkline: Option<Vec<f32>>,
     },
+}
+
+impl IslandDevBody {
+    /// Visible links in keyboard order. Slot zero is the title, then one slot per row.
+    pub fn github_links(&self) -> impl Iterator<Item = (usize, &str)> {
+        let (repo, rows) = match self {
+            Self::GitHubList {
+                repo_url, items, ..
+            } => (repo_url.as_deref(), items.as_slice()),
+            _ => (None, &[][..]),
+        };
+        std::iter::once(repo)
+            .chain(rows.iter().map(|item| item.url.as_deref()))
+            .enumerate()
+            .filter_map(|(slot, url)| url.map(|url| (slot, url)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

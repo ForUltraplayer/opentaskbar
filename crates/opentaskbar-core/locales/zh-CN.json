@@ -831,6 +831,7 @@
     "DeveloperRateLimited": "请求频率受限，稍后重试",
     "DeveloperCached": "缓存数据",
     "DeveloperHealthy": "正常",
+    "DeveloperCurrentStreak": "{0} 天",
     "DeveloperDays": "{0} 天",
     "DeveloperSentWeek": "近 7 天发送数",
     "DeveloperDelivered": "已送达",

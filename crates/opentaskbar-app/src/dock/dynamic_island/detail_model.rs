@@ -645,14 +645,40 @@ fn build_model(
             bottom_inset,
             weather.as_ref().map_or(0, |w| w.forecast.len()),
         )
-    } else if spec.dev.is_some() {
-        island_dev_detail_layout(
+    } else if let Some(dev) = &spec.dev {
+        let mut layout = island_dev_detail_layout(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
             DEV_EXPANDED_HEIGHT_DIPS,
             bottom_inset,
             spec.actions.len().min(3) + usize::from(open_full),
-        )
+        );
+        if let crate::widgets::IslandDevBody::GitHubList { items, .. } = &dev.body {
+            let (left, top, right, bottom) = layout.title;
+            let body_top = bottom + 12.0;
+            let body_bottom = layout.buttons.first().map_or(layout.panel.3, |btn| btn.1) - 12.0;
+            let row_h =
+                ((body_bottom - body_top).max(20.0) / items.len().max(1) as f32).clamp(22.0, 30.0);
+            layout.rows = (0..items.len())
+                .map(|i| {
+                    let y = body_top + i as f32 * row_h;
+                    (left, y, right, (y + row_h).min(body_bottom))
+                })
+                .collect();
+            // Link targets precede the ordinary footer buttons for Tab navigation.
+            let title = (left + 24.0, top, (right - 140.0).max(left + 60.0), bottom);
+            layout.buttons.splice(
+                ..0,
+                dev.body.github_links().map(|(slot, _)| {
+                    if slot == 0 {
+                        title
+                    } else {
+                        layout.rows[slot - 1]
+                    }
+                }),
+            );
+        }
+        layout
     } else if let Some(ref pack7) = pack7 {
         island_pack7_detail_layout(width, header, height, bottom_inset, pack7)
     } else {

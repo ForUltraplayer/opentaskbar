@@ -168,6 +168,26 @@ fn calendar(days: &Value, total: u64) -> Value {
 }
 
 #[test]
+fn github_streak_ends_today_or_yesterday_and_stops_at_a_gap() {
+    let today = parse_day("2026-12-06").unwrap();
+    for (now, yesterday, expected) in [(1, 2, 3), (0, 2, 2), (0, 0, 0), (3, 0, 1)] {
+        let data = calendar(
+            &json!([
+                {"date":"2026-12-02", "contributionCount":5},
+                {"date":"2026-12-04", "contributionCount":1},
+                {"date":"2026-12-05", "contributionCount":yesterday},
+                {"date":"2026-12-06", "contributionCount":now}
+            ]),
+            20,
+        );
+        let DeveloperData::GitHubActivity { streak, .. } = activity(&data, today).unwrap() else {
+            panic!()
+        };
+        assert_eq!(streak, expected);
+    }
+}
+
+#[test]
 fn github_activity_computes_periods_streak_and_heatmap_grids() {
     let today = parse_day("2026-12-06").unwrap();
     let data = calendar(

@@ -1028,6 +1028,16 @@ impl DynamicIslandWindow {
         } else {
             index
         };
+        let index = if let Some(dev) = &spec.dev {
+            let mut links = dev.body.github_links();
+            if let Some((_, url)) = links.nth(index) {
+                crate::platform::pins::launch(url.to_owned());
+                return;
+            }
+            index - dev.body.github_links().count()
+        } else {
+            index
+        };
         // Generic cards show at most three actions before the full-flyout button;
         // System & Controls and Pack 7 cards lay out every action.
         let is_pack7 = matches!(

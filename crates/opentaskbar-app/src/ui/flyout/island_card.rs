@@ -2093,6 +2093,16 @@ impl IslandCardState<'_> {
         } else {
             index
         };
+        let index = if let Some(dev) = spec.dev.as_ref() {
+            let mut links = dev.body.github_links();
+            if let Some((_, url)) = links.nth(index) {
+                crate::platform::pins::launch(url.to_owned());
+                return;
+            }
+            index - dev.body.github_links().count()
+        } else {
+            index
+        };
         let canonical = registry::canonical_widget_id(&page_id);
         let action_cap = if is_system || is_pack7_widget(&page_id) {
             spec.actions.len()

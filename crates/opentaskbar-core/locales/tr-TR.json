@@ -831,6 +831,7 @@
     "DeveloperRateLimited": "İstek sınırına ulaşıldı. Daha sonra yeniden denenecek",
     "DeveloperCached": "Önbellekteki veriler",
     "DeveloperHealthy": "Sağlıklı",
+    "DeveloperCurrentStreak": "{0} gün",
     "DeveloperDays": "{0} g",
     "DeveloperSentWeek": "Son 7 günde gönderilen",
     "DeveloperDelivered": "Teslim edilen",

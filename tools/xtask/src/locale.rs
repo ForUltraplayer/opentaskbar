@@ -106,6 +106,7 @@ const REQUIRED: &[&str] = &[
     "DeveloperRateLimited",
     "DeveloperCached",
     "DeveloperHealthy",
+    "DeveloperCurrentStreak",
     "DeveloperDays",
     "DeveloperSentWeek",
     "DeveloperDelivered",

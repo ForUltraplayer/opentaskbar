@@ -831,6 +831,7 @@
     "DeveloperRateLimited": "Limite de solicitações atingido. Nova tentativa mais tarde",
     "DeveloperCached": "Dados em cache",
     "DeveloperHealthy": "Operacional",
+    "DeveloperCurrentStreak": "{0} d",
     "DeveloperDays": "{0} d",
     "DeveloperSentWeek": "Enviados em 7 dias",
     "DeveloperDelivered": "Entregues",

@@ -831,6 +831,7 @@
     "DeveloperRateLimited": "Límite de peticiones alcanzado. Se reintentará más tarde",
     "DeveloperCached": "Datos en caché",
     "DeveloperHealthy": "Operativo",
+    "DeveloperCurrentStreak": "{0} d",
     "DeveloperDays": "{0} d",
     "DeveloperSentWeek": "Enviados en 7 días",
     "DeveloperDelivered": "Entregados",
