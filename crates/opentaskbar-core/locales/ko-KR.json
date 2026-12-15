@@ -1605,6 +1605,8 @@
     "BatteryPluggedIn": "전원 연결 {0}%",
     "BatteryRemainingHours": "{0}% · {1}시간 {2}분",
     "BatteryRemainingMinutes": "{0}% · {1}분",
+    "BatteryFull": "충전 완료",
+    "BatteryDischargingTime": "배터리 사용 중 · {0} 남음",
     "BatterySaver": "배터리 절약 모드",
     "BatteryUnavailable": "배터리를 사용할 수 없습니다",
     "BatteryOnAcPower": "AC 전원",

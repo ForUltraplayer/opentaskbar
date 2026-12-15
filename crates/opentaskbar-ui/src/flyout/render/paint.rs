@@ -29,6 +29,7 @@ impl FlyoutState<'_> {
                 SurfaceAtmosphere::Clock(_)
                     | SurfaceAtmosphere::Weather(..)
                     | SurfaceAtmosphere::WorldClock { .. }
+                    | SurfaceAtmosphere::Battery { .. }
                     | SurfaceAtmosphere::Caffeine(_)
                     | SurfaceAtmosphere::Market(_)
                     | SurfaceAtmosphere::Calendar(_)
@@ -187,6 +188,22 @@ impl FlyoutState<'_> {
             });
             Some((mood, sky, elapsed_cs.unwrap_or(0)))
         });
+        let battery = atmosphere.and_then(|(scene, sky)| {
+            let SurfaceAtmosphere::Battery {
+                percent,
+                charging,
+                flowing,
+            } = scene
+            else {
+                return None;
+            };
+            let phase = if flowing {
+                (self.anim_start.elapsed().as_secs_f32() / 3.2).fract()
+            } else {
+                0.0
+            };
+            Some((percent, charging, phase, sky))
+        });
         let header_title_fg =
             builtin_header.map(|_| d2d_rgba(SurfaceAtmosphere::ink(is_dark), 1.0));
         let header_subtitle_fg =
@@ -275,6 +292,25 @@ impl FlyoutState<'_> {
                     );
                 }
             }
+            // Keep the status readable on work areas too narrow for both columns.
+            let cell_width = if let Some((percent, charging, phase, sky)) = battery
+                && content_wf >= sf(272.0)
+                && scroll_y == 0
+            {
+                let _painted = crate::atmosphere_motif::draw_battery_cell(
+                    d2d,
+                    (wf - sf(66.0), sf(66.0)),
+                    dpi,
+                    percent,
+                    charging,
+                    phase,
+                    sky,
+                    is_dark,
+                );
+                sf(92.0)
+            } else {
+                0.0
+            };
             // Crisp top specular highlight along the upper flyout rim.
             d2d.draw_line(
                 sf(12.0),
@@ -297,7 +333,7 @@ impl FlyoutState<'_> {
             let header_right = if has_header_motif {
                 wf - sf(54.0)
             } else {
-                wf - pad_f
+                wf - pad_f - cell_width
             };
             if !spec.title.is_empty() {
                 d2d.draw_text(
@@ -477,7 +513,13 @@ impl FlyoutState<'_> {
                         large,
                         right_meta,
                     } => {
-                        let pt = if *large { 38.0 } else { 28.0 };
+                        let pt = if battery.is_some() {
+                            44.0
+                        } else if *large {
+                            38.0
+                        } else {
+                            28.0
+                        };
                         let val_h = if *large { s(46.0) } else { s(34.0) };
                         let align = if *centered {
                             TextAlign::Center
@@ -489,8 +531,9 @@ impl FlyoutState<'_> {
                         } else {
                             pad_f + content_wf
                         };
-                        let right_limit =
-                            right_limit - hero_motif(d2d, right_limit, yf + val_h as f32 * 0.5);
+                        let right_limit = right_limit
+                            - cell_width
+                            - hero_motif(d2d, right_limit, yf + val_h as f32 * 0.5);
                         d2d.draw_text(
                             value,
                             d2d_rect(pad_f, yf, right_limit, yf + val_h as f32),
@@ -531,7 +574,7 @@ impl FlyoutState<'_> {
                                 d2d_rect(
                                     pad_f,
                                     yf + val_h as f32 + sf(2.0),
-                                    pad_f + content_wf,
+                                    pad_f + content_wf - cell_width,
                                     yf + val_h as f32 + sf(20.0),
                                 ),
                                 sf(12.0),

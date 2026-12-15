@@ -555,6 +555,17 @@ impl FlyoutState<'_> {
     /// flyout when its callback decides the timer has expired).
     pub(crate) fn dispatch_live_tick(&mut self) {
         if self.tick_enabled && live_tick_allowed(self.closing, self.on_live.is_some()) {
+            if matches!(
+                self.spec.atmosphere,
+                Some(crate::atmosphere::SurfaceAtmosphere::Battery { flowing: true, .. })
+            ) {
+                // Flow is a function of elapsed time. Only resample the power state once a second.
+                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+                if self.last_battery_sample.elapsed() < Duration::from_secs(1) {
+                    return;
+                }
+                self.last_battery_sample = Instant::now();
+            }
             self.dispatch_live(LiveEvent::Update);
         }
     }

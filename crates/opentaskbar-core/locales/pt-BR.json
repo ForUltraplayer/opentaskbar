@@ -1605,6 +1605,8 @@
     "BatteryPluggedIn": "Na tomada {0}%",
     "BatteryRemainingHours": "{0}% · {1} h {2} min",
     "BatteryRemainingMinutes": "{0}% · {1} min",
+    "BatteryFull": "Carga completa",
+    "BatteryDischargingTime": "Na bateria · autonomia de {0}",
     "BatterySaver": "Economia de bateria",
     "BatteryUnavailable": "Bateria indisponível",
     "BatteryOnAcPower": "Na tomada",

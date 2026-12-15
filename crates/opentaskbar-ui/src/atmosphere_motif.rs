@@ -1825,6 +1825,180 @@ pub(crate) fn stopwatch_hand_turns(elapsed_cs: u64) -> (f32, f32) {
     (seconds, minutes)
 }
 
+/// Liquid height in a 72 DIP chamber, including the true empty and full endpoints.
+fn cell_fill_height(percent: u8) -> f32 {
+    72.0 * f32::from(percent.min(100)) / 100.0
+}
+
+/// A graduated glass cell. The liquid is a clipped copy of the inner case,
+/// so even a one-percent sliver follows the curved floor without a minimum fill.
+pub(crate) fn draw_battery_cell(
+    d2d: &mut opentaskbar_design::d2d::DcD2d,
+    (cx, cy): (f32, f32),
+    scale: f32,
+    percent: u8,
+    charging: bool,
+    phase: f32,
+    sky: AmbientPalette,
+    dark: bool,
+) -> Result<()> {
+    use opentaskbar_design::d2d::d2d_color as rgba;
+
+    let x = |v: f32| cx + v * scale;
+    let y = |v: f32| cy + v * scale;
+    let accent = sky.accent;
+    let ink = SurfaceAtmosphere::ink(dark);
+    let glass = (244, 255, 255);
+    let depth = cell_fill_height(percent);
+    let water = 36.0 - depth;
+    let stop = |position, rgb, alpha| D2D1_GRADIENT_STOP {
+        position,
+        color: rgba(rgb, alpha),
+    };
+    let dc = d2d.target();
+    // SAFETY: all brushes belong to this paint pass. No fallible operation
+    // separates the clip push and pop.
+    unsafe {
+        draw_radial_glow(
+            dc,
+            cx,
+            cy,
+            scale * 60.0,
+            scale * 58.0,
+            &[stop(0.0, accent, 0.30), stop(1.0, accent, 0.0)],
+        )?;
+        d2d.fill_rrect(
+            x(-10.0),
+            y(-46.0),
+            x(10.0),
+            y(-42.0),
+            scale * 2.0,
+            rgba(accent, 0.85),
+        );
+        d2d.fill_rrect_bordered(
+            x(-28.0),
+            y(-40.0),
+            x(28.0),
+            y(40.0),
+            scale * 15.0,
+            rgba(sky.colors[0], 0.80),
+            rgba(accent, 0.80),
+            scale * 1.5,
+        );
+        let chamber = rrect(x(-24.0), y(-36.0), x(24.0), y(36.0), scale * 11.0);
+        if depth > 0.0 {
+            let stops = dc.CreateGradientStopCollection(
+                &[stop(0.0, accent, 0.98), stop(1.0, sky.colors[1], 0.95)],
+                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let liquid = dc.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 {
+                        X: x(-9.0),
+                        Y: y(water),
+                    },
+                    endPoint: Vector2 {
+                        X: x(10.0),
+                        Y: y(40.0),
+                    },
+                },
+                None,
+                &stops,
+            )?;
+            dc.PushAxisAlignedClip(
+                &rect(x(-24.0), y(water), x(24.0), y(36.0)),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            dc.FillRoundedRectangle(&chamber, &liquid);
+            dc.PopAxisAlignedClip();
+
+            // The bright elliptical meniscus narrows at the shoulders.
+            let edge = depth.min(72.0 - depth);
+            if edge > 0.0 {
+                let surface = dc.CreateSolidColorBrush(&rgba(glass, 0.46), None)?;
+                let inset = (11.0 - edge).max(0.0);
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 { X: cx, Y: y(water) },
+                        radiusX: scale * (13.0 + (121.0 - inset * inset).sqrt()),
+                        radiusY: scale * 2.6_f32.min(edge * 0.35),
+                    },
+                    &surface,
+                );
+            }
+        }
+    }
+    // Bubbles fade in and out within the liquid, away from the curved rim.
+    if depth > 10.0 {
+        for (dx, offset, radius) in [
+            (-13.0, 0.10, 1.4),
+            (11.0, 0.45, 2.0),
+            (4.0, 0.78, 1.1),
+            (-7.0, 0.58, 0.9),
+        ] {
+            let rise = (phase + offset).fract();
+            let alpha = (PI * rise).sin() * 0.68;
+            d2d.fill_circle(
+                x(dx),
+                y(31.0 - rise * (depth - 10.0)),
+                radius * scale,
+                rgba(glass, alpha),
+            );
+        }
+    }
+    // Outer scale, moving level pointer and a vertical glass reflection.
+    for i in 0..=8 {
+        let major = i % 2 == 0;
+        let tick = y(36.0 - 9.0 * i as f32);
+        d2d.draw_line(
+            x(34.0),
+            tick,
+            x(if major { 41.0 } else { 37.0 }),
+            tick,
+            rgba(ink, if major { 0.48 } else { 0.24 }),
+            scale,
+        );
+    }
+    d2d.fill_circle(x(34.0), y(water), scale * 2.2, rgba(accent, 1.0));
+    d2d.fill_rrect(
+        x(-21.0),
+        y(-25.0),
+        x(-18.0),
+        y(16.0),
+        scale * 1.5,
+        rgba(glass, 0.32),
+    );
+    if charging {
+        // The charge halo stays visible even below the first graduation.
+        let pulse = (PI * phase).sin();
+        d2d.stroke_circle(
+            cx,
+            cy,
+            scale * (14.0 + 3.0 * pulse),
+            rgba(accent, 0.48 - 0.32 * pulse),
+            scale,
+        );
+        d2d.fill_circle(cx, cy, scale * 13.0, rgba((6, 20, 29), 0.78));
+        d2d.draw_glyph(
+            '\u{E945}',
+            rect(x(-12.0), y(-12.0), x(12.0), y(12.0)),
+            scale * 16.0,
+            rgba(glass, 1.0),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cell_liquid_tracks_real_charge_without_a_minimum_fill() {
+    assert_eq!(cell_fill_height(0), 0.0);
+    assert_eq!(cell_fill_height(1), 0.72);
+    assert_eq!(cell_fill_height(50), 36.0);
+    assert_eq!(cell_fill_height(100), 72.0);
+    assert_eq!(cell_fill_height(255), 72.0);
+}
+
 /// Clean-room stopwatch header dial for the Stopwatch flyout, drawn at
 /// `radius` (case radius, physical pixels) around `(cx, cy)`: mood glow, crown
 /// pusher and angled side button, brushed case and bezel, 60 fine + 12 bold

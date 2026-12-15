@@ -966,6 +966,8 @@ pub struct BatteryInfo {
     pub percent: u32,
     pub on_ac: bool,
     pub charging: bool,
+    /// None when the system cannot report a valid saver flag.
+    pub saver_enabled: Option<bool>,
     pub life_secs: Option<u32>,
 }
 
@@ -977,6 +979,7 @@ pub fn sample_battery() -> BatteryInfo {
             percent: 100,
             on_ac: true,
             charging: false,
+            saver_enabled: None,
             life_secs: None,
         };
     }
@@ -990,6 +993,11 @@ pub fn sample_battery() -> BatteryInfo {
         },
         on_ac: st.ACLineStatus == 1,
         charging: (st.BatteryFlag & 8) != 0,
+        saver_enabled: match st.SystemStatusFlag {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
         life_secs: (st.BatteryLifeTime != u32::MAX).then_some(st.BatteryLifeTime),
     }
 }

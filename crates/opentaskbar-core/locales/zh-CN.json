@@ -1605,6 +1605,8 @@
     "BatteryPluggedIn": "已接通电源 {0}%",
     "BatteryRemainingHours": "{0}% · {1}小时 {2}分钟",
     "BatteryRemainingMinutes": "{0}% · {1}分钟",
+    "BatteryFull": "已充满",
+    "BatteryDischargingTime": "使用电池 · 剩余 {0}",
     "BatterySaver": "电池节省模式",
     "BatteryUnavailable": "电池不可用",
     "BatteryOnAcPower": "交流电源",

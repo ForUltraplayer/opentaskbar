@@ -318,7 +318,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBattery",
         "System & Hardware",
         96.0,
-        false,
+        true,
         false,
         HardwareNeed::Battery,
         ShrinkPriority::Normal,

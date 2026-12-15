@@ -142,6 +142,11 @@ pub enum SurfaceAtmosphere {
     Audio(AudioMood),
     Storage(StorageMood),
     Focus(FocusMood),
+    Battery {
+        percent: u8,
+        charging: bool,
+        flowing: bool,
+    },
     Stopwatch(TimerMood),
     Countdown(CountdownMood),
     DayProgress(DayArcPhase),
@@ -984,6 +989,14 @@ impl SurfaceAtmosphere {
             Focus(FocusMood::Focusing) => [0x0036_1019, 0x00be_123c, 0x00fb_7185],
             Focus(FocusMood::Break) => [0x0007_2c22, 0x0005_9669, 0x006e_e7b7],
             Focus(FocusMood::Paused) => [0x002d_220e, 0x00b4_5309, 0x00fc_d34d],
+            // Same bands and liquid highlights as the horizontal dock cell.
+            Self::Battery {
+                percent: 0..=25, ..
+            } => [0x0031_101f, 0x00c2_3042, 0x00ec_5e6c],
+            Self::Battery {
+                percent: 26..=50, ..
+            } => [0x0031_200e, 0x00c0_7e22, 0x00f2_b84e],
+            Self::Battery { .. } => [0x0006_2929, 0x001d_9486, 0x0044_d6b8],
             Stopwatch(TimerMood::Idle) => [0x0013_1c2e, 0x0025_63eb, 0x0093_c5fd],
             Stopwatch(TimerMood::Running) => [0x0006_302d, 0x000d_9488, 0x005e_ead4],
             Stopwatch(TimerMood::Paused) => [0x002e_200c, 0x00d9_7706, 0x00fc_d34d],
@@ -1087,6 +1100,21 @@ mod tests {
             Focus(FocusMood::Focusing),
             Focus(FocusMood::Break),
             Focus(FocusMood::Paused),
+            SurfaceAtmosphere::Battery {
+                percent: 25,
+                charging: false,
+                flowing: false,
+            },
+            SurfaceAtmosphere::Battery {
+                percent: 50,
+                charging: false,
+                flowing: false,
+            },
+            SurfaceAtmosphere::Battery {
+                percent: 99,
+                charging: true,
+                flowing: true,
+            },
             Stopwatch(TimerMood::Idle),
             Stopwatch(TimerMood::Running),
             Stopwatch(TimerMood::Paused),

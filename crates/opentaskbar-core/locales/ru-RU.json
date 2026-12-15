@@ -1605,6 +1605,8 @@
     "BatteryPluggedIn": "От сети {0}%",
     "BatteryRemainingHours": "{0}% · {1} ч {2} мин",
     "BatteryRemainingMinutes": "{0}% · {1} мин",
+    "BatteryFull": "Полностью заряжена",
+    "BatteryDischargingTime": "От батареи · осталось {0}",
     "BatterySaver": "Энергосбережение",
     "BatteryUnavailable": "Батарея недоступна",
     "BatteryOnAcPower": "От сети",
