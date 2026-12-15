@@ -286,8 +286,35 @@ pub fn bt_id_from_instance(instance: &str) -> Option<String> {
     bt_address_from_instance(instance).map(bt_physical_id)
 }
 
-/// Extracts the 48-bit Bluetooth address embedded in a PnP instance id
-/// (`BTHLE\DEV_A0B1C2D3E4F5\...`, `BTHENUM\{...}_LOCALMFG&005D\7&..&0&A0B1C2D3E4F5_C00000000`).
+/// Parses a 48-bit Bluetooth address formatted as 12 hex digits (`AABBCCDDEEFF`) or
+/// colon/hyphen-separated octets (`AA:BB:CC:DD:EE:FF` / `AA-BB-CC-DD-EE-FF`).
+pub fn parse_bt_address_str(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return u64::from_str_radix(trimmed, 16).ok().filter(|&a| a != 0);
+    }
+    if trimmed.len() == 17 {
+        let sep = trimmed.as_bytes()[2];
+        if matches!(sep, b':' | b'-') {
+            let mut hex = String::with_capacity(12);
+            for (idx, part) in trimmed.split(sep as char).enumerate() {
+                if idx >= 6 || part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                hex.push_str(part);
+            }
+            if hex.len() == 12 {
+                return u64::from_str_radix(&hex, 16).ok().filter(|&a| a != 0);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts the 48-bit Bluetooth address embedded in a PnP instance id or AEP id
+/// (`BTHLE\DEV_A0B1C2D3E4F5\...`, `BTHENUM\{...}_LOCALMFG&005D\7&..&0&A0B1C2D3E4F5_C00000000`,
+/// `BTHLEDEVICE\{0000180F-...}_DEV_VID&0236A7_PID&A856_REV&0001_A0B1C2D3E4F5\8&...`,
+/// `BluetoothLE#BluetoothLE001122334455-a0:b1:c2:d3:e4:f5`).
 pub fn bt_address_from_instance(instance: &str) -> Option<u64> {
     let upper = instance.to_ascii_uppercase();
     let parse12 = |text: &str| -> Option<u64> {
@@ -305,9 +332,66 @@ pub fn bt_address_from_instance(instance: &str) -> Option<u64> {
     {
         return Some(address);
     }
+    // Association Endpoint ids embed `<local>-<remote_mac>` after `#`.
+    if (upper.starts_with("BLUETOOTH#") || upper.starts_with("BLUETOOTHLE#"))
+        && let Some((_, after_dash)) = upper.rsplit_once('-')
+        && let Some(address) = parse_bt_address_str(after_dash)
+    {
+        return Some(address);
+    }
     let last = upper.rsplit('\\').next()?;
     let tail = last.rsplit('&').next()?;
-    parse12(tail.split('_').next()?)
+    if let Some(address) = parse12(tail.split('_').next()?) {
+        return Some(address);
+    }
+    // BLE service / HID child nodes carry the remote MAC as an underscore-delimited 12-hex
+    // token in the middle segment, strictly after any service GUID brace `}`.
+    if let Some(middle) = upper.split('\\').nth(1) {
+        let after_guid = middle.rsplit_once('}').map_or(middle, |(_, rest)| rest);
+        for token in after_guid.rsplit('_') {
+            if token.len() == 12
+                && let Some(address) = parse12(token)
+            {
+                return Some(address);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts `(vid, pid)` from a PnP instance id when standard `VID_xxxx&PID_yyyy` or
+/// BLE PnP `VID&02xxxx_PID&yyyy` tokens are present.
+pub fn parse_vid_pid_from_instance(instance: &str) -> Option<(u16, u16)> {
+    let upper = instance.to_ascii_uppercase();
+    let parse_hex_tail4 = |after: &str| -> Option<u16> {
+        let hex: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if hex.len() < 4 {
+            return None;
+        }
+        u16::from_str_radix(&hex[hex.len() - 4..], 16)
+            .ok()
+            .filter(|&v| v != 0)
+    };
+    let vid = upper
+        .find("VID_")
+        .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        .or_else(|| {
+            upper
+                .find("VID&")
+                .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        })?;
+    let pid = upper
+        .find("PID_")
+        .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        .or_else(|| {
+            upper
+                .find("PID&")
+                .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        })?;
+    Some((vid, pid))
 }
 
 /// Bounded wait for a WinRT async operation without blocking indefinitely: polls `Status()`

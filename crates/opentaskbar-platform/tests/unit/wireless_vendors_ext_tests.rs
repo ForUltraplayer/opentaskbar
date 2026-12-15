@@ -647,3 +647,160 @@ fn nuphy_and_expanded_mouse_keyboard_support_work_cleanly() {
         );
     }
 }
+
+#[test]
+fn hardware_hints_classify_ble_appearance_classic_cod_hid_usage_and_pnp_class() {
+    // BLE GAP Appearance (category << 6 | subcategory).
+    assert_eq!(classify_ble_appearance(0), None);
+    assert_eq!(
+        classify_ble_appearance(961),
+        Some(WirelessDeviceKind::Keyboard)
+    );
+    assert_eq!(
+        classify_ble_appearance(962),
+        Some(WirelessDeviceKind::Mouse)
+    );
+    assert_eq!(
+        classify_ble_appearance(963),
+        Some(WirelessDeviceKind::Gamepad)
+    );
+    assert_eq!(
+        classify_ble_appearance(964),
+        Some(WirelessDeviceKind::Gamepad)
+    );
+    assert_eq!(
+        classify_ble_appearance(968),
+        Some(WirelessDeviceKind::Mouse)
+    );
+    assert_eq!(
+        classify_ble_appearance((33 << 6) | 1),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(
+        classify_ble_appearance((33 << 6) | 2),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(
+        classify_ble_appearance((33 << 6) | 3),
+        Some(WirelessDeviceKind::Headphones)
+    );
+
+    // Classic Bluetooth Class of Device (24-bit raw CoD and split major/minor).
+    assert_eq!(classify_bluetooth_cod(0), None);
+    assert_eq!(
+        classify_bluetooth_cod(0x0000_2580),
+        Some(WirelessDeviceKind::Mouse)
+    );
+    assert_eq!(
+        classify_bluetooth_cod(0x0000_2540),
+        Some(WirelessDeviceKind::Keyboard)
+    );
+    assert_eq!(
+        classify_bluetooth_cod(0x0000_2508),
+        Some(WirelessDeviceKind::Gamepad)
+    );
+    assert_eq!(
+        classify_bluetooth_cod(0x0024_0404),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(
+        classify_bluetooth_cod(0x0020_0408),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(
+        classify_bluetooth_cod(0x0024_0418),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(
+        classify_bluetooth_cod_parts(0x04, 0x06),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(
+        classify_bluetooth_cod_parts(0x05, 0x20),
+        Some(WirelessDeviceKind::Mouse)
+    );
+
+    // HID top-level usages and PnP setup class GUIDs.
+    assert_eq!(
+        classify_hid_usage(0x0001, 0x0002),
+        Some(WirelessDeviceKind::Mouse)
+    );
+    assert_eq!(
+        classify_hid_usage(0x0001, 0x0006),
+        Some(WirelessDeviceKind::Keyboard)
+    );
+    assert_eq!(
+        classify_hid_usage(0x0001, 0x0005),
+        Some(WirelessDeviceKind::Gamepad)
+    );
+    assert_eq!(
+        classify_hid_usage(0x000B, 0x0005),
+        Some(WirelessDeviceKind::Headphones)
+    );
+    assert_eq!(classify_hid_usage(0xFF00, 0x0001), None);
+    assert_eq!(
+        classify_pnp_class_guid("{4D36E96F-E325-11CE-BFC1-08002BE10318}"),
+        Some(WirelessDeviceKind::Mouse)
+    );
+    assert_eq!(
+        classify_pnp_class_guid("4d36e96b-e325-11ce-bfc1-08002be10318"),
+        Some(WirelessDeviceKind::Keyboard)
+    );
+
+    // Generic peripheral names without vendor tokens are classified via hardware hints.
+    assert_eq!(
+        classify_wireless_device_kind_with_hints(
+            0,
+            0,
+            "BT5.2 Peripheral",
+            BatterySource::BluetoothGatt,
+            "",
+            DeviceClassificationHints {
+                ble_appearance: Some(962),
+                ..Default::default()
+            }
+        ),
+        WirelessDeviceKind::Mouse
+    );
+    assert_eq!(
+        classify_wireless_device_kind_with_hints(
+            0,
+            0,
+            "BT Audio Device",
+            BatterySource::Bluetooth,
+            "",
+            DeviceClassificationHints {
+                bluetooth_cod_parts: Some((0x04, 0x02)),
+                ..Default::default()
+            }
+        ),
+        WirelessDeviceKind::Headphones
+    );
+    assert_eq!(
+        classify_wireless_device_kind_with_hints(
+            0,
+            0,
+            "Unnamed Wireless",
+            BatterySource::StandardHid,
+            "",
+            DeviceClassificationHints {
+                hid_usage: Some((0x0001, 0x0002)),
+                ..Default::default()
+            }
+        ),
+        WirelessDeviceKind::Mouse
+    );
+}
+
+#[test]
+fn generic_bluetooth_child_node_names_are_distinguished_from_device_names() {
+    assert!(is_generic_bluetooth_node_name(""));
+    assert!(is_generic_bluetooth_node_name("Battery Service"));
+    assert!(is_generic_bluetooth_node_name("Bluetooth Hands-Free Audio"));
+    assert!(is_generic_bluetooth_node_name(
+        "Bluetooth Low Energy GATT compliant HID device"
+    ));
+    assert!(is_generic_bluetooth_node_name("HID-compliant mouse"));
+    assert!(!is_generic_bluetooth_node_name("Wireless Pointer V2"));
+    assert!(!is_generic_bluetooth_node_name("Studio Headset Pro"));
+}

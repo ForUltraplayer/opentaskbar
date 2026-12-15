@@ -99,7 +99,7 @@ pub fn extract_value_caps(
     is_feature: bool,
     out: &mut Vec<BatteryValueCap>,
 ) {
-    if count == 0 || count > 64 {
+    if count == 0 || count > 256 {
         return;
     }
     let mut caps: Vec<HidpValueCaps> = std::iter::repeat_with(|| unsafe { std::mem::zeroed() })
@@ -792,15 +792,15 @@ pub fn run_probe(
         BatterySource::LogitechHidPlusPlus => probe_logitech(devices, cancel),
         BatterySource::RazerHid => probe_razer(devices, cancel),
         BatterySource::SteelSeriesHid => probe_steelseries(devices, cancel),
-        BatterySource::BluetoothGatt => probe_ble_gatt(cancel, emit),
+        BatterySource::BluetoothGatt => probe_ble_gatt_with_hid(cancel, devices, emit),
         BatterySource::AsusRogHid
         | BatterySource::CorsairHid
         | BatterySource::HyperXHid
         | BatterySource::CompxAtkVxe
         | BatterySource::GamepadHid
         | BatterySource::Keyboard24gHid => probe_vendor_hid(devices, cancel, source, policy),
-        // real passive transports (SetupDi PnP + loopback JSON) feed live readings.
-        BatterySource::Bluetooth => bluetooth_pnp_readings(cancel),
+        // real passive transports (SetupDi PnP + AEP + loopback JSON) feed live readings.
+        BatterySource::Bluetooth => bluetooth_pnp_readings_with_hid(cancel, devices),
         BatterySource::LogitechGHub => probe_ghub_loopback(cancel),
         BatterySource::SteelSeriesGg => probe_steelseries_loopback(cancel),
     }
@@ -871,6 +871,7 @@ impl Drop for ProbeDone {
 /// Drops every retained last-known reading (cache, expiry tombstones, aggregate snapshot).
 /// Used when every source is disabled so nothing lingers in RAM or on screen.
 pub fn clear_retained_readings() {
+    clear_ble_notify_state();
     lock_cache().clear();
     lock_tombstones().clear();
     *LAST_AGGREGATE

@@ -1106,3 +1106,82 @@ fn asus_omni_tiles_take_the_paired_model_names() {
     assert_eq!(parse_asus_omni_pair_list(&reply), Vec::<u16>::new());
     assert_eq!(parse_asus_omni_pair_list(&[1, 0xA0]), Vec::<u16>::new());
 }
+
+#[test]
+fn ble_service_instance_and_aep_address_and_vid_pid_parsing() {
+    // BLE Battery Service child node: extracts the remote MAC after `}`, never the base UUID tail.
+    let ble_svc = r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}_DEV_VID&0236A7_PID&A856_REV&0001_AABBCCDDEEFF\8&1234567&0&0010";
+    assert_eq!(bt_address_from_instance(ble_svc), Some(0xAABB_CCDDEEFF));
+    assert_eq!(parse_vid_pid_from_instance(ble_svc), Some((0x36A7, 0xA856)));
+
+    // Service GUID alone with no MAC must never extract `00805F9B34FB`.
+    let guid_only = r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}\8&1234567&0&0010";
+    assert_eq!(bt_address_from_instance(guid_only), None);
+
+    // Association Endpoint ids and colon/hyphen MAC strings.
+    assert_eq!(
+        bt_address_from_instance("BluetoothLE#BluetoothLE001122334455-aa:bb:cc:dd:ee:ff"),
+        Some(0xAABB_CCDDEEFF)
+    );
+    assert_eq!(
+        bt_address_from_instance("Bluetooth#Bluetooth001122334455-11:22:33:44:55:66"),
+        Some(0x1122_3344_5566)
+    );
+    assert_eq!(
+        parse_bt_address_str("aa:bb:cc:dd:ee:ff"),
+        Some(0xAABB_CCDDEEFF)
+    );
+    assert_eq!(
+        parse_bt_address_str("11-22-33-44-55-66"),
+        Some(0x1122_3344_5566)
+    );
+    assert_eq!(parse_bt_address_str("00:00:00:00:00:00"), None);
+    assert_eq!(parse_bt_address_str("not-a-mac"), None);
+
+    // Standard HID instance id VID/PID extraction.
+    assert_eq!(
+        parse_vid_pid_from_instance(r"HID\VID_36A7&PID_A856&MI_01\8&1234&0&0000"),
+        Some((0x36A7, 0xA856))
+    );
+    assert!(is_bluetooth_instance(
+        r"HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&0236A7_PID&A856\8&1&0"
+    ));
+}
+
+#[test]
+fn hid_container_metadata_resolves_sibling_mouse_usage_for_ble_device() {
+    let cid = "11112222-3333-4444-5555-666677778888";
+    let mouse_col = HidDevice {
+        path: r"\\?\hid#mouse".to_owned(),
+        vid: 0x36A7,
+        pid: 0xA856,
+        usage_page: 0x0001,
+        usage: 0x0002,
+        input_len: 8,
+        output_len: 0,
+        feature_len: 0,
+        product: "Wireless Pointer".to_owned(),
+        serial: String::new(),
+        container: cid.to_owned(),
+        battery_caps: Vec::new(),
+    };
+    let vendor_col = HidDevice {
+        path: r"\\?\hid#vendor".to_owned(),
+        vid: 0x36A7,
+        pid: 0xA856,
+        usage_page: 0xFF00,
+        usage: 0x0001,
+        input_len: 64,
+        output_len: 64,
+        feature_len: 64,
+        product: "Wireless Pointer".to_owned(),
+        serial: String::new(),
+        container: cid.to_owned(),
+        battery_caps: Vec::new(),
+    };
+    let meta = hid_container_metadata(&[vendor_col, mouse_col]);
+    let entry = meta.get(cid).expect("container metadata indexed");
+    assert_eq!(entry.usage, Some((0x0001, 0x0002)));
+    assert_eq!(entry.kind, Some(WirelessDeviceKind::Mouse));
+    assert_eq!((entry.vid, entry.pid), (0x36A7, 0xA856));
+}

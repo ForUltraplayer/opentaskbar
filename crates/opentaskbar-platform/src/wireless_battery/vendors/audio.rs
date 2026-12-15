@@ -425,6 +425,7 @@ pub fn probe_standard_hid(
     // One reading per physical device: the several HID collections of one device share
     // the container identity, while two devices with the same VID/PID do not.
     let mut seen = HashSet::new();
+    let container_meta = hid_container_metadata(devices);
     for device in devices {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -464,8 +465,19 @@ pub fn probe_standard_hid(
             _ => "hid",
         };
         let id = device.id(prefix);
-        let kind = crate::wireless_vendors_ext::classify_wireless_device_kind(
-            device.vid, device.pid, &name, source, &id,
+        let usage_hint =
+            crate::wireless_vendors_ext::classify_hid_usage(device.usage_page, device.usage)
+                .map(|_| (device.usage_page, device.usage))
+                .or_else(|| {
+                    let key = device.container.trim().to_ascii_uppercase();
+                    container_meta.get(&key).and_then(|meta| meta.usage)
+                });
+        let hints = crate::wireless_vendors_ext::DeviceClassificationHints {
+            hid_usage: usage_hint,
+            ..Default::default()
+        };
+        let kind = crate::wireless_vendors_ext::classify_wireless_device_kind_with_hints(
+            device.vid, device.pid, &name, source, &id, hints,
         );
         seen.insert(device.id("hid"));
         result.push(reading_with_meta(

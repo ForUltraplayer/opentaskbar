@@ -104,7 +104,7 @@ impl WirelessReading {
     }
 }
 
-pub const PROVIDER_TIMEOUT: Duration = Duration::from_millis(600);
+pub const PROVIDER_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const STALE_WINDOW: Duration = Duration::from_secs(30 * 60);
 
 // ---------------------------------------------------------------------------
@@ -154,6 +154,83 @@ pub const DEVPKEY_BLUETOOTH_BATTERY: DevPropKey = DevPropKey {
         data4: [0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5],
     },
     pid: 2,
+};
+
+/// `PKEY_Devices_BatteryLife`: `{49CD1F76-5626-4B17-A4E8-18B4AA1A2213}, 10`.
+pub const DEVPKEY_DEVICE_BATTERY_LIFE: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0x49CD_1F76,
+        data2: 0x5626,
+        data3: 0x4B17,
+        data4: [0xA4, 0xE8, 0x18, 0xB4, 0xAA, 0x1A, 0x22, 0x13],
+    },
+    pid: 10,
+};
+
+/// `PKEY_Devices_BatteryPlusCharging`: `{49CD1F76-5626-4B17-A4E8-18B4AA1A2213}, 22`.
+pub const DEVPKEY_DEVICE_BATTERY_PLUS_CHARGING: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0x49CD_1F76,
+        data2: 0x5626,
+        data3: 0x4B17,
+        data4: [0xA4, 0xE8, 0x18, 0xB4, 0xAA, 0x1A, 0x22, 0x13],
+    },
+    pid: 22,
+};
+
+/// Bluetooth device address property: `{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}, 1`.
+pub const DEVPKEY_BLUETOOTH_DEVICE_ADDRESS: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0x2BD6_7D8B,
+        data2: 0x8BEB,
+        data3: 0x48D5,
+        data4: [0x87, 0xE0, 0x6C, 0xDA, 0x34, 0x28, 0x04, 0x0A],
+    },
+    pid: 1,
+};
+
+/// Bluetooth PnP vendor ID property: `{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}, 7`.
+pub const DEVPKEY_BLUETOOTH_VENDOR_ID: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0x2BD6_7D8B,
+        data2: 0x8BEB,
+        data3: 0x48D5,
+        data4: [0x87, 0xE0, 0x6C, 0xDA, 0x34, 0x28, 0x04, 0x0A],
+    },
+    pid: 7,
+};
+
+/// Bluetooth PnP product ID property: `{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}, 8`.
+pub const DEVPKEY_BLUETOOTH_PRODUCT_ID: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0x2BD6_7D8B,
+        data2: 0x8BEB,
+        data3: 0x48D5,
+        data4: [0x87, 0xE0, 0x6C, 0xDA, 0x34, 0x28, 0x04, 0x0A],
+    },
+    pid: 8,
+};
+
+/// Bluetooth Class of Device property: `{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A}, 10`.
+pub const DEVPKEY_BLUETOOTH_CLASS_OF_DEVICE: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0x2BD6_7D8B,
+        data2: 0x8BEB,
+        data3: 0x48D5,
+        data4: [0x87, 0xE0, 0x6C, 0xDA, 0x34, 0x28, 0x04, 0x0A],
+    },
+    pid: 10,
+};
+
+/// `DEVPKEY_Device_ClassGuid`: `{A45C254E-DF1C-4EFD-8020-67D146A850E0}, 10`.
+pub const DEVPKEY_DEVICE_CLASS_GUID: DevPropKey = DevPropKey {
+    fmtid: Guid {
+        data1: 0xA45C_254E,
+        data2: 0xDF1C,
+        data3: 0x4EFD,
+        data4: [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+    },
+    pid: 10,
 };
 
 /// `DEVPKEY_Device_IsPresent`: `{540B947E-8B40-45BC-A8A2-6A0B894CBDA2}, 5`.
@@ -318,6 +395,7 @@ pub const DIGCF_PRESENT: u32 = 0x2;
 pub const DIGCF_ALLCLASSES: u32 = 0x4;
 pub const DIGCF_DEVICEINTERFACE: u32 = 0x10;
 pub const DEVPROP_TYPE_BYTE: u32 = 0x0000_0003;
+pub const DEVPROP_TYPE_UINT16: u32 = 0x0000_0005;
 pub const DEVPROP_TYPE_UINT32: u32 = 0x0000_0007;
 pub const DEVPROP_TYPE_GUID: u32 = 0x0000_000D;
 pub const DEVPROP_TYPE_BOOLEAN: u32 = 0x0000_0011;

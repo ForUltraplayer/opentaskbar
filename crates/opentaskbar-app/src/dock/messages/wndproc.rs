@@ -992,11 +992,17 @@ unsafe extern "system" fn dock_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE => {
-            // A device was added or removed (for example a wireless mouse switched to its
-            // cable): re-probe wireless batteries now instead of waiting for the next poll.
+            // A device was added, removed, or re-enumerated (for example a Bluetooth
+            // peripheral connected/disconnected or a wireless mouse switched to its cable):
+            // re-probe wireless batteries now instead of waiting for the next poll.
             // Bursts of notifications coalesce into one queued refresh.
-            if wparam as u32 == windows_sys::Win32::UI::WindowsAndMessaging::DBT_DEVNODES_CHANGED
-                && state.settings.is_widget_enabled("bluetoothbattery")
+            let event = wparam as u32;
+            if matches!(
+                event,
+                windows_sys::Win32::UI::WindowsAndMessaging::DBT_DEVNODES_CHANGED
+                    | windows_sys::Win32::UI::WindowsAndMessaging::DBT_DEVICEARRIVAL
+                    | windows_sys::Win32::UI::WindowsAndMessaging::DBT_DEVICEREMOVECOMPLETE
+            ) && state.settings.is_widget_enabled("bluetoothbattery")
             {
                 state
                     .widget_runtime

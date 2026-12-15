@@ -535,13 +535,35 @@ pub fn merge_bluetooth_battery_sources(
     gatt: &[opentaskbar_platform::wireless_battery::WirelessReading],
 ) -> Vec<BluetoothBatteryDevice> {
     let mut merged: HashMap<String, (u8, u8, BluetoothBatteryDevice)> = HashMap::new();
-    let mut consider = |live_rank: u8, source_rank: u8, row: BluetoothBatteryDevice| {
+    let mut consider = |live_rank: u8, source_rank: u8, mut row: BluetoothBatteryDevice| {
         let key = bluetooth_merge_key(&row.id);
-        let better = merged
-            .get(&key)
-            .is_none_or(|(rank, priority, _)| (live_rank, source_rank) < (*rank, *priority));
-        if better {
-            merged.insert(key, (live_rank, source_rank, row));
+        match merged.get_mut(&key) {
+            Some((rank, priority, existing)) if (live_rank, source_rank) < (*rank, *priority) => {
+                if row.kind == BluetoothDeviceKind::Generic
+                    && existing.kind != BluetoothDeviceKind::Generic
+                {
+                    row.kind = existing.kind;
+                }
+                if row.secondary_level.is_none() {
+                    row.secondary_level = existing.secondary_level;
+                }
+                *rank = live_rank;
+                *priority = source_rank;
+                *existing = row;
+            }
+            Some((_, _, existing)) => {
+                if existing.kind == BluetoothDeviceKind::Generic
+                    && row.kind != BluetoothDeviceKind::Generic
+                {
+                    existing.kind = row.kind;
+                }
+                if existing.secondary_level.is_none() {
+                    existing.secondary_level = row.secondary_level;
+                }
+            }
+            None => {
+                merged.insert(key, (live_rank, source_rank, row));
+            }
         }
     };
     for row in live_cache {
@@ -813,5 +835,41 @@ mod tests {
             bluetooth_kind_label(BluetoothDeviceKind::Generic),
             loc::t("WidgetDetailDevice")
         );
+    }
+
+    #[test]
+    fn unified_merge_preserves_specific_device_kind_from_lower_priority_source() {
+        use opentaskbar_platform::wireless_battery::{
+            BatterySource, WirelessDeviceKind, WirelessReading,
+        };
+
+        let gatt_generic = WirelessReading {
+            id: "bt:AABBCCDDEEFF".to_owned(),
+            name: "Wireless Pointer".to_owned(),
+            level_01: 0.72,
+            sampled_at: Instant::now(),
+            is_connected: true,
+            is_charging: false,
+            source: BatterySource::BluetoothGatt,
+            stale: false,
+            device_kind: WirelessDeviceKind::Other,
+            secondary_level: None,
+        };
+        let pnp_mouse = WirelessReading {
+            id: "bt:AABBCCDDEEFF".to_owned(),
+            name: "Wireless Pointer".to_owned(),
+            level_01: 0.70,
+            sampled_at: Instant::now(),
+            is_connected: true,
+            is_charging: false,
+            source: BatterySource::Bluetooth,
+            stale: false,
+            device_kind: WirelessDeviceKind::Mouse,
+            secondary_level: None,
+        };
+        let merged = merge_bluetooth_battery_sources(&[], &[], &[pnp_mouse], &[gatt_generic]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].percent, 72);
+        assert_eq!(merged[0].kind, BluetoothDeviceKind::Mouse);
     }
 }

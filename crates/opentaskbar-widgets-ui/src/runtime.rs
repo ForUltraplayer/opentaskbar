@@ -801,8 +801,9 @@ impl WidgetRuntime {
             self.notified_low_bt = HashSet::new();
             self.last_wb_poll = None;
             self.bt_width = bluetooth_width_dips(0);
-            // The platform-level rows and tombstones (device ids/names) belong to the same
-            // widget; drop them so a disabled chip retains nothing.
+            // The platform-level rows, tombstones, and Bluetooth event watchers belong to
+            // the same widget; drop them so a disabled chip retains nothing.
+            wireless_battery::clear_ble_notify_state();
             let mut rows = wireless_battery::lock_cache();
             rows.clear();
             rows.shrink_to_fit();
@@ -1635,12 +1636,19 @@ impl WidgetRuntime {
             // strictly off the UI thread. This tick is the single refresh clock: the worker
             // always performs a real poll (the platform aggregate reuse window is bypassed).
             let poll_secs = wireless_poll_secs(settings);
-            if self
+            let periodic_due = self
                 .last_wb_poll
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(poll_secs))
-            {
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(poll_secs));
+            let event_due = self
+                .last_wb_poll
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2))
+                && wireless_battery::take_bluetooth_change_pending();
+            if periodic_due {
                 self.last_wb_poll = Some(now);
                 self.refresh_bluetooth_devices(settings);
+            } else if event_due {
+                self.last_wb_poll = Some(now);
+                self.refresh_bluetooth_devices_forced(settings);
             }
             let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
             let visible_count = self.bt_battery.lock().ok().map_or(0, |cache| {

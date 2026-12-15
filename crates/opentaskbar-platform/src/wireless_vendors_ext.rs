@@ -1348,6 +1348,191 @@ pub fn clean_bluetooth_device_name(raw: &str) -> String {
     text.to_owned()
 }
 
+/// Returns `true` when a PnP node description is a generic stack/profile label rather
+/// than the physical peripheral's friendly name (so a sibling root node in the same
+/// container should supply the display name instead).
+pub fn is_generic_bluetooth_node_name(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    if [
+        "battery service",
+        "generic attribute profile",
+        "generic access profile",
+        "bluetooth device",
+        "bluetooth le device",
+        "bluetooth low energy gatt",
+        "gatt compliant hid",
+        "bluetooth hands-free audio",
+        "hands-free ag audio",
+        "hands-free hf audio",
+        "hands-free audio",
+        "avrcp transport",
+        "bluetooth le enumerator",
+        "hid-compliant mouse",
+        "hid-compliant keyboard",
+        "hid-compliant device",
+        "hid-compliant consumer control",
+        "hid-compliant vendor-defined",
+        "bthhfpaudio",
+        "btha2dp",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+    {
+        return true;
+    }
+    lower.starts_with("bth") && lower.contains('\\')
+}
+
+/// Hardware-backed classification signals gathered from Bluetooth and HID metadata.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceClassificationHints<'a> {
+    /// 16-bit BLE GAP Appearance raw value (`(category << 6) | subcategory`).
+    pub ble_appearance: Option<u16>,
+    /// 24-bit Classic Bluetooth Class of Device raw value.
+    pub bluetooth_cod: Option<u32>,
+    /// Split Classic Bluetooth Class of Device `(major, minor)` from AEP properties.
+    pub bluetooth_cod_parts: Option<(u8, u8)>,
+    /// Top-level HID `(usage_page, usage)` from a collection in the same container.
+    pub hid_usage: Option<(u16, u16)>,
+    /// PnP setup class GUID of the device or a child node in the same container.
+    pub pnp_class_guid: Option<&'a str>,
+}
+
+/// Classifies a peripheral from its 16-bit BLE GAP Appearance value.
+pub fn classify_ble_appearance(raw_appearance: u16) -> Option<WirelessDeviceKind> {
+    if raw_appearance == 0 {
+        return None;
+    }
+    let category = raw_appearance >> 6;
+    let subcategory = raw_appearance & 0x003F;
+    match (category, subcategory) {
+        // Human Interface Device (0x00F = 15; raw 960..=1023)
+        (0x00F, 1) => Some(WirelessDeviceKind::Keyboard),
+        (0x00F, 2 | 8) => Some(WirelessDeviceKind::Mouse),
+        (0x00F, 3 | 4) => Some(WirelessDeviceKind::Gamepad),
+        // Wearable Audio Device (0x021 = 33; earbuds, headset, headphones, neckband)
+        // and Hearing Aid (0x027 = 39)
+        (0x021 | 0x027, _) => Some(WirelessDeviceKind::Headphones),
+        // Generic Gaming (0x029 = 41)
+        (0x029, _) => Some(WirelessDeviceKind::Gamepad),
+        _ => None,
+    }
+}
+
+/// Classifies a peripheral from Classic Bluetooth `(major_class, minor_class)` fields.
+pub fn classify_bluetooth_cod_parts(major: u8, minor: u8) -> Option<WirelessDeviceKind> {
+    match major {
+        // Audio/Video (0x04): wearable headset (1), hands-free (2), headphones (6),
+        // portable audio (7), hi-fi audio (10).
+        0x04 if matches!(minor, 1 | 2 | 6 | 7 | 10) => Some(WirelessDeviceKind::Headphones),
+        // Peripheral (0x05): bits 5..4 of the 6-bit minor field encode keyboard (0x10)
+        // and pointing/mouse (0x20); low 4 bits encode joystick (1) / gamepad (2).
+        0x05 => {
+            if matches!(minor & 0x0F, 1 | 2) {
+                Some(WirelessDeviceKind::Gamepad)
+            } else if (minor & 0x30) == 0x20 {
+                Some(WirelessDeviceKind::Mouse)
+            } else if (minor & 0x30) == 0x10 || (minor & 0x30) == 0x30 {
+                Some(WirelessDeviceKind::Keyboard)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Classifies a peripheral from a 24-bit Classic Bluetooth Class of Device value.
+pub fn classify_bluetooth_cod(cod: u32) -> Option<WirelessDeviceKind> {
+    if cod == 0 {
+        return None;
+    }
+    let major = ((cod >> 8) & 0x1F) as u8;
+    let minor = ((cod >> 2) & 0x3F) as u8;
+    classify_bluetooth_cod_parts(major, minor)
+}
+
+/// Classifies a peripheral from its HID `(usage_page, usage)`.
+pub fn classify_hid_usage(usage_page: u16, usage: u16) -> Option<WirelessDeviceKind> {
+    match (usage_page, usage) {
+        // Generic Desktop: Pointer (1), Mouse (2), Joystick (4), Gamepad (5),
+        // Keyboard (6), Keypad (7).
+        (0x0001, 0x0001 | 0x0002) => Some(WirelessDeviceKind::Mouse),
+        (0x0001, 0x0004 | 0x0005) => Some(WirelessDeviceKind::Gamepad),
+        (0x0001, 0x0006 | 0x0007) => Some(WirelessDeviceKind::Keyboard),
+        // Telephony: Headset (5).
+        (0x000B, 0x0005) => Some(WirelessDeviceKind::Headphones),
+        _ => None,
+    }
+}
+
+/// Classifies a peripheral from a PnP device setup class GUID.
+pub fn classify_pnp_class_guid(class_guid: &str) -> Option<WirelessDeviceKind> {
+    let clean = class_guid
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}');
+    if clean.eq_ignore_ascii_case("4D36E96F-E325-11CE-BFC1-08002BE10318") {
+        Some(WirelessDeviceKind::Mouse)
+    } else if clean.eq_ignore_ascii_case("4D36E96B-E325-11CE-BFC1-08002BE10318") {
+        Some(WirelessDeviceKind::Keyboard)
+    } else {
+        None
+    }
+}
+
+/// Classifies a wireless peripheral using hardware metadata (VID/PID, BLE appearance,
+/// Bluetooth Class of Device, HID usage, PnP class GUID) before falling back to name,
+/// Bluetooth service UUID, and provider source heuristics.
+pub fn classify_wireless_device_kind_with_hints(
+    vid: u16,
+    pid: u16,
+    name: &str,
+    source: BatterySource,
+    instance_or_id: &str,
+    hints: DeviceClassificationHints<'_>,
+) -> WirelessDeviceKind {
+    // 1. Hardware descriptors (BLE Appearance, Classic CoD, HID usage, PnP class) take
+    // precedence over generic source/name fallbacks, while exact VID/PID tables still win
+    // when available.
+    let by_vid_pid = if vid != 0 && pid != 0 {
+        let exact = classify_wireless_device_kind(vid, pid, "", BatterySource::StandardHid, "");
+        (exact != WirelessDeviceKind::Other).then_some(exact)
+    } else {
+        None
+    };
+    if let Some(kind) = by_vid_pid {
+        return kind;
+    }
+    if let Some(kind) = hints.ble_appearance.and_then(classify_ble_appearance) {
+        return kind;
+    }
+    if let Some(kind) = hints
+        .bluetooth_cod
+        .and_then(classify_bluetooth_cod)
+        .or_else(|| {
+            hints
+                .bluetooth_cod_parts
+                .and_then(|(major, minor)| classify_bluetooth_cod_parts(major, minor))
+        })
+    {
+        return kind;
+    }
+    if let Some(kind) = hints
+        .hid_usage
+        .and_then(|(page, usage)| classify_hid_usage(page, usage))
+    {
+        return kind;
+    }
+    if let Some(kind) = hints.pnp_class_guid.and_then(classify_pnp_class_guid) {
+        return kind;
+    }
+    classify_wireless_device_kind(vid, pid, name, source, instance_or_id)
+}
+
 /// Classifies a wireless peripheral into a true [`WirelessDeviceKind`] using
 /// exact VID/PID tables first, then brand/model heuristics, Bluetooth service
 /// UUIDs, and finally provider source fallback.
@@ -1728,11 +1913,13 @@ pub fn classify_wireless_device_kind(
         return WirelessDeviceKind::Mouse;
     }
 
-    // 3. Bluetooth HFP/A2DP/AVRCP service UUID fallback.
+    // 3. Bluetooth HFP/HSP/A2DP/AVRCP service UUID fallback.
     let id_lower = instance_or_id.to_ascii_lowercase();
-    if ["0000111e", "0000110b", "0000110d", "0000110e"]
-        .iter()
-        .any(|uuid| id_lower.contains(uuid))
+    if [
+        "00001108", "0000111e", "0000111f", "0000110b", "0000110d", "0000110e",
+    ]
+    .iter()
+    .any(|uuid| id_lower.contains(uuid))
     {
         return WirelessDeviceKind::Headphones;
     }
