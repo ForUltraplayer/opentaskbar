@@ -725,6 +725,11 @@ pub struct TooltipCache {
 #[derive(Clone)]
 pub struct LoadedIconSurface {
     pub(crate) surface: IDCompositionSurface,
+    /// Actual physical pixel edge of `surface` used to scale DirectComposition transforms.
+    pub(crate) surface_px: u32,
+    /// Target physical pixel bucket requested when loading this entry (prevents
+    /// re-fetch loops when a smaller fallback surface is substituted).
+    pub(crate) requested_px: u32,
     pub(crate) generation: u64,
     /// When > 0, a lower-priority cached fallback candidate is displayed while
     /// higher-priority candidates `candidates[..upgrade_prefix_len]` still qualify
@@ -818,11 +823,13 @@ pub struct IconLoadRequest {
     pub(crate) key: String,
     pub(crate) candidates: Vec<String>,
     pub(crate) rep_hwnd: Option<isize>,
+    pub(crate) size_px: u32,
 }
 
 pub struct IconLoadResult {
     pub(crate) key: String,
     pub(crate) signature: Vec<String>,
+    pub(crate) requested_px: u32,
     pub(crate) icon: Option<RawIcon>,
 }
 
@@ -1826,6 +1833,15 @@ impl DockState {
         Ok(state)
     }
 
+    pub(crate) fn dock_icon_target_px(&self) -> u32 {
+        let max_scale = if fisheye_enabled(&self.settings) {
+            profile_max_scale_with_animations(&self.settings, &self.icon_animations)
+        } else {
+            1.0
+        };
+        dock_icon_surface_px(self.size_profile().icon, self.dpi, max_scale)
+    }
+
     pub(crate) fn active_bin_surf_px(&self) -> f32 {
         if self.bin_is_full {
             self.bin_full_surf_px
@@ -1848,6 +1864,45 @@ impl DockState {
         }));
         true
     }
+}
+
+/// Discrete physical pixel buckets for dock app/stack icon surfaces.
+/// Keeps disk/memory cache keys bounded while preventing blurry upscaling on
+/// HiDPI, large, or magnified docks.
+pub(crate) const DOCK_ICON_BUCKETS: &[u32] = &[64, 96, 128, 192, 256];
+
+/// Target physical pixel edge for dock slot and stack icon GPU surfaces.
+///
+/// Requests enough resolution for `icon_dips * dpi * max_scale` snapped to
+/// [`DOCK_ICON_BUCKETS`], while capping near `2.0 * resting_px` so
+/// DirectComposition's mipmap-less `LINEAR` downscale at rest stays crisp.
+pub(crate) fn dock_icon_surface_px(icon_dips: f32, dpi: f32, max_scale: f32) -> u32 {
+    let icon_dips = if icon_dips.is_finite() && icon_dips > 0.0 {
+        icon_dips
+    } else {
+        1.0
+    };
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let scale = if max_scale.is_finite() && max_scale > 1.0 {
+        max_scale
+    } else {
+        1.0
+    };
+    let resting_px = icon_dips * dpi;
+    let peak_px = (resting_px * scale).ceil() as u32;
+    let max_no_alias = (resting_px * 2.0).floor().max(icon_cache::ICON_PX as f32) as u32;
+    let desired = peak_px
+        .min(max_no_alias)
+        .clamp(icon_cache::ICON_PX, icon_cache::RECYCLE_BIN_ICON_PX);
+    DOCK_ICON_BUCKETS
+        .iter()
+        .copied()
+        .find(|&bucket| bucket >= desired)
+        .unwrap_or(icon_cache::RECYCLE_BIN_ICON_PX)
 }
 
 /// Target physical pixel edge for the Recycle Bin GPU surface.

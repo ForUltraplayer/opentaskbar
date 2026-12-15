@@ -60,6 +60,10 @@ pub const NC_SUBCLASS_ID: usize = 0x4F54_4E43; // "OTNC"
 pub const WM_APP_REFRAME: u32 = WM_APP + 0x0A11;
 /// Application icon resource id embedded in `OpenTaskBar.exe` (`1 ICON "OpenTaskBar.ico"`).
 pub const APP_ICON_RESOURCE_ID: usize = 1;
+/// Preferred `ICON_BIG` raster edge (px) for the Settings window so the dock,
+/// taskbar, and switcher downscale from the crisp 256 px frame instead of
+/// upscaling `SM_CXICON` (32 px at 100% DPI).
+const APP_BIG_ICON_PX: i32 = 256;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 /// `COPYDATASTRUCT.dwData` tag identifying a Settings deep-link payload (`"OTSD"`).
 pub const SETTINGS_DEEP_LINK_MAGIC: usize = 0x4F54_5344;
@@ -637,6 +641,15 @@ pub fn apply_window_chrome(hwnd: usize) {
 
 /// Sets the embedded OpenTaskbar icon (resource id 1) as the window's big and small icon.
 /// A missing resource is a silent no-op (the GPUI class icon stays).
+/// Target `(cx, cy)` pixel size for `WM_SETICON(ICON_BIG)`, ensuring at least
+/// [`APP_BIG_ICON_PX`] so consumers never upscale a 32 px `SM_CXICON` bitmap.
+pub(crate) fn big_icon_dimensions(system_cx: i32, system_cy: i32) -> (i32, i32) {
+    (
+        system_cx.max(APP_BIG_ICON_PX),
+        system_cy.max(APP_BIG_ICON_PX),
+    )
+}
+
 pub fn apply_app_icon(hwnd: usize) {
     if hwnd == 0 {
         return;
@@ -656,24 +669,35 @@ pub fn apply_app_icon(hwnd: usize) {
                 GetSystemMetrics(index)
             }
         };
-        for (which, cx, cy) in [
-            (ICON_BIG, metric(SM_CXICON), metric(SM_CYICON)),
-            (ICON_SMALL, metric(SM_CXSMICON), metric(SM_CYSMICON)),
-        ] {
+        let load_icon = |cx, cy| {
             // MAKEINTRESOURCEW(1). Not LR_SHARED: the shared cache ignores the requested
             // size, which would hand the big icon to ICON_SMALL.
-            let icon = LoadImageW(
+            LoadImageW(
                 module,
                 APP_ICON_RESOURCE_ID as *const u16,
                 IMAGE_ICON,
                 cx,
                 cy,
                 LR_DEFAULTCOLOR,
-            );
-            if icon.is_null() {
-                continue;
+            )
+        };
+        let big_cx = metric(SM_CXICON);
+        let big_cy = metric(SM_CYICON);
+        let (target_big_cx, target_big_cy) = big_icon_dimensions(big_cx, big_cy);
+        let big_icon = {
+            let hi_res = load_icon(target_big_cx, target_big_cy);
+            if !hi_res.is_null() {
+                hi_res
+            } else {
+                load_icon(big_cx, big_cy)
             }
-            SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon as LPARAM);
+        };
+        if !big_icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big_icon as LPARAM);
+        }
+        let small_icon = load_icon(metric(SM_CXSMICON), metric(SM_CYSMICON));
+        if !small_icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, small_icon as LPARAM);
         }
     }
 }
@@ -931,4 +955,17 @@ pub fn active_work_area(
         }
     }
     primary_display.and_then(primary_work_area)
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn big_icon_dimensions_floors_to_256px_when_system_metric_is_small() {
+        assert_eq!(big_icon_dimensions(32, 32), (256, 256));
+        assert_eq!(big_icon_dimensions(48, 48), (256, 256));
+        assert_eq!(big_icon_dimensions(0, 0), (256, 256));
+        assert_eq!(big_icon_dimensions(320, 320), (320, 320));
+    }
 }

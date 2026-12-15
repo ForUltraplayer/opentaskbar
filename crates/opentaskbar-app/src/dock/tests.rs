@@ -4766,6 +4766,48 @@ fn recycle_bin_surface_px_keeps_dcomp_downscale_in_alias_free_range() {
 }
 
 #[test]
+fn dock_icon_surface_px_tracks_dpi_and_magnification_within_buckets() {
+    use crate::dock::state::{DOCK_ICON_BUCKETS, dock_icon_surface_px};
+    use crate::platform::icon_cache::{ICON_PX, RECYCLE_BIN_ICON_PX};
+
+    // Resting 100% DPI dock stays at 64 px (no unnecessary VRAM growth).
+    assert_eq!(dock_icon_surface_px(44.0, 1.0, 1.0), 64);
+    assert_eq!(dock_icon_surface_px(48.0, 1.0, 1.0), 64);
+
+    // 100% DPI magnified 48 DIP dock steps up to 96 px so magnification does not upscale.
+    assert_eq!(dock_icon_surface_px(48.0, 1.0, 1.5), 96);
+
+    // 150% DPI dock steps up to 96 px at rest and 128 px with magnification.
+    assert_eq!(dock_icon_surface_px(48.0, 1.5, 1.0), 96);
+    assert_eq!(dock_icon_surface_px(48.0, 1.5, 1.5), 128);
+
+    // 200% DPI dock steps up to 192 / 256 px for large magnified icons.
+    assert_eq!(dock_icon_surface_px(48.0, 2.0, 1.5), 192);
+    assert_eq!(dock_icon_surface_px(64.0, 2.0, 2.0), 256);
+
+    // Bounds and degenerate inputs clamp cleanly to a known bucket.
+    assert_eq!(dock_icon_surface_px(0.0, 1.0, 1.0), ICON_PX);
+    assert_eq!(dock_icon_surface_px(f32::NAN, f32::INFINITY, -2.0), ICON_PX);
+    assert_eq!(dock_icon_surface_px(200.0, 2.0, 2.0), RECYCLE_BIN_ICON_PX);
+
+    for (icon_dips, dpi, max_scale) in [
+        (36.0_f32, 1.0_f32, 1.0_f32),
+        (44.0, 1.25, 1.5),
+        (48.0, 1.5, 1.5),
+        (48.0, 2.0, 1.5),
+        (64.0, 2.0, 1.8),
+    ] {
+        let px = dock_icon_surface_px(icon_dips, dpi, max_scale);
+        assert!(DOCK_ICON_BUCKETS.contains(&px), "unexpected bucket {px}");
+        let peak_px = (icon_dips * dpi * max_scale).ceil() as u32;
+        assert!(
+            px >= peak_px.min(RECYCLE_BIN_ICON_PX),
+            "surface {px}px would upscale peak {peak_px}px for ({icon_dips}, {dpi}, {max_scale})"
+        );
+    }
+}
+
+#[test]
 fn recycle_bin_uses_shell_button_lift() {
     // The bin is a trailing shell button: hover lifts it to the same 1.07 as
     // Start/Search/Task View, rest sits at 1.0 — no fisheye magnification, so
