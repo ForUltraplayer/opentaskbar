@@ -369,9 +369,10 @@ impl SettingsView {
     }
 
     pub(crate) fn render_widgets(
-        &self,
+        &mut self,
         t: &UiTheme,
         width: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (columns, slot_width) =
@@ -382,6 +383,14 @@ impl SettingsView {
         } else {
             self.search_text.trim()
         };
+        use crate::search_motion::{Key, Slot};
+        let now = std::time::Instant::now();
+        let scroll = self.scroll_handle.offset();
+        let mut grid = std::mem::take(&mut self.widget_grid);
+        grid.begin(
+            query,
+            self.settings_motion_reduced() || self.search_transition.active,
+        );
         let entries = (!query.is_empty()).then(|| self.search_catalog());
         let mut matches = HashSet::new();
         if let Some(entries) = &entries {
@@ -397,15 +406,25 @@ impl SettingsView {
                 }
             }
             if general {
+                let slot = grid.show(Key::General, now);
+                let opacity = slot.opacity;
                 out.push(
-                    Button::with_id("widget-general-result", loc::t("WidgetGeneralSettings"))
-                        .variant(PlainButtonVariant::Secondary)
-                        .size(PlainButtonSize::Md)
-                        .style_override(crate::plainui_theme::secondary_button_override(t))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_widget_editor(WidgetEditor::General, cx);
-                        }))
-                        .into_any_element(),
+                    slot.wrap(
+                        div().w_full().opacity(opacity).child(
+                            Button::with_id(
+                                "widget-general-result",
+                                loc::t("WidgetGeneralSettings"),
+                            )
+                            .variant(PlainButtonVariant::Secondary)
+                            .size(PlainButtonSize::Md)
+                            .style_override(crate::plainui_theme::secondary_button_override(t))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_widget_editor(WidgetEditor::General, cx);
+                            }))
+                            .into_any_element(),
+                        ),
+                        scroll,
+                    ),
                 );
             }
         }
@@ -423,28 +442,34 @@ impl SettingsView {
             if items.is_empty() {
                 continue;
             }
+            let slot = grid.show(Key::Heading(cat), now);
+            let opacity = slot.opacity;
             out.push(
-                div()
-                    .w_full()
-                    .pt(px(10.0))
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        Typography::heading(category_label(cat))
-                            .weight(Weight::SemiBold)
-                            .color(SemanticColor::Foreground)
-                            .style(
-                                Style::new()
-                                    .font_size(fonts::scaled_role_size(TypeRole::SectionHeader))
-                                    .line_height(fonts::scaled_role_line_height(
-                                        TypeRole::SectionHeader,
-                                    )),
-                            ),
-                    )
-                    .child(badge(t, items.len().to_string(), false))
-                    .into_any_element(),
+                slot.wrap(
+                    div()
+                        .opacity(opacity)
+                        .w_full()
+                        .pt(px(10.0))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            Typography::heading(category_label(cat))
+                                .weight(Weight::SemiBold)
+                                .color(SemanticColor::Foreground)
+                                .style(
+                                    Style::new()
+                                        .font_size(fonts::scaled_role_size(TypeRole::SectionHeader))
+                                        .line_height(fonts::scaled_role_line_height(
+                                            TypeRole::SectionHeader,
+                                        )),
+                                ),
+                        )
+                        .child(badge(t, items.len().to_string(), false))
+                        .into_any_element(),
+                    scroll,
+                ),
             );
 
             for cards in items.chunks(columns) {
@@ -455,12 +480,18 @@ impl SettingsView {
                     .gap(px(widget_card::COLUMN_GAP));
                 // Give GPUI a definite measurement width even on a partially filled row.
                 for widget in cards {
+                    let slot = grid.show(Key::Card(widget.id), now);
+                    let opacity = slot.opacity;
                     row = row.child(
-                        div()
-                            .w(px(slot_width))
-                            .min_w_0()
-                            .flex()
-                            .child(self.render_widget_card(widget.id, t, cx)),
+                        slot.wrap(
+                            div()
+                                .opacity(opacity)
+                                .w(px(slot_width))
+                                .min_w_0()
+                                .flex()
+                                .child(self.render_widget_card(widget.id, 1.0, t, cx)),
+                            scroll,
+                        ),
                     );
                 }
                 out.push(row.into_any_element());
@@ -477,6 +508,35 @@ impl SettingsView {
                     )
                     .into_any_element(),
             );
+        }
+        // Paint departing cards behind live results, outside the new layout.
+        let mut exits = Vec::new();
+        if grid.finish(now, |id, position, alpha| {
+            let scale = 0.955 + 0.045 * alpha;
+            let inset = (1.0 - scale) * 0.5;
+            let height = if self.widget_list_view { 66.0 } else { 158.0 };
+            let origin = position + gpui::point(px(slot_width * inset), px(height * inset));
+            exits.push(
+                Slot::exiting(origin).wrap(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(slot_width * scale))
+                        .flex()
+                        .opacity(alpha)
+                        .child(self.render_widget_card(id, scale, t, cx))
+                        .child(div().absolute().inset_0().block_mouse_except_scroll()),
+                    scroll,
+                ),
+            );
+        }) {
+            window.request_animation_frame();
+        }
+        self.widget_grid = grid;
+        if !exits.is_empty() {
+            exits.append(&mut out);
+            return exits;
         }
         out
     }
@@ -517,7 +577,7 @@ impl SettingsView {
                     .child(widget_card_icon(id, &self.settings, t, is_dark))
                     .child(widget_editor_heading_title(widgets::widget_name(id)))
                     .child(self.widget_enable_switch(id, true, t, cx));
-                body = body.child(self.widget_preview_stage(id, true, t));
+                body = body.child(self.widget_preview_stage(id, true, 1.0, t));
                 if widgets::custom_widgets::is_custom(id) {
                     rows.push(self.custom_widget_controls(id, t, cx));
                 }

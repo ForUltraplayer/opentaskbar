@@ -115,15 +115,20 @@ impl SettingsView {
     }
 
     pub(crate) fn render_search_results(
-        &self,
+        &mut self,
         query: &str,
-        selected_index: usize,
+        window: &mut Window,
         search_focused: bool,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let catalog = self.search_catalog();
         let matches = settings_search::search(&catalog, query);
+        let now = std::time::Instant::now();
+        let reduced = self.settings_motion_reduced();
+        if self.result_rows.update(query, matches.len(), now, reduced) {
+            window.request_animation_frame();
+        }
         if matches.is_empty() {
             return vec![
                 EmptyState::new()
@@ -142,7 +147,9 @@ impl SettingsView {
             ];
         }
 
-        let clamped_selected = selected_index.min(matches.len().saturating_sub(1));
+        let clamped_selected = self
+            .search_selected_index
+            .min(matches.len().saturating_sub(1));
         let mut blocks: Vec<AnyElement> = vec![
             div()
                 .w_full()
@@ -162,6 +169,7 @@ impl SettingsView {
         let hover_bg = t.surface_hover;
         let hover_border = t.line_strong;
         for (index, entry) in matches.into_iter().enumerate() {
+            let opacity = self.result_rows.opacity(index, now);
             let is_selected = index == clamped_selected;
             let row_bg = if is_selected {
                 t.accent_soft
@@ -219,7 +227,13 @@ impl SettingsView {
                             row_border
                         },
                     )))
-                    .customize(|el| el.flex_col().items_stretch().min_w_0())
+                    .customize(move |el| {
+                        el.flex_col()
+                            .items_stretch()
+                            .min_w_0()
+                            .opacity(opacity)
+                            .top(px(6.0 * (1.0 - opacity)))
+                    })
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             // Enter is handled below. GPUI also turns that key into a click on

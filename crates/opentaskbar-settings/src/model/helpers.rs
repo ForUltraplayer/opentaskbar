@@ -998,6 +998,9 @@ pub struct SettingsView {
     pub search_selection: Range<usize>,
     pub search_focus: FocusHandle,
     /// View-owned transition between the top rest trigger and the centered search overlay.
+    pub(crate) typing: search_motion::Typing,
+    pub(crate) result_rows: search_motion::Rows,
+    pub(crate) widget_grid: search_motion::Grid,
     pub(crate) search_transition: SearchTransition,
     /// Currently highlighted row in the centered search results list (moved by Up/Down).
     pub(crate) search_selected_index: usize,
