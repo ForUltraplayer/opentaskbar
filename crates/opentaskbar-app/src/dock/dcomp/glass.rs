@@ -568,10 +568,13 @@ impl DcompEngine {
 
         self.draw_surface(size_px, size_px, |dc, w, h| unsafe {
             if kind == ShellGlyph::Start {
-                // Crisp Windows 11 4-pane logo with diagonal sky-to-azure gradient.
-                let s = w / 24.0;
+                // 4-pane Start glyph with diagonal sky-to-azure gradient, snapped
+                // to whole device pixels so every straight pane edge renders crisp.
+                let layout = start_logo_layout_px(size_px.max(1));
+                let start = layout.origin;
+                let end = layout.origin + 2.0 * layout.pane + layout.gap;
                 // The user's own colour paints the logo flat. Otherwise a theme pack
-                // or editor `WindowsLogoBrush` repaints it in its colours.
+                // or editor logo brush repaints it in its colours.
                 let custom_stops = tint.map(|c| {
                     let color = color_rgba(c.r, c.g, c.b, f32::from(c.a) / 255.0);
                     vec![
@@ -622,29 +625,24 @@ impl DcompEngine {
                 )?;
                 let brush = dc.CreateLinearGradientBrush(
                     &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: Vector2 {
-                            X: 2.5 * s,
-                            Y: 2.5 * s,
-                        },
-                        endPoint: Vector2 {
-                            X: 21.5 * s,
-                            Y: 21.5 * s,
-                        },
+                        startPoint: Vector2 { X: start, Y: start },
+                        endPoint: Vector2 { X: end, Y: end },
                     },
                     None,
                     &coll,
                 )?;
-                let rects = [(2.5, 2.5), (12.8, 2.5), (2.5, 12.8), (12.8, 12.8)];
-                for (x, y) in rects {
+                let p0 = layout.origin;
+                let p1 = layout.origin + layout.pane + layout.gap;
+                for (x, y) in [(p0, p0), (p1, p0), (p0, p1), (p1, p1)] {
                     let rr = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
-                            left: x * s,
-                            top: y * s,
-                            right: (x + 8.7) * s,
-                            bottom: (y + 8.7) * s,
+                            left: x,
+                            top: y,
+                            right: x + layout.pane,
+                            bottom: y + layout.pane,
                         },
-                        radiusX: 1.6 * s,
-                        radiusY: 1.6 * s,
+                        radiusX: layout.radius,
+                        radiusY: layout.radius,
                     };
                     dc.FillRoundedRectangle(&rr, &brush);
                 }
@@ -931,6 +929,66 @@ impl DcompEngine {
     }
 }
 
+/// Whole-device-pixel layout for the 4-pane Start glyph inside a square
+/// `size_px x size_px` surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StartLogoLayout {
+    pub origin: f32,
+    pub pane: f32,
+    pub gap: f32,
+    pub radius: f32,
+}
+
+/// Computes pixel-aligned pane coordinates for the 4-pane Start glyph.
+///
+/// Matching `gap` parity to `size_px` keeps `size_px - (2 * pane + gap)` even
+/// so every straight edge lands on a whole device pixel with identical outer
+/// margins on all four sides across 100/125/150/200% DPI scales.
+pub(crate) fn start_logo_layout_px(size_px: u32) -> StartLogoLayout {
+    if size_px < 4 {
+        let pane = (size_px / 2).max(1) as f32;
+        return StartLogoLayout {
+            origin: 0.0,
+            pane,
+            gap: 0.0,
+            radius: 0.0,
+        };
+    }
+    let s = size_px as f32 / 24.0;
+    let ideal_gap = (1.6 * s).max(1.0);
+    let parity = size_px % 2;
+    let max_gap = size_px.saturating_sub(2).max(1);
+    let low_gap = {
+        let mut g = (ideal_gap.floor() as u32).max(1);
+        if g % 2 != parity {
+            g = if g > 1 { g - 1 } else { g + 1 };
+        }
+        g.min(max_gap)
+    };
+    let high_gap = if low_gap + 2 <= max_gap {
+        low_gap + 2
+    } else {
+        low_gap
+    };
+    let gap = if (high_gap as f32 - ideal_gap).abs() < (low_gap as f32 - ideal_gap).abs() {
+        high_gap
+    } else {
+        low_gap
+    };
+    let max_pane = (size_px.saturating_sub(gap) / 2).max(1);
+    let ideal_pane = ((19.0 * s - gap as f32) * 0.5).round().max(1.0) as u32;
+    let pane = ideal_pane.min(max_pane);
+    let total = 2 * pane + gap;
+    let origin = size_px.saturating_sub(total) / 2;
+    let radius = (1.6 * s).min(pane as f32 * 0.5);
+    StartLogoLayout {
+        origin: origin as f32,
+        pane: pane as f32,
+        gap: gap as f32,
+        radius,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,5 +1102,49 @@ mod tests {
         assert_eq!(light.intensity.value, 0.0);
         assert!(!light.in_motion());
         assert!(!light.step(1.0 / 60.0), "reduced motion must not step");
+    }
+
+    #[test]
+    fn start_logo_layout_snaps_all_pane_edges_symmetrically_across_sizes() {
+        for size_px in 14..=120 {
+            let layout = start_logo_layout_px(size_px);
+            let p0 = layout.origin;
+            let p1 = layout.origin + layout.pane + layout.gap;
+            let end = p1 + layout.pane;
+            assert_eq!(
+                p0.fract(),
+                0.0,
+                "size {size_px}: origin must be a whole pixel"
+            );
+            assert_eq!(
+                layout.pane.fract(),
+                0.0,
+                "size {size_px}: pane must be a whole pixel"
+            );
+            assert_eq!(
+                layout.gap.fract(),
+                0.0,
+                "size {size_px}: gap must be a whole pixel"
+            );
+            assert_eq!(
+                (size_px as f32 - end),
+                p0,
+                "size {size_px}: margins must be symmetric"
+            );
+            assert!(layout.pane >= 1.0 && layout.gap >= 1.0);
+            assert!(layout.radius >= 0.0 && layout.radius <= layout.pane * 0.5);
+            let target_total = 19.0 * (size_px as f32 / 24.0);
+            assert!(
+                ((end - p0) - target_total).abs() <= 2.0,
+                "size {size_px}: snapped total {} drifted too far from {target_total}",
+                end - p0
+            );
+        }
+        // Degenerate tiny surfaces stay inside bounds without panicking.
+        for tiny in 0..=6 {
+            let layout = start_logo_layout_px(tiny);
+            let total = layout.origin + 2.0 * layout.pane + layout.gap;
+            assert!(total <= tiny.max(1) as f32 || tiny < 2);
+        }
     }
 }

@@ -1847,7 +1847,8 @@ impl DockState {
         ) {
             self.shell_bg_press = s;
         }
-        let glyph_px = (shell_glyph_size_dips(base, pill_h) * dpi).ceil() as u32;
+        let glyph_px = shell_glyph_surface_px(base, pill_h, dpi, self.icon_bubble.is_some());
+        self.shell_glyph_surf_px = glyph_px;
         for (idx, glyph) in [ShellGlyph::Start, ShellGlyph::Search, ShellGlyph::TaskView]
             .into_iter()
             .enumerate()

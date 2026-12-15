@@ -940,6 +940,9 @@ pub struct DockState {
     pub(crate) attention_tile: Option<IDCompositionSurface>,
     pub(crate) shell_bgs: [VisualNode; 3],
     pub(crate) shell_icons: [VisualNode; 3],
+    /// Actual device-pixel edge of the bound shell glyph surfaces (Start,
+    /// Search, Task View, and tray chevron), including bubble scaling when active.
+    pub(crate) shell_glyph_surf_px: u32,
     pub(crate) shell_bg_hover: IDCompositionSurface,
     pub(crate) shell_bg_press: IDCompositionSurface,
     pub(crate) divider: VisualNode,
@@ -1376,7 +1379,7 @@ impl DockState {
             dcomp.create_node()?,
             dcomp.create_node()?,
         ];
-        let glyph_px = (shell_glyph_size_dips(base, pill_h) * dpi).ceil() as u32;
+        let glyph_px = shell_glyph_surface_px(base, pill_h, dpi, false);
         let shell_icon =
             |glyph: ShellGlyph, kind: ShellButton| -> windows::core::Result<VisualNode> {
                 let node = dcomp.create_node()?;
@@ -1622,6 +1625,7 @@ impl DockState {
             attention_tile: None,
             shell_bgs,
             shell_icons,
+            shell_glyph_surf_px: glyph_px,
             shell_bg_hover,
             shell_bg_press,
             divider,
@@ -1944,6 +1948,21 @@ pub(crate) const BUBBLE_GLYPH_SCALE: f32 = 0.82;
 
 pub(crate) fn shell_glyph_size_dips(cell: f32, pill_h: f32) -> f32 {
     (cell * 0.68).max(layout::shell_glyph_floor_dips(pill_h))
+}
+
+/// Target physical device-pixel edge for resting shell glyph surfaces (Start,
+/// Search, Task View, and the tray chevron). Bakes in [`BUBBLE_GLYPH_SCALE`]
+/// when an icon container is active so resting visuals render at a 1:1 scale
+/// without compositor resampling.
+pub(crate) fn shell_glyph_surface_px(cell: f32, pill_h: f32, dpi: f32, in_bubble: bool) -> u32 {
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let dips =
+        shell_glyph_size_dips(cell, pill_h) * if in_bubble { BUBBLE_GLYPH_SCALE } else { 1.0 };
+    (dips * dpi).round().max(1.0) as u32
 }
 
 pub(crate) fn icon_container_size_dips(settings: &DockSettings) -> f32 {

@@ -282,7 +282,7 @@ impl DockState {
         let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
         let box_sz_px = (base * dpi).ceil();
         let small = layout::small_dock_factor(pill_thickness);
-        let glyph_surf_px = (shell_glyph_size_dips(base, pill_thickness) * dpi).ceil();
+        let shell_glyph_surf_px = self.shell_glyph_surf_px.max(1) as f32;
         let bubble_px = (icon_container_size_dips(&self.settings) * dpi).ceil();
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
@@ -372,18 +372,15 @@ impl DockState {
                 self.shell_bgs[i].hide();
             }
 
-            let scale = scale * glyph_scale;
-            let drawn_px = glyph_surf_px * scale;
-            let gx_px = box_x_px
-                + (box_sz_px - drawn_px) * 0.5
-                + if vertical { cross_shift_px } else { 0.0 };
-            let gy_px = box_y_px
-                + (box_sz_px - drawn_px) * 0.5
-                + if vertical {
-                    0.0
-                } else {
-                    lift_px + press_dip_px
-                };
+            let drawn_px = shell_glyph_surf_px * scale;
+            let shift_x_px = if vertical { cross_shift_px } else { 0.0 };
+            let shift_y_px = if vertical {
+                0.0
+            } else {
+                lift_px + press_dip_px
+            };
+            let gx_px = shell_glyph_origin_px(box_x_px, box_sz_px, drawn_px, shift_x_px, scale);
+            let gy_px = shell_glyph_origin_px(box_y_px, box_sz_px, drawn_px, shift_y_px, scale);
             self.shell_icons[i].set_rect_and_opacity(scale, scale, gx_px, gy_px, rem_opacity);
         }
 
@@ -1395,14 +1392,11 @@ impl DockState {
                 } else {
                     self.tray_bg.hide();
                 }
-                let scale = scale * glyph_scale;
-                let drawn_px = glyph_surf_px * scale;
-                let tx_px = box_x_px
-                    + (box_sz_px - drawn_px) * 0.5
-                    + if vertical { tray_cross_shift_px } else { 0.0 };
-                let ty_px = box_y_px
-                    + (box_sz_px - drawn_px) * 0.5
-                    + if vertical { 0.0 } else { tray_cross_shift_px };
+                let drawn_px = shell_glyph_surf_px * scale;
+                let shift_x_px = if vertical { tray_cross_shift_px } else { 0.0 };
+                let shift_y_px = if vertical { 0.0 } else { tray_cross_shift_px };
+                let tx_px = shell_glyph_origin_px(box_x_px, box_sz_px, drawn_px, shift_x_px, scale);
+                let ty_px = shell_glyph_origin_px(box_y_px, box_sz_px, drawn_px, shift_y_px, scale);
                 self.tray_node
                     .set_rect_and_opacity(scale, scale, tx_px, ty_px, tray_rem_opacity);
                 self.update_tray_pin_visuals(tray_rect, pill_rect);
@@ -3293,5 +3287,25 @@ impl ChipPaint<'_> {
         wv.node.set_content(Some(&surface));
         wv.last_key.clone_from(key);
         true
+    }
+}
+
+/// Computes a shell glyph's physical pixel origin inside its button box.
+///
+/// Snaps to whole device pixels whenever the glyph is unscaled and stationary
+/// along that axis so the compositor's linear sampler stays 1:1 with no
+/// half-pixel blur.
+pub(crate) fn shell_glyph_origin_px(
+    box_pos_px: f32,
+    box_sz_px: f32,
+    drawn_px: f32,
+    shift_px: f32,
+    scale: f32,
+) -> f32 {
+    let pos = box_pos_px + (box_sz_px - drawn_px) * 0.5 + shift_px;
+    if (scale - 1.0).abs() < 1e-4 && shift_px.abs() < 1e-4 {
+        pos.round()
+    } else {
+        pos
     }
 }

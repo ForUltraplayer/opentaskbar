@@ -5355,3 +5355,52 @@ fn dock_horizontal_ratio_applies_in_window_rect_and_uses_live_reposition_path() 
     assert!(rightmost.0 > centered.0);
     assert!(rightmost.0 >= monitor.left && rightmost.0 + rightmost.2 <= monitor.right);
 }
+
+#[test]
+fn shell_glyph_surface_and_origin_stay_device_pixel_aligned_across_dpis() {
+    let dpis = [1.0_f32, 1.25, 1.5, 2.0];
+    for i in 0..layout::PROFILE_CELL_DIPS.len() {
+        let cell = layout::PROFILE_CELL_DIPS[i];
+        let shelf = layout::PROFILE_SHELF_DIPS[i];
+        let mut prev_plain = 0_u32;
+        let mut prev_bubble = 0_u32;
+        for &dpi in &dpis {
+            let plain_px = shell_glyph_surface_px(cell, shelf, dpi, false);
+            let bubble_px = shell_glyph_surface_px(cell, shelf, dpi, true);
+            assert!(plain_px > prev_plain, "plain surface must scale with DPI");
+            assert!(
+                bubble_px > prev_bubble,
+                "bubble surface must scale with DPI"
+            );
+            assert!(
+                bubble_px < plain_px,
+                "bubble surface must bake in the container scale"
+            );
+            prev_plain = plain_px;
+            prev_bubble = bubble_px;
+
+            let box_sz_px = (cell * dpi).ceil();
+            for surf_px in [plain_px, bubble_px] {
+                let origin =
+                    flyouts::shell_glyph_origin_px(12.0, box_sz_px, surf_px as f32, 0.0, 1.0);
+                assert_eq!(
+                    origin.fract(),
+                    0.0,
+                    "resting shell glyph must land on a whole device pixel (cell={cell}, dpi={dpi}, surf={surf_px})"
+                );
+            }
+        }
+    }
+
+    // Half-pixel parity mismatch at rest snaps cleanly; active motion stays sub-pixel smooth.
+    assert_eq!(
+        flyouts::shell_glyph_origin_px(10.0, 48.0, 33.0, 0.0, 1.0),
+        18.0
+    );
+    assert_eq!(
+        flyouts::shell_glyph_origin_px(10.0, 55.0, 38.0, 0.0, 1.0),
+        19.0
+    );
+    let animated = flyouts::shell_glyph_origin_px(10.0, 48.0, 33.0 * 1.05, -0.9, 1.05);
+    assert!((animated.fract()).abs() > 0.0);
+}
