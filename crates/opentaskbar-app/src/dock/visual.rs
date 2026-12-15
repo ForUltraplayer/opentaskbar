@@ -1132,6 +1132,15 @@ impl DockState {
                 .widget_runtime
                 .chip_spec(id, &self.settings, self.is_dark);
             self.dcomp.dock_finance_width(&spec, width)
+        } else if widgets::registry::canonical_widget_id(id) == "awake" {
+            // Size the chip to its measured label so the switch trails the
+            // text at the standard gap instead of the descriptor width,
+            // which reserved room for the longest translation.
+            let spec = self
+                .widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark);
+            self.dcomp
+                .dock_awake_width(&spec, width, self.size_profile().cell)
         } else {
             width
         };

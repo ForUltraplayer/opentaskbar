@@ -659,6 +659,22 @@ fn island_clock_row_width(time_w: f32, date_w: f32) -> f32 {
     ISLAND_CLOCK_CONTENT_LEFT + time_w + date_column + ISLAND_CLOCK_RIGHT_PAD + 2.0
 }
 
+/// Dock chip width for the Keep Awake chip, sized to its measured label so the
+/// switch trails the text at the standard 7 DIP gap. The static descriptor
+/// width reserved room for the longest translation, which left shorter labels
+/// (for example tr-TR "Uyanık") with a wide empty gap before the switch.
+/// Mirrors `draw_productivity_chip` (icon at `pad`, label at `pad + 22`) and
+/// `awake::chip_switch_bounds` (per-height side pads and switch track width);
+/// the label keeps a 2 DIP slack so rounding never trims its last glyph.
+fn dock_awake_width_for(label_width: f32, height: f32) -> f32 {
+    let (pad, switch_w) = if height <= 42.0 {
+        (10.0, 24.0)
+    } else {
+        (12.0, 26.0)
+    };
+    pad + 22.0 + label_width + 2.0 + 7.0 + switch_w + pad
+}
+
 type ChipTarget<R> =
     fn(&DcompEngine, u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<R>;
 
@@ -810,6 +826,32 @@ impl DcompEngine {
             needed += 6.0 + measure(delta, 11.0, true) + 2.0;
         }
         base_width.max(needed)
+    }
+
+    /// Dock chip width for the Keep Awake chip: the measured label (or live
+    /// countdown) laid out exactly like `draw_productivity_chip` paints it, so
+    /// the switch sits one standard gap behind the actual text instead of the
+    /// static descriptor width that reserved room for the longest translation.
+    pub(crate) fn dock_awake_width(
+        &self,
+        spec: &WidgetChipSpec,
+        base_width: f32,
+        height: f32,
+    ) -> f32 {
+        let WidgetChipSpec::Awake {
+            label, remaining, ..
+        } = spec
+        else {
+            return base_width;
+        };
+        let countdown = remaining.clone().unwrap_or_else(|| label.clone());
+        // The same chip format `draw_productivity_chip` uses for the label.
+        let Ok(fmt) =
+            self.cached_text_format(design::fonts::scaled_size(12.5).min(12.5 * 1.25), true, 1)
+        else {
+            return base_width;
+        };
+        dock_awake_width_for(self.measure_chip_text(&countdown, &fmt, 38.0), height)
     }
 
     pub(crate) fn compact_island_chip_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
@@ -5515,6 +5557,31 @@ fn dock_weather_width_accommodates_localized_labels_and_temperature_range() {
         120.0,
         |_, _, _| 200.0
     )));
+}
+
+#[cfg(test)]
+#[test]
+fn dock_awake_width_keeps_the_standard_label_to_switch_gap() {
+    for (height, pad, switch_w) in [(38.0, 10.0, 24.0), (48.0, 12.0, 26.0)] {
+        let label_w = 38.0;
+        let width = dock_awake_width_for(label_w, height);
+        let Some(switch) = crate::widgets::awake::chip_switch_bounds(width, height) else {
+            panic!("awake switch missing at height {height}");
+        };
+        // The label starts after the icon (`pad + 22`) and ends one standard
+        // 7 DIP gap before the switch track, with 2 DIP slack against trimming.
+        assert_eq!(switch.0 - 7.0 - (pad + 22.0), label_w + 2.0);
+        assert_eq!(switch.2 - switch.0, switch_w);
+        assert_eq!(switch.2, width - pad);
+        // The painter drops the label below 19 DIPs of text space; a measured
+        // chip width never crosses that threshold.
+        assert!(switch.0 - (pad + 22.0) >= 19.0);
+    }
+    // Even an empty measurement keeps the switch above its 56 DIP threshold.
+    for height in [30.0, 42.0, 43.0, 56.0] {
+        let width = dock_awake_width_for(0.0, height);
+        assert!(crate::widgets::awake::chip_switch_bounds(width, height).is_some());
+    }
 }
 
 #[cfg(test)]
