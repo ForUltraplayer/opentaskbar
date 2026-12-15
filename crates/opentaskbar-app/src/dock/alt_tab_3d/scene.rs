@@ -24,13 +24,17 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use super::capture::{self, Capture};
+use super::cache::{CachedPreview, PreviewKey, ReadinessSnapshot};
+use super::capture::{self, Capture, CapturedSnapshot, PaintOutcome};
 use super::layout::{Layout, Pose};
 
 const REFLECTION_SCALE_Y: f32 = 0.56;
 const CARD_FILL: (u8, u8, u8) = (29, 35, 48);
-const MAX_CONCURRENT_SNAPSHOTS: usize = 3;
+/// Covers all 6 CoverFlow side cards in a single concurrent wave (1 buffer per snapshot).
+const MAX_CONCURRENT_SNAPSHOTS: usize = 6;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Short GPU opacity cross-fade when a cold card's first preview arrives after reveal.
+const PREVIEW_CROSSFADE_SECS: f32 = 0.11;
 /// Slight supersampling keeps OverviewGrid's 1.055x active scale and 3D
 /// perspective near-edges crisp without excessive VRAM usage.
 const PREVIEW_SUPERSAMPLE: f32 = 1.25;
@@ -549,6 +553,9 @@ struct Card {
     border: VisualNode,
     close_btn: Option<VisualNode>,
     reflection: Option<ReflectionNode>,
+    /// True once a preview (warm cached, desktop wallpaper, or live frame) is on `self.image`.
+    has_preview: bool,
+    /// True once this session has received a live frame or settled on desktop/fallback.
     sampled: bool,
 }
 
@@ -573,9 +580,13 @@ fn preview_surface(engine: &DcompEngine, l: Layout) -> Result<IDCompositionSurfa
     }
 }
 
+enum PreviewUpdate {
+    Pending,
+    Painted(Option<CapturedSnapshot>),
+}
+
 impl Card {
-    fn preview(&mut self, engine: &DcompEngine, capture: &mut Capture, l: Layout) -> Result<bool> {
-        let (sw, sh) = preview_surface_dims(l);
+    fn ensure_surfaces(&mut self, engine: &DcompEngine, l: Layout) -> Result<()> {
         if self.surface.is_none() {
             self.surface = Some(preview_surface(engine, l)?);
         }
@@ -584,49 +595,100 @@ impl Card {
         {
             refl.surface = Some(preview_surface(engine, l)?);
         }
+        Ok(())
+    }
+
+    fn show_preview_surface(&mut self, engine: &DcompEngine, crossfade: bool) -> Result<()> {
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(());
+        };
+        let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
+        self.image.try_set_content(Some(surface))?;
+        if let Some(refl) = &self.reflection {
+            refl.image.try_set_content(mirror)?;
+        }
+        if !self.has_preview {
+            if crossfade {
+                engine.animate_node_opacity(&self.image, 0.0, 1.0, PREVIEW_CROSSFADE_SECS);
+                engine.animate_node_opacity(&self.icon, 1.0, 0.0, PREVIEW_CROSSFADE_SECS);
+                if let Some(refl) = &self.reflection {
+                    engine.animate_node_opacity(&refl.image, 0.0, 1.0, PREVIEW_CROSSFADE_SECS);
+                    engine.animate_node_opacity(&refl.icon, 1.0, 0.0, PREVIEW_CROSSFADE_SECS);
+                }
+            } else {
+                self.image.set_opacity(1.0);
+                self.icon.set_opacity(0.0);
+                if let Some(refl) = &self.reflection {
+                    refl.image.set_opacity(1.0);
+                    refl.icon.set_opacity(0.0);
+                }
+            }
+        }
+        self.has_preview = true;
+        Ok(())
+    }
+
+    fn apply_cached_preview(
+        &mut self,
+        engine: &DcompEngine,
+        l: Layout,
+        cached: &CachedPreview,
+    ) -> Result<bool> {
+        let (sw, sh) = preview_surface_dims(l);
+        self.ensure_surfaces(engine, l)?;
         let Some(surface) = self.surface.as_ref() else {
             return Ok(false);
         };
         let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
-        let Some(valid) = capture.update(engine, surface, mirror, sw, sh)? else {
-            return Ok(false);
-        };
-        if !valid {
-            // An initial blank frame may arrive before the window paints; keep waiting
-            // until a real frame arrives or the caller's timeout expires.
-            return Ok(false);
+        if capture::paint_bgra(
+            surface,
+            mirror,
+            sw,
+            sh,
+            cached.width,
+            cached.height,
+            &cached.bgra,
+        )? {
+            self.show_preview_surface(engine, false)?;
+            return Ok(true);
         }
-        self.image.try_set_content(Some(surface))?;
-        self.icon.set_opacity(0.0);
-        if let Some(refl) = &self.reflection {
-            refl.image.try_set_content(mirror)?;
-            refl.icon.set_opacity(0.0);
-        }
-        self.sampled = true;
-        Ok(true)
+        Ok(false)
     }
 
-    fn paint_desktop(&mut self, engine: &DcompEngine, l: Layout) -> Result<()> {
+    fn preview(
+        &mut self,
+        engine: &DcompEngine,
+        capture: &mut Capture,
+        l: Layout,
+        crossfade: bool,
+        allow_cache: bool,
+    ) -> Result<PreviewUpdate> {
         let (sw, sh) = preview_surface_dims(l);
-        if self.surface.is_none() {
-            self.surface = Some(preview_surface(engine, l)?);
+        self.ensure_surfaces(engine, l)?;
+        let Some(surface) = self.surface.as_ref() else {
+            return Ok(PreviewUpdate::Pending);
+        };
+        let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
+        let outcome = capture.update(engine, surface, mirror, sw, sh, allow_cache)?;
+        match outcome {
+            PaintOutcome::NoFrame | PaintOutcome::Blank => Ok(PreviewUpdate::Pending),
+            PaintOutcome::Painted(snapshot) => {
+                self.show_preview_surface(engine, crossfade)?;
+                self.sampled = true;
+                Ok(PreviewUpdate::Painted(snapshot))
+            }
         }
-        if let Some(refl) = &mut self.reflection
-            && refl.surface.is_none()
-        {
-            refl.surface = Some(preview_surface(engine, l)?);
-        }
+    }
+
+    fn paint_desktop(&mut self, engine: &DcompEngine, l: Layout, crossfade: bool) -> Result<()> {
+        let (sw, sh) = preview_surface_dims(l);
+        self.ensure_surfaces(engine, l)?;
         let Some(surface) = self.surface.as_ref() else {
             return Ok(());
         };
         let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
         if capture::paint_desktop(surface, mirror, sw, sh)? {
-            self.image.try_set_content(Some(surface))?;
-            self.icon.set_opacity(0.0);
-            if let Some(refl) = &self.reflection {
-                refl.image.try_set_content(mirror)?;
-                refl.icon.set_opacity(0.0);
-            }
+            self.show_preview_surface(engine, crossfade)?;
         }
         self.sampled = true;
         Ok(())
@@ -634,13 +696,16 @@ impl Card {
 
     fn fallback(&mut self) -> Result<()> {
         self.image.try_set_content(None)?;
+        self.image.set_opacity(0.0);
         self.icon.set_opacity(1.0);
         if let Some(refl) = &mut self.reflection {
             refl.image.try_set_content(None)?;
+            refl.image.set_opacity(0.0);
             refl.icon.set_opacity(1.0);
             refl.surface = None;
         }
         self.surface = None;
+        self.has_preview = false;
         self.sampled = true;
         Ok(())
     }
@@ -676,6 +741,7 @@ pub(super) struct Scene {
     icons: Vec<IDCompositionSurface>,
     titles: Vec<String>,
     closable: Vec<bool>,
+    keys: Vec<PreviewKey>,
     title_pill: VisualNode,
     title: VisualNode,
     title_icon: VisualNode,
@@ -687,6 +753,7 @@ pub(super) struct Scene {
     pub layout: Layout,
     accent: (u8, u8, u8),
     stream: Option<Capture>,
+    stream_failed_for: Option<usize>,
     snapshots: Vec<(usize, Capture, Instant)>,
 }
 
@@ -755,10 +822,12 @@ impl Scene {
         let mut icons = Vec::with_capacity(windows.len());
         let mut titles = Vec::with_capacity(windows.len());
         let mut closable = Vec::with_capacity(windows.len());
+        let mut keys = Vec::with_capacity(windows.len());
         for window in windows {
             icons.push(icon(&engine, window)?);
             titles.push(window.title.clone());
             closable.push(window.hwnd != 0);
+            keys.push(PreviewKey::new(window.hwnd, window.pid));
         }
 
         let mut highlight: Option<VisualNode> = None;
@@ -915,6 +984,7 @@ impl Scene {
             icons,
             titles,
             closable,
+            keys,
             title_pill,
             title,
             title_icon,
@@ -926,6 +996,7 @@ impl Scene {
             layout: l,
             accent,
             stream: None,
+            stream_failed_for: None,
             snapshots: Vec::new(),
         })
     }
@@ -992,6 +1063,7 @@ impl Scene {
     pub fn focus(&mut self, i: usize, window: &RunningWindow) -> Result<()> {
         // Promote an in-progress snapshot for the newly focused card instead of
         // cancelling it, and keep other side-card snapshots running across Tab presses.
+        self.stream_failed_for = None;
         self.stream = self
             .snapshots
             .iter()
@@ -1181,6 +1253,7 @@ impl Scene {
             (l.height * 0.34).min(112.0 * l.dpi),
         );
         let image = child(engine, &root.visual, None)?;
+        image.set_opacity(0.0);
         let (sw, sh) = preview_surface_dims(l);
         image.set_transform(l.width / sw, l.height / sh, 0.0, 0.0);
         // DirectComposition applies `SetClip` in the visual's pre-transform (surface)
@@ -1275,6 +1348,7 @@ impl Scene {
                 (l.height * 0.34).min(112.0 * l.dpi),
             );
             let refl_image = child(engine, &refl_root.visual, None)?;
+            refl_image.set_opacity(0.0);
             refl_image.set_transform(l.width / sw, l.height / sh, 0.0, 0.0);
             refl_image.set_clip(&clip);
             Some(ReflectionNode {
@@ -1287,7 +1361,7 @@ impl Scene {
             None
         };
 
-        Ok(Card {
+        let mut card = Card {
             root,
             transform,
             icon,
@@ -1296,8 +1370,22 @@ impl Scene {
             border,
             close_btn,
             reflection,
+            has_preview: false,
             sampled: false,
-        })
+        };
+        if let Some(&key) = self.keys.get(i)
+            && key.hwnd != 0
+        {
+            if capture::available_key(key) {
+                let current_size = capture::window_source_size(key.hwnd as _);
+                if let Some(cached) = super::lookup_cached_preview(key, current_size) {
+                    drop(card.apply_cached_preview(engine, l, &cached));
+                }
+            } else {
+                super::evict_cached_preview(key);
+            }
+        }
+        Ok(card)
     }
 
     pub fn arrange(&mut self, selected: usize, offset: f32) -> Result<()> {
@@ -1449,11 +1537,64 @@ impl Scene {
         Ok(())
     }
 
+    pub fn readiness(&self, selected: usize) -> ReadinessSnapshot {
+        if !self.layout.style.uses_live_capture() {
+            return ReadinessSnapshot {
+                selected_ready: true,
+                visible_expected: 0,
+                visible_ready: 0,
+            };
+        }
+        let is_card_ready = |idx: usize| {
+            self.cards
+                .get(&idx)
+                .is_none_or(|card| card.has_preview || card.sampled)
+        };
+        let selected_ready = is_card_ready(selected);
+        let mut visible_expected = 0usize;
+        let mut visible_ready = 0usize;
+        if self.cards.contains_key(&selected) {
+            visible_expected += 1;
+            if selected_ready {
+                visible_ready += 1;
+            }
+        }
+        let mut side_checked = 0usize;
+        for &(idx, _) in self.stack.iter().rev() {
+            if idx == selected {
+                continue;
+            }
+            if side_checked >= MAX_CONCURRENT_SNAPSHOTS {
+                break;
+            }
+            side_checked += 1;
+            visible_expected += 1;
+            if is_card_ready(idx) {
+                visible_ready += 1;
+            }
+        }
+        ReadinessSnapshot {
+            selected_ready,
+            visible_expected,
+            visible_ready,
+        }
+    }
+
+    pub fn has_pending_previews(&self) -> bool {
+        self.layout.style.uses_live_capture()
+            && self
+                .stack
+                .iter()
+                .any(|&(idx, _)| self.cards.get(&idx).is_some_and(|card| !card.sampled))
+    }
+
     pub fn refresh(
         &mut self,
         windows: &[RunningWindow],
         selected: usize,
         animating: bool,
+        crossfade: bool,
+        allow_cache: bool,
     ) -> Result<()> {
         if !self.layout.style.uses_live_capture() {
             return Ok(());
@@ -1462,32 +1603,45 @@ impl Scene {
             return Ok(());
         };
         let window = &windows[selected];
+        let selected_key = PreviewKey::new(window.hwnd, window.pid);
         if window.hwnd == 0 {
             if let Some(stream) = &mut self.stream {
-                if card.preview(&self.engine, stream, self.layout).is_err() {
+                if card
+                    .preview(&self.engine, stream, self.layout, crossfade, false)
+                    .is_err()
+                {
                     self.stream = None;
-                    let _ = card.paint_desktop(&self.engine, self.layout);
+                    drop(card.paint_desktop(&self.engine, self.layout, crossfade));
                 }
             } else if !animating {
                 if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
-                    && let Ok(stream) = Capture::start_hwnd(wp_hwnd)
+                    && let Ok(stream) = Capture::start_hwnd(wp_hwnd, 2)
                 {
                     self.stream = Some(stream);
                 } else if !card.sampled {
-                    card.paint_desktop(&self.engine, self.layout)?;
+                    card.paint_desktop(&self.engine, self.layout, crossfade)?;
                 }
             }
         } else if !capture::available(window) {
             self.stream = None;
+            super::evict_cached_preview(selected_key);
             card.fallback()?;
         } else if let Some(stream) = &mut self.stream {
-            if card.preview(&self.engine, stream, self.layout).is_err() {
-                self.stream = None;
-                card.fallback()?;
+            match card.preview(&self.engine, stream, self.layout, crossfade, allow_cache) {
+                Ok(PreviewUpdate::Painted(Some(snapshot))) => {
+                    super::store_cached_preview(selected_key, snapshot);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    self.stream = None;
+                    super::evict_cached_preview(selected_key);
+                    card.fallback()?;
+                }
             }
-        } else if !animating {
+        } else if !animating && self.stream_failed_for != Some(selected) {
             self.stream = Capture::start(window).ok();
-            if self.stream.is_none() && card.surface.is_none() {
+            if self.stream.is_none() {
+                self.stream_failed_for = Some(selected);
                 card.sampled = true;
             }
         }
@@ -1499,22 +1653,39 @@ impl Scene {
                 continue;
             };
             let is_desktop = windows[i].hwnd == 0;
-            if (!is_desktop && !capture::available(&windows[i]))
-                || started.elapsed() > SNAPSHOT_TIMEOUT
-            {
+            let key = PreviewKey::new(windows[i].hwnd, windows[i].pid);
+            let available = is_desktop || capture::available(&windows[i]);
+            if !available {
+                super::evict_cached_preview(key);
+                card.fallback()?;
+            } else if started.elapsed() > SNAPSHOT_TIMEOUT {
                 if is_desktop {
-                    let _ = card.paint_desktop(&self.engine, self.layout);
+                    drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                } else if card.has_preview {
+                    // Keep the valid warm cached preview rather than reverting to an icon.
+                    card.sampled = true;
                 } else {
                     card.fallback()?;
                 }
             } else {
-                match card.preview(&self.engine, &mut stream, self.layout) {
-                    Ok(false) => remaining.push((i, stream, started)),
-                    Ok(true) => {}
+                match card.preview(
+                    &self.engine,
+                    &mut stream,
+                    self.layout,
+                    crossfade,
+                    allow_cache && !is_desktop,
+                ) {
+                    Ok(PreviewUpdate::Pending) => remaining.push((i, stream, started)),
+                    Ok(PreviewUpdate::Painted(maybe_snapshot)) => {
+                        if !is_desktop && let Some(snapshot) = maybe_snapshot {
+                            super::store_cached_preview(key, snapshot);
+                        }
+                    }
                     Err(_) => {
                         if is_desktop {
-                            let _ = card.paint_desktop(&self.engine, self.layout);
+                            drop(card.paint_desktop(&self.engine, self.layout, crossfade));
                         } else {
+                            super::evict_cached_preview(key);
                             card.fallback()?;
                         }
                     }
@@ -1536,17 +1707,19 @@ impl Scene {
                 let Some(i) = next else { break };
                 if windows[i].hwnd == 0 {
                     if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
-                        && let Ok(stream) = Capture::start_hwnd(wp_hwnd)
+                        && let Ok(stream) = Capture::start_hwnd(wp_hwnd, 1)
                     {
                         self.snapshots.push((i, stream, Instant::now()));
                     } else if let Some(card) = self.cards.get_mut(&i) {
-                        let _ = card.paint_desktop(&self.engine, self.layout);
+                        drop(card.paint_desktop(&self.engine, self.layout, crossfade));
                     }
                 } else if capture::available(&windows[i])
-                    && let Ok(stream) = Capture::start(&windows[i])
+                    && let Ok(stream) = Capture::start_snapshot(&windows[i])
                 {
                     self.snapshots.push((i, stream, Instant::now()));
                 } else if let Some(card) = self.cards.get_mut(&i) {
+                    let key = PreviewKey::new(windows[i].hwnd, windows[i].pid);
+                    super::evict_cached_preview(key);
                     card.fallback()?;
                 }
             }
@@ -1668,7 +1841,10 @@ mod tests {
         let mut stream = Capture::start(&window)?;
         let start = Instant::now();
         let card = scene.cards.get_mut(&1).unwrap();
-        while !card.preview(&scene.engine, &mut stream, scene.layout)? {
+        while matches!(
+            card.preview(&scene.engine, &mut stream, scene.layout, false, false)?,
+            PreviewUpdate::Pending
+        ) {
             assert!(
                 start.elapsed() < Duration::from_secs(3),
                 "WGC frame timed out"

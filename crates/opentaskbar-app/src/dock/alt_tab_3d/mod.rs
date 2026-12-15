@@ -1,10 +1,12 @@
 //! Opt-in Alt+Tab. The hook only posts commands. The dock UI thread owns
 //! the hidden message target, and only a visible session owns GPU resources.
+mod cache;
 mod capture;
 mod layout;
 mod scene;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -28,6 +30,11 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+use cache::{
+    CachedPreview, PRE_SHOW_TIMER_SLACK, PRE_SHOW_WAIT, PreviewCache, PreviewKey, RevealDecision,
+    evaluate_reveal,
+};
+use capture::CapturedSnapshot;
 use layout::{Move, Spring, select_for_style};
 use scene::Scene;
 
@@ -35,14 +42,17 @@ const CLASS: &str = "OpenTaskbarAltTab3D";
 const NAVIGATE: u32 = WM_APP + 1;
 const FINISH: u32 = WM_APP + 2;
 const CLOSE_SELECTED: u32 = WM_APP + 3;
+const FRAME_READY: u32 = WM_APP + 4;
 const FRAME: usize = 1;
-/// 10ms (`USER_TIMER_MINIMUM`) avoids Windows' 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
+/// 10ms (`USER_TIMER_MINIMUM`) avoids 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
 const FRAME_MS: u32 = 10;
+const LIVE_CAPTURE_MS: u64 = 40;
 const FADE_IN_MS: f32 = 90.0;
 
-/// Shared across the dedicated keyboard hook thread and the dock UI thread.
+/// Shared across the dedicated keyboard hook thread, WGC callbacks, and the dock UI thread.
 static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FRAME_NOTIFY_PENDING: AtomicBool = AtomicBool::new(false);
 
 struct HookThread {
     thread_id: u32,
@@ -103,6 +113,94 @@ thread_local! {
     static MOTION: Cell<bool> = const { Cell::new(false) };
     static STYLE: Cell<AltTabStyle> = const { Cell::new(AltTabStyle::CoverFlow) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
+    static LOW_MEMORY: Cell<bool> = const { Cell::new(false) };
+}
+
+fn notify_frame_ready() {
+    if ACTIVE.load(Ordering::Acquire)
+        && !FRAME_NOTIFY_PENDING.swap(true, Ordering::AcqRel)
+        && !post(FRAME_READY, 0)
+    {
+        FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+    }
+}
+
+fn cache_allowed() -> bool {
+    !LOW_MEMORY.get()
+}
+
+fn lookup_cached_preview(
+    key: PreviewKey,
+    current_size: Option<(u32, u32)>,
+) -> Option<CachedPreview> {
+    if !cache_allowed() {
+        return None;
+    }
+    PREVIEW_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return None;
+        };
+        cache.get(key, current_size, Instant::now())
+    })
+}
+
+fn store_cached_preview(key: PreviewKey, snapshot: CapturedSnapshot) {
+    if !cache_allowed() {
+        return;
+    }
+    PREVIEW_CACHE.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            let _: bool = cache.insert(
+                key,
+                snapshot.width,
+                snapshot.height,
+                snapshot.bgra,
+                snapshot.source_size,
+                Instant::now(),
+            );
+        }
+    });
+}
+
+fn evict_cached_preview(key: PreviewKey) {
+    PREVIEW_CACHE.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            cache.remove(key);
+        }
+    });
+}
+
+fn clear_preview_cache() {
+    PREVIEW_CACHE.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut() {
+            cache.clear();
+        }
+    });
+}
+
+fn prepare_preview_cache_for_session(windows: &[RunningWindow]) {
+    let mem = capture::system_memory_status();
+    let live_keys: HashSet<PreviewKey> = windows
+        .iter()
+        .filter(|w| w.hwnd != 0)
+        .map(|w| PreviewKey::new(w.hwnd, w.pid))
+        .collect();
+    PREVIEW_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
+        if let Some((load_pct, avail_phys)) = mem {
+            let under_pressure = cache.handle_memory_pressure(load_pct, avail_phys);
+            LOW_MEMORY.set(under_pressure);
+            if under_pressure {
+                return;
+            }
+        } else {
+            LOW_MEMORY.set(false);
+        }
+        cache.prune_to_live(&live_keys, Instant::now());
+    });
 }
 
 pub(super) struct Lifetime;
@@ -179,6 +277,8 @@ fn unhook(handle: HHOOK) {
 fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
     ACTIVE.store(false, Ordering::Release);
+    FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+    clear_preview_cache();
     HOOK_THREAD.with(|slot| drop(slot.borrow_mut().take()));
     let hwnd = TARGET.replace(null_mut());
     if !hwnd.is_null() {
@@ -303,6 +403,8 @@ struct Session {
     windows: Vec<RunningWindow>,
     selected: usize,
     scene: Option<Scene>,
+    revealed: bool,
+    reveal_started: Option<Instant>,
     spring: Spring,
     last: Instant,
     next_capture: Instant,
@@ -313,6 +415,7 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
         unhook(self.wheel);
         // SAFETY: the owning popup is destroyed only after the session ends.
         unsafe {
@@ -328,6 +431,9 @@ impl Session {
         let mut windows = tracker::enumerate_windows();
         if windows.is_empty() {
             return Ok(None);
+        }
+        if style.uses_live_capture() {
+            prepare_preview_cache_for_session(&windows);
         }
         windows.push(RunningWindow {
             hwnd: 0,
@@ -348,6 +454,8 @@ impl Session {
             windows,
             selected,
             scene: None,
+            revealed: false,
+            reveal_started: None,
             spring: Spring::default(),
             last: now,
             next_capture: now,
@@ -368,7 +476,7 @@ impl Session {
         Ok(())
     }
 
-    fn show(&mut self) -> Result<()> {
+    fn prepare_scene(&mut self) -> Result<()> {
         let monitor = super::foreground_monitor_or_cursor_fallback();
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -402,23 +510,88 @@ impl Session {
             )?;
             scene.focus(self.selected, &self.windows[self.selected])?;
             scene.arrange(self.selected, 0.0)?;
-            if MOTION.get() {
-                scene.set_root_opacity(0.0)?;
-                self.shown_at = Some(Instant::now());
-                self.fade_done = false;
-            } else {
-                self.fade_done = true;
-            }
-            // Start capturing the focused window + nearest side cards immediately on frame 0.
+            // Start live capture for the focused window and visible side cards while hidden.
             if self.style.uses_live_capture() {
-                let _ = scene.refresh(&self.windows, self.selected, false);
+                drop(scene.refresh(&self.windows, self.selected, false, false, cache_allowed()));
             }
             self.scene = Some(scene);
+        }
+        self.reveal_started = Some(Instant::now());
+        let _: bool = self.try_reveal(Duration::ZERO)?;
+        Ok(())
+    }
+
+    fn try_reveal(&mut self, elapsed: Duration) -> Result<bool> {
+        if self.revealed {
+            return Ok(true);
+        }
+        let Some(scene) = &self.scene else {
+            return Ok(false);
+        };
+        let decision = evaluate_reveal(scene.readiness(self.selected), elapsed, PRE_SHOW_WAIT);
+        if matches!(
+            decision,
+            RevealDecision::RevealReady | RevealDecision::RevealTimeout
+        ) {
+            self.reveal_now()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn reveal_now(&mut self) -> Result<()> {
+        if self.revealed {
+            return Ok(());
+        }
+        self.revealed = true;
+        self.reveal_started = None;
+        let now = Instant::now();
+        self.last = now;
+        self.next_capture = now + Duration::from_millis(LIVE_CAPTURE_MS);
+        if let Some(scene) = &self.scene {
+            if MOTION.get() {
+                scene.set_root_opacity(0.0)?;
+                self.shown_at = Some(now);
+                self.fade_done = false;
+            } else {
+                scene.set_root_opacity(1.0)?;
+                self.fade_done = true;
+            }
+        }
+        // SAFETY: installs the session mouse-wheel hook and reveals the prepared popup.
+        unsafe {
             self.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel), GetModuleHandleW(null()), 0);
             if self.wheel.is_null() {
                 log::warn(format!("Alt+Tab wheel hook: {}", Error::from_thread()));
             }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(())
+    }
+
+    fn on_frame_ready(&mut self) -> Result<()> {
+        if !self.style.uses_live_capture() {
+            return Ok(());
+        }
+        let animating = self.revealed && self.spring.offset.abs() > 0.05;
+        let crossfade = self.revealed && MOTION.get();
+        let Some(scene) = &mut self.scene else {
+            return Ok(());
+        };
+        scene.refresh(
+            &self.windows,
+            self.selected,
+            animating,
+            crossfade,
+            cache_allowed(),
+        )?;
+        if !self.revealed {
+            let elapsed = self
+                .reveal_started
+                .map_or(PRE_SHOW_WAIT, |started| started.elapsed());
+            if self.try_reveal(elapsed)? {
+                self.timer(FRAME_MS)?;
+            }
         }
         Ok(())
     }
@@ -438,14 +611,26 @@ impl Session {
             return Ok(());
         }
         self.selected = next;
+        let revealed = self.revealed;
         if let Some(scene) = &mut self.scene {
-            if MOTION.get() {
+            if revealed && MOTION.get() {
                 self.spring.shift(step);
             }
             self.last = Instant::now();
             self.next_capture = self.last;
             scene.focus(next, &self.windows[next])?;
             scene.arrange(next, self.spring.offset)?;
+            if !revealed && self.style.uses_live_capture() {
+                drop(scene.refresh(&self.windows, self.selected, false, false, cache_allowed()));
+            }
+        }
+        if !self.revealed && self.scene.is_some() {
+            let elapsed = self
+                .reveal_started
+                .map_or(PRE_SHOW_WAIT, |started| started.elapsed());
+            let _: bool = self.try_reveal(elapsed)?;
+        }
+        if self.scene.is_some() {
             self.timer(FRAME_MS)?;
         }
         Ok(())
@@ -461,6 +646,7 @@ impl Session {
             // The Desktop entry cannot be closed.
             return Ok(false);
         }
+        evict_cached_preview(PreviewKey::new(window.hwnd, window.pid));
         if capture::live(window) {
             // SAFETY: posting WM_CLOSE requests graceful window close without blocking.
             unsafe {
@@ -495,7 +681,13 @@ impl Session {
                 scene.focus(self.selected, &self.windows[self.selected])?;
                 scene.arrange(self.selected, 0.0)?;
                 if self.style.uses_live_capture() {
-                    let _ = scene.refresh(&self.windows, self.selected, false);
+                    drop(scene.refresh(
+                        &self.windows,
+                        self.selected,
+                        false,
+                        false,
+                        cache_allowed(),
+                    ));
                 }
                 self.scene = Some(scene);
             }
@@ -505,11 +697,26 @@ impl Session {
 
     fn tick(&mut self) -> Result<()> {
         if self.scene.is_none() {
-            self.show()?;
+            self.prepare_scene()?;
+            return self.timer(FRAME_MS);
+        }
+        if !self.revealed {
+            if let Some(scene) = &mut self.scene
+                && self.style.uses_live_capture()
+            {
+                scene.refresh(&self.windows, self.selected, false, false, cache_allowed())?;
+            }
+            let elapsed = self
+                .reveal_started
+                .map_or(PRE_SHOW_WAIT, |started| started.elapsed())
+                .saturating_add(PRE_SHOW_TIMER_SLACK);
+            let _: bool = self.try_reveal(elapsed)?;
+            return self.timer(FRAME_MS);
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
+        let mut has_pending = false;
         if let Some(scene) = &mut self.scene {
             if !self.fade_done
                 && let Some(shown_at) = self.shown_at
@@ -526,17 +733,25 @@ impl Session {
                 scene.arrange(self.selected, self.spring.offset)?;
             }
             let animating = self.spring.offset.abs() > 0.05;
-            if self.style.uses_live_capture() && now >= self.next_capture {
-                scene.refresh(&self.windows, self.selected, animating)?;
-                self.next_capture = now + Duration::from_millis(40);
+            has_pending = scene.has_pending_previews();
+            if self.style.uses_live_capture() && (has_pending || now >= self.next_capture) {
+                scene.refresh(
+                    &self.windows,
+                    self.selected,
+                    animating,
+                    MOTION.get(),
+                    cache_allowed(),
+                )?;
+                self.next_capture = now + Duration::from_millis(LIVE_CAPTURE_MS);
+                has_pending = scene.has_pending_previews();
             }
         }
         let idle_ms = if self.style.uses_live_capture() {
-            40
+            LIVE_CAPTURE_MS as u32
         } else {
             100
         };
-        let needs_fast_tick = self.spring.offset != 0.0 || !self.fade_done;
+        let needs_fast_tick = self.spring.offset != 0.0 || !self.fade_done || has_pending;
         self.timer(if needs_fast_tick { FRAME_MS } else { idle_ms })
     }
 
@@ -563,6 +778,18 @@ fn handle(
     l: LPARAM,
     slot: &mut Option<Session>,
 ) -> Result<Option<CommitAction>> {
+    if msg == WM_DISPLAYCHANGE {
+        clear_preview_cache();
+    }
+    if msg == FRAME_READY {
+        FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+        if ACTIVE.load(Ordering::Acquire)
+            && let Some(session) = slot
+        {
+            session.on_frame_ready()?;
+        }
+        return Ok(None);
+    }
     if msg == NAVIGATE {
         let step = match w as u16 {
             VK_LEFT => Move::Previous,
@@ -656,6 +883,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             NAVIGATE
                 | FINISH
                 | CLOSE_SELECTED
+                | FRAME_READY
                 | WM_TIMER
                 | WM_CLOSE
                 | WM_DISPLAYCHANGE
@@ -663,10 +891,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 | WM_MBUTTONUP
         )
     {
+        if msg == FRAME_READY {
+            FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
+        }
         let result = SESSION.with(|state| {
             // COM calls may pump messages. Never borrow or destroy a scene reentrantly.
             let Ok(mut slot) = state.try_borrow_mut() else {
-                if msg != WM_TIMER {
+                if msg != WM_TIMER && msg != FRAME_READY {
                     // SAFETY: these private commands contain only scalar values.
                     unsafe {
                         PostMessageW(hwnd, msg, w, l);
