@@ -110,6 +110,8 @@ impl DockState {
         &mut self,
         key: String,
         surface: IDCompositionSurface,
+        surface_px: u32,
+        requested_px: u32,
         raw: Option<RawIcon>,
         upgrade_prefix_len: usize,
     ) {
@@ -133,6 +135,8 @@ impl DockState {
             key,
             LoadedIconSurface {
                 surface,
+                surface_px: surface_px.max(1),
+                requested_px: requested_px.max(1),
                 generation,
                 upgrade_prefix_len,
                 raw,
@@ -305,7 +309,14 @@ impl DockState {
                     icon_cache::ICON_PX,
                     icon_cache::ICON_PX,
                 ) {
-                    self.insert_loaded_icon_surface(key, surface, Some(image.clone()), 0);
+                    self.insert_loaded_icon_surface(
+                        key,
+                        surface,
+                        icon_cache::ICON_PX,
+                        icon_cache::ICON_PX,
+                        Some(image.clone()),
+                        0,
+                    );
                     changed = true;
                 }
             } else if self.icon_surfaces.remove(&key).is_some() {
@@ -321,7 +332,8 @@ impl DockState {
     pub(crate) fn request_missing_icons(&mut self) {
         crate::platform::live_tray::subscribe_updates(self.hwnd, WM_APP_ICONS);
         let now = Instant::now();
-        let mut requested: Vec<(String, Vec<String>, Option<isize>)> = Vec::with_capacity(
+        let target_px = self.dock_icon_target_px();
+        let mut requested: Vec<(String, Vec<String>, Option<isize>, u32)> = Vec::with_capacity(
             self.slots.len() + self.tray_pin_visuals.len() + self.stack_visuals.len(),
         );
         for slot in &self.slots {
@@ -336,7 +348,7 @@ impl DockState {
                 Vec::new()
             };
             let primary_key = key.into_owned();
-            requested.push((primary_key.clone(), candidates, slot.rep_hwnd));
+            requested.push((primary_key.clone(), candidates, slot.rep_hwnd, target_px));
             // Mosaic members 2-4 load through the same cache/worker path;
             // member 1 is the slot's own icon above. Identical keys (two
             // members sharing an executable) collapse to one load.
@@ -359,7 +371,7 @@ impl DockState {
                 } else {
                     Vec::new()
                 };
-                requested.push((member_key, member_candidates, member.rep_hwnd));
+                requested.push((member_key, member_candidates, member.rep_hwnd, target_px));
             }
         }
         for pin in self
@@ -386,22 +398,26 @@ impl DockState {
                     candidates.push(pin.clone());
                 }
                 if !candidates.is_empty() {
-                    requested.push((pin.clone(), candidates, None));
+                    requested.push((pin.clone(), candidates, None, icon_cache::ICON_PX));
                 }
             }
         }
         for sv in &self.stack_visuals {
             if !sv.path.is_empty() {
-                requested.push((sv.path.clone(), vec![sv.path.clone()], None));
+                requested.push((sv.path.clone(), vec![sv.path.clone()], None, target_px));
             }
         }
 
         let mut missing: Vec<IconLoadRequest> = Vec::new();
-        for (key, candidates, rep_hwnd) in requested {
+        for (key, candidates, rep_hwnd, size_px) in requested {
             // Window-keyed icons must be obtained from their own HWND first.
             // A cached executable icon might otherwise hide a Chrome profile badge.
             if key.starts_with("hwnd:") && rep_hwnd.is_some() {
-                if !self.icon_surfaces.contains_key(&key)
+                let needs_load = self
+                    .icon_surfaces
+                    .get(&key)
+                    .is_none_or(|loaded| loaded.requested_px != size_px);
+                if needs_load
                     && IconRetryState::should_attempt(self.icon_retries.get(&key), &candidates, now)
                     && self.in_flight_icons.insert(key.clone())
                 {
@@ -409,18 +425,21 @@ impl DockState {
                         key,
                         candidates,
                         rep_hwnd,
+                        size_px,
                     });
                 }
                 continue;
             }
-            if let Some(loaded) = self.icon_surfaces.get(&key) {
+            if let Some(loaded) = self.icon_surfaces.get(&key)
+                && loaded.requested_px == size_px
+            {
                 let prefix_len = loaded.upgrade_prefix_len.min(candidates.len());
                 if prefix_len == 0 {
                     continue;
                 }
                 let upgrade_candidates = candidates[..prefix_len].to_vec();
                 match probe_cached_icon_candidates(&upgrade_candidates, |cand| {
-                    icon_cache::read_cached_raw(cand).and_then(|raw| {
+                    icon_cache::read_cached_raw_sized(cand, size_px).and_then(|raw| {
                         self.dcomp
                             .create_app_icon_surface(&raw)
                             .ok()
@@ -428,16 +447,20 @@ impl DockState {
                     })
                 }) {
                     IconCacheProbe::PrimaryHit((surf, raw)) => {
-                        self.insert_loaded_icon_surface(key, surf, Some(raw), 0);
+                        let surf_px = raw.width.max(1);
+                        self.insert_loaded_icon_surface(key, surf, surf_px, size_px, Some(raw), 0);
                         continue;
                     }
                     IconCacheProbe::FallbackHit {
                         surface: (surface, raw),
                         upgrade_prefix_len,
                     } => {
+                        let surf_px = raw.width.max(1);
                         self.insert_loaded_icon_surface(
                             key.clone(),
                             surface,
+                            surf_px,
+                            size_px,
                             Some(raw),
                             upgrade_prefix_len,
                         );
@@ -449,6 +472,7 @@ impl DockState {
                                 key,
                                 candidates: higher,
                                 rep_hwnd: None,
+                                size_px,
                             });
                         }
                         continue;
@@ -464,6 +488,7 @@ impl DockState {
                                 key,
                                 candidates: upgrade_candidates,
                                 rep_hwnd: None,
+                                size_px,
                             });
                         }
                         continue;
@@ -472,7 +497,7 @@ impl DockState {
             }
             // Fast synchronous hit from memory/disk cache before spawning a worker.
             match probe_cached_icon_candidates(&candidates, |cand| {
-                icon_cache::read_cached_raw(cand).and_then(|raw| {
+                icon_cache::read_cached_raw_sized(cand, size_px).and_then(|raw| {
                     self.dcomp
                         .create_app_icon_surface(&raw)
                         .ok()
@@ -480,16 +505,20 @@ impl DockState {
                 })
             }) {
                 IconCacheProbe::PrimaryHit((surf, raw)) => {
-                    self.insert_loaded_icon_surface(key, surf, Some(raw), 0);
+                    let surf_px = raw.width.max(1);
+                    self.insert_loaded_icon_surface(key, surf, surf_px, size_px, Some(raw), 0);
                     continue;
                 }
                 IconCacheProbe::FallbackHit {
                     surface: (surface, raw),
                     upgrade_prefix_len,
                 } => {
+                    let surf_px = raw.width.max(1);
                     self.insert_loaded_icon_surface(
                         key.clone(),
                         surface,
+                        surf_px,
+                        size_px,
                         Some(raw),
                         upgrade_prefix_len,
                     );
@@ -504,6 +533,7 @@ impl DockState {
                             key,
                             candidates: upgrade_candidates,
                             rep_hwnd: None,
+                            size_px,
                         });
                     }
                     continue;
@@ -518,6 +548,7 @@ impl DockState {
                     key,
                     candidates,
                     rep_hwnd,
+                    size_px,
                 });
             }
         }
@@ -532,13 +563,14 @@ impl DockState {
             .spawn(move || {
                 let mut results = Vec::with_capacity(missing.len());
                 for req in missing {
+                    let size_px = req.size_px;
                     let window_icon = || {
-                        req.rep_hwnd.filter(|&hwnd| hwnd != 0).and_then(|hwnd| {
-                            icon_cache::extract_hwnd_icon_bgra(hwnd, icon_cache::ICON_PX)
-                        })
+                        req.rep_hwnd
+                            .filter(|&hwnd| hwnd != 0)
+                            .and_then(|hwnd| icon_cache::extract_hwnd_icon_bgra(hwnd, size_px))
                     };
                     let candidate_icon =
-                        || icon_cache::resolve_first_valid(&req.candidates, icon_cache::ICON_PX);
+                        || icon_cache::resolve_first_valid(&req.candidates, size_px);
                     let resolved = if req.key.starts_with("hwnd:") {
                         window_icon().or_else(candidate_icon)
                     } else {
@@ -558,7 +590,7 @@ impl DockState {
                                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
                                 && let Some(icon) = icon_cache::resolve_first_valid(
                                     std::slice::from_ref(c),
-                                    icon_cache::ICON_PX,
+                                    size_px,
                                 )
                             {
                                 return Some(icon);
@@ -574,6 +606,7 @@ impl DockState {
                     results.push(IconLoadResult {
                         key: req.key,
                         signature: req.candidates,
+                        requested_px: size_px,
                         icon: resolved,
                     });
                 }
@@ -608,7 +641,15 @@ impl DockState {
                 if let Some(raw) = item.icon
                     && let Ok(surface) = self.dcomp.create_app_icon_surface(&raw)
                 {
-                    self.insert_loaded_icon_surface(item.key, surface, Some(raw), 0);
+                    let surf_px = raw.width.max(1);
+                    self.insert_loaded_icon_surface(
+                        item.key,
+                        surface,
+                        surf_px,
+                        item.requested_px,
+                        Some(raw),
+                        0,
+                    );
                 } else {
                     let next = IconRetryState::record_failure(
                         self.icon_retries.get(&item.key),

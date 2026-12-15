@@ -558,6 +558,8 @@ impl DockState {
             let loaded_icon = self.icon_surfaces.get(source_ref);
             let has_real_icon = loaded_icon.is_some();
             let surface_gen = loaded_icon.map_or(0, |entry| entry.generation);
+            let primary_icon_px =
+                loaded_icon.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self.slot_visuals[idx].bound_source != source_ref
                 || self.slot_visuals[idx].bound_has_icon != has_real_icon
                 || self.slot_visuals[idx].bound_surface_gen != surface_gen
@@ -654,7 +656,6 @@ impl DockState {
                 let pri_cx = base_cx;
                 let pri_cy = base_cy;
                 let (ix, iy) = (pri_cx - pri_w * 0.5, pri_cy - pri_h * 0.5);
-                let icon_px = icon_cache::ICON_PX as f32;
 
                 let mosaic_cells = group_mosaic_cells(mosaic_count);
                 let cell_rect = |cell: MosaicCell| {
@@ -667,31 +668,35 @@ impl DockState {
                         ch,
                     )
                 };
-                let place_cell = |node: &VisualNode, rect: (f32, f32, f32, f32)| {
-                    let (cx0, cy0, cw, ch) = rect;
-                    let w = cw * glyph_scale;
-                    let h = ch * glyph_scale;
-                    let x = cx0 + cw * (1.0 - glyph_scale) * 0.5;
-                    let y = cy0 + ch * (1.0 - glyph_scale) * 0.5;
-                    node.set_opacity(desired_opacity);
-                    node.set_rotated_transform(
-                        w * dpi / icon_px,
-                        h * dpi / icon_px,
-                        x * dpi,
-                        y * dpi,
-                        pose.angle_degrees,
-                        ((x + w * 0.5) * dpi, (y + h * 0.5) * dpi),
-                    );
-                };
+                let place_cell =
+                    |node: &VisualNode, rect: (f32, f32, f32, f32), cell_icon_px: f32| {
+                        let (cx0, cy0, cw, ch) = rect;
+                        let w = cw * glyph_scale;
+                        let h = ch * glyph_scale;
+                        let x = cx0 + cw * (1.0 - glyph_scale) * 0.5;
+                        let y = cy0 + ch * (1.0 - glyph_scale) * 0.5;
+                        node.set_opacity(desired_opacity);
+                        node.set_rotated_transform(
+                            w * dpi / cell_icon_px,
+                            h * dpi / cell_icon_px,
+                            x * dpi,
+                            y * dpi,
+                            pose.angle_degrees,
+                            ((x + w * 0.5) * dpi, (y + h * 0.5) * dpi),
+                        );
+                    };
 
                 if in_mosaic {
                     // Member 2 uses the secondary visual, members 3 and 4 use dedicated cells.
+                    let mut member_icon_px = [icon_cache::ICON_PX as f32; 4];
                     for member_idx in 1..mosaic_count {
                         let member = &self.slots[idx].group_members[member_idx];
                         let key = group_member_icon_key(member).unwrap_or_default();
                         let loaded = self.icon_surfaces.get(key.as_ref());
                         let has_icon = loaded.is_some();
                         let generation = loaded.map_or(0, |entry| entry.generation);
+                        member_icon_px[member_idx] = loaded
+                            .map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
                         let sv = &self.slot_visuals[idx];
                         let bound = if member_idx == 1 {
                             (
@@ -740,14 +745,14 @@ impl DockState {
                         self.slot_visuals[idx].secondary_icon.as_ref(),
                     ) {
                         let rect = cell_rect(*cell);
-                        place_cell(sec_node, rect);
+                        place_cell(sec_node, rect, member_icon_px[1]);
                     }
                     for (cell_i, cell_vis) in self.slot_visuals[idx].mosaic_cells.iter().enumerate()
                     {
                         match mosaic_cells.get(cell_i + 2).zip(cell_vis.icon.as_ref()) {
                             Some((cell, node)) => {
                                 let rect = cell_rect(*cell);
-                                place_cell(node, rect);
+                                place_cell(node, rect, member_icon_px[cell_i + 2]);
                             }
                             None => {
                                 if let Some(node) = &cell_vis.icon {
@@ -783,8 +788,8 @@ impl DockState {
                     (icon_y0 + icon_h0 * 0.5) * dpi,
                 );
                 self.slot_visuals[idx].icon.set_rotated_transform(
-                    icon_width_px / icon_px,
-                    icon_height_px / icon_px,
+                    icon_width_px / primary_icon_px,
+                    icon_height_px / primary_icon_px,
                     icon_x_px,
                     icon_y_px,
                     pose.angle_degrees,
@@ -1522,10 +1527,10 @@ impl DockState {
         {
             let source = slot_icon_key(slot).map(Cow::into_owned).unwrap_or_default();
             let label = slot.label.clone();
-            let surface_gen = self
-                .icon_surfaces
-                .get(&source)
-                .map_or(0, |entry| entry.generation);
+            let loaded_ghost = self.icon_surfaces.get(&source);
+            let surface_gen = loaded_ghost.map_or(0, |entry| entry.generation);
+            let ghost_icon_px =
+                loaded_ghost.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self
                 .drag_ghost_source
                 .as_ref()
@@ -1558,7 +1563,7 @@ impl DockState {
                 let bottom = rest_bottom + (raised_bottom - rest_bottom) * ghost_lift;
                 (x, bottom - ghost_dim)
             };
-            let s = (ghost_dim * dpi) / icon_cache::ICON_PX as f32;
+            let s = (ghost_dim * dpi) / ghost_icon_px;
             self.drag_ghost.set_transform(s, s, gx * dpi, gy * dpi);
             // The shadow keeps the raised footprint, so its surface is never
             // re-rasterized while the ghost grows; only its opacity follows the lift.
@@ -1578,10 +1583,10 @@ impl DockState {
                 .get(stack_idx)
                 .map(|visual| (visual.path.clone(), visual.label.clone()))
         {
-            let surface_gen = self
-                .icon_surfaces
-                .get(&source)
-                .map_or(0, |entry| entry.generation);
+            let loaded_stack_ghost = self.icon_surfaces.get(&source);
+            let surface_gen = loaded_stack_ghost.map_or(0, |entry| entry.generation);
+            let stack_ghost_icon_px = loaded_stack_ghost
+                .map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self
                 .drag_ghost_source
                 .as_ref()
@@ -1602,7 +1607,7 @@ impl DockState {
                 sm.vp_left + dim * 0.5,
                 (sm.vp_right - dim * 0.5).max(sm.vp_left),
             );
-            let s = (dim * glyph_scale * dpi) / icon_cache::ICON_PX as f32;
+            let s = (dim * glyph_scale * dpi) / stack_ghost_icon_px;
             if vertical {
                 let (ghost_x, ghost_y) = axis.point(
                     drag_cx - dim * glyph_scale * 0.5,

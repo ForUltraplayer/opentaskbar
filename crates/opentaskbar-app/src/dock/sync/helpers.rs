@@ -27,6 +27,8 @@ impl DockState {
                 .or_else(|| self.icon_surfaces.get(path));
             let has_icon = loaded.is_some();
             let surface_gen = loaded.map_or(0, |entry| entry.generation);
+            let tray_icon_px =
+                loaded.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self.tray_pin_visuals[index].source != *path
                 || self.tray_pin_visuals[index].has_icon != has_icon
                 || self.tray_pin_visuals[index].bound_surface_gen != surface_gen
@@ -107,7 +109,7 @@ impl DockState {
                 visual.bg.hide();
             }
             let dim = base * 0.64 * visual.hover_scale * visual.press_scale;
-            let scale = dim * dpi / icon_cache::ICON_PX as f32;
+            let scale = dim * dpi / tray_icon_px;
             let (icon_x, icon_y) = axis.point(
                 main_center - dim * 0.5,
                 cross_center - dim * 0.5 + cross_shift,
@@ -138,7 +140,6 @@ impl DockState {
         let base = self.size_profile().cell;
         let (_, icon_base_bottom, _) =
             app_icon_vertical_metrics(pill.1, pill.3 - pill.1, icon_size);
-        let icon_px = icon_cache::ICON_PX as f32;
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
         } else {
@@ -149,6 +150,8 @@ impl DockState {
             let loaded = self.icon_surfaces.get(&path);
             let has_icon = loaded.is_some();
             let surface_gen = loaded.map_or(0, |entry| entry.generation);
+            let stack_icon_px =
+                loaded.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self.stack_visuals[index].bound_source != path
                 || self.stack_visuals[index].bound_has_icon != has_icon
                 || self.stack_visuals[index].bound_surface_gen != surface_gen
@@ -215,8 +218,8 @@ impl DockState {
                 cross_icon_center - dim * glyph_scale * 0.5,
             );
             visual.icon.set_transform(
-                dim * glyph_scale * dpi / icon_px,
-                dim * glyph_scale * dpi / icon_px,
+                dim * glyph_scale * dpi / stack_icon_px,
+                dim * glyph_scale * dpi / stack_icon_px,
                 icon_x * dpi,
                 icon_y * dpi,
             );
