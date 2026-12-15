@@ -1,10 +1,15 @@
 //! Window-only capture. Never fall back to sampling the desktop behind a protected window.
 use std::mem::ManuallyDrop;
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
+use super::cache::{self, PreviewKey};
 use crate::design::{d2d::d2d_rect as rect, spatial_glass};
-use crate::dock::dcomp::{DcompEngine, color_rgba};
+use crate::dock::dcomp::{DcompEngine, bgra_upload_pitch, color_rgba};
 use opentaskbar_shell::tracker::RunningWindow;
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -18,16 +23,17 @@ use windows::Win32::System::WinRT::{
     Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
     Graphics::Capture::IGraphicsCaptureItemInterop,
 };
-use windows::core::{Interface, Result, factory};
+use windows::core::{IInspectable, Interface, Result, factory};
 use windows_numerics::{Matrix3x2, Vector2};
 use windows_sys::Win32::{
     Foundation::{HWND as RawHwnd, RECT as RawRect, SIZE},
     Graphics::Dwm::{
         DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
-        DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
-        DwmUpdateThumbnailProperties,
+        DWMWA_CLOAKED, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
+        DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
     },
     Graphics::Gdi::{COLOR_DESKTOP, GetSysColor},
+    System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetClassNameW,
         GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
@@ -37,25 +43,85 @@ use windows_sys::Win32::{
     },
 };
 
-pub(super) fn live(window: &RunningWindow) -> bool {
+fn live_key(hwnd: usize, expected_pid: u32) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
     let mut pid = 0;
     // SAFETY: read-only Win32 queries with caller-owned output storage.
     unsafe {
-        GetWindowThreadProcessId(window.hwnd as _, &raw mut pid) != 0
-            && pid == window.pid
-            && IsWindowVisible(window.hwnd as _) != 0
+        GetWindowThreadProcessId(hwnd as RawHwnd, &raw mut pid) != 0
+            && pid == expected_pid
+            && IsWindowVisible(hwnd as RawHwnd) != 0
+    }
+}
+
+fn is_cloaked(hwnd: RawHwnd) -> bool {
+    let mut cloaked: u32 = 0;
+    // SAFETY: read-only DWM attribute query into caller-owned u32.
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            std::ptr::from_mut(&mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    hr == 0 && cloaked != 0
+}
+
+pub(super) fn live(window: &RunningWindow) -> bool {
+    live_key(window.hwnd, window.pid)
+}
+
+pub(super) fn available_key(key: PreviewKey) -> bool {
+    let mut affinity = 0;
+    // SAFETY: read-only queries. Minimized (`IsIconic`) windows are supported via
+    // an offscreen DWM thumbnail host in `Capture::start`, while cloaked windows
+    // cannot produce live frames and are excluded. On systems that cannot report
+    // affinity WGC still enforces exclusion and we reject empty frames before display.
+    unsafe {
+        live_key(key.hwnd, key.pid)
+            && !is_cloaked(key.hwnd as RawHwnd)
+            && (GetWindowDisplayAffinity(key.hwnd as RawHwnd, &raw mut affinity) == 0
+                || affinity == 0)
     }
 }
 
 pub(super) fn available(window: &RunningWindow) -> bool {
-    let mut affinity = 0;
-    // SAFETY: read-only queries. Minimized (`IsIconic`) windows are supported via
-    // an offscreen DWM thumbnail host in `Capture::start`. On systems that cannot
-    // report affinity WGC still enforces exclusion and we reject empty frames before display.
-    unsafe {
-        live(window)
-            && (GetWindowDisplayAffinity(window.hwnd as _, &raw mut affinity) == 0 || affinity == 0)
+    available_key(PreviewKey::new(window.hwnd, window.pid))
+}
+
+/// Returns the non-minimized outer dimensions of a live window for cache validation.
+pub(super) fn window_source_size(hwnd: RawHwnd) -> Option<(u32, u32)> {
+    if hwnd.is_null() {
+        return None;
     }
+    // SAFETY: read-only Win32 geometry queries on a caller-supplied handle.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let mut r = RawRect::default();
+        if GetWindowRect(hwnd, &raw mut r) == 0 {
+            return None;
+        }
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        (w > 0 && h > 0).then_some((w as u32, h as u32))
+    }
+}
+
+/// Queries `(memory_load_pct, avail_phys_bytes)` for cache pressure release.
+pub(super) fn system_memory_status() -> Option<(u32, u64)> {
+    // SAFETY: `MEMORYSTATUSEX` is a plain-data C struct and `dwLength` is initialized
+    // before passing it to `GlobalMemoryStatusEx`.
+    let (ok, status) = unsafe {
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        (GlobalMemoryStatusEx(&raw mut status) != 0, status)
+    };
+    ok.then_some((status.dwMemoryLoad, status.ullAvailPhys))
 }
 
 /// Vertical falloff for a mirrored card, in card-local space. The reflection is
@@ -246,9 +312,33 @@ impl Drop for ThumbnailHost {
     }
 }
 
+/// Downscaled premultiplied BGRA8 snapshot produced on the first verified frame
+/// for the in-memory warm preview cache.
+pub(super) struct CapturedSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub source_size: Option<(u32, u32)>,
+}
+
+/// Outcome of polling a capture session for its latest frame.
+pub(super) enum PaintOutcome {
+    /// No frame has been delivered yet.
+    NoFrame,
+    /// A blank or capture-excluded frame arrived; keep waiting.
+    Blank,
+    /// A non-empty frame was painted onto the target composition surface.
+    Painted(Option<CapturedSnapshot>),
+}
+
 pub(super) struct Capture {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
+    frame_token: Option<i64>,
+    /// Armed until the first verified frame is painted so `FrameArrived` wakes the
+    /// UI thread immediately during initial capture without spamming live video frames.
+    notify_armed: Arc<AtomicBool>,
+    source_hwnd: RawHwnd,
     /// Kept alive for minimized windows so DWM continues compositing into it
     /// while WGC captures the offscreen thumbnail host.
     _host: Option<ThumbnailHost>,
@@ -259,6 +349,10 @@ pub(super) struct Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.notify_armed.store(false, Ordering::Release);
+        if let Some(token) = self.frame_token.take() {
+            drop(self.pool.RemoveFrameArrived(token));
+        }
         drop(self.session.Close());
         drop(self.pool.Close());
     }
@@ -266,10 +360,14 @@ impl Drop for Capture {
 
 impl Capture {
     pub fn start(window: &RunningWindow) -> Result<Self> {
-        Self::start_hwnd(window.hwnd as RawHwnd)
+        Self::start_hwnd(window.hwnd as RawHwnd, 2)
     }
 
-    pub fn start_hwnd(raw_hwnd: RawHwnd) -> Result<Self> {
+    pub fn start_snapshot(window: &RunningWindow) -> Result<Self> {
+        Self::start_hwnd(window.hwnd as RawHwnd, 1)
+    }
+
+    pub fn start_hwnd(raw_hwnd: RawHwnd, buffer_count: i32) -> Result<Self> {
         let dxgi: IDXGIDevice = spatial_glass::shared_d3d11_device()?.cast()?;
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         // SAFETY: read-only Win32 query on a live window handle.
@@ -293,13 +391,28 @@ impl Capture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            buffer_count.max(1),
             item.Size()?,
         )?;
+        let notify_armed = Arc::new(AtomicBool::new(true));
+        let armed_cb = Arc::clone(&notify_armed);
+        let frame_token = pool
+            .FrameArrived(
+                &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
+                    if armed_cb.load(Ordering::Acquire) {
+                        super::notify_frame_ready();
+                    }
+                    Ok(())
+                }),
+            )
+            .ok();
         let session = pool.CreateCaptureSession(&item)?;
         let capture = Self {
             session,
             pool,
+            frame_token,
+            notify_armed,
+            source_hwnd: raw_hwnd,
             _host: host,
             verified: false,
         };
@@ -316,7 +429,8 @@ impl Capture {
         mirror: Option<&IDCompositionSurface>,
         surface_w: f32,
         surface_h: f32,
-    ) -> Result<Option<bool>> {
+        capture_snapshot: bool,
+    ) -> Result<PaintOutcome> {
         // Drain any queued older frames so we always paint the most recent one.
         let mut latest: Option<Direct3D11CaptureFrame> = None;
         loop {
@@ -336,9 +450,10 @@ impl Capture {
             }
         }
         let Some(frame) = latest else {
-            return Ok(None);
+            return Ok(PaintOutcome::NoFrame);
         };
         let needs_probe = !self.verified;
+        let want_snapshot = capture_snapshot && !self.verified;
         let result = paint(
             &frame,
             engine,
@@ -347,19 +462,74 @@ impl Capture {
             surface_w,
             surface_h,
             needs_probe,
+            want_snapshot,
+            self.source_hwnd,
         );
         frame.Close()?;
         match result {
-            Ok(true) => {
+            Ok(PaintOutcome::Painted(snapshot)) => {
                 self.verified = true;
-                Ok(Some(true))
+                self.notify_armed.store(false, Ordering::Release);
+                Ok(PaintOutcome::Painted(snapshot))
             }
-            Ok(false) => Ok(Some(false)),
+            Ok(other) => Ok(other),
             Err(e) => Err(e),
         }
     }
 }
 
+/// Renders a downscaled premultiplied BGRA8 bitmap on the GPU and copies it to a small
+/// CPU staging buffer in a single pass.
+fn readback_premultiplied_bgra(
+    engine: &DcompEngine,
+    width: u32,
+    height: u32,
+    draw: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+) -> Result<Vec<u8>> {
+    let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width, height };
+    let mut props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
+            format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+        ..Default::default()
+    };
+    // SAFETY: target and staging bitmaps belong to `dc`; `SetTarget(None)`, `EndDraw`,
+    // and `Unmap` always balance before returning, and pixels are copied out before `Unmap`.
+    unsafe {
+        let dc = engine
+            ._d2d_device
+            .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        let target = dc.CreateBitmap(size, None, 0, &raw const props)?;
+        dc.SetTarget(&target);
+        dc.SetDpi(96.0, 96.0);
+        dc.BeginDraw();
+        dc.Clear(None);
+        let draw_res = draw(&dc);
+        let end_res = dc.EndDraw(None, None);
+        dc.SetTarget(None);
+        draw_res?;
+        end_res?;
+
+        props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        let staging = dc.CreateBitmap(size, None, 0, &raw const props)?;
+        staging.CopyFromBitmap(None, &target, None)?;
+        let row_bytes = (width as usize).saturating_mul(4);
+        let mut bgra = vec![0u8; row_bytes.saturating_mul(height as usize)];
+        let mapped = staging.Map(D2D1_MAP_OPTIONS_READ)?;
+        for (y, dst_row) in bgra.chunks_exact_mut(row_bytes).enumerate() {
+            let src = mapped.bits.add(y * mapped.pitch as usize);
+            dst_row.copy_from_slice(std::slice::from_raw_parts(src, row_bytes));
+        }
+        staging.Unmap()?;
+        Ok(bgra)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint(
     frame: &Direct3D11CaptureFrame,
     engine: &DcompEngine,
@@ -368,7 +538,9 @@ fn paint(
     surface_w: f32,
     surface_h: f32,
     needs_probe: bool,
-) -> Result<bool> {
+    want_snapshot: bool,
+    source_hwnd: RawHwnd,
+) -> Result<PaintOutcome> {
     let size = frame.ContentSize()?;
     let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
     // SAFETY: the WGC frame remains checked out until both draws complete.
@@ -378,7 +550,7 @@ fn paint(
         let desc = texture.GetDesc()?;
         let (w, h) = (size.Width as f32, size.Height as f32);
         if w <= 0.0 || h <= 0.0 || w > desc.Width as f32 || h > desc.Height as f32 {
-            return Ok(false);
+            return Ok(PaintOutcome::Blank);
         }
         let full_src = rect(0.0, 0.0, w, h);
         let draw = |dc: &ID2D1DeviceContext,
@@ -397,22 +569,34 @@ fn paint(
             );
             Ok(())
         };
-        if needs_probe {
-            // Only a tiny GPU-downsampled probe crosses to the CPU on the first frame,
-            // never on every live frame and never a window-sized bitmap.
-            let probe = engine.preview_pixels(12, 8, &mut |dc| {
+        let mut snapshot = None;
+        if needs_probe || want_snapshot {
+            // One GPU-downsampled readback serves both the non-blank verification probe
+            // and the in-memory warm preview cache on the first frame only.
+            let (rw, rh, keep_snapshot) =
+                if want_snapshot && let Some((cw, ch)) = cache::cache_dimensions(w, h) {
+                    (cw, ch, true)
+                } else {
+                    (12, 8, false)
+                };
+            let bgra = readback_premultiplied_bgra(engine, rw, rh, |dc| {
                 draw(
                     dc,
                     full_src,
-                    rect(0.0, 0.0, 12.0, 8.0),
+                    rect(0.0, 0.0, rw as f32, rh as f32),
                     D2D1_INTERPOLATION_MODE_LINEAR,
                 )
             })?;
-            if !probe
-                .pixels()
-                .any(|p| p[3] > 0 && p.0[..3].iter().any(|&c| c > 2))
-            {
-                return Ok(false);
+            if !cache::has_non_blank_content(rw, rh, &bgra) {
+                return Ok(PaintOutcome::Blank);
+            }
+            if keep_snapshot {
+                snapshot = Some(CapturedSnapshot {
+                    width: rw,
+                    height: rh,
+                    bgra,
+                    source_size: window_source_size(source_hwnd),
+                });
             }
         }
         // Center-crop (`cover`) via `src` so the preview fills the entire card edge-to-edge
@@ -441,8 +625,8 @@ fn paint(
             mirror.EndDraw()?;
             result?;
         }
+        Ok(PaintOutcome::Painted(snapshot))
     }
-    Ok(true)
 }
 
 fn window_class_name(hwnd: RawHwnd) -> String {
@@ -589,8 +773,79 @@ fn load_wallpaper_bgra(path: &str) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, bgra))
 }
 
-/// Paints the user's current Windows desktop wallpaper (or solid desktop color)
-/// edge-to-edge into the Desktop card surface.
+/// Paints a premultiplied BGRA8 buffer edge-to-edge (`cover` crop) into a card surface
+/// and optional reflection mirror.
+pub(super) fn paint_bgra(
+    surface: &IDCompositionSurface,
+    mirror: Option<&IDCompositionSurface>,
+    surface_w: f32,
+    surface_h: f32,
+    iw: u32,
+    ih: u32,
+    bgra: &[u8],
+) -> Result<bool> {
+    let Some(pitch) = bgra_upload_pitch(iw, ih, bgra.len()) else {
+        return Ok(false);
+    };
+    let dest = rect(0.0, 0.0, surface_w, surface_h);
+    let (w, h) = (iw as f32, ih as f32);
+    let scale = (surface_w / w).max(surface_h / h);
+    let src_w = (surface_w / scale).min(w);
+    let src_h = (surface_h / scale).min(h);
+    let src_x = (w - src_w) * 0.5;
+    let src_y = (h - src_h) * 0.5;
+    let cover_src = rect(src_x, src_y, src_x + src_w, src_y + src_h);
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
+            format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        ..Default::default()
+    };
+    // SAFETY: `pitch` and `bgra.len()` were validated by `bgra_upload_pitch`; `surface` and
+    // `mirror` are valid composition surfaces drawn within balanced BeginDraw/EndDraw pairs.
+    unsafe {
+        let draw_bmp = |dc: &ID2D1DeviceContext, mode: D2D1_INTERPOLATION_MODE| -> Result<()> {
+            let bmp = dc.CreateBitmap(
+                windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                    width: iw,
+                    height: ih,
+                },
+                Some(bgra.as_ptr().cast()),
+                pitch,
+                &raw const props,
+            )?;
+            dc.DrawBitmap(
+                &bmp,
+                Some(&raw const dest),
+                1.0,
+                mode,
+                Some(&raw const cover_src),
+                None,
+            );
+            Ok(())
+        };
+        let dc = begin(surface)?;
+        let res = draw_bmp(&dc, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+        surface.EndDraw()?;
+        res?;
+        if let Some(mirror) = mirror {
+            let dc = begin(mirror)?;
+            let res = draw_faded(&dc, surface_w, surface_h, || {
+                draw_bmp(&dc, D2D1_INTERPOLATION_MODE_LINEAR)
+            });
+            mirror.EndDraw()?;
+            res?;
+        }
+    }
+    Ok(true)
+}
+
+/// Paints the current desktop wallpaper (or solid desktop color) edge-to-edge into the
+/// Desktop card surface.
 pub(super) fn paint_desktop(
     surface: &IDCompositionSurface,
     mirror: Option<&IDCompositionSurface>,
@@ -598,82 +853,32 @@ pub(super) fn paint_desktop(
     surface_h: f32,
 ) -> Result<bool> {
     let wallpaper = current_wallpaper_path().and_then(|p| load_wallpaper_bgra(&p));
+    if let Some((iw, ih, bgra)) = wallpaper {
+        return paint_bgra(surface, mirror, surface_w, surface_h, iw, ih, &bgra);
+    }
     let dest = rect(0.0, 0.0, surface_w, surface_h);
     // SAFETY: `surface` and `mirror` are valid DComp surfaces drawn within BeginDraw/EndDraw.
     unsafe {
-        if let Some((iw, ih, bgra)) = wallpaper {
-            let (w, h) = (iw as f32, ih as f32);
-            let scale = (surface_w / w).max(surface_h / h);
-            let src_w = (surface_w / scale).min(w);
-            let src_h = (surface_h / scale).min(h);
-            let src_x = (w - src_w) * 0.5;
-            let src_y = (h - src_h) * 0.5;
-            let cover_src = rect(src_x, src_y, src_x + src_w, src_y + src_h);
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
-                    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode:
-                        windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                ..Default::default()
-            };
-            let draw_bmp = |dc: &ID2D1DeviceContext, mode: D2D1_INTERPOLATION_MODE| -> Result<()> {
-                let bmp = dc.CreateBitmap(
-                    windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
-                        width: iw,
-                        height: ih,
-                    },
-                    Some(bgra.as_ptr().cast()),
-                    iw * 4,
-                    &raw const props,
-                )?;
-                dc.DrawBitmap(
-                    &bmp,
-                    Some(&raw const dest),
-                    1.0,
-                    mode,
-                    Some(&raw const cover_src),
-                    None,
-                );
+        let rgb = GetSysColor(COLOR_DESKTOP);
+        let color = color_rgba(
+            (rgb & 0xFF) as u8,
+            ((rgb >> 8) & 0xFF) as u8,
+            ((rgb >> 16) & 0xFF) as u8,
+            1.0,
+        );
+        let dc = begin(surface)?;
+        let brush = dc.CreateSolidColorBrush(&raw const color, None)?;
+        dc.FillRectangle(&raw const dest, &brush);
+        surface.EndDraw()?;
+        if let Some(mirror) = mirror {
+            let dc = begin(mirror)?;
+            let res = draw_faded(&dc, surface_w, surface_h, || {
+                let brush = dc.CreateSolidColorBrush(&raw const color, None)?;
+                dc.FillRectangle(&raw const dest, &brush);
                 Ok(())
-            };
-            let dc = begin(surface)?;
-            let res = draw_bmp(&dc, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
-            surface.EndDraw()?;
+            });
+            mirror.EndDraw()?;
             res?;
-            if let Some(mirror) = mirror {
-                let dc = begin(mirror)?;
-                let res = draw_faded(&dc, surface_w, surface_h, || {
-                    draw_bmp(&dc, D2D1_INTERPOLATION_MODE_LINEAR)
-                });
-                mirror.EndDraw()?;
-                res?;
-            }
-        } else {
-            let rgb = GetSysColor(COLOR_DESKTOP);
-            let color = color_rgba(
-                (rgb & 0xFF) as u8,
-                ((rgb >> 8) & 0xFF) as u8,
-                ((rgb >> 16) & 0xFF) as u8,
-                1.0,
-            );
-            let dc = begin(surface)?;
-            let brush = dc.CreateSolidColorBrush(&raw const color, None)?;
-            dc.FillRectangle(&raw const dest, &brush);
-            surface.EndDraw()?;
-            if let Some(mirror) = mirror {
-                let dc = begin(mirror)?;
-                let res = draw_faded(&dc, surface_w, surface_h, || {
-                    let brush = dc.CreateSolidColorBrush(&raw const color, None)?;
-                    dc.FillRectangle(&raw const dest, &brush);
-                    Ok(())
-                });
-                mirror.EndDraw()?;
-                res?;
-            }
         }
     }
     Ok(true)

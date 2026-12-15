@@ -365,6 +365,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     // the anchor lookup and worker spawn belong to the UI-thread handler.
     let dock_src = concat!(
         include_str!("atmosphere_motif_test.rs"),
+        include_str!("alt_tab_3d/cache.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
         include_str!("alt_tab_3d/mod.rs"),
@@ -2053,6 +2054,7 @@ fn profile_widget_ids_match_canonically() {
 /// must not truncate every file that follows it in the concatenation.
 fn dock_production_sources() -> String {
     [
+        include_str!("alt_tab_3d/cache.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
         include_str!("alt_tab_3d/mod.rs"),
