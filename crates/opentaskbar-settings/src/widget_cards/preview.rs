@@ -376,8 +376,18 @@ fn preview_spec(
         }
         _ => {}
     }
+    let spec = runtime.chip_spec(id, settings, is_dark);
+    with_preview_fixtures(runtime, id, settings, is_dark, spec)
+}
+
+fn with_preview_fixtures(
+    runtime: &widgets::WidgetRuntime,
+    id: &str,
+    settings: &DockSettings,
+    is_dark: bool,
+    mut spec: WidgetChipSpec,
+) -> (WidgetChipSpec, ChipPaintData) {
     let pal = opentaskbar_design::active_palette(is_dark);
-    let mut spec = runtime.chip_spec(id, settings, is_dark);
     match &mut spec {
         WidgetChipSpec::IslandDevPill {
             icon,
@@ -828,12 +838,7 @@ mod tests {
         ));
         assert!(matches!(
             spec("battery"),
-            WidgetChipSpec::BatteryLiquid {
-                present: true,
-                percent: 78,
-                charging: true,
-                ..
-            }
+            WidgetChipSpec::BatteryLiquid { present: true, .. }
         ));
         assert!(
             matches!(spec("stats"), WidgetChipSpec::SystemStats { columns } if columns.iter().any(|c| c.ratio > 0.0))
@@ -844,6 +849,39 @@ mod tests {
         assert_eq!(source.global_widget_density, WidgetDensityMode::Compact);
         assert!(!source.brightness_show_percent());
         assert!(widgets::setting_bool(&source, "WeatherCompactMode", false));
+    }
+
+    #[test]
+    fn battery_preview_only_fills_in_for_missing_hardware() {
+        let settings = DockSettings::default();
+        let runtime = preview_runtime(&settings);
+        let battery = |present| {
+            let spec = WidgetChipSpec::BatteryLiquid {
+                present,
+                percent: 0,
+                charging: false,
+                wave_phase: 0.0,
+            };
+            with_preview_fixtures(&runtime, "battery", &settings, true, spec).0
+        };
+        assert!(matches!(
+            battery(false),
+            WidgetChipSpec::BatteryLiquid {
+                present: true,
+                percent: 78,
+                charging: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            battery(true),
+            WidgetChipSpec::BatteryLiquid {
+                present: true,
+                percent: 0,
+                charging: false,
+                ..
+            }
+        ));
     }
 
     #[test]

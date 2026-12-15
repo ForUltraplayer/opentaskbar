@@ -1331,6 +1331,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../../opentaskbar-settings/src/model/state.rs"),
         include_str!("../../opentaskbar-settings/src/plainui_theme.rs"),
         include_str!("../../opentaskbar-settings/src/render.rs"),
+        include_str!("../../opentaskbar-settings/src/search_motion.rs"),
         include_str!("../../opentaskbar-settings/src/theme_editor.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/ai_drawer.rs"),
