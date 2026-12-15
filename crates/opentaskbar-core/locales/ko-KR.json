@@ -727,7 +727,13 @@
     "StockPeriodToday": "오늘",
     "StockPeriodPastWeek": "지난주",
     "StockPeriodPastMonth": "지난달",
-    "StockPeriodPastYear": "지난해"
+    "StockPeriodPastYear": "지난해",
+    "PeriodAfterToday": "오늘 이후",
+    "PeriodDayOfWeek": "요일",
+    "PeriodDayOfYear": "연중 일수",
+    "PeriodWeekdaysLeft": "남은 평일",
+    "PeriodWeekendsLeft": "남은 주말",
+    "TimedWidgetResume": "계속"
   },
   "widgets": {
     "IslandDoNotDisturb": "ë°©í´ ê¸ì§",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "앞섬 / 뒤처짐",
     "DeveloperLastWeeksCount": "최근 {0}주",
     "DeveloperContributionsTotal": "기여 {0}회",
-    "EmailInboxDetails": "계정 세부정보"
+    "EmailInboxDetails": "계정 세부정보",
+    "CalendarNotesHeading": "{0} · 메모",
+    "CalendarAddAction": "추가",
+    "FocusShortBreak": "짧은 휴식",
+    "FocusLongBreak": "긴 휴식",
+    "FocusRoundProgress": "집중 라운드 {0} / {1}",
+    "TimerDurationMinutes": "시간(분)",
+    "TimerDurationInvalid": "1에서 1440 사이의 정수 분을 입력하세요.",
+    "StopwatchLapTime": "랩 타임",
+    "StopwatchTotalTime": "합계",
+    "StopwatchLapSummary": "가장 빠른 랩 {0} · {1}  /  평균 {2}",
+    "QuickNotesIndex": "메모 {0} / {1}",
+    "TodoCompletedCount": "완료됨 ({0})"
   },
   "common": {
     "SearchButtonColor": "검색 아이콘 색",

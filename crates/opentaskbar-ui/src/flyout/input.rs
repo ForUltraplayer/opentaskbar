@@ -427,6 +427,13 @@ impl FlyoutState<'_> {
                 let next_value = match block {
                     FlyoutBlock::TextInput { id, value, .. }
                     | FlyoutBlock::TextArea { id, value, .. }
+                    | FlyoutBlock::NotePaperEditor { id, value, .. }
+                    | FlyoutBlock::InlineAddRow {
+                        input_id: id,
+                        value,
+                        ..
+                    }
+                    | FlyoutBlock::InlineNumberInput { id, value, .. }
                         if *id == *editing =>
                     {
                         Some(value)
@@ -438,6 +445,13 @@ impl FlyoutState<'_> {
                         self.spec.blocks.iter_mut().find_map(|block| match block {
                             FlyoutBlock::TextInput { id, value, .. }
                             | FlyoutBlock::TextArea { id, value, .. }
+                            | FlyoutBlock::NotePaperEditor { id, value, .. }
+                            | FlyoutBlock::InlineAddRow {
+                                input_id: id,
+                                value,
+                                ..
+                            }
+                            | FlyoutBlock::InlineNumberInput { id, value, .. }
                                 if id == editing =>
                             {
                                 Some(value)
@@ -463,7 +477,7 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .copied();
         let s = |v: f32| (v * self.dpi).round() as i32;
-        let pad = s(FLYOUT_PAD_DIPS);
+        let pad = s(flyout_pad_dips(&next));
         let margin = s(10.0);
         let work_w = (self.screen.right - self.screen.left - 2 * margin).max(1);
         let width_px = resolve_flyout_width_px(next.width_dips, work_w, self.dpi);
@@ -600,9 +614,28 @@ impl FlyoutState<'_> {
 
     /// Focus a C2 `TextInput` in place; the buffer starts from the block's current value.
     pub(crate) fn begin_editing(&mut self, id: u32) {
+        if self.spec.blocks.iter().any(|block| {
+            matches!(
+                block,
+                FlyoutBlock::InlineNumberInput { id: bid, disabled: true, .. } if *bid == id
+            )
+        }) {
+            return;
+        }
         let initial = self.spec.blocks.iter().find_map(|block| match block {
             FlyoutBlock::TextInput { id: bid, value, .. } if *bid == id => Some(value.clone()),
             FlyoutBlock::TextArea { id: bid, value, .. } if *bid == id => Some(value.clone()),
+            FlyoutBlock::NotePaperEditor { id: bid, value, .. } if *bid == id => {
+                Some(value.clone())
+            }
+            FlyoutBlock::InlineAddRow {
+                input_id: bid,
+                value,
+                ..
+            } if *bid == id => Some(value.clone()),
+            FlyoutBlock::InlineNumberInput { id: bid, value, .. } if *bid == id => {
+                Some(value.clone())
+            }
             _ => None,
         });
         if let Some(value) = initial {
@@ -623,30 +656,58 @@ impl FlyoutState<'_> {
         let Some(id) = self.editing.as_ref().map(|(id, _)| *id) else {
             return;
         };
+        let is_number = self.spec.blocks.iter().any(|block| {
+            matches!(
+                block,
+                FlyoutBlock::InlineNumberInput { id: bid, .. } if *bid == id
+            )
+        });
+        let is_add_row = self.spec.blocks.iter().any(|block| {
+            matches!(
+                block,
+                FlyoutBlock::InlineAddRow { input_id: bid, .. } if *bid == id
+            )
+        });
         let numeric = self.spec.blocks.iter().any(|block| {
             matches!(
                 block,
                 FlyoutBlock::TextInput { id: bid, numeric: true, .. } if *bid == id
             )
         });
-        let max_chars = self
-            .spec
-            .blocks
-            .iter()
-            .find_map(|block| match block {
-                FlyoutBlock::TextArea {
-                    id: bid, max_chars, ..
-                } if *bid == id => Some(*max_chars),
-                _ => None,
-            })
-            .unwrap_or(MAX_TEXT_CHARS);
-        let changed = self
-            .editing
-            .as_mut()
-            .is_some_and(|(_, buf)| push_char(buf, ch, numeric, max_chars));
+        let max_chars = if is_number {
+            6
+        } else if is_add_row {
+            400
+        } else {
+            self.spec
+                .blocks
+                .iter()
+                .find_map(|block| match block {
+                    FlyoutBlock::TextArea {
+                        id: bid, max_chars, ..
+                    }
+                    | FlyoutBlock::NotePaperEditor {
+                        id: bid, max_chars, ..
+                    } if *bid == id => Some(*max_chars),
+                    _ => None,
+                })
+                .unwrap_or(MAX_TEXT_CHARS)
+        };
+        let changed = self.editing.as_mut().is_some_and(|(_, buf)| {
+            if is_number {
+                if ch.is_ascii_digit() && buf.chars().count() < 6 {
+                    buf.push(ch);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                push_char(buf, ch, numeric, max_chars)
+            }
+        });
         if changed {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-            self.notify_text_area_change();
+            self.notify_editable_change();
         }
     }
 
@@ -657,6 +718,9 @@ impl FlyoutState<'_> {
         let max_chars = self.spec.blocks.iter().find_map(|block| match block {
             FlyoutBlock::TextArea {
                 id: bid, max_chars, ..
+            }
+            | FlyoutBlock::NotePaperEditor {
+                id: bid, max_chars, ..
             } if *bid == id => Some(*max_chars),
             _ => None,
         });
@@ -666,17 +730,22 @@ impl FlyoutState<'_> {
         {
             buffer.push('\n');
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-            self.notify_text_area_change();
+            self.notify_editable_change();
         }
     }
 
-    fn notify_text_area_change(&mut self) {
+    fn notify_editable_change(&mut self) {
         let Some((id, text)) = self.editing.as_ref() else {
             return;
         };
-        if !self.spec.blocks.iter().any(
-            |block| matches!(block, FlyoutBlock::TextArea { id: area_id, .. } if area_id == id),
-        ) {
+        let emits_change = self.spec.blocks.iter().any(|block| match block {
+            FlyoutBlock::TextArea { id: area_id, .. }
+            | FlyoutBlock::NotePaperEditor { id: area_id, .. }
+            | FlyoutBlock::InlineNumberInput { id: area_id, .. } => area_id == id,
+            FlyoutBlock::InlineAddRow { input_id, .. } => input_id == id,
+            _ => false,
+        });
+        if !emits_change {
             return;
         }
         let id = *id;
@@ -688,10 +757,14 @@ impl FlyoutState<'_> {
         let Some(id) = self.editing.as_ref().map(|(id, _)| *id) else {
             return false;
         };
-        self.spec
-            .blocks
-            .iter()
-            .any(|block| matches!(block, FlyoutBlock::TextArea { id: bid, .. } if *bid == id))
+        self.spec.blocks.iter().any(|block| {
+            matches!(
+                block,
+                FlyoutBlock::TextArea { id: bid, .. }
+                    | FlyoutBlock::NotePaperEditor { id: bid, .. }
+                    if *bid == id
+            )
+        })
     }
 
     /// Backspace in the active C2 `TextInput` editor.
@@ -700,7 +773,7 @@ impl FlyoutState<'_> {
             && buf.pop().is_some()
         {
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-            self.notify_text_area_change();
+            self.notify_editable_change();
         }
     }
 
@@ -711,7 +784,7 @@ impl FlyoutState<'_> {
         {
             buf.clear();
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-            self.notify_text_area_change();
+            self.notify_editable_change();
         }
     }
 

@@ -71,11 +71,11 @@ fn local_widget_store_publishes_only_after_persistent_write() {
     let todo_spec = todo_spec(&store, &TodoView::default(), true);
     assert!(notes_spec.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::ActionRow { title, .. } if title == "Local note"
+        FlyoutBlock::NoteListRow { title, .. } if title == "Local note"
     )));
     assert!(todo_spec.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::ActionRow { title, .. } if title == "Local task"
+        FlyoutBlock::TaskRow { text, .. } if text == "Local task"
     )));
 
     drop(fs::remove_dir_all(

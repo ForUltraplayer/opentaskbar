@@ -727,7 +727,13 @@
     "StockPeriodToday": "Сегодня",
     "StockPeriodPastWeek": "За неделю",
     "StockPeriodPastMonth": "За месяц",
-    "StockPeriodPastYear": "За год"
+    "StockPeriodPastYear": "За год",
+    "PeriodAfterToday": "После сегодняшнего дня",
+    "PeriodDayOfWeek": "День недели",
+    "PeriodDayOfYear": "День года",
+    "PeriodWeekdaysLeft": "Осталось будних дней",
+    "PeriodWeekendsLeft": "Осталось выходных",
+    "TimedWidgetResume": "Продолжить"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ Ð±ÐµÑÐ¿Ð¾ÐºÐ¾Ð¸ÑÑ",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "Впереди / позади",
     "DeveloperLastWeeksCount": "Последние {0} нед.",
     "DeveloperContributionsTotal": "{0} вкладов",
-    "EmailInboxDetails": "Данные аккаунта"
+    "EmailInboxDetails": "Данные аккаунта",
+    "CalendarNotesHeading": "{0} · Заметки",
+    "CalendarAddAction": "Добавить",
+    "FocusShortBreak": "Короткий перерыв",
+    "FocusLongBreak": "Длинный перерыв",
+    "FocusRoundProgress": "Раунд фокуса {0} / {1}",
+    "TimerDurationMinutes": "Длительность (мин)",
+    "TimerDurationInvalid": "Введите целое число минут от 1 до 1440.",
+    "StopwatchLapTime": "Время круга",
+    "StopwatchTotalTime": "Всего",
+    "StopwatchLapSummary": "Быстрейший круг {0} · {1}  /  Ср. {2}",
+    "QuickNotesIndex": "Заметка {0} / {1}",
+    "TodoCompletedCount": "Выполнено ({0})"
   },
   "common": {
     "SearchButtonColor": "Цвет значка поиска",

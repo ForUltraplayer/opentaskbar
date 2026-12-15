@@ -727,7 +727,13 @@
     "StockPeriodToday": "Hoje",
     "StockPeriodPastWeek": "Última semana",
     "StockPeriodPastMonth": "Último mês",
-    "StockPeriodPastYear": "Último ano"
+    "StockPeriodPastYear": "Último ano",
+    "PeriodAfterToday": "Após hoje",
+    "PeriodDayOfWeek": "Dia da semana",
+    "PeriodDayOfYear": "Dia do ano",
+    "PeriodWeekdaysLeft": "Dias úteis restantes",
+    "PeriodWeekendsLeft": "Fins de semana restantes",
+    "TimedWidgetResume": "Retomar"
   },
   "widgets": {
     "IslandDoNotDisturb": "Não incomodar",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "À frente / atrás",
     "DeveloperLastWeeksCount": "Últimas {0} semanas",
     "DeveloperContributionsTotal": "{0} contribuições",
-    "EmailInboxDetails": "Detalhes da conta"
+    "EmailInboxDetails": "Detalhes da conta",
+    "CalendarNotesHeading": "{0} · Notas",
+    "CalendarAddAction": "Adicionar",
+    "FocusShortBreak": "Pausa curta",
+    "FocusLongBreak": "Pausa longa",
+    "FocusRoundProgress": "Rodada de foco {0} / {1}",
+    "TimerDurationMinutes": "Duração (min)",
+    "TimerDurationInvalid": "Insira minutos inteiros entre 1 e 1440.",
+    "StopwatchLapTime": "Tempo de volta",
+    "StopwatchTotalTime": "Total",
+    "StopwatchLapSummary": "Volta mais rápida {0} · {1}  /  Méd. {2}",
+    "QuickNotesIndex": "Nota {0} / {1}",
+    "TodoCompletedCount": "Concluídas ({0})"
   },
   "common": {
     "SearchButtonColor": "Cor do ícone de pesquisa",

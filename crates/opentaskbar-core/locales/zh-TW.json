@@ -727,7 +727,13 @@
     "StockPeriodToday": "今天",
     "StockPeriodPastWeek": "過去一週",
     "StockPeriodPastMonth": "過去一個月",
-    "StockPeriodPastYear": "過去一年"
+    "StockPeriodPastYear": "過去一年",
+    "PeriodAfterToday": "今天之後",
+    "PeriodDayOfWeek": "星期幾",
+    "PeriodDayOfYear": "一年中的第幾天",
+    "PeriodWeekdaysLeft": "剩餘工作日",
+    "PeriodWeekendsLeft": "剩餘週末",
+    "TimedWidgetResume": "繼續"
   },
   "widgets": {
     "IslandDoNotDisturb": "è«å¿ææ¾",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "領先 / 落後",
     "DeveloperLastWeeksCount": "最近 {0} 週",
     "DeveloperContributionsTotal": "{0} 次貢獻",
-    "EmailInboxDetails": "帳戶詳情"
+    "EmailInboxDetails": "帳戶詳情",
+    "CalendarNotesHeading": "{0} · 筆記",
+    "CalendarAddAction": "新增",
+    "FocusShortBreak": "短休息",
+    "FocusLongBreak": "長休息",
+    "FocusRoundProgress": "專注回合 {0} / {1}",
+    "TimerDurationMinutes": "時長（分鐘）",
+    "TimerDurationInvalid": "請輸入 1 到 1440 之間的整數分鐘。",
+    "StopwatchLapTime": "單圈時間",
+    "StopwatchTotalTime": "總計",
+    "StopwatchLapSummary": "最快單圈 {0} · {1}  /  平均 {2}",
+    "QuickNotesIndex": "筆記 {0} / {1}",
+    "TodoCompletedCount": "已完成 ({0})"
   },
   "common": {
     "SearchButtonColor": "搜尋圖示顏色",

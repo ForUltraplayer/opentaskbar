@@ -1100,12 +1100,25 @@ impl WidgetRuntime {
                 show_live!("quicknotes", init.clone(), |ev| match ev {
                     LiveEvent::TextChange { id, text } => {
                         match id {
-                            local_widgets::NOTE_TITLE_ID => view.title = text,
-                            local_widgets::NOTE_BODY_ID => view.body = text,
+                            local_widgets::NOTE_TITLE_ID => {
+                                view.title = text;
+                                view.editor_text =
+                                    local_widgets::join_note_text(&view.title, &view.body);
+                                view.dirty = true;
+                                view.message_key = None;
+                            }
+                            local_widgets::NOTE_BODY_ID => {
+                                let saved_text =
+                                    self.local_widget_store.lock().ok().and_then(|s| {
+                                        let sel = view.selected_id?;
+                                        s.data()?.notes().iter().find(|n| n.id == sel).map(|n| {
+                                            local_widgets::join_note_text(&n.title, &n.body)
+                                        })
+                                    });
+                                view.set_editor_text(text, saved_text.as_deref());
+                            }
                             _ => {}
                         }
-                        view.dirty = true;
-                        view.message_key = None;
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::quick_notes_spec(&store, &view, is_dark)
                         } else {
@@ -1135,12 +1148,15 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Click(local_widgets::NOTE_NEW_ID) => {
                         if view.dirty {
-                            view.message_key = Some("QuickNotesDraftUnsaved");
+                            view.confirm_discard = true;
+                            view.confirm_delete_id = None;
+                            view.message_key = None;
                         } else {
                             view.selected_id = None;
                             view.creating = true;
                             view.title.clear();
                             view.body.clear();
+                            view.editor_text.clear();
                             view.confirm_delete_id = None;
                             view.confirm_discard = false;
                             view.message_key = None;
@@ -1156,6 +1172,7 @@ impl WidgetRuntime {
                         text,
                     } => {
                         view.title = text;
+                        view.editor_text = local_widgets::join_note_text(&view.title, &view.body);
                         view.dirty = true;
                         view.message_key = None;
                         let saved = self
@@ -1178,18 +1195,53 @@ impl WidgetRuntime {
                         id: local_widgets::NOTE_BODY_ID,
                         text,
                     } => {
-                        view.body = text;
-                        view.dirty = true;
-                        view.message_key = None;
-                        let saved = self
-                            .local_widget_store
-                            .lock()
-                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
-                            .and_then(|mut store| {
-                                local_widgets::persist_note_draft(&mut store, &view)
-                            });
-                        if let Err(error) = saved {
-                            view.message_key = Some(local_widgets::error_key(&error));
+                        let (title, body) = local_widgets::split_note_text(&text);
+                        view.editor_text = text;
+                        view.title = title;
+                        view.body = body;
+                        if !view.title.is_empty() {
+                            let save_result = self
+                                .local_widget_store
+                                .lock()
+                                .map_err(|_| {
+                                    std::io::Error::other("local widget data lock poisoned")
+                                })
+                                .and_then(|mut store| {
+                                    store.transact(|data| {
+                                        let note_id = if let Some(note_id) = view.selected_id {
+                                            data.update_note(
+                                                note_id,
+                                                view.title.clone(),
+                                                view.body.clone(),
+                                                local_widgets::current_unix_millis(),
+                                            )?;
+                                            note_id
+                                        } else {
+                                            data.add_note(
+                                                view.title.clone(),
+                                                view.body.clone(),
+                                                local_widgets::current_unix_millis(),
+                                            )?
+                                        };
+                                        data.clear_quick_note_draft();
+                                        Ok(note_id)
+                                    })
+                                });
+                            match save_result {
+                                Ok(note_id) => {
+                                    view.selected_id = Some(note_id);
+                                    view.creating = false;
+                                    view.dirty = false;
+                                    view.editor_text =
+                                        local_widgets::join_note_text(&view.title, &view.body);
+                                    view.confirm_discard = false;
+                                    view.confirm_delete_id = None;
+                                    view.message_key = None;
+                                }
+                                Err(error) => {
+                                    view.message_key = Some(local_widgets::error_key(&error));
+                                }
+                            }
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::quick_notes_spec(&store, &view, is_dark)
@@ -1198,6 +1250,9 @@ impl WidgetRuntime {
                         })
                     }
                     LiveEvent::Click(local_widgets::NOTE_SAVE_ID) => {
+                        let (title, body) = local_widgets::split_note_text(&view.editor_text);
+                        view.title = title;
+                        view.body = body;
                         let save_result = self
                             .local_widget_store
                             .lock()
@@ -1228,11 +1283,46 @@ impl WidgetRuntime {
                                 view.selected_id = Some(note_id);
                                 view.creating = false;
                                 view.dirty = false;
+                                view.editor_text =
+                                    local_widgets::join_note_text(&view.title, &view.body);
                                 view.confirm_discard = false;
                                 view.confirm_delete_id = None;
                                 view.message_key = None;
                             }
                             Err(error) => view.message_key = Some(local_widgets::error_key(&error)),
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::quick_notes_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
+                    LiveEvent::Click(id)
+                        if (local_widgets::NOTE_PIN_ROW_BASE
+                            ..local_widgets::NOTE_PIN_ROW_BASE + 200)
+                            .contains(&id) =>
+                    {
+                        let index = (id - local_widgets::NOTE_PIN_ROW_BASE) as usize;
+                        let result = self
+                            .local_widget_store
+                            .lock()
+                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
+                            .and_then(|mut store| {
+                                let target = store
+                                    .data()
+                                    .and_then(|data| {
+                                        local_widgets::ordered_notes(data).get(index).copied()
+                                    })
+                                    .map(|note| (note.id, !note.pinned));
+                                match target {
+                                    Some((note_id, pin)) => {
+                                        store.transact(|data| data.set_note_pinned(note_id, pin))
+                                    }
+                                    None => Ok(()),
+                                }
+                            });
+                        if let Err(error) = result {
+                            view.message_key = Some(local_widgets::error_key(&error));
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::quick_notes_spec(&store, &view, is_dark)
@@ -1422,6 +1512,18 @@ impl WidgetRuntime {
                     }
                 };
                 show_live!("todo", init.clone(), |ev| match ev {
+                    LiveEvent::TextChange {
+                        id: local_widgets::TASK_ADD_ID,
+                        text,
+                    } => {
+                        view.draft_text = text;
+                        view.message_key = None;
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::todo_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
                     LiveEvent::TextCommit {
                         id: local_widgets::TASK_ADD_ID,
                         text,
@@ -1438,9 +1540,78 @@ impl WidgetRuntime {
                         match result {
                             Ok(task_id) => {
                                 view.selected_id = Some(task_id);
+                                view.draft_text.clear();
                                 view.message_key = None;
                             }
                             Err(error) => view.message_key = Some(local_widgets::error_key(&error)),
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::todo_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
+                    LiveEvent::Click(local_widgets::TASK_ADD_BTN_ID) => {
+                        let text = view.draft_text.clone();
+                        let result = self
+                            .local_widget_store
+                            .lock()
+                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
+                            .and_then(|mut store| {
+                                store.transact(|data| {
+                                    data.add_task(text, local_widgets::current_unix_millis())
+                                })
+                            });
+                        match result {
+                            Ok(task_id) => {
+                                view.selected_id = Some(task_id);
+                                view.draft_text.clear();
+                                view.message_key = None;
+                            }
+                            Err(error) => view.message_key = Some(local_widgets::error_key(&error)),
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::todo_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
+                    LiveEvent::Click(local_widgets::TASK_TOGGLE_COMPLETED_ID) => {
+                        view.show_completed = !view.show_completed;
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::todo_spec(&store, &view, is_dark)
+                        } else {
+                            init.clone()
+                        })
+                    }
+                    LiveEvent::Click(id)
+                        if (local_widgets::TASK_DELETE_ROW_BASE
+                            ..local_widgets::TASK_DELETE_ROW_BASE + 500)
+                            .contains(&id) =>
+                    {
+                        let index = (id - local_widgets::TASK_DELETE_ROW_BASE) as usize;
+                        let result = self
+                            .local_widget_store
+                            .lock()
+                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
+                            .and_then(|mut store| {
+                                let target = store
+                                    .data()
+                                    .and_then(|data| {
+                                        local_widgets::ordered_tasks(data).get(index).copied()
+                                    })
+                                    .map(|task| task.id);
+                                match target {
+                                    Some(task_id) => {
+                                        store.transact(|data| data.delete_task(task_id))
+                                    }
+                                    None => Ok(()),
+                                }
+                            });
+                        if let Err(error) = result {
+                            view.message_key = Some(local_widgets::error_key(&error));
+                        } else {
+                            view.message_key = None;
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::todo_spec(&store, &view, is_dark)
@@ -1533,14 +1704,31 @@ impl WidgetRuntime {
                             .contains(&id) =>
                     {
                         let index = (id - local_widgets::TASK_ROW_BASE) as usize;
-                        if let Ok(store) = self.local_widget_store.lock() {
-                            view.selected_id = store
-                                .data()
-                                .and_then(|data| {
-                                    local_widgets::ordered_tasks(data).get(index).copied()
-                                })
-                                .map(|task| task.id);
-                            view.confirm_delete_id = None;
+                        let result = self
+                            .local_widget_store
+                            .lock()
+                            .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
+                            .and_then(|mut store| {
+                                let target = store
+                                    .data()
+                                    .and_then(|data| {
+                                        local_widgets::ordered_tasks(data).get(index).copied()
+                                    })
+                                    .map(|task| (task.id, !task.completed));
+                                match target {
+                                    Some((task_id, completed)) => {
+                                        view.selected_id = Some(task_id);
+                                        view.confirm_delete_id = None;
+                                        store.transact(|data| {
+                                            data.set_task_completed(task_id, completed)
+                                        })
+                                    }
+                                    None => Ok(()),
+                                }
+                            });
+                        if let Err(error) = result {
+                            view.message_key = Some(local_widgets::error_key(&error));
+                        } else {
                             view.message_key = None;
                         }
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
@@ -2394,6 +2582,14 @@ impl WidgetRuntime {
                 );
                 show_live!("clock", init, |ev| {
                     match ev {
+                        LiveEvent::Click(6) => {
+                            let now = telemetry::local_clock_info();
+                            shown_y = now.year;
+                            shown_m = now.month;
+                            selected = Some((now.year, now.month, now.day));
+                            view = flyout::CalendarView::Days;
+                            panel.reset();
+                        }
                         LiveEvent::Click(btn @ (1..=5 | 100..=141)) => match btn {
                             1 => {
                                 let step = match view {
@@ -2491,6 +2687,18 @@ impl WidgetRuntime {
                             if let Some(day) = selected {
                                 let (now, _) = reminders::LocalMoment::now();
                                 panel.click(id, day, &mut self.reminders, now);
+                            }
+                        }
+                        LiveEvent::TextChange {
+                            id: reminders::QUICK_NOTE_INPUT_ID,
+                            text,
+                        } => panel.set_quick_note_draft(text),
+                        LiveEvent::TextCommit {
+                            id: reminders::QUICK_NOTE_INPUT_ID,
+                            text,
+                        } => {
+                            if let Some(day) = selected {
+                                panel.submit_quick_note(day, &text, &mut self.reminders);
                             }
                         }
                         LiveEvent::TextCommit { id, text } => panel.commit(id, &text),
@@ -3323,8 +3531,10 @@ impl WidgetRuntime {
                 }
             }
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
-                let spec = Self::build_period_progress_spec(id);
-                let _ = show_primary!(spec);
+                let init = Self::build_period_progress_spec(id);
+                show_live!(id, init, |_ev| LiveOutcome::Update(
+                    Self::build_period_progress_spec(id)
+                ));
             }
             // `FocusWidget.BuildFocusFlyout` — Break phase + session number + pulse.
             "awake" => {
@@ -3392,13 +3602,17 @@ impl WidgetRuntime {
                 show_live!("focus", init, |ev| match ev {
                     LiveEvent::Click(1) => {
                         self.tick_timers(settings);
-                        self.focus.with_mut(|s| s.toggle());
+                        self.focus.with_mut(|s| {
+                            if !s.duration_invalid {
+                                s.toggle();
+                            }
+                        });
                         self.sync_focus_mirrors();
                         LiveOutcome::Update(build(self))
                     }
                     LiveEvent::Click(2) => {
                         self.tick_timers(settings);
-                        self.focus.with_mut(|s| s.reset());
+                        self.focus.with_mut(|s| s.reset_current_mode());
                         self.sync_focus_mirrors();
                         LiveOutcome::Update(build(self))
                     }
@@ -3411,6 +3625,38 @@ impl WidgetRuntime {
                         if matches!(event, Some(FocusEvent::PhaseEnded(_))) {
                             play_break_chime();
                         }
+                        self.sync_focus_mirrors();
+                        LiveOutcome::Update(build(self))
+                    }
+                    LiveEvent::Click(
+                        tab @ (focus_break::FOCUS_TAB_FOCUS_ID
+                        | focus_break::FOCUS_TAB_SHORT_BREAK_ID
+                        | focus_break::FOCUS_TAB_LONG_BREAK_ID),
+                    ) => {
+                        self.tick_timers(settings);
+                        let mode = (tab - focus_break::FOCUS_TAB_FOCUS_ID) as usize;
+                        self.focus.with_mut(|s| {
+                            if !s.running {
+                                s.select_mode(mode);
+                            }
+                        });
+                        self.sync_focus_mirrors();
+                        LiveOutcome::Update(build(self))
+                    }
+                    LiveEvent::TextChange {
+                        id: focus_break::FOCUS_DURATION_INPUT_ID,
+                        text,
+                    }
+                    | LiveEvent::TextCommit {
+                        id: focus_break::FOCUS_DURATION_INPUT_ID,
+                        text,
+                    } => {
+                        self.tick_timers(settings);
+                        self.focus.with_mut(|s| {
+                            if !s.running {
+                                s.apply_duration_input(&text);
+                            }
+                        });
                         self.sync_focus_mirrors();
                         LiveOutcome::Update(build(self))
                     }
@@ -3454,17 +3700,32 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Click(2) => {
                         self.tick_timers(settings);
-                        self.stopwatch_running = false;
-                        self.stopwatch_secs = 0;
-                        self.stopwatch_cs = 0;
-                        self.stopwatch_debt_secs = 0.0;
-                        self.stopwatch_laps.clear();
+                        if self.stopwatch_running
+                            || self.stopwatch_secs > 0
+                            || self.stopwatch_cs > 0
+                        {
+                            self.stopwatch_running = false;
+                            self.stopwatch_secs = 0;
+                            self.stopwatch_cs = 0;
+                            self.stopwatch_debt_secs = 0.0;
+                            self.stopwatch_laps.clear();
+                        }
                         LiveOutcome::Update(self.build_stopwatch_spec())
                     }
                     LiveEvent::Click(3) => {
                         self.tick_timers(settings);
-                        self.stopwatch_laps
-                            .push((self.stopwatch_secs, self.stopwatch_cs));
+                        if self.stopwatch_running {
+                            let cur = self.stopwatch_secs.saturating_mul(100)
+                                + u64::from(self.stopwatch_cs);
+                            let prev = self
+                                .stopwatch_laps
+                                .last()
+                                .map_or(0, |&(s, cs)| s.saturating_mul(100) + u64::from(cs));
+                            if cur > prev {
+                                self.stopwatch_laps
+                                    .push((self.stopwatch_secs, self.stopwatch_cs));
+                            }
+                        }
                         LiveOutcome::Update(self.build_stopwatch_spec())
                     }
                     LiveEvent::Update => {
@@ -3481,16 +3742,19 @@ impl WidgetRuntime {
                 show_live!("countdown", init, |ev| match ev {
                     LiveEvent::Click(1) => {
                         self.tick_timers(settings);
-                        if self.countdown_remaining_secs == 0 {
-                            self.countdown_remaining_secs = self.countdown_total_secs;
+                        if !self.countdown_duration_invalid
+                            && (self.countdown_running || self.countdown_remaining_secs > 0)
+                        {
+                            self.countdown_running = !self.countdown_running;
                         }
-                        self.countdown_running = !self.countdown_running;
                         LiveOutcome::Update(self.build_countdown_spec())
                     }
                     LiveEvent::Click(2) => {
                         self.tick_timers(settings);
                         self.countdown_running = false;
                         self.countdown_remaining_secs = self.countdown_total_secs;
+                        self.countdown_duration_draft = None;
+                        self.countdown_duration_invalid = false;
                         LiveOutcome::Update(self.build_countdown_spec())
                     }
                     LiveEvent::Click(mins @ (5 | 10 | 15 | 30)) => {
@@ -3498,17 +3762,26 @@ impl WidgetRuntime {
                         self.countdown_total_secs = u64::from(mins) * 60;
                         self.countdown_remaining_secs = self.countdown_total_secs;
                         self.countdown_running = false;
+                        self.countdown_duration_draft = None;
+                        self.countdown_duration_invalid = false;
                         LiveOutcome::Update(self.build_countdown_spec())
                     }
-                    // C2 TextCommit — custom duration with 1-1440 minute validation.
-                    LiveEvent::TextCommit { id: 50, text } => {
+                    // Custom duration with 1-1440 minute validation.
+                    LiveEvent::TextChange { id: 50, text }
+                    | LiveEvent::TextCommit { id: 50, text } => {
                         self.tick_timers(settings);
-                        if let Ok(mins) = text.trim().parse::<u64>()
-                            && (1..=1440).contains(&mins)
-                        {
-                            self.countdown_total_secs = mins * 60;
-                            self.countdown_remaining_secs = self.countdown_total_secs;
-                            self.countdown_running = false;
+                        if !self.countdown_running {
+                            if let Ok(mins) = text.trim().parse::<u64>()
+                                && (1..=1440).contains(&mins)
+                            {
+                                self.countdown_total_secs = mins * 60;
+                                self.countdown_remaining_secs = self.countdown_total_secs;
+                                self.countdown_duration_draft = None;
+                                self.countdown_duration_invalid = false;
+                            } else {
+                                self.countdown_duration_draft = Some(text);
+                                self.countdown_duration_invalid = true;
+                            }
                         }
                         LiveOutcome::Update(self.build_countdown_spec())
                     }

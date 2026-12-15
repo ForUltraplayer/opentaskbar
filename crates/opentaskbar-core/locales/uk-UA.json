@@ -727,7 +727,13 @@
     "StockPeriodToday": "Сьогодні",
     "StockPeriodPastWeek": "За тиждень",
     "StockPeriodPastMonth": "За місяць",
-    "StockPeriodPastYear": "За рік"
+    "StockPeriodPastYear": "За рік",
+    "PeriodAfterToday": "Після сьогоднішнього дня",
+    "PeriodDayOfWeek": "День тижня",
+    "PeriodDayOfYear": "День року",
+    "PeriodWeekdaysLeft": "Залишилось робочих днів",
+    "PeriodWeekendsLeft": "Залишилось вихідних",
+    "TimedWidgetResume": "Продовжити"
   },
   "widgets": {
     "IslandDoNotDisturb": "ÐÐµ ÑÑÑÐ±ÑÐ²Ð°ÑÐ¸",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "Попереду / позаду",
     "DeveloperLastWeeksCount": "Останні {0} тижнів",
     "DeveloperContributionsTotal": "{0} внесків",
-    "EmailInboxDetails": "Дані облікового запису"
+    "EmailInboxDetails": "Дані облікового запису",
+    "CalendarNotesHeading": "{0} · Нотатки",
+    "CalendarAddAction": "Додати",
+    "FocusShortBreak": "Коротка перерва",
+    "FocusLongBreak": "Довга перерва",
+    "FocusRoundProgress": "Раунд фокусу {0} / {1}",
+    "TimerDurationMinutes": "Тривалість (хв)",
+    "TimerDurationInvalid": "Введіть цілу кількість хвилин від 1 до 1440.",
+    "StopwatchLapTime": "Час кола",
+    "StopwatchTotalTime": "Усього",
+    "StopwatchLapSummary": "Найшвидше коло {0} · {1}  /  Сер. {2}",
+    "QuickNotesIndex": "Нотатка {0} / {1}",
+    "TodoCompletedCount": "Виконано ({0})"
   },
   "common": {
     "SearchButtonColor": "Колір значка пошуку",

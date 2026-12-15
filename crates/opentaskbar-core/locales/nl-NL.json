@@ -727,7 +727,13 @@
     "StockPeriodToday": "Vandaag",
     "StockPeriodPastWeek": "Afgelopen week",
     "StockPeriodPastMonth": "Afgelopen maand",
-    "StockPeriodPastYear": "Afgelopen jaar"
+    "StockPeriodPastYear": "Afgelopen jaar",
+    "PeriodAfterToday": "Na vandaag",
+    "PeriodDayOfWeek": "Dag van de week",
+    "PeriodDayOfYear": "Dag van het jaar",
+    "PeriodWeekdaysLeft": "Resterende weekdagen",
+    "PeriodWeekendsLeft": "Resterende weekenden",
+    "TimedWidgetResume": "Hervatten"
   },
   "widgets": {
     "IslandDoNotDisturb": "Niet storen",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "Vooruit / achter",
     "DeveloperLastWeeksCount": "Afgelopen {0} weken",
     "DeveloperContributionsTotal": "{0} bijdragen",
-    "EmailInboxDetails": "Accountgegevens"
+    "EmailInboxDetails": "Accountgegevens",
+    "CalendarNotesHeading": "{0} · Notities",
+    "CalendarAddAction": "Toevoegen",
+    "FocusShortBreak": "Korte pauze",
+    "FocusLongBreak": "Lange pauze",
+    "FocusRoundProgress": "Focusronde {0} / {1}",
+    "TimerDurationMinutes": "Duur (min)",
+    "TimerDurationInvalid": "Voer hele minuten in tussen 1 en 1440.",
+    "StopwatchLapTime": "Rondetijd",
+    "StopwatchTotalTime": "Totaal",
+    "StopwatchLapSummary": "Snelste ronde {0} · {1}  /  Gem. {2}",
+    "QuickNotesIndex": "Notitie {0} / {1}",
+    "TodoCompletedCount": "Voltooid ({0})"
   },
   "common": {
     "SearchButtonColor": "Kleur van het zoekpictogram",

@@ -365,6 +365,8 @@ pub struct WidgetRuntime {
     pub(super) countdown_default_secs: u64,
     pub countdown_total_secs: u64,
     pub countdown_remaining_secs: u64,
+    pub countdown_duration_draft: Option<String>,
+    pub countdown_duration_invalid: bool,
     /// Shared focus/break session (chip, flyout and island see the same state).
     pub focus: SharedFocusSession,
     /// Keep Awake session and its thread-affine OS power request (dock UI thread only).
@@ -814,6 +816,8 @@ impl WidgetRuntime {
             countdown_default_secs,
             countdown_total_secs: countdown_default_secs,
             countdown_remaining_secs: countdown_default_secs,
+            countdown_duration_draft: None,
+            countdown_duration_invalid: false,
             focus: SharedFocusSession::default(),
             awake: awake::AwakeController::default(),
             focus_running: false,

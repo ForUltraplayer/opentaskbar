@@ -136,11 +136,52 @@ fn build_focus_flyout_respects_theme_and_removes_duplicates() {
     let s = FocusSession::default();
     let dark = build_focus_flyout(&s, true);
     let light = build_focus_flyout(&s, false);
-    let stat_rows = dark
-        .blocks
-        .iter()
-        .filter(|b| matches!(b, FlyoutBlock::StatRow { .. }))
-        .count();
-    assert_eq!(stat_rows, 1, "duplicated focus stat rows must be removed");
     assert_eq!(dark.blocks.len(), light.blocks.len());
+    assert!(
+        dark.blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::SegmentedTabs { items, .. } if items.len() == 3))
+    );
+    assert!(
+        dark.blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::StageProgress { total: 4, .. }))
+    );
+    assert!(dark.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::InlineNumberInput {
+            id: FOCUS_DURATION_INPUT_ID,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn pomodoro_three_modes_and_four_round_long_break_work() {
+    let mut s = FocusSession::default();
+    assert_eq!(s.mode_index(), 0);
+    s.select_mode(1);
+    assert_eq!(s.mode_index(), 1);
+    assert_eq!(s.remaining_secs, 5 * 60);
+    s.select_mode(2);
+    assert_eq!(s.mode_index(), 2);
+    assert_eq!(s.remaining_secs, 15 * 60);
+    s.apply_duration_input("0");
+    assert!(s.duration_invalid);
+    s.apply_duration_input("20");
+    assert!(!s.duration_invalid);
+    assert_eq!(s.long_break_minutes, 20);
+    assert_eq!(s.remaining_secs, 20 * 60);
+
+    // 4 completed focus rounds advance to Long Break automatically.
+    let mut cycle = FocusSession {
+        sessions_completed: 3,
+        running: true,
+        remaining_secs: 60,
+        ..Default::default()
+    };
+    assert_eq!(cycle.tick(60), FocusEvent::PhaseEnded(FocusPhase::Focus));
+    assert_eq!(cycle.phase, FocusPhase::Break);
+    assert!(cycle.is_long_break);
+    assert_eq!(cycle.remaining_secs, cycle.long_break_minutes * 60);
 }

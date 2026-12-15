@@ -40,13 +40,19 @@ pub const TIME_ID: u32 = 22;
 const SAVE_ID: u32 = 23;
 const CANCEL_ID: u32 = 24;
 const DELETE_ID: u32 = 25;
+pub const QUICK_NOTE_INPUT_ID: u32 = 26;
+pub const QUICK_NOTE_ADD_ID: u32 = 27;
 /// Reminder/note rows of the selected day are `ROW_BASE + index`.
 const ROW_BASE: u32 = 200;
 const MAX_ROWS: u32 = 50;
+/// Direct one-click delete icon on each `DayEntryRow` (`ROW_DELETE_BASE + index`).
+pub const ROW_DELETE_BASE: u32 = 250;
 
 /// `true` for a click id owned by [`ReminderPanel`].
 pub fn owns(id: u32) -> bool {
-    (CREATE_NOTE_ID..=DELETE_ID).contains(&id) || (ROW_BASE..ROW_BASE + MAX_ROWS).contains(&id)
+    (CREATE_NOTE_ID..=QUICK_NOTE_ADD_ID).contains(&id)
+        || (ROW_BASE..ROW_BASE + MAX_ROWS).contains(&id)
+        || (ROW_DELETE_BASE..ROW_DELETE_BASE + MAX_ROWS).contains(&id)
 }
 
 /// Parses a local time-of-day string (`HH:MM`, `H:MM`, or `h:MM AM/PM`) into minute-of-day (`0..1440`).
@@ -524,6 +530,7 @@ enum Mode {
 pub struct ReminderPanel {
     mode: Mode,
     notice: Notice,
+    quick_note_draft: String,
 }
 
 impl ReminderPanel {
@@ -562,9 +569,24 @@ impl ReminderPanel {
             }
             SAVE_ID => self.save(day, service, now),
             CANCEL_ID => self.reset(),
+            QUICK_NOTE_ADD_ID => {
+                let text = self.quick_note_draft.clone();
+                self.submit_quick_note(day, &text, service);
+            }
             DELETE_ID => {
                 if let Mode::ConfirmDelete(reminder) = self.mode {
                     self.notice = match service.remove(reminder) {
+                        Ok(()) => Notice::None,
+                        Err(_) => Notice::SaveFailed,
+                    };
+                    self.mode = Mode::Viewing;
+                }
+            }
+            row if (ROW_DELETE_BASE..ROW_DELETE_BASE + MAX_ROWS).contains(&row) => {
+                let index = (row - ROW_DELETE_BASE) as usize;
+                let id = service.book().on_day(day).nth(index).map(|r| r.id);
+                if let Some(id) = id {
+                    self.notice = match service.remove(id) {
                         Ok(()) => Notice::None,
                         Err(_) => Notice::SaveFailed,
                     };
@@ -579,6 +601,28 @@ impl ReminderPanel {
                 }
             }
         }
+    }
+
+    /// Updates the live draft typed into the inline quick-note input.
+    pub fn set_quick_note_draft(&mut self, text: String) {
+        self.quick_note_draft = text;
+        if self.notice == Notice::EmptyText {
+            self.notice = Notice::None;
+        }
+    }
+
+    /// Saves a quick day note from the inline input row (Enter or Add button).
+    pub fn submit_quick_note(&mut self, day: LocalDate, text: &str, service: &mut ReminderService) {
+        self.notice = match service.add_note(day, text) {
+            Ok(Ok(())) => {
+                self.quick_note_draft.clear();
+                self.mode = Mode::Viewing;
+                Notice::None
+            }
+            Ok(Err(_)) => Notice::SaveFailed,
+            Err(AddError::EmptyText) => Notice::EmptyText,
+            Err(AddError::InThePast) => Notice::None,
+        };
     }
 
     /// Takes the text typed into the panel's [`TEXT_ID`] or [`TIME_ID`] field.
@@ -656,48 +700,34 @@ impl ReminderPanel {
         day: LocalDate,
         book: &ReminderBook,
         settings: &super::DockSettings,
-        is_dark: bool,
+        _is_dark: bool,
     ) -> Vec<FlyoutBlock> {
-        let pal = opentaskbar_design::palette(is_dark);
         let use_24_hour = settings.clock_24_hour;
         let day_entries: Vec<&Reminder> = book.on_day(day).take(MAX_ROWS as usize).collect();
-        let count_badge = if day_entries.is_empty() {
-            String::new()
-        } else {
-            day_entries.len().to_string()
-        };
         let mut blocks = vec![FlyoutBlock::StatRow {
-            label: day_text(day),
-            value: count_badge,
+            label: loc::t_fmt("CalendarNotesHeading", &[&day_text(day)]),
+            value: String::new(),
         }];
         for (index, entry) in day_entries.iter().enumerate() {
-            let (glyph, glyph_color, subtitle) = match entry.kind {
-                EntryKind::Note => (0xE70B, pal.accent, loc::t("CalendarDayNote")),
-                EntryKind::Reminder => (
-                    0xEA8F,
-                    if entry.shown {
-                        pal.text_secondary
-                    } else {
-                        pal.warning
-                    },
-                    time_of_day_text(entry.at.minute, use_24_hour),
-                ),
-            };
-            blocks.push(FlyoutBlock::GlyphActionRow {
-                id: ROW_BASE + index as u32,
-                glyph,
-                glyph_color,
-                title: entry.text.clone(),
-                subtitle: Some(subtitle),
-                badge: (self.mode == Mode::ConfirmDelete(entry.id))
-                    .then(|| loc::t("ReminderDelete")),
+            let meta = (entry.kind == EntryKind::Reminder)
+                .then(|| time_of_day_text(entry.at.minute, use_24_hour));
+            blocks.push(FlyoutBlock::DayEntryRow {
+                accent: (0xff, 0xd1, 0x8a),
+                text: entry.text.clone(),
+                meta,
+                delete_id: ROW_DELETE_BASE + index as u32,
             });
         }
         match &self.mode {
-            Mode::Viewing => blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(CREATE_NOTE_ID, loc::t("CalendarAddNote"), true),
-                FlyoutButton::new(CREATE_ID, loc::t("ReminderCreate"), false),
-            ])),
+            Mode::Viewing => blocks.push(FlyoutBlock::InlineAddRow {
+                input_id: QUICK_NOTE_INPUT_ID,
+                placeholder: loc::t("CalendarNotePlaceholder"),
+                value: self.quick_note_draft.clone(),
+                button_id: QUICK_NOTE_ADD_ID,
+                button_label: loc::t("CalendarAddAction"),
+                button_glyph: None,
+                accent: Some((0xa6, 0xcb, 0xff)),
+            }),
             Mode::CreatingNote { text } => {
                 blocks.push(FlyoutBlock::TextInput {
                     id: TEXT_ID,

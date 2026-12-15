@@ -111,6 +111,7 @@ mod charts;
 mod helpers;
 mod methods;
 mod paint;
+mod team_b;
 
 pub use self::charts::*;
 pub use self::helpers::*;

@@ -22,13 +22,17 @@ pub const NOTE_DISCARD_ID: u32 = 10;
 pub const NOTE_CONFIRM_DISCARD_ID: u32 = 11;
 pub const NOTE_CANCEL_DISCARD_ID: u32 = 12;
 pub const NOTE_ROW_BASE: u32 = 100;
+pub const NOTE_PIN_ROW_BASE: u32 = 300;
 pub const TASK_ADD_ID: u32 = 1;
 pub const TASK_COMPLETE_ID: u32 = 2;
 pub const TASK_DELETE_ID: u32 = 3;
 pub const TASK_CONFIRM_DELETE_ID: u32 = 4;
 pub const TASK_CANCEL_DELETE_ID: u32 = 5;
 pub const TASK_RETRY_ID: u32 = 6;
+pub const TASK_ADD_BTN_ID: u32 = 7;
+pub const TASK_TOGGLE_COMPLETED_ID: u32 = 8;
 pub const TASK_ROW_BASE: u32 = 1_000;
+pub const TASK_DELETE_ROW_BASE: u32 = 2_000;
 pub const FILE_DROP_ZONE_ID: u32 = 1;
 pub const FILE_DROP_CLEAR_ID: u32 = 2;
 pub const FILE_DROP_CONFIRM_CLEAR_ID: u32 = 3;
@@ -78,6 +82,11 @@ impl LocalWidgetStore {
             path,
             state: StoreState::NotLoaded,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_path_for_test(path: PathBuf) -> Self {
+        Self::at(path)
     }
 
     pub fn ensure_loaded(&mut self) {
@@ -153,16 +162,60 @@ pub struct QuickNotesView {
     pub creating: bool,
     pub title: String,
     pub body: String,
+    pub editor_text: String,
     pub dirty: bool,
     pub confirm_delete_id: Option<u64>,
     pub confirm_discard: bool,
     pub message_key: Option<&'static str>,
 }
 
+/// Joins persisted `(title, body)` into one unified note editor string losslessly.
+#[must_use]
+pub fn join_note_text(title: &str, body: &str) -> String {
+    if body.is_empty() {
+        title.to_owned()
+    } else if title.is_empty() {
+        body.to_owned()
+    } else {
+        format!("{title}\n{body}")
+    }
+}
+
+/// Splits unified note text into persisted `(title, body)` (first line = title, remainder = body).
+#[must_use]
+pub fn split_note_text(text: &str) -> (String, String) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    let (first, rest) = trimmed.split_once('\n').unwrap_or((trimmed, ""));
+    let title: String = first
+        .trim()
+        .chars()
+        .take(opentaskbar_core::local_widget_data::MAX_TITLE_CHARS)
+        .collect();
+    (title, rest.to_owned())
+}
+
+impl QuickNotesView {
+    pub fn set_editor_text(&mut self, text: String, saved_text: Option<&str>) {
+        self.editor_text = text;
+        let (title, body) = split_note_text(&self.editor_text);
+        self.title = title;
+        self.body = body;
+        self.dirty = saved_text.map_or(!self.editor_text.trim().is_empty(), |saved| {
+            self.editor_text != saved
+        });
+        self.message_key = None;
+    }
+}
+
 #[derive(Default)]
 pub struct TodoView {
     pub selected_id: Option<u64>,
     pub confirm_delete_id: Option<u64>,
+    pub draft_text: String,
+    pub show_completed: bool,
     pub message_key: Option<&'static str>,
 }
 
@@ -216,223 +269,175 @@ pub struct FileDropAddSummary {
 pub fn quick_notes_spec(
     store: &LocalWidgetStore,
     view: &QuickNotesView,
-    is_dark: bool,
+    _is_dark: bool,
 ) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetQuickNotes", NOTE_RETRY_ID);
     }
     let data = store.data();
     let notes = data.map(ordered_notes).unwrap_or_default();
-    let count = notes.len();
-    let count_label = localized_count(count, "QuickNotesCountOne", "QuickNotesCountMany");
-    let mut blocks = vec![FlyoutBlock::HeroHeader {
-        glyph: 0xE70B,
-        glyph_color: opentaskbar_design::active_palette(is_dark).widget_accent,
-        title: loc::t("WidgetQuickNotes"),
-        subtitle: Some(count_label),
-        right_value: None,
-    }];
-    blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-        NOTE_NEW_ID,
-        loc::t("QuickNotesNew"),
-        true,
-    )]));
-
-    let selected = view
+    let amber = (0xff, 0xd1, 0x8a);
+    let selected_idx = view
         .selected_id
-        .and_then(|id| notes.iter().find(|note| note.id == id).copied());
-    if view.creating || selected.is_some() {
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::TextInput {
-            id: NOTE_TITLE_ID,
-            label: loc::t("QuickNotesTitle"),
-            value: view.title.clone(),
-            numeric: false,
-            password: false,
-            min: 0.0,
-            max: 0.0,
-        });
-        blocks.push(FlyoutBlock::TextArea {
+        .and_then(|id| notes.iter().position(|note| note.id == id));
+    let selected = selected_idx.map(|i| notes[i]);
+    let saved_text = selected.map(|note| join_note_text(&note.title, &note.body));
+    let editor_val = if !view.editor_text.is_empty() || view.creating || view.dirty {
+        view.editor_text.clone()
+    } else {
+        saved_text.clone().unwrap_or_default()
+    };
+    let save_disabled =
+        editor_val.trim().is_empty() || saved_text.as_deref() == Some(editor_val.as_str());
+    let index_label = match selected_idx {
+        Some(idx) => loc::t_fmt(
+            "QuickNotesIndex",
+            &[&(idx + 1).to_string(), &notes.len().to_string()],
+        ),
+        None => loc::t("QuickNotesNew"),
+    };
+
+    let mut blocks = vec![
+        FlyoutBlock::HeaderBar {
+            glyph: 0xE70B,
+            glyph_color: amber,
+            title: loc::t("WidgetQuickNotes"),
+            right_text: None,
+            right_text_color: None,
+            action_id: Some(NOTE_NEW_ID),
+            action_glyph: Some(0xE710),
+        },
+        FlyoutBlock::NotePaperEditor {
             id: NOTE_BODY_ID,
-            label: loc::t("QuickNotesBody"),
-            value: view.body.clone(),
+            value: editor_val,
+            placeholder: loc::t("QuickNotesBody"),
             max_chars: opentaskbar_core::local_widget_data::MAX_NOTE_BODY_CHARS,
-        });
-        if view.confirm_discard {
-            blocks.push(FlyoutBlock::Note(loc::t("QuickNotesDiscardConfirm")));
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(NOTE_CONFIRM_DISCARD_ID, loc::t("QuickNotesDiscard"), true)
-                    .with_glyph(0xE74D),
-                FlyoutButton::new(NOTE_CANCEL_DISCARD_ID, loc::t("Cancel"), false)
-                    .with_glyph(0xE711),
-            ]));
-        } else if let Some(delete_id) = view.confirm_delete_id {
-            if let Some(note) = notes.iter().find(|note| note.id == delete_id) {
-                blocks.push(FlyoutBlock::Note(loc::t_fmt(
-                    "QuickNotesDeleteConfirm",
-                    &[&note.title],
-                )));
-                blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true)
-                        .with_glyph(0xE74D),
-                    FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t("Cancel"), false)
-                        .with_glyph(0xE711),
-                ]));
-            }
-        } else if view.dirty {
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(NOTE_SAVE_ID, loc::t("AiUsageApiKeySave"), true),
-                FlyoutButton::new(NOTE_DISCARD_ID, loc::t("QuickNotesDiscard"), false)
-                    .with_glyph(0xE74D),
-            ]));
-        } else if selected.is_some() {
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(NOTE_SAVE_ID, loc::t("AiUsageApiKeySave"), true),
-                FlyoutButton::new(
-                    NOTE_PIN_ID,
-                    loc::t(if selected.is_some_and(|note| note.pinned) {
-                        "QuickNotesUnpin"
-                    } else {
-                        "QuickNotesPin"
-                    }),
-                    false,
-                ),
-                FlyoutButton::new(NOTE_DELETE_ID, loc::t("ThemePackDelete"), false)
-                    .with_glyph(0xE74D),
-            ]));
-        } else {
-            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-                NOTE_SAVE_ID,
-                loc::t("AiUsageApiKeySave"),
-                true,
-            )]));
-        }
-        if let Some(key) = view.message_key {
-            blocks.push(FlyoutBlock::Note(loc::t(key)));
-        }
-    } else if notes.is_empty() {
-        blocks.push(FlyoutBlock::Note(loc::t("QuickNotesEmpty")));
+            index_label,
+            save_id: NOTE_SAVE_ID,
+            save_label: loc::t("AiUsageApiKeySave"),
+            save_disabled,
+            accent: amber,
+        },
+    ];
+
+    if view.confirm_discard {
+        blocks.push(FlyoutBlock::Note(loc::t("QuickNotesDiscardConfirm")));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(NOTE_CONFIRM_DISCARD_ID, loc::t("QuickNotesDiscard"), true)
+                .with_accent(amber),
+            FlyoutButton::new(NOTE_CANCEL_DISCARD_ID, loc::t("Cancel"), false),
+        ]));
+    } else if let Some(delete_id) = view.confirm_delete_id
+        && let Some(note) = notes.iter().find(|note| note.id == delete_id)
+    {
+        blocks.push(FlyoutBlock::Note(loc::t_fmt(
+            "QuickNotesDeleteConfirm",
+            &[&note.title],
+        )));
+        blocks.push(FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true)
+                .with_accent(amber),
+            FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t("Cancel"), false),
+        ]));
+    }
+    if let Some(key) = view.message_key {
+        blocks.push(FlyoutBlock::Note(loc::t(key)));
     }
 
-    if !notes.is_empty() {
-        blocks.push(FlyoutBlock::Separator);
-        blocks.push(FlyoutBlock::Note(loc::t("QuickNotesRecent")));
+    if notes.is_empty() {
+        blocks.push(FlyoutBlock::Note(loc::t("QuickNotesEmpty")));
+    } else {
         for (index, note) in notes.iter().enumerate() {
-            if Some(note.id) == view.selected_id {
-                continue;
-            }
-            let subtitle = if note.body.is_empty() {
-                None
-            } else {
-                Some(note_preview(&note.body))
-            };
-            blocks.push(FlyoutBlock::ActionRow {
+            blocks.push(FlyoutBlock::NoteListRow {
                 id: NOTE_ROW_BASE + index as u32,
+                pin_id: NOTE_PIN_ROW_BASE + index as u32,
                 title: note.title.clone(),
-                subtitle,
-                badge: note.pinned.then(|| loc::t("QuickNotesPinned")),
-                icon: None,
-                destructive: false,
+                pinned: note.pinned,
+                active: Some(note.id) == view.selected_id,
             });
         }
     }
+
     FlyoutSpec {
-        atmosphere: None,
+        atmosphere: Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::QuickNotes),
         title: String::new(),
         subtitle: None,
-        width_dips: 352.0,
+        width_dips: 360.0,
         blocks,
     }
 }
 
-pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> FlyoutSpec {
+pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetTodo", TASK_RETRY_ID);
     }
     let tasks = store.data().map(ordered_tasks).unwrap_or_default();
     let total = tasks.len();
     let completed = tasks.iter().filter(|task| task.completed).count();
-    let count_label = localized_count(total, "TodoTaskCountOne", "TodoTaskCountMany");
-    let mut blocks = vec![FlyoutBlock::HeroHeader {
-        glyph: 0xE8FB,
-        glyph_color: opentaskbar_design::active_palette(is_dark).widget_accent,
-        title: loc::t("WidgetTodo"),
-        subtitle: Some(count_label),
-        right_value: Some(if total == 0 {
-            String::new()
-        } else {
-            format!("{completed}/{total}")
-        }),
-    }];
-    if total > 0 {
-        blocks.push(FlyoutBlock::ProgressBar {
-            label: loc::t("TodoProgress"),
-            value_text: format!("{completed}/{total}"),
-            ratio: completed as f32 / total as f32,
-            tone: BarTone::Accent,
-        });
-    }
-    blocks.push(FlyoutBlock::TextInput {
-        id: TASK_ADD_ID,
-        label: loc::t("TodoAddPlaceholder"),
-        value: String::new(),
-        numeric: false,
-        password: false,
-        min: 0.0,
-        max: 0.0,
-    });
+    let ratio = if total == 0 {
+        0.0
+    } else {
+        completed as f32 / total as f32
+    };
+    let mint = (0x74, 0xe2, 0xc4);
+
+    let mut blocks = vec![
+        FlyoutBlock::HeaderBar {
+            glyph: 0xE9D5,
+            glyph_color: mint,
+            title: loc::t("WidgetTodo"),
+            right_text: Some(format!("{completed} / {total}")),
+            right_text_color: Some(mint),
+            action_id: None,
+            action_glyph: None,
+        },
+        FlyoutBlock::ProgressBar {
+            label: String::new(),
+            value_text: String::new(),
+            ratio,
+            tone: BarTone::Level,
+        },
+        FlyoutBlock::InlineAddRow {
+            input_id: TASK_ADD_ID,
+            placeholder: loc::t("TodoAddPlaceholder"),
+            value: view.draft_text.clone(),
+            button_id: TASK_ADD_BTN_ID,
+            button_label: String::new(),
+            button_glyph: Some(0xE710),
+            accent: Some(mint),
+        },
+    ];
 
     if tasks.is_empty() {
         blocks.push(FlyoutBlock::Note(loc::t("TodoEmpty")));
     } else {
-        blocks.push(FlyoutBlock::Separator);
         for (index, task) in tasks.iter().enumerate() {
-            let selected = Some(task.id) == view.selected_id;
-            blocks.push(FlyoutBlock::ActionRow {
-                id: TASK_ROW_BASE + index as u32,
-                title: task.title.clone(),
-                subtitle: Some(loc::t(if selected {
-                    "TodoSelected"
-                } else if task.completed {
-                    "TodoCompleted"
-                } else {
-                    "TodoMarkComplete"
-                })),
-                badge: task.completed.then(|| loc::t("TodoCompleted")),
-                icon: None,
-                destructive: false,
-            });
+            if !task.completed {
+                blocks.push(FlyoutBlock::TaskRow {
+                    check_id: TASK_ROW_BASE + index as u32,
+                    delete_id: TASK_DELETE_ROW_BASE + index as u32,
+                    text: task.title.clone(),
+                    completed: false,
+                });
+            }
         }
-        if let Some(task) = view
-            .selected_id
-            .and_then(|id| tasks.iter().find(|task| task.id == id).copied())
-        {
-            if let Some(delete_id) = view.confirm_delete_id {
-                if delete_id == task.id {
-                    blocks.push(FlyoutBlock::Note(loc::t_fmt(
-                        "TodoDeleteConfirm",
-                        &[&task.title],
-                    )));
-                    blocks.push(FlyoutBlock::ButtonBar(vec![
-                        FlyoutButton::new(TASK_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true)
-                            .with_glyph(0xE74D),
-                        FlyoutButton::new(TASK_CANCEL_DELETE_ID, loc::t("Cancel"), false)
-                            .with_glyph(0xE711),
-                    ]));
+        if completed > 0 {
+            blocks.push(FlyoutBlock::DisclosureHeader {
+                id: TASK_TOGGLE_COMPLETED_ID,
+                label: loc::t_fmt("TodoCompletedCount", &[&completed.to_string()]),
+                expanded: view.show_completed,
+            });
+            if view.show_completed {
+                for (index, task) in tasks.iter().enumerate() {
+                    if task.completed {
+                        blocks.push(FlyoutBlock::TaskRow {
+                            check_id: TASK_ROW_BASE + index as u32,
+                            delete_id: TASK_DELETE_ROW_BASE + index as u32,
+                            text: task.title.clone(),
+                            completed: true,
+                        });
+                    }
                 }
-            } else {
-                blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(
-                        TASK_COMPLETE_ID,
-                        loc::t(if task.completed {
-                            "TodoMarkIncomplete"
-                        } else {
-                            "TodoMarkComplete"
-                        }),
-                        true,
-                    ),
-                    FlyoutButton::new(TASK_DELETE_ID, loc::t("ThemePackDelete"), false),
-                ]));
             }
         }
     }
@@ -440,10 +445,10 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
         blocks.push(FlyoutBlock::Note(loc::t(key)));
     }
     FlyoutSpec {
-        atmosphere: None,
+        atmosphere: Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::Todo),
         title: String::new(),
         subtitle: None,
-        width_dips: 352.0,
+        width_dips: 360.0,
         blocks,
     }
 }
@@ -1357,6 +1362,7 @@ pub fn select_note(store: &LocalWidgetStore, view: &mut QuickNotesView, id: u64)
         view.creating = false;
         view.title.clone_from(&note.title);
         view.body.clone_from(&note.body);
+        view.editor_text = join_note_text(&note.title, &note.body);
         view.confirm_delete_id = None;
         view.confirm_discard = false;
         view.dirty = false;
@@ -1375,6 +1381,7 @@ pub fn restore_note_draft(store: &LocalWidgetStore, view: &mut QuickNotesView) {
     view.creating = draft.note_id.is_none();
     view.title.clone_from(&draft.title);
     view.body.clone_from(&draft.body);
+    view.editor_text = join_note_text(&draft.title, &draft.body);
     view.dirty = true;
     view.message_key = Some("QuickNotesDraftRestored");
 }
@@ -1438,14 +1445,6 @@ fn localized_count(count: usize, one_key: &str, many_key: &str) -> String {
     } else {
         loc::t_fmt(many_key, &[&count.to_string()])
     }
-}
-
-fn note_preview(body: &str) -> String {
-    let mut preview: String = body.chars().take(180).collect();
-    if body.chars().count() > 180 {
-        preview.push('…');
-    }
-    preview
 }
 
 fn short_label(text: &str, max_chars: usize) -> String {

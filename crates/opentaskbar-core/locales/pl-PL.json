@@ -727,7 +727,13 @@
     "StockPeriodToday": "Dzisiaj",
     "StockPeriodPastWeek": "Ostatni tydzień",
     "StockPeriodPastMonth": "Ostatni miesiąc",
-    "StockPeriodPastYear": "Ostatni rok"
+    "StockPeriodPastYear": "Ostatni rok",
+    "PeriodAfterToday": "Po dzisiejszym dniu",
+    "PeriodDayOfWeek": "Dzień tygodnia",
+    "PeriodDayOfYear": "Dzień roku",
+    "PeriodWeekdaysLeft": "Pozostałe dni robocze",
+    "PeriodWeekendsLeft": "Pozostałe weekendy",
+    "TimedWidgetResume": "Wznów"
   },
   "widgets": {
     "IslandDoNotDisturb": "Nie przeszkadzaÄ",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "Do przodu / do tyłu",
     "DeveloperLastWeeksCount": "Ostatnie {0} tyg.",
     "DeveloperContributionsTotal": "{0} wkładów",
-    "EmailInboxDetails": "Szczegóły konta"
+    "EmailInboxDetails": "Szczegóły konta",
+    "CalendarNotesHeading": "{0} · Notatki",
+    "CalendarAddAction": "Dodaj",
+    "FocusShortBreak": "Krótka przerwa",
+    "FocusLongBreak": "Długa przerwa",
+    "FocusRoundProgress": "Runda skupienia {0} / {1}",
+    "TimerDurationMinutes": "Czas trwania (min)",
+    "TimerDurationInvalid": "Wprowadź całkowitą liczbę minut od 1 do 1440.",
+    "StopwatchLapTime": "Czas okrążenia",
+    "StopwatchTotalTime": "Łącznie",
+    "StopwatchLapSummary": "Najszybsze okrążenie {0} · {1}  /  Śr. {2}",
+    "QuickNotesIndex": "Notatka {0} / {1}",
+    "TodoCompletedCount": "Ukończone ({0})"
   },
   "common": {
     "SearchButtonColor": "Kolor ikony wyszukiwania",

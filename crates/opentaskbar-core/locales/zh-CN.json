@@ -727,7 +727,13 @@
     "StockPeriodToday": "今天",
     "StockPeriodPastWeek": "过去一周",
     "StockPeriodPastMonth": "过去一个月",
-    "StockPeriodPastYear": "过去一年"
+    "StockPeriodPastYear": "过去一年",
+    "PeriodAfterToday": "今天之后",
+    "PeriodDayOfWeek": "星期几",
+    "PeriodDayOfYear": "一年中的第几天",
+    "PeriodWeekdaysLeft": "剩余工作日",
+    "PeriodWeekendsLeft": "剩余周末",
+    "TimedWidgetResume": "继续"
   },
   "widgets": {
     "IslandDoNotDisturb": "è¯·å¿ææ°",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "领先 / 落后",
     "DeveloperLastWeeksCount": "最近 {0} 周",
     "DeveloperContributionsTotal": "{0} 次贡献",
-    "EmailInboxDetails": "账户详情"
+    "EmailInboxDetails": "账户详情",
+    "CalendarNotesHeading": "{0} · 笔记",
+    "CalendarAddAction": "添加",
+    "FocusShortBreak": "短休息",
+    "FocusLongBreak": "长休息",
+    "FocusRoundProgress": "专注轮次 {0} / {1}",
+    "TimerDurationMinutes": "时长（分钟）",
+    "TimerDurationInvalid": "请输入 1 到 1440 之间的整数分钟。",
+    "StopwatchLapTime": "单圈时间",
+    "StopwatchTotalTime": "总计",
+    "StopwatchLapSummary": "最快单圈 {0} · {1}  /  平均 {2}",
+    "QuickNotesIndex": "笔记 {0} / {1}",
+    "TodoCompletedCount": "已完成 ({0})"
   },
   "common": {
     "SearchButtonColor": "搜索图标颜色",

@@ -727,7 +727,13 @@
     "StockPeriodToday": "今日",
     "StockPeriodPastWeek": "過去1週間",
     "StockPeriodPastMonth": "過去1か月",
-    "StockPeriodPastYear": "過去1年"
+    "StockPeriodPastYear": "過去1年",
+    "PeriodAfterToday": "今日以降",
+    "PeriodDayOfWeek": "曜日",
+    "PeriodDayOfYear": "年間通算日",
+    "PeriodWeekdaysLeft": "残りの平日",
+    "PeriodWeekendsLeft": "残りの週末",
+    "TimedWidgetResume": "再開"
   },
   "widgets": {
     "IslandDoNotDisturb": "å¿ç­ä¸å¯",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "先行 / 遅延",
     "DeveloperLastWeeksCount": "過去{0}週間",
     "DeveloperContributionsTotal": "{0}件のコントリビューション",
-    "EmailInboxDetails": "アカウントの詳細"
+    "EmailInboxDetails": "アカウントの詳細",
+    "CalendarNotesHeading": "{0} · メモ",
+    "CalendarAddAction": "追加",
+    "FocusShortBreak": "短い休憩",
+    "FocusLongBreak": "長い休憩",
+    "FocusRoundProgress": "集中ラウンド {0} / {1}",
+    "TimerDurationMinutes": "時間 (分)",
+    "TimerDurationInvalid": "1〜1440 の整数の分を入力してください。",
+    "StopwatchLapTime": "ラップタイム",
+    "StopwatchTotalTime": "合計",
+    "StopwatchLapSummary": "最速ラップ {0} · {1}  /  平均 {2}",
+    "QuickNotesIndex": "メモ {0} / {1}",
+    "TodoCompletedCount": "完了 ({0})"
   },
   "common": {
     "SearchButtonColor": "検索アイコンの色",

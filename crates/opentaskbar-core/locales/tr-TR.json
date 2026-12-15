@@ -727,7 +727,13 @@
     "StockPeriodToday": "Bugün",
     "StockPeriodPastWeek": "Son hafta",
     "StockPeriodPastMonth": "Son ay",
-    "StockPeriodPastYear": "Son yıl"
+    "StockPeriodPastYear": "Son yıl",
+    "PeriodAfterToday": "Bugünden sonra",
+    "PeriodDayOfWeek": "Haftanın günü",
+    "PeriodDayOfYear": "Yılın günü",
+    "PeriodWeekdaysLeft": "Kalan hafta içi",
+    "PeriodWeekendsLeft": "Kalan hafta sonu",
+    "TimedWidgetResume": "Sürdür"
   },
   "widgets": {
     "IslandDoNotDisturb": "Rahatsız etme",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "İleride / geride",
     "DeveloperLastWeeksCount": "Son {0} hafta",
     "DeveloperContributionsTotal": "{0} katkı",
-    "EmailInboxDetails": "Hesap ayrıntıları"
+    "EmailInboxDetails": "Hesap ayrıntıları",
+    "CalendarNotesHeading": "{0} · Notlar",
+    "CalendarAddAction": "Ekle",
+    "FocusShortBreak": "Kısa mola",
+    "FocusLongBreak": "Uzun mola",
+    "FocusRoundProgress": "Odak turu {0} / {1}",
+    "TimerDurationMinutes": "Süre (dk)",
+    "TimerDurationInvalid": "1 ile 1440 arasında tam dakika gir.",
+    "StopwatchLapTime": "Tur süresi",
+    "StopwatchTotalTime": "Toplam",
+    "StopwatchLapSummary": "En hızlı tur {0} · {1}  /  Ortalama {2}",
+    "QuickNotesIndex": "Not {0} / {1}",
+    "TodoCompletedCount": "Tamamlananlar ({0})"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",

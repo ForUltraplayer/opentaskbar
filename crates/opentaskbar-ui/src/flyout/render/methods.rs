@@ -61,7 +61,7 @@ pub fn show_flyout_impl<'a>(
     let margin = s(10.0);
     let work_w = (screen.right - screen.left - 2 * margin).max(1);
     let width_px = resolve_flyout_width_px(spec.width_dips, work_w, dpi);
-    let pad = s(FLYOUT_PAD_DIPS);
+    let pad = s(flyout_pad_dips(&spec));
     let (content_top_px, content_h_px, targets) = layout_flyout(&spec, width_px, dpi);
     let (strip_viewport, strip_content_w_px) =
         image_strip_bounds(&spec, width_px, dpi).map_or((None, 0), |(vp, w)| (Some(vp), w));

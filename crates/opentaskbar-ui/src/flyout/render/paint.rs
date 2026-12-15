@@ -33,25 +33,27 @@ impl FlyoutState<'_> {
         let sf = |v: f32| v * dpi;
         let s = |v: f32| (v * dpi).round() as i32;
         let hover_t = |id: u32| self.hover_t.get(&id).copied().unwrap_or(0.0);
-        let pad = s(FLYOUT_PAD_DIPS);
+        let is_team_b = is_team_b_panel(&self.spec);
+        let pad = s(flyout_pad_dips(&self.spec));
         let pad_f = pad as f32;
         let right_pad = pad;
         let card_r = sf(10.0);
         let pill_r = sf(8.0);
-        let surface_atmosphere = matches!(
-            self.spec.atmosphere,
-            Some(
-                SurfaceAtmosphere::Clock(_)
-                    | SurfaceAtmosphere::Weather(..)
-                    | SurfaceAtmosphere::WorldClock { .. }
-                    | SurfaceAtmosphere::Battery { .. }
-                    | SurfaceAtmosphere::Caffeine(_)
-                    | SurfaceAtmosphere::Market(_)
-            )
-        );
+        let surface_atmosphere = !is_team_b
+            && matches!(
+                self.spec.atmosphere,
+                Some(
+                    SurfaceAtmosphere::Clock(_)
+                        | SurfaceAtmosphere::Weather(..)
+                        | SurfaceAtmosphere::WorldClock { .. }
+                        | SurfaceAtmosphere::Battery { .. }
+                        | SurfaceAtmosphere::Caffeine(_)
+                        | SurfaceAtmosphere::Market(_)
+                )
+            );
         let analytics_header =
             matches!(self.spec.atmosphere, Some(SurfaceAtmosphere::Analytics(_)));
-        let true_black = (surface_atmosphere || analytics_header)
+        let true_black = (surface_atmosphere || analytics_header || is_team_b)
             && opentaskbar_design::theme::ThemeManager::get_surface(
                 opentaskbar_design::theme::SurfaceKind::Widget,
             )
@@ -192,16 +194,20 @@ impl FlyoutState<'_> {
         let builtin_header = atmosphere.filter(|(scene, _)| scene.has_builtin_header());
         // Stopwatch: a crafted header dial (mood, palette and the elapsed time read
         // back from the hero readout), a split hero and a mood-tinted primary button.
-        let stopwatch_dial = atmosphere.and_then(|(scene, sky)| {
-            let SurfaceAtmosphere::Stopwatch(mood) = scene else {
-                return None;
-            };
-            let elapsed_cs = spec.blocks.iter().find_map(|block| match block {
-                FlyoutBlock::Hero { value, .. } => stopwatch_elapsed_cs(value),
-                _ => None,
-            });
-            Some((mood, sky, elapsed_cs.unwrap_or(0)))
-        });
+        let stopwatch_dial = if is_team_b {
+            None
+        } else {
+            atmosphere.and_then(|(scene, sky)| {
+                let SurfaceAtmosphere::Stopwatch(mood) = scene else {
+                    return None;
+                };
+                let elapsed_cs = spec.blocks.iter().find_map(|block| match block {
+                    FlyoutBlock::Hero { value, .. } => stopwatch_elapsed_cs(value),
+                    _ => None,
+                });
+                Some((mood, sky, elapsed_cs.unwrap_or(0)))
+            })
+        };
         let battery = atmosphere.and_then(|(scene, sky)| {
             let SurfaceAtmosphere::Battery {
                 percent,
@@ -280,17 +286,41 @@ impl FlyoutState<'_> {
             let hf_win = h as f32;
             let content_w = (w - pad - right_pad).max(s(120.0));
             let content_wf = content_w as f32;
+            let team_b_ctx = super::team_b::TeamBPaintCtx::new(
+                dpi,
+                is_dark,
+                pad,
+                content_w,
+                hovered_id,
+                focused_id,
+                editing_state.as_ref(),
+                system_ink,
+                &pal,
+            );
             if let Some(glass) = spatial_glass {
                 glass.sync_rect(0.0, 0.0, wf, hf_win, sf(14.0).round(), dpi, 0.0, 0.0);
             }
-            if use_spatial_glass {
+            if is_team_b {
+                super::team_b::paint_team_b_surface(
+                    d2d,
+                    wf,
+                    hf_win,
+                    sf(14.0),
+                    spec,
+                    is_dark,
+                    border,
+                    use_spatial_glass || self.hwnd.is_null(),
+                    system_colors,
+                    true_black,
+                );
+            } else if use_spatial_glass {
                 d2d.clear(d2d_rgba((0, 0, 0), 0.0));
                 d2d.fill_rrect(0.0, 0.0, wf, hf_win, sf(14.0), surface_c);
             } else {
                 d2d.clear(surface_c);
             }
 
-            if let Some((scene, sky)) = atmosphere {
+            if !is_team_b && let Some((scene, sky)) = atmosphere {
                 if let SurfaceAtmosphere::Weather(kind, _) = scene {
                     // Continuous full-surface diagonal blue gradient matching the owner's
                     // #weather design (`linear-gradient(162deg, #476581 0, #2c4257 38%, #1d2a39 78%)`).
@@ -361,18 +391,20 @@ impl FlyoutState<'_> {
             } else {
                 0.0
             };
-            // Crisp top specular highlight along the upper flyout rim.
-            d2d.draw_line(
-                sf(12.0),
-                0.5,
-                (wf - sf(12.0)).max(sf(12.0)),
-                0.5,
-                atmosphere.map_or_else(
-                    || d2d_rgba(pal.specular_top, if is_dark { 0.22 } else { 0.5 }),
-                    |(_, sky)| d2d_rgba(sky.accent, if is_dark { 0.38 } else { 0.48 }),
-                ),
-                1.0,
-            );
+            // Crisp top specular highlight along the upper flyout rim (legacy panels only).
+            if !is_team_b {
+                d2d.draw_line(
+                    sf(12.0),
+                    0.5,
+                    (wf - sf(12.0)).max(sf(12.0)),
+                    0.5,
+                    atmosphere.map_or_else(
+                        || d2d_rgba(pal.specular_top, if is_dark { 0.22 } else { 0.5 }),
+                        |(_, sky)| d2d_rgba(sky.accent, if is_dark { 0.38 } else { 0.48 }),
+                    ),
+                    1.0,
+                );
+            }
 
             // Header title + optional subtitle. Reserve a right-hand pocket only for
             // Prayer motifs (Clock and Weather render beside the hero).
@@ -774,6 +806,39 @@ impl FlyoutState<'_> {
                             );
                         }
                         y += s(52.0);
+                    }
+                    FlyoutBlock::CalendarGrid {
+                        year,
+                        month,
+                        today,
+                        selected,
+                        view,
+                        prev_month_id,
+                        title_id,
+                        next_month_id,
+                        day_id_base,
+                        marked_cells,
+                        note_cells,
+                        ics_cells,
+                        ..
+                    } if is_team_b => {
+                        super::team_b::paint_team_b_calendar_grid(
+                            d2d,
+                            &team_b_ctx,
+                            &mut y,
+                            *year,
+                            *month,
+                            *today,
+                            *selected,
+                            *view,
+                            *prev_month_id,
+                            *title_id,
+                            *next_month_id,
+                            *day_id_base,
+                            *marked_cells,
+                            *note_cells,
+                            *ics_cells,
+                        );
                     }
                     FlyoutBlock::CalendarGrid {
                         year,
@@ -3865,7 +3930,9 @@ impl FlyoutState<'_> {
                                 },
                                 yf + hf,
                             ),
-                            if is_section_heading {
+                            if is_team_b && is_section_heading {
+                                sf(13.8)
+                            } else if is_section_heading {
                                 sf(11.5)
                             } else {
                                 sf(12.0)
@@ -3876,7 +3943,11 @@ impl FlyoutState<'_> {
                                 DWRITE_FONT_WEIGHT_NORMAL
                             },
                             TextAlign::Left,
-                            muted_fg,
+                            if is_team_b && is_section_heading {
+                                team_b_ctx.text_fg
+                            } else {
+                                muted_fg
+                            },
                             false,
                         );
                         if !value.is_empty() {
@@ -3937,20 +4008,31 @@ impl FlyoutState<'_> {
                         };
                         let bar_h = sf(6.0).max(5.0);
                         let bar_r = bar_h * 0.5;
+                        let tb_track = if is_team_b && is_dark {
+                            d2d_rgba((0xff, 0xff, 0xff), 0.086)
+                        } else {
+                            track_col
+                        };
                         d2d.fill_rrect(
                             pad_f,
                             bar_top,
                             pad_f + content_wf,
                             bar_top + bar_h,
                             bar_r,
-                            track_col,
+                            tb_track,
                         );
                         let fill_w = content_wf * ratio.clamp(0.0, 1.0);
                         if fill_w > sf(2.0) {
-                            let meter_rgb = match tone {
-                                BarTone::Accent => pal.widget_accent,
-                                BarTone::Usage => opentaskbar_design::meter_color(&pal, *ratio),
-                                BarTone::Level => opentaskbar_design::level_color(&pal, *ratio),
+                            let meter_rgb = if is_team_b
+                                && matches!(spec.atmosphere, Some(SurfaceAtmosphere::Todo))
+                            {
+                                super::team_b::TB_MINT
+                            } else {
+                                match tone {
+                                    BarTone::Accent => pal.widget_accent,
+                                    BarTone::Usage => opentaskbar_design::meter_color(&pal, *ratio),
+                                    BarTone::Level => opentaskbar_design::level_color(&pal, *ratio),
+                                }
                             };
                             d2d.fill_rrect(
                                 pad_f,
@@ -4421,6 +4503,9 @@ impl FlyoutState<'_> {
                             );
                         }
                         y = body.bottom;
+                    }
+                    FlyoutBlock::ButtonBar(buttons) if is_team_b => {
+                        super::team_b::paint_team_b_button_bar(d2d, &team_b_ctx, &mut y, buttons);
                     }
                     FlyoutBlock::ButtonBar(buttons) => {
                         let h = s(button_bar_height_dips(buttons));
@@ -6586,7 +6671,18 @@ impl FlyoutState<'_> {
                     }
                     FlyoutBlock::Separator => {
                         let sy = yf + sf(7.0);
-                        d2d.draw_line(pad_f, sy, pad_f + content_wf, sy, sep_col, 1.0);
+                        d2d.draw_line(
+                            pad_f,
+                            sy,
+                            pad_f + content_wf,
+                            sy,
+                            if is_team_b {
+                                team_b_ctx.line_col
+                            } else {
+                                sep_col
+                            },
+                            1.0,
+                        );
                         y += s(14.0);
                     }
                     FlyoutBlock::Spacer(height) => y += s(*height),
@@ -7571,6 +7667,9 @@ impl FlyoutState<'_> {
                         }
                         y += total_h;
                     }
+                    other => {
+                        let _ = super::team_b::paint_team_b_block(d2d, &team_b_ctx, &mut y, other);
+                    }
                 }
             }
             // Where a dragged row would land (list groups only; grids show
@@ -7636,7 +7735,14 @@ impl FlyoutState<'_> {
 
             // Non-glass / glass-fallback popups: one crisp border on whole pixels,
             // radius matching Win11 `DWMWCP_ROUND` (DWM's own border is disabled).
-            if !use_spatial_glass {
+            if is_team_b && (!use_spatial_glass || self.hwnd.is_null()) {
+                let rim = if is_dark {
+                    d2d_rgba((0xff, 0xff, 0xff), 0.122)
+                } else {
+                    d2d_rgba((0x00, 0x00, 0x00), 0.12)
+                };
+                d2d.stroke_rrect(0.5, 0.5, wf - 0.5, h as f32 - 0.5, sf(14.0), rim, 1.0);
+            } else if !use_spatial_glass {
                 d2d.stroke_rrect(
                     0.0,
                     0.0,

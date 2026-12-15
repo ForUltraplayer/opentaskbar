@@ -12,9 +12,13 @@ use std::sync::{Arc, Mutex};
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use opentaskbar_design;
 use opentaskbar_ui::flyout::FlyoutButton;
-use opentaskbar_ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
+use opentaskbar_ui::flyout::{FlyoutBlock, FlyoutSpec};
+
+pub const FOCUS_TAB_FOCUS_ID: u32 = 10;
+pub const FOCUS_TAB_SHORT_BREAK_ID: u32 = 11;
+pub const FOCUS_TAB_LONG_BREAK_ID: u32 = 12;
+pub const FOCUS_DURATION_INPUT_ID: u32 = 50;
 
 /// `FocusWidget.Phase`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,11 +54,17 @@ pub struct FocusSession {
     pub remaining_secs: u64,
     pub focus_minutes: u64,
     pub break_minutes: u64,
+    pub long_break_minutes: u64,
+    pub is_long_break: bool,
     pub sessions_target: u64,
     pub sessions_completed: u64,
     pub focus_minutes_total: u64,
     /// Number of the currently running/next session (1-based), matching reference UI.
     pub session_number: u64,
+    /// Unvalidated text draft when typing into the duration box.
+    pub duration_draft: Option<String>,
+    /// True when the user entered an invalid duration outside `1..=1440`.
+    pub duration_invalid: bool,
 }
 
 impl Default for FocusSession {
@@ -65,10 +75,14 @@ impl Default for FocusSession {
             remaining_secs: 25 * 60,
             focus_minutes: 25,
             break_minutes: 5,
+            long_break_minutes: 15,
+            is_long_break: false,
             sessions_target: 4,
             sessions_completed: 0,
             focus_minutes_total: 0,
             session_number: 1,
+            duration_draft: None,
+            duration_invalid: false,
         }
     }
 }
@@ -135,9 +149,75 @@ impl FocusSession {
         self.session_number = (self.sessions_completed % self.sessions_target.max(1)) + 1;
     }
 
+    pub fn mode_index(&self) -> usize {
+        match self.phase {
+            FocusPhase::Focus => 0,
+            FocusPhase::Break if self.is_long_break => 2,
+            FocusPhase::Break => 1,
+        }
+    }
+
+    pub fn active_mode_minutes(&self) -> u64 {
+        match self.phase {
+            FocusPhase::Focus => self.focus_minutes,
+            FocusPhase::Break if self.is_long_break => self.long_break_minutes,
+            FocusPhase::Break => self.break_minutes,
+        }
+    }
+
+    pub fn select_mode(&mut self, mode: usize) {
+        self.running = false;
+        self.duration_draft = None;
+        self.duration_invalid = false;
+        match mode {
+            1 => {
+                self.phase = FocusPhase::Break;
+                self.is_long_break = false;
+                self.remaining_secs = self.break_minutes.max(1).saturating_mul(60);
+            }
+            2 => {
+                self.phase = FocusPhase::Break;
+                self.is_long_break = true;
+                self.remaining_secs = self.long_break_minutes.max(1).saturating_mul(60);
+            }
+            _ => {
+                self.phase = FocusPhase::Focus;
+                self.is_long_break = false;
+                self.remaining_secs = self.focus_minutes.max(1).saturating_mul(60);
+            }
+        }
+        self.session_number = (self.sessions_completed % self.sessions_target.max(1)) + 1;
+    }
+
+    pub fn reset_current_mode(&mut self) {
+        let mode = self.mode_index();
+        self.select_mode(mode);
+    }
+
+    pub fn apply_duration_input(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if let Ok(mins) = trimmed.parse::<u64>()
+            && (1..=1440).contains(&mins)
+        {
+            match self.mode_index() {
+                1 => self.break_minutes = mins,
+                2 => self.long_break_minutes = mins,
+                _ => self.focus_minutes = mins,
+            }
+            self.running = false;
+            self.remaining_secs = mins.saturating_mul(60);
+            self.duration_draft = None;
+            self.duration_invalid = false;
+        } else {
+            self.duration_draft = Some(raw.to_owned());
+            self.duration_invalid = true;
+        }
+    }
+
     pub fn phase_duration_secs(&self) -> u64 {
         match self.phase {
             FocusPhase::Focus => self.focus_minutes.saturating_mul(60),
+            FocusPhase::Break if self.is_long_break => self.long_break_minutes.saturating_mul(60),
             FocusPhase::Break => self.break_minutes.saturating_mul(60),
         }
         .max(1)
@@ -169,18 +249,27 @@ impl FocusSession {
                     self.focus_minutes_total =
                         self.focus_minutes_total.saturating_add(self.focus_minutes);
                     self.sessions_completed = self.sessions_completed.saturating_add(1);
+                    let target = self.sessions_target.max(1);
+                    let long_break =
+                        self.break_minutes > 0 && self.sessions_completed.is_multiple_of(target);
                     self.phase = FocusPhase::Break;
-                    self.remaining_secs = self.break_minutes.saturating_mul(60);
+                    self.is_long_break = long_break;
+                    self.remaining_secs = if long_break {
+                        self.long_break_minutes.saturating_mul(60)
+                    } else {
+                        self.break_minutes.saturating_mul(60)
+                    };
                     if event == FocusEvent::None {
                         event = FocusEvent::PhaseEnded(FocusPhase::Focus);
                     }
-                    if self.break_minutes == 0 {
+                    if self.remaining_secs == 0 {
                         // Zero-length break: carry the overflow straight into the next focus phase.
                         continue;
                     }
                 }
                 FocusPhase::Break => {
                     self.phase = FocusPhase::Focus;
+                    self.is_long_break = false;
                     self.remaining_secs = self.focus_minutes.saturating_mul(60);
                     self.session_number =
                         (self.sessions_completed % self.sessions_target.max(1)) + 1;
@@ -203,6 +292,9 @@ impl FocusSession {
     pub fn reset(&mut self) {
         self.running = false;
         self.phase = FocusPhase::Focus;
+        self.is_long_break = false;
+        self.duration_draft = None;
+        self.duration_invalid = false;
         self.remaining_secs = self.focus_minutes.saturating_mul(60);
         self.session_number = (self.sessions_completed % self.sessions_target.max(1)) + 1;
     }
@@ -274,45 +366,104 @@ pub fn play_break_chime() {
     }
 }
 
-/// Builds the redesigned live focus flyout with localized phase/session status and presets.
-pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
-    let ratio = session.progress_ratio();
-    let is_break = session.phase == FocusPhase::Break;
-    let phase_label = loc::t(if is_break { "Break" } else { "Focus" });
-    let phase_mins = if is_break {
-        session.break_minutes
+/// Builds the redesigned live Pomodoro flyout matching `#pomodoro` in the design gallery.
+pub fn build_focus_flyout(session: &FocusSession, _is_dark: bool) -> FlyoutSpec {
+    let mode = session.mode_index();
+    let is_break = mode != 0;
+    let target = session.sessions_target.clamp(1, 8);
+    let done = (session.sessions_completed % target) as usize;
+    let focus_accent = if is_break {
+        (0x74, 0xe2, 0xc4)
     } else {
-        session.focus_minutes
+        (0xff, 0xb0, 0x98)
     };
-    let total_label = match session.phase {
-        FocusPhase::Focus => {
-            loc::t_fmt("FocusMinutesSummary", &[&session.focus_minutes.to_string()])
-        }
-        FocusPhase::Break => {
-            loc::t_fmt("BreakMinutesSummary", &[&session.break_minutes.to_string()])
-        }
+    let caption = match mode {
+        0 => loc::t_fmt(
+            "FocusRoundProgress",
+            &[&(done + 1).to_string(), &target.to_string()],
+        ),
+        1 => loc::t("FocusShortBreak"),
+        _ => loc::t("FocusLongBreak"),
     };
-    let duration_label = loc::t_fmt("MinutesShort", &[&phase_mins.to_string()]);
-    let session_progress = format!("{}/{}", session.session_number, session.sessions_target);
-    let session_badge = loc::t_fmt("FocusSession", &[&session_progress]);
-    let pal = opentaskbar_design::palette(is_dark);
-    let phase_color = if is_break {
-        pal.success
+    let stage_completed = if mode == 2 && session.sessions_completed > 0 && done == 0 {
+        target as usize
     } else {
-        pal.widget_accent
+        done
     };
-    let phase_glyph = if is_break { 0xE708 } else { 0xE7C8 };
+    let active_fraction = if mode == 0 {
+        Some((1.0 - session.progress_ratio()).clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    let full_secs = session.phase_duration_secs();
+    let start_label = if session.running {
+        loc::t("TimedWidgetPause")
+    } else if session.remaining_secs < full_secs && session.remaining_secs > 0 {
+        loc::t("TimedWidgetResume")
+    } else {
+        loc::t("TimedWidgetStart")
+    };
+    let duration_val = session
+        .duration_draft
+        .clone()
+        .unwrap_or_else(|| session.active_mode_minutes().to_string());
 
-    let focus_mood = if session.running {
-        if is_break {
-            opentaskbar_ui::atmosphere::FocusMood::Break
-        } else {
-            opentaskbar_ui::atmosphere::FocusMood::Focusing
-        }
-    } else if session.remaining_secs < phase_mins * 60 {
-        opentaskbar_ui::atmosphere::FocusMood::Paused
+    let mut blocks = vec![
+        FlyoutBlock::HeaderBar {
+            glyph: 0xE823,
+            glyph_color: (0xff, 0xd1, 0x8a),
+            title: loc::t("WidgetFocus"),
+            right_text: None,
+            right_text_color: None,
+            action_id: None,
+            action_glyph: None,
+        },
+        FlyoutBlock::SegmentedTabs {
+            items: vec![
+                (FOCUS_TAB_FOCUS_ID, loc::t("Focus"), mode == 0),
+                (
+                    FOCUS_TAB_SHORT_BREAK_ID,
+                    loc::t("FocusShortBreak"),
+                    mode == 1,
+                ),
+                (FOCUS_TAB_LONG_BREAK_ID, loc::t("FocusLongBreak"), mode == 2),
+            ],
+            disabled: session.running,
+        },
+        FlyoutBlock::PomodoroHero {
+            time_text: format_mm_secs(session.remaining_secs),
+            caption,
+            accent: focus_accent,
+        },
+        FlyoutBlock::StageProgress {
+            completed: stage_completed,
+            total: target as usize,
+            active_fraction,
+            accent: focus_accent,
+        },
+        FlyoutBlock::InlineNumberInput {
+            id: FOCUS_DURATION_INPUT_ID,
+            label: loc::t("TimerDurationMinutes"),
+            value: duration_val,
+            min: 1.0,
+            max: 1440.0,
+            disabled: session.running,
+        },
+        FlyoutBlock::ButtonBar(vec![
+            FlyoutButton::new(1, start_label, true)
+                .with_accent(focus_accent)
+                .with_disabled(session.duration_invalid),
+            FlyoutButton::new(2, loc::t("Reset"), false),
+        ]),
+    ];
+    if session.duration_invalid {
+        blocks.push(FlyoutBlock::Note(loc::t("TimerDurationInvalid")));
+    }
+
+    let focus_mood = if is_break {
+        opentaskbar_ui::atmosphere::FocusMood::Break
     } else {
-        opentaskbar_ui::atmosphere::FocusMood::Idle
+        opentaskbar_ui::atmosphere::FocusMood::Focusing
     };
 
     FlyoutSpec {
@@ -321,75 +472,8 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
         )),
         title: String::new(),
         subtitle: None,
-        width_dips: 316.0,
-        blocks: vec![
-            FlyoutBlock::GlyphStatRow {
-                glyph: phase_glyph,
-                glyph_color: phase_color,
-                icon: None,
-                label: phase_label.clone(),
-                detail: Some(duration_label),
-                value: session_badge,
-            },
-            FlyoutBlock::Hero {
-                value: format_mm_secs(session.remaining_secs),
-                caption: Some(format!("{} · {}", session.phase.label(), total_label)),
-                centered: false,
-                large: true,
-                right_meta: None,
-            },
-            FlyoutBlock::ProgressBar {
-                label: phase_label,
-                value_text: super::format_percent((ratio * 100.0).round() as u32),
-                ratio,
-                tone: if is_break {
-                    BarTone::Level
-                } else {
-                    BarTone::Accent
-                },
-            },
-            FlyoutBlock::StatRow {
-                label: loc::t("FocusCompleted"),
-                value: loc::t_fmt(
-                    "FocusCompletedSummary",
-                    &[
-                        &session.sessions_completed.to_string(),
-                        &session.focus_minutes_total.to_string(),
-                    ],
-                ),
-            },
-            FlyoutBlock::Separator,
-            FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(
-                    15,
-                    loc::t_fmt("MinutesShort", &["15"]),
-                    session.focus_minutes == 15,
-                ),
-                FlyoutButton::new(
-                    25,
-                    loc::t_fmt("MinutesShort", &["25"]),
-                    session.focus_minutes == 25,
-                ),
-                FlyoutButton::new(
-                    50,
-                    loc::t_fmt("MinutesShort", &["50"]),
-                    session.focus_minutes == 50,
-                ),
-            ]),
-            FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(4, loc::t("FocusSkip"), false).with_glyph(0xE893),
-                FlyoutButton::new(2, loc::t("FocusReset"), false).with_glyph(0xE777),
-                FlyoutButton::new(
-                    1,
-                    loc::t(if session.running {
-                        "FocusPause"
-                    } else {
-                        "FocusStart"
-                    }),
-                    true,
-                ),
-            ]),
-        ],
+        width_dips: 360.0,
+        blocks,
     }
 }
 

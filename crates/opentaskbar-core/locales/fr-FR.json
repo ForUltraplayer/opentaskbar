@@ -727,7 +727,13 @@
     "StockPeriodToday": "Aujourd'hui",
     "StockPeriodPastWeek": "Semaine passée",
     "StockPeriodPastMonth": "Mois passé",
-    "StockPeriodPastYear": "Année passée"
+    "StockPeriodPastYear": "Année passée",
+    "PeriodAfterToday": "À partir d'aujourd'hui",
+    "PeriodDayOfWeek": "Jour de la semaine",
+    "PeriodDayOfYear": "Jour de l'année",
+    "PeriodWeekdaysLeft": "Jours ouvrés restants",
+    "PeriodWeekendsLeft": "Fins de semaine restantes",
+    "TimedWidgetResume": "Reprendre"
   },
   "widgets": {
     "IslandDoNotDisturb": "Ne pas déranger",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "En avance / en retard",
     "DeveloperLastWeeksCount": "{0} dernières semaines",
     "DeveloperContributionsTotal": "{0} contributions",
-    "EmailInboxDetails": "Détails du compte"
+    "EmailInboxDetails": "Détails du compte",
+    "CalendarNotesHeading": "{0} · Notes",
+    "CalendarAddAction": "Ajouter",
+    "FocusShortBreak": "Pause courte",
+    "FocusLongBreak": "Pause longue",
+    "FocusRoundProgress": "Tour de concentration {0} / {1}",
+    "TimerDurationMinutes": "Durée (min)",
+    "TimerDurationInvalid": "Saisissez un nombre entier de minutes entre 1 et 1440.",
+    "StopwatchLapTime": "Temps au tour",
+    "StopwatchTotalTime": "Cumulé",
+    "StopwatchLapSummary": "Meilleur tour {0} · {1}  /  Moy. {2}",
+    "QuickNotesIndex": "Note {0} sur {1}",
+    "TodoCompletedCount": "Terminées ({0})"
   },
   "common": {
     "SearchButtonColor": "Couleur de l’icône de recherche",

@@ -385,28 +385,39 @@ pub const QUICK_SETTINGS_SHORTCUT_COUNT: u32 = 17;
 // Make a long resume tick cost at most two focus/break cycles. FocusSession::tick
 // still owns phase transitions and chime selection at the ends of the span.
 pub fn advance_focus(session: &mut FocusSession, elapsed_secs: u64) -> FocusEvent {
-    let cycle_secs = session
+    let target = session.sessions_target.max(1);
+    let long_break = if session.break_minutes > 0 {
+        session.long_break_minutes
+    } else {
+        0
+    };
+    let macro_cycle_secs = session
         .focus_minutes
-        .saturating_add(session.break_minutes)
+        .saturating_mul(target)
+        .saturating_add(session.break_minutes.saturating_mul(target - 1))
+        .saturating_add(long_break)
         .saturating_mul(60);
-    if !session.running || cycle_secs == 0 || elapsed_secs <= cycle_secs {
+    if !session.running || macro_cycle_secs == 0 || elapsed_secs <= macro_cycle_secs {
         return session.tick(elapsed_secs);
     }
-    let first_event = session.tick(cycle_secs);
-    let left = elapsed_secs - cycle_secs;
+    let first_event = session.tick(macro_cycle_secs);
+    let left = elapsed_secs - macro_cycle_secs;
     // Leave one nonempty tail so tick handles exact phase boundaries, including zero breaks.
-    let cycles = (left - 1) / cycle_secs;
-    if cycles > 0 {
-        session.sessions_completed = session.sessions_completed.saturating_add(cycles);
+    let macro_cycles = (left - 1) / macro_cycle_secs;
+    if macro_cycles > 0 {
+        let completed_sessions = macro_cycles.saturating_mul(target);
+        session.sessions_completed = session
+            .sessions_completed
+            .saturating_add(completed_sessions);
         session.focus_minutes_total = session
             .focus_minutes_total
-            .saturating_add(session.focus_minutes.saturating_mul(cycles));
+            .saturating_add(session.focus_minutes.saturating_mul(completed_sessions));
         let completed_before_phase = session
             .sessions_completed
             .saturating_sub(u64::from(session.phase == FocusPhase::Break));
-        session.session_number = completed_before_phase % session.sessions_target.max(1) + 1;
+        session.session_number = completed_before_phase % target + 1;
     }
-    let last_event = session.tick(left - cycles * cycle_secs);
+    let last_event = session.tick(left - macro_cycles * macro_cycle_secs);
     if first_event == FocusEvent::None {
         last_event
     } else {

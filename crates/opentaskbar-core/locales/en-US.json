@@ -727,7 +727,13 @@
     "StockPeriodToday": "Today",
     "StockPeriodPastWeek": "Past week",
     "StockPeriodPastMonth": "Past month",
-    "StockPeriodPastYear": "Past year"
+    "StockPeriodPastYear": "Past year",
+    "PeriodAfterToday": "After today",
+    "PeriodDayOfWeek": "Day of week",
+    "PeriodDayOfYear": "Day of year",
+    "PeriodWeekdaysLeft": "Weekdays left",
+    "PeriodWeekendsLeft": "Weekends left",
+    "TimedWidgetResume": "Resume"
   },
   "widgets": {
     "IslandDoNotDisturb": "Do not disturb",
@@ -1480,7 +1486,19 @@
     "GitStatusAheadBehind": "Ahead / behind",
     "DeveloperLastWeeksCount": "Last {0} weeks",
     "DeveloperContributionsTotal": "{0} contributions",
-    "EmailInboxDetails": "Account details"
+    "EmailInboxDetails": "Account details",
+    "CalendarNotesHeading": "{0} · Notes",
+    "CalendarAddAction": "Add",
+    "FocusShortBreak": "Short break",
+    "FocusLongBreak": "Long break",
+    "FocusRoundProgress": "Focus round {0} / {1}",
+    "TimerDurationMinutes": "Duration (min)",
+    "TimerDurationInvalid": "Enter whole minutes between 1 and 1440.",
+    "StopwatchLapTime": "Lap time",
+    "StopwatchTotalTime": "Total",
+    "StopwatchLapSummary": "Fastest lap {0} · {1}  /  Avg {2}",
+    "QuickNotesIndex": "Note {0} / {1}",
+    "TodoCompletedCount": "Completed ({0})"
   },
   "common": {
     "SearchButtonColor": "Search icon color",

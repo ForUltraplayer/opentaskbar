@@ -494,6 +494,10 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "gitstatus"
                 | "githubactivity"
                 | "weather"
+                | "dayprogress"
+                | "weekprogress"
+                | "monthprogress"
+                | "yearprogress"
         )
 }
 
@@ -516,6 +520,7 @@ pub fn is_centisecond_text(text: &str) -> bool {
 fn spec_shows_centiseconds(spec: &FlyoutSpec) -> bool {
     spec.blocks.iter().any(|block| match block {
         FlyoutBlock::Hero { value, .. } => is_centisecond_text(value),
+        FlyoutBlock::StopwatchHero { .. } => true,
         FlyoutBlock::StatRow { value, .. } => is_centisecond_text(value),
         _ => false,
     })
@@ -580,7 +585,13 @@ fn spec_timer_is_stopped(spec: &FlyoutSpec) -> bool {
 #[must_use]
 pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> Option<u32> {
     use crate::atmosphere::{SurfaceAtmosphere, TimerMood};
-    if let Some(SurfaceAtmosphere::DayProgress(_)) = spec.atmosphere {
+    if let Some(
+        SurfaceAtmosphere::DayProgress(_)
+        | SurfaceAtmosphere::WeekProgress
+        | SurfaceAtmosphere::MonthProgress
+        | SurfaceAtmosphere::YearProgress,
+    ) = spec.atmosphere
+    {
         return Some(LIVE_MINUTE_TICK_MS);
     }
     if let Some(SurfaceAtmosphere::Battery { flowing, .. }) = spec.atmosphere {
@@ -966,6 +977,8 @@ pub struct FlyoutButton {
     pub tone: Option<Rgb>,
     /// When `true` on a single-button bar, stretches across the full content width.
     pub full_width: bool,
+    /// Optional explicit primary fill color (e.g. Pomodoro focus/break or blue accent).
+    pub accent_override: Option<Rgb>,
 }
 
 impl FlyoutButton {
@@ -979,6 +992,7 @@ impl FlyoutButton {
             disabled: false,
             tone: None,
             full_width: false,
+            accent_override: None,
         }
     }
 
@@ -1003,6 +1017,12 @@ impl FlyoutButton {
     #[must_use]
     pub const fn with_full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_accent(mut self, rgb: Rgb) -> Self {
+        self.accent_override = Some(rgb);
         self
     }
 }
@@ -1064,6 +1084,43 @@ pub enum ClipboardItemKind {
         glyph: u16,
     },
     Code,
+}
+
+/// Progress visual for a period headline (day arc, week bars, month grid, year dots).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PeriodVisual {
+    DayArc {
+        date_label: String,
+        percent_text: String,
+        ratio: f32,
+        time_text: String,
+        is_night: bool,
+    },
+    WeekBars {
+        range_label: String,
+        percent_text: String,
+        /// 7 entries: (short_weekday, day_number, fill_ratio 0.0..=1.0, is_today)
+        days: Vec<(String, u32, f32, bool)>,
+        accent: Rgb,
+    },
+    MonthGrid {
+        month_label: String,
+        percent_text: String,
+        /// 7 localized short weekday headers
+        weekdays: Vec<String>,
+        /// 0..7 leading blanks before day 1
+        leading_blanks: u8,
+        days_in_month: u8,
+        today_day: u8,
+        accent: Rgb,
+    },
+    YearDots {
+        year_label: String,
+        percent_text: String,
+        day_of_year: u16,
+        days_in_year: u16,
+        accent: Rgb,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1592,6 +1649,145 @@ pub enum FlyoutBlock {
         expanded: bool,
         avatar_initials: Option<String>,
         avatar_rgb: Option<Rgb>,
+    },
+
+    // ---- Redesign surface blocks ----
+    /// Compact section strip: tinted icon well, title, optional right text/action.
+    HeaderBar {
+        glyph: u16,
+        glyph_color: Rgb,
+        title: String,
+        right_text: Option<String>,
+        right_text_color: Option<Rgb>,
+        action_id: Option<u32>,
+        action_glyph: Option<u16>,
+    },
+    /// Large clock readout with a date line and a right-aligned Today button.
+    ClockHero {
+        time_text: String,
+        date_text: String,
+        today_id: u32,
+        today_label: String,
+    },
+    /// Split stopwatch readout (`mm:ss` + fractional `.cc`/`,cc`) beside a fixed-60-tick dial.
+    StopwatchHero {
+        whole: String,
+        fraction: String,
+        elapsed_cs: u64,
+        accent: Rgb,
+    },
+    /// Centered Pomodoro countdown display with an accent round/phase subtitle.
+    PomodoroHero {
+        time_text: String,
+        caption: String,
+        accent: Rgb,
+    },
+    /// Warm paper note editor card with borderless multiline body, index counter and Save button.
+    NotePaperEditor {
+        id: u32,
+        value: String,
+        placeholder: String,
+        max_chars: usize,
+        index_label: String,
+        save_id: u32,
+        save_label: String,
+        save_disabled: bool,
+        accent: Rgb,
+    },
+    /// Equal-width segmented control inside a recessed well.
+    SegmentedTabs {
+        items: Vec<(u32, String, bool)>,
+        disabled: bool,
+    },
+    /// Radial countdown ring with a centered time readout and optional status.
+    RadialCountdown {
+        ratio: f32,
+        time_text: String,
+        status: Option<String>,
+        accent: Rgb,
+    },
+    /// Pipelined stage progress: completed stages, a partial active stage fraction.
+    StageProgress {
+        completed: usize,
+        total: usize,
+        active_fraction: Option<f32>,
+        accent: Rgb,
+    },
+    /// Right-aligned numeric input with a label.
+    InlineNumberInput {
+        id: u32,
+        label: String,
+        value: String,
+        min: f64,
+        max: f64,
+        disabled: bool,
+    },
+    /// Three-column lap table (index, split, total) with an optional summary line.
+    LapTable {
+        headers: [String; 3],
+        rows: Vec<(String, String, String, bool)>,
+        summary: Option<String>,
+    },
+    /// One accent-marked text entry with an optional meta line and a delete button.
+    DayEntryRow {
+        accent: Rgb,
+        text: String,
+        meta: Option<String>,
+        delete_id: u32,
+    },
+    /// Inline text field plus an add button.
+    InlineAddRow {
+        input_id: u32,
+        placeholder: String,
+        value: String,
+        button_id: u32,
+        button_label: String,
+        button_glyph: Option<u16>,
+        accent: Option<Rgb>,
+    },
+    /// A single note row with a pin toggle and an active highlight.
+    NoteListRow {
+        id: u32,
+        pin_id: u32,
+        title: String,
+        pinned: bool,
+        active: bool,
+    },
+    /// A single to-do row with a checkbox toggle and a delete button.
+    TaskRow {
+        check_id: u32,
+        delete_id: u32,
+        text: String,
+        completed: bool,
+    },
+    /// Collapsible section header with an expand/collapse chevron.
+    DisclosureHeader {
+        id: u32,
+        label: String,
+        expanded: bool,
+    },
+    /// Prayer-times headline: next prayer name/time, remaining, city, date.
+    PrayerHero {
+        next_name: String,
+        next_time: String,
+        remaining: String,
+        city: String,
+        date_label: String,
+        accent: Rgb,
+    },
+    /// Two-column prayer time list `(name, time, is_next, is_past)`.
+    PrayerGrid {
+        items: Vec<(String, String, bool, bool)>,
+        accent: Rgb,
+    },
+    /// Day/week/month/year progress visual.
+    PeriodVisual(PeriodVisual),
+    /// Two-pair footer strip (left label/value, right label/value).
+    PeriodFooter {
+        left_label: String,
+        left_value: String,
+        right_label: String,
+        right_value: String,
     },
 }
 

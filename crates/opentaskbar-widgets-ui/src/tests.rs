@@ -706,7 +706,7 @@ fn live_spec_rebuilds_clock_and_stats_from_current_state() {
         clock
             .blocks
             .iter()
-            .any(|b| matches!(b, FlyoutBlock::Hero { .. }))
+            .any(|b| matches!(b, FlyoutBlock::ClockHero { .. }))
     );
     assert!(
         clock
@@ -999,12 +999,6 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
     use opentaskbar_ui::atmosphere::{SurfaceAtmosphere, TimerMood};
     use opentaskbar_ui::flyout::live_tick_ms_for_spec;
 
-    fn hero_caption(spec: &FlyoutSpec) -> Option<String> {
-        spec.blocks.iter().find_map(|block| match block {
-            FlyoutBlock::Hero { caption, .. } => caption.clone(),
-            _ => None,
-        })
-    }
     fn buttons(spec: &FlyoutSpec) -> Vec<(u32, String, bool)> {
         spec.blocks
             .iter()
@@ -1019,25 +1013,19 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
             })
             .unwrap_or_default()
     }
-    fn notes(spec: &FlyoutSpec) -> Vec<String> {
-        spec.blocks
-            .iter()
-            .filter_map(|block| match block {
-                FlyoutBlock::Note(text) => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
-    }
 
     let mut runtime = WidgetRuntime::default();
 
-    // Ready: idle mood, Start is the tinted primary, no laps yet, no live tick.
+    // Ready: idle mood, Start is the tinted primary, Lap and Reset disabled, no laps, no live tick.
     let idle = runtime.build_stopwatch_spec();
     assert_eq!(
         idle.atmosphere,
         Some(SurfaceAtmosphere::Stopwatch(TimerMood::Idle))
     );
-    assert_eq!(hero_caption(&idle), Some(loc::t("StopwatchStateReady")));
+    assert!(idle.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::StopwatchHero { whole, elapsed_cs: 0, .. } if whole == "00:00"
+    )));
     assert_eq!(
         buttons(&idle),
         vec![
@@ -1046,10 +1034,15 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
             (2, loc::t("Reset"), false),
         ]
     );
-    assert_eq!(notes(&idle), vec![loc::t("StopwatchNoLaps")]);
+    assert!(
+        !idle
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::LapTable { .. }))
+    );
     assert_eq!(live_tick_ms_for_spec(&idle), None);
 
-    // Running with two laps: Pause is primary, the lap counter leads the newest-first rows.
+    // Running with two laps: Pause is primary, LapTable shows newest-first splits & summary.
     runtime.stopwatch_running = true;
     runtime.stopwatch_secs = 75;
     runtime.stopwatch_cs = 9;
@@ -1059,47 +1052,40 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
         running.atmosphere,
         Some(SurfaceAtmosphere::Stopwatch(TimerMood::Running))
     );
-    assert_eq!(
-        hero_caption(&running),
-        Some(loc::t("StopwatchStateRunning"))
-    );
-    assert!(
-        running
-            .blocks
-            .iter()
-            .any(|block| matches!(block, FlyoutBlock::Hero { value, .. } if value == "01:15.09"))
-    );
+    assert!(running.blocks.iter().any(|block| matches!(
+        block,
+        FlyoutBlock::StopwatchHero { whole, elapsed_cs: 7509, .. } if whole == "01:15"
+    )));
     assert_eq!(buttons(&running)[0], (1, loc::t("TimedWidgetPause"), true));
-    assert_eq!(
-        notes(&running),
-        vec![loc::t_fmt("StopwatchLapCount", &["2"])]
-    );
-    let laps: Vec<(String, String)> = running
+    let lap_rows = running
         .blocks
         .iter()
-        .filter_map(|block| match block {
-            FlyoutBlock::StatRow { label, value } => Some((label.clone(), value.clone())),
+        .find_map(|block| match block {
+            FlyoutBlock::LapTable { rows, summary, .. } => Some((rows.clone(), summary.clone())),
             _ => None,
         })
-        .collect();
-    assert_eq!(
-        laps,
-        vec![
-            ("02".to_owned(), "01:01.50".to_owned()),
-            ("01".to_owned(), "00:30.10".to_owned()),
-        ]
+        .expect("LapTable should appear once laps are recorded");
+    assert_eq!(lap_rows.0.len(), 2);
+    assert_eq!(lap_rows.0[0].0, "2");
+    assert_eq!(lap_rows.0[1].0, "1");
+    assert!(
+        lap_rows.0[1].3,
+        "fastest lap (30.10s < 31.40s) should be marked best"
+    );
+    assert!(
+        lap_rows.1.is_some(),
+        "lap summary should appear when > 1 lap"
     );
     assert!(live_tick_ms_for_spec(&running).is_some());
 
-    // Paused: elapsed time is kept, the caption says so and the live tick stops.
+    // Paused: elapsed time is kept, primary button reads Resume, and the live tick stops.
     runtime.stopwatch_running = false;
     let paused = runtime.build_stopwatch_spec();
     assert_eq!(
         paused.atmosphere,
         Some(SurfaceAtmosphere::Stopwatch(TimerMood::Paused))
     );
-    assert_eq!(hero_caption(&paused), Some(loc::t("StopwatchStatePaused")));
-    assert_eq!(buttons(&paused)[0], (1, loc::t("TimedWidgetStart"), true));
+    assert_eq!(buttons(&paused)[0], (1, loc::t("TimedWidgetResume"), true));
     assert_eq!(live_tick_ms_for_spec(&paused), None);
 }
 
@@ -4452,6 +4438,7 @@ fn period_progress_chip_modes_widths_and_tooltip_units() {
 #[test]
 fn period_progress_flyout_uses_compact_sky_layout() {
     use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
+    use opentaskbar_ui::flyout::PeriodVisual;
 
     for id in [
         "dayprogress",
@@ -4460,31 +4447,48 @@ fn period_progress_flyout_uses_compact_sky_layout() {
         "yearprogress",
     ] {
         let spec = WidgetRuntime::build_period_progress_spec(id);
-        assert!((spec.width_dips - 264.0).abs() < f32::EPSILON, "{id}");
+        assert!((spec.width_dips - 360.0).abs() < f32::EPSILON, "{id}");
         assert!(
-            matches!(spec.atmosphere, Some(SurfaceAtmosphere::DayProgress(_))),
+            matches!(
+                (id, spec.atmosphere),
+                ("dayprogress", Some(SurfaceAtmosphere::DayProgress(_)))
+                    | ("weekprogress", Some(SurfaceAtmosphere::WeekProgress))
+                    | ("monthprogress", Some(SurfaceAtmosphere::MonthProgress))
+                    | ("yearprogress", Some(SurfaceAtmosphere::YearProgress))
+            ),
             "{id}"
         );
-        let progress_bars = spec
-            .blocks
-            .iter()
-            .filter(|b| matches!(b, FlyoutBlock::ProgressBar { .. }))
-            .count();
-        let mini_bars = spec
-            .blocks
-            .iter()
-            .filter(|b| matches!(b, FlyoutBlock::MiniProgressBar { .. }))
-            .count();
-        let tiles_count = spec.blocks.iter().find_map(|b| match b {
-            FlyoutBlock::MetricTiles(tiles) => Some(tiles.len()),
-            _ => None,
-        });
-        assert_eq!(progress_bars, 1, "{id} should have 1 primary progress bar");
-        assert_eq!(
-            mini_bars, 3,
-            "{id} should have 3 compact mini progress bars"
+        assert!(
+            spec.blocks
+                .iter()
+                .any(|b| matches!(b, FlyoutBlock::HeaderBar { .. })),
+            "{id} should lead with HeaderBar"
         );
-        assert_eq!(tiles_count, Some(4), "{id} should have 2x2 metric tiles");
+        assert!(
+            spec.blocks.iter().any(|b| matches!(
+                (id, b),
+                (
+                    "dayprogress",
+                    FlyoutBlock::PeriodVisual(PeriodVisual::DayArc { .. })
+                ) | (
+                    "weekprogress",
+                    FlyoutBlock::PeriodVisual(PeriodVisual::WeekBars { .. })
+                ) | (
+                    "monthprogress",
+                    FlyoutBlock::PeriodVisual(PeriodVisual::MonthGrid { .. })
+                ) | (
+                    "yearprogress",
+                    FlyoutBlock::PeriodVisual(PeriodVisual::YearDots { .. })
+                )
+            )),
+            "{id} should emit its dedicated PeriodVisual"
+        );
+        assert!(
+            spec.blocks
+                .iter()
+                .any(|b| matches!(b, FlyoutBlock::PeriodFooter { .. })),
+            "{id} should end with PeriodFooter"
+        );
     }
 }
 

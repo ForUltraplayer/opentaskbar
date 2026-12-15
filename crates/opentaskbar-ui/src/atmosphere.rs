@@ -173,6 +173,16 @@ pub enum SurfaceAtmosphere {
     KickLive {
         live_count: u16,
     },
+    /// Week-progress surface: a calm mint-teal wash behind the weekly bar summary.
+    WeekProgress,
+    /// Month-progress surface: a warm amber-umber wash behind the month grid.
+    MonthProgress,
+    /// Year-progress surface: a twilight violet wash behind the year dot matrix.
+    YearProgress,
+    /// Quick Notes editor surface: a warm dark paper wash behind the note body.
+    QuickNotes,
+    /// To-do list surface: an emerald mint wash behind the task checklist.
+    Todo,
 }
 
 impl SurfaceAtmosphere {
@@ -924,8 +934,8 @@ impl SurfaceAtmosphere {
             Storage(StorageMood::Filling) => [0x0033_2009, 0x00d9_7706, 0x00fb_bf24],
             Storage(StorageMood::Critical) => [0x003f_0c17, 0x00dc_2626, 0x00f8_7171],
             Focus(FocusMood::Idle) => [0x001b_1930, 0x0043_38ca, 0x00a5_b4fc],
-            Focus(FocusMood::Focusing) => [0x0036_1019, 0x00be_123c, 0x00fb_7185],
-            Focus(FocusMood::Break) => [0x0007_2c22, 0x0005_9669, 0x006e_e7b7],
+            Focus(FocusMood::Focusing) => [0x0034_1d1c, 0x008f_3832, 0x00ff_b098],
+            Focus(FocusMood::Break) => [0x0007_2c22, 0x0005_9669, 0x0074_e2c4],
             Focus(FocusMood::Paused) => [0x002d_220e, 0x00b4_5309, 0x00fc_d34d],
             // Same bands and liquid highlights as the horizontal dock cell.
             Self::Battery {
@@ -959,6 +969,11 @@ impl SurfaceAtmosphere {
             Brightness(BrightnessMood::Balanced) => [0x002b_1e0a, 0x00b4_5309, 0x00fb_bf24],
             Brightness(BrightnessMood::Bright) => [0x000c_2d52, 0x0002_84c7, 0x00fd_e047],
             Brightness(BrightnessMood::NightWarm) => [0x002c_1408, 0x00c2_410c, 0x00fb_923c],
+            Self::WeekProgress => [0x0016_2b27, 0x001e_5c52, 0x0074_e2c4],
+            Self::MonthProgress => [0x002e_2418, 0x006b_4c1e, 0x00ff_d18a],
+            Self::YearProgress => [0x0025_1e36, 0x004f_3d7a, 0x00d3_b8ff],
+            Self::QuickNotes => [0x002e_281d, 0x0061_4f2b, 0x00ff_d18a],
+            Self::Todo => [0x0018_2d26, 0x001d_5e4a, 0x0074_e2c4],
             Prayer(_)
             | Clock(_)
             | Weather(..)
@@ -1088,6 +1103,11 @@ mod tests {
             Brightness(BrightnessMood::Balanced),
             Brightness(BrightnessMood::Bright),
             Brightness(BrightnessMood::NightWarm),
+            SurfaceAtmosphere::WeekProgress,
+            SurfaceAtmosphere::MonthProgress,
+            SurfaceAtmosphere::YearProgress,
+            SurfaceAtmosphere::QuickNotes,
+            SurfaceAtmosphere::Todo,
         ];
         for scene in moods {
             assert!(scene.has_builtin_header());

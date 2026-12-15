@@ -702,58 +702,68 @@ impl WidgetRuntime {
     }
 
     pub(crate) fn prayer_flyout_for(&self, id: &str, settings: &DockSettings) -> FlyoutSpec {
-        let mut blocks = Vec::new();
-        let mut buttons = Vec::new();
+        let amber = (0xff, 0xd1, 0x8a);
+        let mut blocks = vec![FlyoutBlock::HeaderBar {
+            glyph: 0xE708,
+            glyph_color: amber,
+            title: widget_name("prayer"),
+            right_text: None,
+            right_text_color: None,
+            action_id: None,
+            action_glyph: None,
+        }];
+        let mut has_times = false;
+        let city = self
+            .prayer_chip_location(id, settings)
+            .map(|(_, city)| city)
+            .unwrap_or_default();
         if let Some(cache) = self.prayer_cache_for(id, settings)
             && let Some(moment) = self.prayer_moment_for(id, settings)
         {
+            has_times = true;
             let day = &cache.days[moment.next_day_index];
             let format = |period| {
                 let (utc, offset) = day.event(period);
                 telemetry::format_prayer_time(utc, offset, settings.clock_24_hour)
             };
-            blocks.push(FlyoutBlock::Hero {
-                value: format(moment.next),
-                caption: Some(format!(
-                    "{} · {}",
-                    loc::t("PrayerNext"),
-                    moment.next.localized()
-                )),
-                right_meta: Some(telemetry::prayer_remaining_text(
-                    settings,
-                    moment.remaining_min,
-                )),
-                centered: false,
-                large: true,
+            let date_label = parse_iso_month_day(&day.d).unwrap_or_else(|| day.d.clone());
+            blocks.push(FlyoutBlock::PrayerHero {
+                next_name: moment.next.localized(),
+                next_time: format(moment.next),
+                remaining: telemetry::prayer_remaining_text(settings, moment.remaining_min),
+                city: city.clone(),
+                date_label,
+                accent: amber,
             });
-            let day_label = loc::t(if moment.next_day_index == 0 {
-                "Today"
-            } else {
-                "WeatherTomorrow"
+            let next_idx = telemetry::PrayerPeriod::ALL
+                .iter()
+                .position(|&p| p == moment.next)
+                .unwrap_or(0);
+            let items = telemetry::PrayerPeriod::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &period)| {
+                    (
+                        period.localized(),
+                        format(period),
+                        period == moment.next,
+                        i < next_idx,
+                    )
+                })
+                .collect();
+            blocks.push(FlyoutBlock::PrayerGrid {
+                items,
+                accent: amber,
             });
-            blocks.push(FlyoutBlock::Note(format!("{day_label} · {}", day.d)));
-            for period in telemetry::PrayerPeriod::ALL {
-                blocks.push(FlyoutBlock::StatRow {
-                    label: period.localized(),
-                    value: format(period),
-                });
-            }
-            if let Some(key) = telemetry::prayer_method_key(cache.m) {
-                blocks.push(FlyoutBlock::StatRow {
-                    label: loc::t("PrayerMethodLabel"),
-                    value: loc::t(key),
-                });
-            }
         }
         if self.prayer_chip_location(id, settings).is_some() {
-            let status = if self.prayer_fetching_for(id, settings) {
+            let status = if self.prayer_fetching_for(id, settings) && !has_times {
                 Some("PrayerStatusFetching")
-            } else if self.prayer_error_status_key_for(id, settings).is_some() && !blocks.is_empty()
-            {
+            } else if self.prayer_error_status_key_for(id, settings).is_some() && has_times {
                 Some("PrayerStatusCached")
-            } else if blocks.is_empty() {
+            } else if !has_times {
                 Some("PrayerUnavailable")
-            } else if self.prayer_in_cooldown_for(id, settings) {
+            } else if self.prayer_in_cooldown_for(id, settings) && !has_times {
                 Some("PrayerStatusCooldown")
             } else {
                 None
@@ -761,23 +771,24 @@ impl WidgetRuntime {
             if let Some(key) = status {
                 blocks.push(FlyoutBlock::Note(loc::t(key)));
             }
-            buttons.push(FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C));
-            buttons.push(FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713));
+            if !has_times {
+                blocks.push(FlyoutBlock::ButtonBar(vec![
+                    FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_accent(amber),
+                    FlyoutButton::new(2, loc::t("Settings"), false),
+                ]));
+            }
         } else {
-            buttons.push(FlyoutButton::new(2, loc::t("PrayerChooseCity"), true).with_glyph(0xE707));
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(2, loc::t("PrayerChooseCity"), true).with_accent(amber),
+            ]));
         }
-        blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
             atmosphere: self
                 .prayer_period_for_widget(id, settings)
                 .map(SurfaceAtmosphere::Prayer),
-            title: widget_name("prayer"),
-            subtitle: Some(
-                self.prayer_chip_location(id, settings)
-                    .map(|(_, city)| city)
-                    .unwrap_or_default(),
-            ),
-            width_dips: 320.0,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 360.0,
             blocks,
         }
     }
@@ -1146,10 +1157,38 @@ impl WidgetRuntime {
         view: flyout::CalendarView,
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
-        _settings: &DockSettings,
+        settings: &DockSettings,
     ) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
-        let today = (info.year, info.month, info.day);
+        Self::build_calendar_spec_with_now(
+            shown_y,
+            shown_m,
+            selected,
+            view,
+            book,
+            panel,
+            settings,
+            (info.year, info.month, info.day),
+            info.hour,
+            info.minute,
+            info.time_hm,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_calendar_spec_with_now(
+        shown_y: i32,
+        shown_m: u32,
+        selected: Option<(i32, u32, u32)>,
+        view: flyout::CalendarView,
+        book: &reminders::ReminderBook,
+        panel: Option<Vec<FlyoutBlock>>,
+        _settings: &DockSettings,
+        today: (i32, u32, u32),
+        hour: u32,
+        minute: u32,
+        time_hm: String,
+    ) -> FlyoutSpec {
         let first_day = telemetry::first_day_of_week();
         let ics_cells = 0;
         let (marked_cells, note_cells) = (0..42).fold((0u64, 0u64), |(rem, note), cell| {
@@ -1166,15 +1205,18 @@ impl WidgetRuntime {
             };
             (next_rem, next_note)
         });
+        let wd_name = telemetry::weekday_name(telemetry::weekday_of(today.0, today.1, today.2));
+        let date_text = format!(
+            "{} {wd_name}",
+            telemetry::format_month_day(loc::language(), today.1, today.2, false)
+        );
         let mut blocks = vec![
-            FlyoutBlock::Hero {
-                value: info.time_hm,
-                caption: Some(info.full_date.clone()),
-                centered: false,
-                large: false,
-                right_meta: Some(Self::compact_tz_badge(&info.tz_name, &info.tz_label)),
+            FlyoutBlock::ClockHero {
+                time_text: time_hm,
+                date_text,
+                today_id: 6,
+                today_label: loc::t("Today"),
             },
-            FlyoutBlock::Separator,
             FlyoutBlock::CalendarGrid {
                 year: shown_y,
                 month: shown_m,
@@ -1198,11 +1240,11 @@ impl WidgetRuntime {
         }
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Clock(SkyTime::from_minutes(
-                info.hour * 60 + info.minute,
+                hour * 60 + minute,
             ))),
             title: String::new(),
             subtitle: None,
-            width_dips: 316.0,
+            width_dips: 360.0,
             blocks,
         }
     }
@@ -1400,57 +1442,108 @@ impl WidgetRuntime {
     }
 
     pub fn build_stopwatch_spec(&self) -> FlyoutSpec {
-        let mood = TimerMood::from_stopwatch(
-            self.stopwatch_running,
-            self.stopwatch_secs > 0 || self.stopwatch_cs > 0,
-        );
-        // The header dial carries the atmosphere; the hero is a left-aligned
-        // `mm:ss.cc` readout whose caption names the stopwatch state.
-        let state_caption = loc::t(match mood {
-            TimerMood::Idle => "StopwatchStateReady",
-            TimerMood::Running => "StopwatchStateRunning",
-            TimerMood::Paused => "StopwatchStatePaused",
-        });
-        let (toggle_label, toggle_glyph) = if self.stopwatch_running {
-            (loc::t("TimedWidgetPause"), 0xE769)
+        let elapsed_total_cs =
+            self.stopwatch_secs.saturating_mul(100) + u64::from(self.stopwatch_cs);
+        let has_elapsed = elapsed_total_cs > 0;
+        let mood = TimerMood::from_stopwatch(self.stopwatch_running, has_elapsed);
+        let blue = (0xa6, 0xcb, 0xff);
+        let decimal = locale_decimal_sep();
+        let whole = format_mm_secs(self.stopwatch_secs);
+        let fraction = format!("{decimal}{:02}", self.stopwatch_cs);
+        let toggle_label = if self.stopwatch_running {
+            loc::t("TimedWidgetPause")
+        } else if has_elapsed {
+            loc::t("TimedWidgetResume")
         } else {
-            (loc::t("TimedWidgetStart"), 0xE768)
+            loc::t("TimedWidgetStart")
         };
+
         let mut blocks = vec![
-            FlyoutBlock::Hero {
-                value: format_mm_ss_cs(self.stopwatch_secs, self.stopwatch_cs),
-                caption: Some(state_caption),
-                centered: false,
-                large: true,
-                right_meta: None,
+            FlyoutBlock::HeaderBar {
+                glyph: 0xE916,
+                glyph_color: blue,
+                title: loc::t("WidgetStopwatch"),
+                right_text: None,
+                right_text_color: None,
+                action_id: None,
+                action_glyph: None,
+            },
+            FlyoutBlock::StopwatchHero {
+                whole,
+                fraction,
+                elapsed_cs: elapsed_total_cs,
+                accent: blue,
             },
             FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(1, toggle_label, true).with_glyph(toggle_glyph),
-                FlyoutButton::new(3, loc::t("StopwatchLap"), false).with_glyph(0xE916),
-                FlyoutButton::new(2, loc::t("Reset"), false).with_glyph(0xE777),
+                FlyoutButton::new(1, toggle_label, true).with_accent(blue),
+                FlyoutButton::new(3, loc::t("StopwatchLap"), false)
+                    .with_disabled(!self.stopwatch_running),
+                FlyoutButton::new(2, loc::t("Reset"), false)
+                    .with_disabled(!self.stopwatch_running && !has_elapsed),
             ]),
-            FlyoutBlock::Separator,
         ];
-        if self.stopwatch_laps.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t("StopwatchNoLaps")));
-        } else {
-            blocks.push(FlyoutBlock::Note(loc::t_fmt(
-                "StopwatchLapCount",
-                &[&self.stopwatch_laps.len().to_string()],
-            )));
-            for (i, &(lap_secs, lap_cs)) in self.stopwatch_laps.iter().rev().take(6).enumerate() {
-                let num = self.stopwatch_laps.len() - i;
-                blocks.push(FlyoutBlock::StatRow {
-                    label: format!("{num:02}"),
-                    value: format_mm_ss_cs(lap_secs, lap_cs),
-                });
+
+        if !self.stopwatch_laps.is_empty() {
+            let mut prev_total_cs = 0u64;
+            let mut split_cs: Vec<(u64, u64)> = Vec::with_capacity(self.stopwatch_laps.len());
+            for &(lap_s, lap_cs) in &self.stopwatch_laps {
+                let total_cs = lap_s.saturating_mul(100) + u64::from(lap_cs);
+                let delta = total_cs.saturating_sub(prev_total_cs);
+                prev_total_cs = total_cs;
+                split_cs.push((delta, total_cs));
             }
+            let fmt_cs = |cs: u64| format!("{}{decimal}{:02}", format_mm_secs(cs / 100), cs % 100);
+            let best_idx = if split_cs.len() > 1 {
+                split_cs
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, (delta, _))| *delta)
+                    .map(|(i, _)| i)
+            } else {
+                None
+            };
+            let rows: Vec<(String, String, String, bool)> = split_cs
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(i, &(delta, total))| {
+                    (
+                        (i + 1).to_string(),
+                        fmt_cs(delta),
+                        fmt_cs(total),
+                        best_idx == Some(i),
+                    )
+                })
+                .collect();
+            let summary = best_idx.map(|winner| {
+                let best_delta = split_cs[winner].0;
+                let last_total = split_cs.last().map_or(0, |&(_, t)| t);
+                let avg_cs = (last_total + (split_cs.len() as u64 / 2)) / split_cs.len() as u64;
+                loc::t_fmt(
+                    "StopwatchLapSummary",
+                    &[
+                        &(winner + 1).to_string(),
+                        &fmt_cs(best_delta),
+                        &fmt_cs(avg_cs),
+                    ],
+                )
+            });
+            blocks.push(FlyoutBlock::LapTable {
+                headers: [
+                    loc::t("StopwatchLap"),
+                    loc::t("StopwatchLapTime"),
+                    loc::t("StopwatchTotalTime"),
+                ],
+                rows,
+                summary,
+            });
         }
+
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Stopwatch(mood)),
-            title: loc::t("WidgetStopwatch"),
+            title: String::new(),
             subtitle: None,
-            width_dips: 336.0,
+            width_dips: 360.0,
             blocks,
         }
     }
@@ -1462,65 +1555,69 @@ impl WidgetRuntime {
         } else {
             0.0
         };
-        let mins = self.countdown_total_secs / 60;
+        let blue = (0xa6, 0xcb, 0xff);
+        let mins = (self.countdown_total_secs / 60).max(1);
+        let finished = self.countdown_remaining_secs == 0 && !self.countdown_running;
+        let paused = !self.countdown_running
+            && self.countdown_remaining_secs > 0
+            && self.countdown_remaining_secs < self.countdown_total_secs;
+        let start_label = if self.countdown_running {
+            loc::t("TimedWidgetPause")
+        } else if paused {
+            loc::t("TimedWidgetResume")
+        } else {
+            loc::t("TimedWidgetStart")
+        };
+        let status = if self.countdown_duration_invalid {
+            Some(loc::t("TimerDurationInvalid"))
+        } else if finished {
+            Some(loc::t("CountdownFinished"))
+        } else {
+            None
+        };
+        let input_val = self
+            .countdown_duration_draft
+            .clone()
+            .unwrap_or_else(|| mins.to_string());
+
         FlyoutSpec {
             atmosphere: Some(SurfaceAtmosphere::Countdown(CountdownMood::from_remaining(
                 self.countdown_running,
                 self.countdown_remaining_secs,
                 self.countdown_total_secs,
             ))),
-            title: loc::t("WidgetCountdown"),
+            title: String::new(),
             subtitle: None,
-            width_dips: 300.0,
+            width_dips: 360.0,
             blocks: vec![
-                FlyoutBlock::Hero {
-                    value: format_mm_secs(self.countdown_remaining_secs),
-                    caption: None,
-                    centered: true,
-                    large: true,
-                    right_meta: None,
+                FlyoutBlock::HeaderBar {
+                    glyph: 0xE823,
+                    glyph_color: blue,
+                    title: loc::t("WidgetCountdown"),
+                    right_text: None,
+                    right_text_color: None,
+                    action_id: None,
+                    action_glyph: None,
                 },
-                FlyoutBlock::ProgressBar {
-                    label: String::new(),
-                    value_text: String::new(),
+                FlyoutBlock::RadialCountdown {
                     ratio,
-                    tone: BarTone::Accent,
+                    time_text: format_mm_secs(self.countdown_remaining_secs),
+                    status,
+                    accent: blue,
                 },
-                FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(5, loc::t_fmt("CountdownMinutesShort", &["5"]), mins == 5),
-                    FlyoutButton::new(10, loc::t_fmt("CountdownMinutesShort", &["10"]), mins == 10),
-                ]),
-                FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(15, loc::t_fmt("CountdownMinutesShort", &["15"]), mins == 15),
-                    FlyoutButton::new(30, loc::t_fmt("CountdownMinutesShort", &["30"]), mins == 30),
-                ]),
-                // `TimedWidgetPanel` custom duration (C2 TextInput, validated 1-1440 minutes).
-                FlyoutBlock::TextInput {
+                FlyoutBlock::InlineNumberInput {
                     id: 50,
-                    label: loc::t("CountdownCustomMinutes"),
-                    value: format!("{mins}"),
-                    numeric: true,
-                    password: false,
+                    label: loc::t("TimerDurationMinutes"),
+                    value: input_val,
                     min: 1.0,
                     max: 1440.0,
+                    disabled: self.countdown_running,
                 },
-                FlyoutBlock::Separator,
                 FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(
-                        1,
-                        if self.countdown_running {
-                            loc::t("TimedWidgetPause")
-                        } else {
-                            loc::t("TimedWidgetStart")
-                        },
-                        true,
-                    )
-                    .with_glyph(if self.countdown_running {
-                        0xE769
-                    } else {
-                        0xE768
-                    }),
-                    FlyoutButton::new(2, loc::t("Reset"), false).with_glyph(0xE777),
+                    FlyoutButton::new(1, start_label, true)
+                        .with_accent(blue)
+                        .with_disabled(finished || self.countdown_duration_invalid),
+                    FlyoutButton::new(2, loc::t("Reset"), false),
                 ]),
             ],
         }
@@ -1533,220 +1630,229 @@ impl WidgetRuntime {
         self.build_stats_spec_with_session(&session, settings, is_dark)
     }
 
-    /// Compact period progress flyout for `dayprogress`, `weekprogress`, `monthprogress`,
-    /// or `yearprogress`: focused period hero + elapsed/remaining tiles + all four bars.
+    /// Period progress flyout for `dayprogress`, `weekprogress`, `monthprogress`,
+    /// or `yearprogress`, matching the four distinct designs in the gallery.
     pub fn build_period_progress_spec(canonical_id: &str) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
-        let detail = telemetry::day_progress_detail();
-        let fmt_hm = |h: u32, m: u32| {
-            loc::t_fmt(
-                "StatsUptimeHoursFormat",
-                &[&h.to_string(), &format!("{m:02}")],
-            )
-        };
-        let elapsed_label = loc::t("WidgetDetailElapsed");
-        let remaining_label = loc::t("WidgetDetailRemaining");
-        let month_name = telemetry::month_name(info.month);
-        let year_label = info.year.to_string();
-        let (title_key, hero_ratio, right_meta, tiles) = match canonical_id {
-            "weekprogress" => (
-                "WidgetWeekProgress",
-                detail.week_ratio,
-                loc::t_fmt(
-                    "PeriodProgressRemainingDays",
-                    &[&detail.week_remaining_days().to_string()],
-                ),
-                vec![
-                    (elapsed_label, format!("{}/7", detail.week_day_index)),
-                    (
-                        remaining_label,
-                        loc::t_fmt(
-                            "WidgetDurationDay",
-                            &[&detail.week_remaining_days().to_string()],
-                        ),
-                    ),
-                    (
-                        month_name.clone(),
-                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
-                    ),
-                    (
-                        year_label,
-                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
-                    ),
-                ],
-            ),
-            "monthprogress" => (
-                "WidgetMonthProgress",
-                detail.month_ratio,
-                loc::t_fmt(
-                    "PeriodProgressRemainingDays",
-                    &[&detail.month_remaining_days().to_string()],
-                ),
-                vec![
-                    (
-                        elapsed_label,
-                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
-                    ),
-                    (
-                        remaining_label,
-                        loc::t_fmt(
-                            "WidgetDurationDay",
-                            &[&detail.month_remaining_days().to_string()],
-                        ),
-                    ),
-                    (
-                        loc::t("DayProgressWeek"),
-                        format!("{}/7", detail.week_day_index),
-                    ),
-                    (
-                        year_label,
-                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
-                    ),
-                ],
-            ),
-            "yearprogress" => (
-                "WidgetYearProgress",
-                detail.year_ratio,
-                loc::t_fmt(
-                    "PeriodProgressRemainingDays",
-                    &[&detail.year_remaining_days().to_string()],
-                ),
-                vec![
-                    (
-                        elapsed_label,
-                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
-                    ),
-                    (
-                        remaining_label,
-                        loc::t_fmt(
-                            "WidgetDurationDay",
-                            &[&detail.year_remaining_days().to_string()],
-                        ),
-                    ),
-                    (
-                        month_name.clone(),
-                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
-                    ),
-                    (
-                        loc::t("DayProgressWeek"),
-                        format!("{}/7", detail.week_day_index),
-                    ),
-                ],
-            ),
-            _ => (
-                "WidgetDayProgress",
-                detail.day_ratio,
-                loc::t_fmt(
-                    "DayProgressRemaining",
-                    &[&detail.remaining_hours.to_string()],
-                ),
-                vec![
-                    (
-                        elapsed_label,
-                        fmt_hm(detail.elapsed_hours, detail.elapsed_mins),
-                    ),
-                    (
-                        remaining_label,
-                        fmt_hm(detail.remaining_hours, detail.remaining_mins),
-                    ),
-                    (
-                        month_name.clone(),
-                        format!("{}/{}", detail.day_of_month, detail.days_in_month),
-                    ),
-                    (
-                        year_label,
-                        format!("{}/{}", detail.day_of_year, detail.days_in_year),
-                    ),
-                ],
-            ),
-        };
-        let all_periods = [
-            (
-                "dayprogress",
-                loc::t("DayProgressDay"),
-                loc::t("DayProgressUnit"),
-                day_progress_percent_text(detail.day_ratio),
-                detail.day_ratio,
-            ),
-            (
-                "weekprogress",
-                loc::t("DayProgressWeek"),
-                loc::t("WeekProgressUnit"),
-                format!(
-                    "{} · {}/7",
-                    day_progress_percent_text(detail.week_ratio),
-                    detail.week_day_index
-                ),
-                detail.week_ratio,
-            ),
-            (
-                "monthprogress",
-                month_name.clone(),
-                month_name.clone(),
-                format!(
-                    "{} · {}/{}",
-                    day_progress_percent_text(detail.month_ratio),
-                    detail.day_of_month,
-                    detail.days_in_month
-                ),
-                detail.month_ratio,
-            ),
-            (
-                "yearprogress",
-                loc::t("DayProgressYear"),
-                loc::t("YearProgressUnit"),
-                format!(
-                    "{} · {}/{}",
-                    day_progress_percent_text(detail.year_ratio),
-                    detail.day_of_year,
-                    detail.days_in_year
-                ),
-                detail.year_ratio,
-            ),
-        ];
-        let primary_key = match canonical_id {
-            "weekprogress" | "monthprogress" | "yearprogress" => canonical_id,
-            _ => "dayprogress",
-        };
-        let mut blocks = vec![
-            FlyoutBlock::Hero {
-                value: day_progress_percent_text(hero_ratio),
-                caption: Some(info.full_date.clone()),
-                centered: false,
-                large: false,
-                right_meta: Some(right_meta),
-            },
-            FlyoutBlock::MetricTiles(tiles),
-            FlyoutBlock::Separator,
-        ];
-        if let Some((_, full_label, _, value_text, ratio)) =
-            all_periods.iter().find(|(id, ..)| *id == primary_key)
-        {
-            blocks.push(FlyoutBlock::ProgressBar {
-                label: full_label.clone(),
-                value_text: value_text.clone(),
-                ratio: *ratio,
-                tone: BarTone::Accent,
-            });
-        }
-        for (id, _, short_label, _, ratio) in &all_periods {
-            if *id != primary_key {
-                blocks.push(FlyoutBlock::MiniProgressBar {
-                    label: short_label.clone(),
-                    value_text: day_progress_percent_text(*ratio),
-                    ratio: *ratio,
-                    tone: BarTone::Accent,
-                });
+        Self::build_period_progress_spec_at(
+            canonical_id,
+            info.year,
+            info.month,
+            info.day,
+            info.hour,
+            info.minute,
+        )
+    }
+
+    /// Deterministic builder for period progress flyouts at a given local date/time.
+    pub fn build_period_progress_spec_at(
+        canonical_id: &str,
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+    ) -> FlyoutSpec {
+        let lang = loc::language();
+        let elapsed_mins = hour * 60 + minute;
+        let day_ratio = (elapsed_mins as f32 / 1440.0).clamp(0.0, 1.0);
+        let fmt_days = |n: u32| loc::t_fmt("WidgetDurationDay", &[&n.to_string()]);
+        let fmt_pct = |r: f32| format_percent((r.clamp(0.0, 1.0) * 100.0).floor() as u32);
+        // Monday-based weekday index (0 = Mon .. 6 = Sun), matching the gallery HTML.
+        let mon_idx = (telemetry::weekday_of(year, month, day) + 6) % 7;
+        let monday_order: [u32; 7] = [1, 2, 3, 4, 5, 6, 0];
+        let weekdays: Vec<String> = monday_order
+            .iter()
+            .map(|&dow| flyout::weekday_short_label(dow))
+            .collect();
+
+        match canonical_id {
+            "weekprogress" => {
+                let mint = (0x74, 0xe2, 0xc4);
+                let today_num =
+                    opentaskbar_core::days_from_civil(year.into(), month.into(), day.into());
+                let monday_num = today_num - i64::from(mon_idx);
+                let days: Vec<(String, u32, f32, bool)> = (0..7u32)
+                    .map(|i| {
+                        let (_, _, d) = civil_from_days(monday_num + i64::from(i));
+                        let fill = match i.cmp(&mon_idx) {
+                            std::cmp::Ordering::Less => 1.0,
+                            std::cmp::Ordering::Equal => day_ratio,
+                            std::cmp::Ordering::Greater => 0.0,
+                        };
+                        (weekdays[i as usize].clone(), d, fill, i == mon_idx)
+                    })
+                    .collect();
+                let (_, m0, d0) = civil_from_days(monday_num);
+                let (_, m6, d6) = civil_from_days(monday_num + 6);
+                let range_label = format_week_range(lang, m0, d0, m6, d6);
+                let week_ratio = ((mon_idx as f32) + day_ratio) / 7.0;
+                let remaining = 6 - mon_idx;
+                FlyoutSpec {
+                    atmosphere: Some(SurfaceAtmosphere::WeekProgress),
+                    title: String::new(),
+                    subtitle: None,
+                    width_dips: 360.0,
+                    blocks: vec![
+                        FlyoutBlock::HeaderBar {
+                            glyph: 0xE8C0,
+                            glyph_color: mint,
+                            title: loc::t("WidgetWeekProgress"),
+                            right_text: None,
+                            right_text_color: None,
+                            action_id: None,
+                            action_glyph: None,
+                        },
+                        FlyoutBlock::PeriodVisual(flyout::PeriodVisual::WeekBars {
+                            range_label,
+                            percent_text: fmt_pct(week_ratio),
+                            days,
+                            accent: mint,
+                        }),
+                        FlyoutBlock::PeriodFooter {
+                            left_label: loc::t("PeriodDayOfWeek"),
+                            left_value: format!("{} / 7", mon_idx + 1),
+                            right_label: loc::t("PeriodAfterToday"),
+                            right_value: fmt_days(remaining),
+                        },
+                    ],
+                }
             }
-        }
-        FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::DayProgress(DayArcPhase::from_hour(
-                info.hour,
-            ))),
-            title: loc::t(title_key),
-            subtitle: Some(info.full_date),
-            width_dips: 264.0,
-            blocks,
+            "monthprogress" => {
+                let amber = (0xff, 0xd1, 0x8a);
+                let last = telemetry::days_in_month(year, month);
+                let leading_blanks = ((telemetry::weekday_of(year, month, 1) + 6) % 7) as u8;
+                let mut weekdays_left = 0u32;
+                for n in (day + 1)..=last {
+                    let wd = (telemetry::weekday_of(year, month, n) + 6) % 7;
+                    if wd < 5 {
+                        weekdays_left += 1;
+                    }
+                }
+                let weekends_left = last.saturating_sub(day).saturating_sub(weekdays_left);
+                let month_ratio =
+                    ((day.saturating_sub(1) as f32) + day_ratio) / (last.max(1) as f32);
+                FlyoutSpec {
+                    atmosphere: Some(SurfaceAtmosphere::MonthProgress),
+                    title: String::new(),
+                    subtitle: None,
+                    width_dips: 360.0,
+                    blocks: vec![
+                        FlyoutBlock::HeaderBar {
+                            glyph: 0xE787,
+                            glyph_color: amber,
+                            title: loc::t("WidgetMonthProgress"),
+                            right_text: None,
+                            right_text_color: None,
+                            action_id: None,
+                            action_glyph: None,
+                        },
+                        FlyoutBlock::PeriodVisual(flyout::PeriodVisual::MonthGrid {
+                            month_label: telemetry::format_month_year(lang, year, month),
+                            percent_text: fmt_pct(month_ratio),
+                            weekdays,
+                            leading_blanks,
+                            days_in_month: last as u8,
+                            today_day: day as u8,
+                            accent: amber,
+                        }),
+                        FlyoutBlock::PeriodFooter {
+                            left_label: loc::t("PeriodWeekdaysLeft"),
+                            left_value: fmt_days(weekdays_left),
+                            right_label: loc::t("PeriodWeekendsLeft"),
+                            right_value: fmt_days(weekends_left),
+                        },
+                    ],
+                }
+            }
+            "yearprogress" => {
+                let violet = (0xd3, 0xb8, 0xff);
+                let jan1 = opentaskbar_core::days_from_civil(year.into(), 1, 1);
+                let next_jan1 = opentaskbar_core::days_from_civil((year + 1).into(), 1, 1);
+                let today_num =
+                    opentaskbar_core::days_from_civil(year.into(), month.into(), day.into());
+                let total = (next_jan1 - jan1).max(365) as u16;
+                let ordinal = ((today_num - jan1) + 1).clamp(1, i64::from(total)) as u16;
+                let year_ratio =
+                    ((f32::from(ordinal.saturating_sub(1))) + day_ratio) / f32::from(total);
+                let remaining = u32::from(total.saturating_sub(ordinal));
+                FlyoutSpec {
+                    atmosphere: Some(SurfaceAtmosphere::YearProgress),
+                    title: String::new(),
+                    subtitle: None,
+                    width_dips: 360.0,
+                    blocks: vec![
+                        FlyoutBlock::HeaderBar {
+                            glyph: 0xE81C,
+                            glyph_color: violet,
+                            title: loc::t("WidgetYearProgress"),
+                            right_text: None,
+                            right_text_color: None,
+                            action_id: None,
+                            action_glyph: None,
+                        },
+                        FlyoutBlock::PeriodVisual(flyout::PeriodVisual::YearDots {
+                            year_label: year.to_string(),
+                            percent_text: fmt_pct(year_ratio),
+                            day_of_year: ordinal,
+                            days_in_year: total,
+                            accent: violet,
+                        }),
+                        FlyoutBlock::PeriodFooter {
+                            left_label: loc::t("PeriodDayOfYear"),
+                            left_value: format!("{ordinal} / {total}"),
+                            right_label: loc::t("PeriodAfterToday"),
+                            right_value: fmt_days(remaining),
+                        },
+                    ],
+                }
+            }
+            _ => {
+                let amber = (0xff, 0xd1, 0x8a);
+                let is_night = !(6..20).contains(&hour);
+                let rem_mins = 1440u32.saturating_sub(elapsed_mins);
+                let fmt_hm = |m: u32| format_period_hm(lang, m / 60, m % 60);
+                let wd_name = telemetry::weekday_name(telemetry::weekday_of(year, month, day));
+                let date_label = format!(
+                    "{wd_name}, {}",
+                    telemetry::format_month_day(lang, month, day, false)
+                );
+                let phase = if is_night {
+                    DayArcPhase::Night
+                } else {
+                    DayArcPhase::from_hour(hour)
+                };
+                FlyoutSpec {
+                    atmosphere: Some(SurfaceAtmosphere::DayProgress(phase)),
+                    title: String::new(),
+                    subtitle: None,
+                    width_dips: 360.0,
+                    blocks: vec![
+                        FlyoutBlock::HeaderBar {
+                            glyph: 0xE706,
+                            glyph_color: amber,
+                            title: loc::t("WidgetDayProgress"),
+                            right_text: None,
+                            right_text_color: None,
+                            action_id: None,
+                            action_glyph: None,
+                        },
+                        FlyoutBlock::PeriodVisual(flyout::PeriodVisual::DayArc {
+                            date_label,
+                            percent_text: fmt_pct(day_ratio),
+                            ratio: day_ratio,
+                            time_text: format!("{hour:02}:{minute:02}"),
+                            is_night,
+                        }),
+                        FlyoutBlock::PeriodFooter {
+                            left_label: loc::t("WidgetDetailElapsed"),
+                            left_value: fmt_hm(elapsed_mins),
+                            right_label: loc::t("WidgetDetailRemaining"),
+                            right_value: fmt_hm(rem_mins),
+                        },
+                    ],
+                }
+            }
         }
     }
 
@@ -2114,5 +2220,71 @@ impl WidgetRuntime {
     /// matching the gallery drive capacity list and inline Disk Cleanup toggle.
     pub fn build_storage_spec(drives: &[telemetry::DriveSpace]) -> FlyoutSpec {
         build_storage_gallery_spec(&StorageFlyoutState::new(drives.to_vec()), true)
+    }
+}
+
+fn parse_iso_month_day(iso: &str) -> Option<String> {
+    let mut parts = iso.trim().split('-');
+    let _year: i32 = parts.next()?.parse().ok()?;
+    let month: u32 = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(telemetry::format_month_day(
+        loc::language(),
+        month,
+        day,
+        false,
+    ))
+}
+
+fn locale_decimal_sep() -> char {
+    let lang = loc::language();
+    let prefix = lang.split(['-', '_']).next().unwrap_or("");
+    if matches!(
+        prefix,
+        "tr" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt" | "ru" | "uk"
+    ) {
+        ','
+    } else {
+        '.'
+    }
+}
+
+/// Howard Hinnant's inverse of `days_from_civil` (days since 1970-01-01 -> `(year, month, day)`).
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year as i32, m as u32, d as u32)
+}
+
+fn format_week_range(lang: &str, m0: u32, d0: u32, m6: u32, d6: u32) -> String {
+    if m0 == m6 && lang.starts_with("tr") {
+        let short_m: String = telemetry::month_name(m0).chars().take(3).collect();
+        format!("{d0} – {d6} {short_m}")
+    } else {
+        let start = telemetry::format_month_day(lang, m0, d0, true);
+        let end = telemetry::format_month_day(lang, m6, d6, true);
+        format!("{start} – {end}")
+    }
+}
+
+fn format_period_hm(lang: &str, hours: u32, mins: u32) -> String {
+    if lang.starts_with("tr") {
+        format!("{hours} sa {mins} dk")
+    } else {
+        loc::t_fmt(
+            "StatsUptimeHoursFormat",
+            &[&hours.to_string(), &format!("{mins:02}")],
+        )
     }
 }
