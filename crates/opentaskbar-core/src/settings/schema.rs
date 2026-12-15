@@ -345,7 +345,7 @@ pub const INSTANCE_LIST_KEYS: [&str; 7] = [
 /// canonicalization, so old files keep loading (unknown keys are tolerated by serde)
 /// without carrying the dead keys forward on the next save. `AiUsageProviders` is in
 /// the list too, but only after the AiUsage migration has read its bits.
-pub const RETIRED_SETTINGS_KEYS: [&str; 42] = [
+pub const RETIRED_SETTINGS_KEYS: [&str; 46] = [
     "ShowMedia",
     "ShowFocus",
     "ShowAudio",
@@ -396,6 +396,10 @@ pub const RETIRED_SETTINGS_KEYS: [&str; 42] = [
     "finance_monthly_goal_usd",
     "ShopifyStoreDomain",
     "shopify_store_domain",
+    "CalendarIcsPath",
+    "calendar_ics_path",
+    "CalendarShowAllDay",
+    "calendar_show_all_day",
 ];
 
 /// True when `candidate` is a non-canonical spelling of `canonical` (case

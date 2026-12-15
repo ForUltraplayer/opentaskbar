@@ -74,14 +74,6 @@ fn preview_width_for_spec(
             );
             widgets::prayer_width_dips_for(compact, hours)
         }
-        WidgetChipSpec::Calendar {
-            primary, secondary, ..
-        } => {
-            let compact =
-                resolve_widget_density(settings, "calendar") == WidgetDensityMode::Compact;
-            widgets::calendar_width_dips(compact)
-                .max(62.0 + measure(primary, 11.0).max(measure(secondary, 10.0)))
-        }
         WidgetChipSpec::SystemStats { columns } => {
             widgets::stats_width_dips(columns.len().clamp(1, 4) as u8)
         }
@@ -786,23 +778,6 @@ fn with_preview_fixtures(
         } if percent.is_none() => {
             *percent = Some(75);
             *monitor_count = 2;
-        }
-        WidgetChipSpec::Calendar {
-            available,
-            mood,
-            primary,
-            secondary,
-            has_meeting_link,
-        } if !*available => {
-            *available = true;
-            *mood = opentaskbar_widgets::telemetry::CalendarMood::UpcomingSoon;
-            *primary = format!(
-                "{} · {}",
-                loc::t("CalendarSampleMeeting"),
-                loc::t_fmt("CalendarMinutesShort", &["8"])
-            );
-            "14:30 · Google Meet".clone_into(secondary);
-            *has_meeting_link = true;
         }
         _ => {}
     }

@@ -1113,9 +1113,6 @@ impl WidgetRuntime {
             empty: None,
         };
 
-        if canonical == "calendar" {
-            return super::calendar::island(settings);
-        }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::island(widget, settings);
         }
@@ -1236,20 +1233,6 @@ impl WidgetRuntime {
                     ),
                 ];
                 let today = (info.year, info.month, info.day);
-                if let Some(view) = super::calendar::current_view(settings) {
-                    let offset = telemetry::local_utc_offset_secs();
-                    let next_today = view.next.filter(|ev| {
-                        (ev.start_unix + offset).div_euclid(86_400)
-                            == super::calendar::day_number(today)
-                    });
-                    if let Some(ev) = view.current.or(next_today) {
-                        rows.push(row(
-                            super::calendar::format_clock_hm(ev.start_unix, offset, true),
-                            super::calendar::event_title(&ev),
-                            None,
-                        ));
-                    }
-                }
                 for entry in self
                     .reminders
                     .book()
@@ -2863,15 +2846,6 @@ impl WidgetRuntime {
             };
         }
         match (id, action_id) {
-            ("calendar", "join") => super::calendar::launch_primary_meeting(settings),
-            ("calendar", "refresh") => {
-                if super::calendar::is_configured(settings) {
-                    super::calendar::force_refresh(settings);
-                } else {
-                    self.open_settings_for_widget("calendar");
-                }
-                true
-            }
             ("prayer", "refresh") => {
                 if self.prayer_chip_location(widget_id, settings).is_some() {
                     self.request_prayer_manual_refresh_for(widget_id, settings);
@@ -2889,7 +2863,7 @@ impl WidgetRuntime {
                 true
             }
             (
-                "quicknotes" | "todo" | "filedrop" | "clipboardhistory" | "calendar" | "gitstatus"
+                "quicknotes" | "todo" | "filedrop" | "clipboardhistory" | "gitstatus"
                 | "githubactivity",
                 "open_settings",
             ) => {

@@ -40,9 +40,9 @@ pub(crate) enum MotionProfile {
 #[must_use]
 pub(crate) fn motion_profile(widget_id: &str) -> MotionProfile {
     match registry::canonical_widget_id(widget_id) {
-        "awake" | "battery" | "brightness" | "calendar" | "clipboardhistory" | "countdown"
-        | "crypto" | "currency" | "dayprogress" | "weekprogress" | "monthprogress"
-        | "yearprogress" | "dev_datafast" | "dev_dub" => MotionProfile::PrG,
+        "awake" | "battery" | "brightness" | "clipboardhistory" | "countdown" | "crypto"
+        | "currency" | "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress"
+        | "dev_datafast" | "dev_dub" => MotionProfile::PrG,
         _ => MotionProfile::Legacy,
     }
 }

@@ -107,10 +107,6 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             s.date_format = defaults.date_format;
             &[]
         }
-        "calendar" => {
-            s.calendar_show_all_day = defaults.calendar_show_all_day;
-            &[]
-        }
         "weather" => {
             s.weather_city = defaults.weather_city;
             s.weather_place = defaults.weather_place;

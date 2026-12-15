@@ -1675,8 +1675,8 @@ fn canonicalize_placements_preserves_recent_alias_updates() {
 
 #[test]
 fn local_productivity_widgets_are_supported_and_retired_ids_stay_rejected() {
-    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 63);
-    assert_eq!(CATALOG_WIDGET_COUNT, 61);
+    assert_eq!(SUPPORTED_WIDGET_IDS.len(), 62);
+    assert_eq!(CATALOG_WIDGET_COUNT, 60);
     for id in [
         "Clock",
         "Date",
@@ -1689,8 +1689,8 @@ fn local_productivity_widgets_are_supported_and_retired_ids_stay_rejected() {
     }
     assert!(!is_supported_widget_id("Markets"));
     assert!(!is_supported_widget_id("markets"));
-    assert!(is_supported_widget_id("Calendar"));
-    assert!(is_supported_widget_id("calendar"));
+    assert!(!is_supported_widget_id("Calendar"));
+    assert!(!is_supported_widget_id("calendar"));
     // Pack 7 retired Privacy (and Uptime + fin_*): no longer supported.
     assert!(!is_supported_widget_id("Privacy"));
     assert!(!is_supported_widget_id("privacy"));

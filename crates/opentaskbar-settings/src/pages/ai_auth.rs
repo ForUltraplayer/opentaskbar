@@ -144,14 +144,13 @@ impl SettingsView {
         }
         for provider in [
             "email",
-            "calendar",
             "social_youtube",
             "social_instagram",
             "social_x",
             "stockmarket",
         ] {
             let category = match provider {
-                "calendar" | "email" => "WidgetCategoryProductivity",
+                "email" => "WidgetCategoryProductivity",
                 "stockmarket" => "WidgetCategoryFinance",
                 _ => "AccountSocial",
             };
@@ -214,8 +213,6 @@ impl SettingsView {
             self.render_analytics_provider_drawer(selected.1, t, window, cx)
         } else if selected.1 == "email" {
             self.render_email_drawer(t, window, cx)
-        } else if selected.1 == "calendar" {
-            self.render_calendar_drawer(t, window, cx)
         } else if selected.1 == "social_youtube" {
             self.render_social_widget_drawer(selected.1, t, window, cx)
         } else if matches!(selected.1, "social_instagram" | "social_x") {

@@ -712,56 +712,6 @@ impl WidgetRuntime {
             }
         };
 
-        if id.eq_ignore_ascii_case("calendar") {
-            let handle = flyout::LiveUpdateHandle::new();
-            crate::calendar::set_live_update_handle(Some(handle.clone()));
-            flyout::set_next_live_update_handle(Some(handle));
-            let (init, mut primary_url, mut row_urls) =
-                crate::calendar::flyout_with_links(settings, is_dark);
-            show_live!("calendar", init, |ev| match ev {
-                LiveEvent::Click(crate::calendar::ACTION_JOIN_PRIMARY) => {
-                    if let Some(ref url) = primary_url {
-                        crate::calendar::launch_meeting_url(url);
-                    }
-                    LiveOutcome::Close
-                }
-                LiveEvent::Click(crate::calendar::ACTION_REFRESH) => {
-                    crate::calendar::force_refresh(settings);
-                    let (spec, next_primary, next_rows) =
-                        crate::calendar::flyout_with_links(settings, is_dark);
-                    primary_url = next_primary;
-                    row_urls = next_rows;
-                    LiveOutcome::Update(spec)
-                }
-                LiveEvent::Click(crate::calendar::ACTION_OPEN_SETTINGS) => {
-                    self.open_settings_for_widget("calendar");
-                    LiveOutcome::Close
-                }
-                LiveEvent::Click(btn) if btn >= crate::calendar::ACTION_TIMELINE_BASE => {
-                    let idx = (btn - crate::calendar::ACTION_TIMELINE_BASE) as usize;
-                    if let Some(Some(url)) = row_urls.get(idx) {
-                        crate::calendar::launch_meeting_url(url);
-                        LiveOutcome::Close
-                    } else {
-                        let (spec, next_primary, next_rows) =
-                            crate::calendar::flyout_with_links(settings, is_dark);
-                        primary_url = next_primary;
-                        row_urls = next_rows;
-                        LiveOutcome::Update(spec)
-                    }
-                }
-                _ => {
-                    let (spec, next_primary, next_rows) =
-                        crate::calendar::flyout_with_links(settings, is_dark);
-                    primary_url = next_primary;
-                    row_urls = next_rows;
-                    LiveOutcome::Update(spec)
-                }
-            });
-            crate::calendar::set_live_update_handle(None);
-            return false;
-        }
-
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             let mut state = crate::developer::DeveloperFlyoutState::default();
             let init = crate::developer::flyout_with_state(widget, settings, state);
@@ -2166,13 +2116,6 @@ impl WidgetRuntime {
                                 }
                             }
                         },
-                        LiveEvent::Click(id @ reminders::ICS_JOIN_BASE..=319) => {
-                            if view == flyout::CalendarView::Days
-                                && let Some(url) = panel.meeting_url(id)
-                            {
-                                calendar::launch_meeting_url(url);
-                            }
-                        }
                         LiveEvent::Click(id) if reminders::owns(id) => {
                             if let Some(day) = selected {
                                 let (now, _) = reminders::LocalMoment::now();

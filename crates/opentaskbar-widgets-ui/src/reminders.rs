@@ -43,7 +43,6 @@ const DELETE_ID: u32 = 25;
 /// Reminder/note rows of the selected day are `ROW_BASE + index`.
 const ROW_BASE: u32 = 200;
 const MAX_ROWS: u32 = 50;
-pub(crate) const ICS_JOIN_BASE: u32 = 300;
 
 /// `true` for a click id owned by [`ReminderPanel`].
 pub fn owns(id: u32) -> bool {
@@ -525,18 +524,9 @@ enum Mode {
 pub struct ReminderPanel {
     mode: Mode,
     notice: Notice,
-    meeting_links: Vec<String>,
 }
 
 impl ReminderPanel {
-    pub(crate) fn meeting_url(&self, id: u32) -> Option<&str> {
-        let index = id.checked_sub(ICS_JOIN_BASE)? as usize;
-        self.meeting_links
-            .get(index)
-            .map(String::as_str)
-            .filter(|url| telemetry::is_safe_https_url(url))
-    }
-
     /// A newly selected day starts by listing its notes and reminders.
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -680,39 +670,6 @@ impl ReminderPanel {
             label: day_text(day),
             value: count_badge,
         }];
-        // Bind clicks to the rendered URLs even if the worker replaces FEED before the click.
-        self.meeting_links.clear();
-        let meetings = super::calendar::events_for_date(settings, day);
-        if !meetings.is_empty() {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("ClockCalendarMeetingsSection"),
-                value: String::new(),
-            });
-            let offset = telemetry::local_utc_offset_secs();
-            for ev in meetings.into_iter().take(5) {
-                let time = if ev.all_day {
-                    loc::t("ClockCalendarAllDay")
-                } else {
-                    super::calendar::format_clock_hm(ev.start_unix, offset, true)
-                };
-                let title = format!("{time} · {}", super::calendar::event_title(&ev));
-                let action_id = ev
-                    .meeting
-                    .filter(|link| telemetry::is_safe_https_url(&link.url))
-                    .map(|link| {
-                        let id = ICS_JOIN_BASE + self.meeting_links.len() as u32;
-                        self.meeting_links.push(link.url);
-                        id
-                    });
-                blocks.push(FlyoutBlock::StatusHeader {
-                    title,
-                    status_label: String::new(),
-                    status_color: pal.success,
-                    action_id,
-                    action_label: action_id.map(|_| loc::t("ClockCalendarJoinMeeting")),
-                });
-            }
-        }
         for (index, entry) in day_entries.iter().enumerate() {
             let (glyph, glyph_color, subtitle) = match entry.kind {
                 EntryKind::Note => (0xE70B, pal.accent, loc::t("CalendarDayNote")),

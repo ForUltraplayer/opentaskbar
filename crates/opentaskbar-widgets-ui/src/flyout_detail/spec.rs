@@ -921,16 +921,6 @@ impl WidgetRuntime {
         )
     }
 
-    pub(crate) fn ics_cells(
-        start: i64,
-        days: &std::collections::HashSet<reminders::LocalDate>,
-    ) -> u64 {
-        days.iter()
-            .map(|&date| calendar::day_number(date) - start)
-            .filter(|cell| (0..42).contains(cell))
-            .fold(0, |mask, cell| mask | (1 << cell))
-    }
-
     pub fn build_calendar_spec(
         shown_y: i32,
         shown_m: u32,
@@ -938,20 +928,12 @@ impl WidgetRuntime {
         view: flyout::CalendarView,
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
-        settings: &DockSettings,
+        _settings: &DockSettings,
     ) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
         let today = (info.year, info.month, info.day);
         let first_day = telemetry::first_day_of_week();
-        let start = calendar::day_number(Self::calendar_cell_date(shown_y, shown_m, 0, first_day));
-        let ics_cells = if view == flyout::CalendarView::Days {
-            Self::ics_cells(
-                start,
-                &calendar::event_days_in_range(settings, start, start + 41),
-            )
-        } else {
-            0
-        };
+        let ics_cells = 0;
         let (marked_cells, note_cells) = (0..42).fold((0u64, 0u64), |(rem, note), cell| {
             let date = Self::calendar_cell_date(shown_y, shown_m, cell, first_day);
             let next_rem = if book.has_reminder_on(date) {

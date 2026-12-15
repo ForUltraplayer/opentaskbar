@@ -821,20 +821,6 @@ pub fn catalog(
             "leetcode user username account",
         ),
         (
-            "calendar",
-            "CalendarSourceLabel",
-            "WidgetCalendar",
-            "calendar_ics_source",
-            "calendar ics ical url file google meet zoom teams webex meeting schedule takvim",
-        ),
-        (
-            "calendar",
-            "CalendarShowAllDay",
-            "WidgetCalendar",
-            "CalendarShowAllDay",
-            "calendar all day events holidays timeline",
-        ),
-        (
             "clock",
             "ClockFormat24Hour",
             "WidgetClock",

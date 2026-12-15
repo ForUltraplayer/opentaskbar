@@ -18,7 +18,7 @@ use opentaskbar_widgets::telemetry::WeatherKind as WeatherKindT;
 use opentaskbar_widgets::telemetry::{
     AnalyticsSnapshot, analytics_snapshot_is_active, canonical_analytics_provider_id,
 };
-use opentaskbar_widgets::telemetry::{CalendarMood, MarketTrend, PrayerPeriod};
+use opentaskbar_widgets::telemetry::{MarketTrend, PrayerPeriod};
 
 #[allow(unused_imports)]
 use WeatherKindT as WeatherKind;
@@ -164,7 +164,6 @@ pub enum SurfaceAtmosphere {
     MediaCover {
         rgb: (u8, u8, u8),
     },
-    Calendar(CalendarMood),
     /// Broadcast-reactive Kick wash: neon-green forest canopy while any configured
     /// channel is live, quiet slate standby when all channels are offline.
     KickLive {
@@ -219,7 +218,6 @@ impl SurfaceAtmosphere {
             Self::Caffeine(mood) => return caffeine_ambient_palette(mood, dark),
             Self::Developer(kind) => return developer_ambient_palette(kind, dark),
             Self::Analytics(kind) => return analytics_ambient_palette(kind, dark),
-            Self::Calendar(mood) => return calendar_ambient_palette(mood, dark),
             Self::KickLive { live_count } => return kick_ambient_palette(live_count, dark),
             Self::Clock(time) => clock_sky_palette(time.minutes()),
             Self::Weather(kind, time) => {
@@ -769,70 +767,6 @@ pub fn analytics_ambient_palette(kind: AnalyticsAtmosphereKind, dark: bool) -> A
     }
 }
 
-/// Three-stop sRGB ambient palette and accent for each Calendar urgency mood.
-///
-/// Every stop in both dark and light families maintains WCAG AA (>= 4.5:1) contrast against
-/// [`SurfaceAtmosphere::ink`] directly and when composited over [`SurfaceAtmosphere::glass_base`].
-#[must_use]
-pub fn calendar_ambient_palette(mood: CalendarMood, dark_family: bool) -> AmbientPalette {
-    use CalendarMood;
-    if dark_family {
-        match mood {
-            // Rich executive emerald-teal focus (`#052e26 -> #0d9488 -> #2dd4bf` family).
-            CalendarMood::InMeeting => AmbientPalette {
-                colors: [(0x05, 0x2e, 0x26), (0x0a, 0x5c, 0x53), (0x0d, 0x7a, 0x70)],
-                accent: (0x2d, 0xd4, 0xbf),
-                is_monochrome: false,
-            },
-            // Urgent warm amber-coral alert (`#3b1507 -> #ea580c -> #fbbf24` family).
-            CalendarMood::UpcomingSoon => AmbientPalette {
-                colors: [(0x3b, 0x15, 0x07), (0x8c, 0x30, 0x08), (0xb8, 0x45, 0x0b)],
-                accent: (0xfb, 0xbf, 0x24),
-                is_monochrome: false,
-            },
-            // Crisp editorial cobalt-indigo (`#0e1e40 -> #2563eb -> #60a5fa` family).
-            CalendarMood::UpcomingLater => AmbientPalette {
-                colors: [(0x0e, 0x1e, 0x40), (0x1b, 0x43, 0x99), (0x25, 0x56, 0xc4)],
-                accent: (0x60, 0xa5, 0xfa),
-                is_monochrome: false,
-            },
-            // Calm serene dusk-violet (`#181533 -> #4f46e5 -> #a5b4fc` family).
-            CalendarMood::Free => AmbientPalette {
-                colors: [(0x18, 0x15, 0x33), (0x36, 0x2e, 0x8a), (0x46, 0x3d, 0xb5)],
-                accent: (0xa5, 0xb4, 0xfc),
-                is_monochrome: false,
-            },
-        }
-    } else {
-        match mood {
-            // Clean seafoam paper lift.
-            CalendarMood::InMeeting => AmbientPalette {
-                colors: [(0xd8, 0xf3, 0xed), (0xe6, 0xf8, 0xf4), (0xc7, 0xec, 0xe4)],
-                accent: (0x0f, 0x76, 0x6e),
-                is_monochrome: false,
-            },
-            // Warm sunlit amber lift.
-            CalendarMood::UpcomingSoon => AmbientPalette {
-                colors: [(0xfe, 0xec, 0xd8), (0xfe, 0xf3, 0xe2), (0xfd, 0xe2, 0xc4)],
-                accent: (0xc2, 0x41, 0x0c),
-                is_monochrome: false,
-            },
-            // Clean sky paper lift.
-            CalendarMood::UpcomingLater => AmbientPalette {
-                colors: [(0xdb, 0xea, 0xfe), (0xeb, 0xf3, 0xff), (0xcf, 0xe2, 0xfc)],
-                accent: (0x1d, 0x4e, 0xd8),
-                is_monochrome: false,
-            },
-            // Soft lavender-mist lift.
-            CalendarMood::Free => AmbientPalette {
-                colors: [(0xe8, 0xe6, 0xfd), (0xf1, 0xf0, 0xfe), (0xdd, 0xda, 0xfb)],
-                accent: (0x43, 0x38, 0xca),
-                is_monochrome: false,
-            },
-        }
-    }
-}
-
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AudioMood {
     Muted,
@@ -1028,7 +962,6 @@ impl SurfaceAtmosphere {
             | SurfaceAtmosphere::Analytics(_)
             | SurfaceAtmosphere::Market(_)
             | SurfaceAtmosphere::MediaCover { .. }
-            | SurfaceAtmosphere::Calendar(_)
             | SurfaceAtmosphere::KickLive { .. }
             | SurfaceAtmosphere::LiveStream { .. } => return None,
         })

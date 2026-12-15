@@ -1204,7 +1204,6 @@ impl WidgetRuntime {
         let now = self.last_tick;
         self.sync_lazy_subsystems(settings);
         super::developer::poll(settings, false);
-        super::calendar::poll(settings, false);
 
         if settings.is_widget_enabled("quicknotes")
             || settings.is_widget_enabled("todo")
@@ -1851,12 +1850,6 @@ impl WidgetRuntime {
                 let hours =
                     setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
                 prayer_width_dips_for(compact, hours)
-            }
-            "calendar" => {
-                let compact =
-                    opentaskbar_core::settings::resolve_widget_density(settings, "calendar")
-                        == WidgetDensityMode::Compact;
-                calendar_width_dips(compact)
             }
             "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),

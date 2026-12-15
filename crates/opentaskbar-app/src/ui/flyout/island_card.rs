@@ -2615,7 +2615,6 @@ mod tests {
             "social_kick",
             "social_instagram",
             "social_x",
-            "calendar",
         ] {
             assert!(
                 !opens_island_card(id),

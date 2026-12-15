@@ -264,7 +264,6 @@ impl SettingsView {
             "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
                 self.render_social_follower_drawer(wid, t, window, cx)
             }
-            "calendar" => self.render_calendar_drawer(t, window, cx),
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
                 self.render_period_progress_drawer(wid, t, cx)
             }

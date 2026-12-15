@@ -98,7 +98,7 @@ pub(crate) fn may_be_measured(widget_id: &str) -> bool {
     let canonical = crate::widgets::registry::canonical_widget_id(widget_id);
     matches!(
         canonical,
-        "battery" | "brightness" | "calendar" | "clipboardhistory" | "crypto" | "currency"
+        "battery" | "brightness" | "clipboardhistory" | "crypto" | "currency"
     ) || canonical.starts_with("social_")
         || crate::dock::dynamic_island::is_dev_analytics_widget(widget_id)
 }

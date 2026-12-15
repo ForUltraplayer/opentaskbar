@@ -604,7 +604,6 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("widget_cards.rs"),
         include_str!("widget_cards/ai_drawer.rs"),
         include_str!("widget_cards/analytics_drawer.rs"),
-        include_str!("widget_cards/calendar_drawer.rs"),
         include_str!("widget_cards/card.rs"),
         include_str!("widget_cards/developer_drawer.rs"),
         include_str!("widget_cards/drawer.rs"),

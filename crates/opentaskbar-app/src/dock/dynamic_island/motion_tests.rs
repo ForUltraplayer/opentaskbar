@@ -303,7 +303,6 @@ fn clock_keeps_legacy_profile() {
         "awake",
         "battery",
         "brightness",
-        "calendar",
         "clipboardhistory",
         "countdown",
         "crypto",

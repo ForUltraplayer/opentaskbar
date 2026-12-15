@@ -25,17 +25,12 @@ pub struct HttpCfg<'a> {
     retry_after: bool,
     follow_redirects: bool,
     max_response_bytes: usize,
-    /// Conditional GET tag sent as `If-None-Match` (blank counts as absent).
-    etag: Option<&'a str>,
-    /// Capture the response `ETag` (calendar feeds); implies reading `Retry-After`.
-    capture_etag: bool,
 }
 
 pub struct HttpReply {
     pub(crate) status: u32,
     pub(crate) body: String,
     pub(crate) retry_after: Option<u32>,
-    pub(crate) etag: Option<String>,
 }
 
 /// One HTTPS request pipeline shared by `winhttp_get` and `winhttp_json`.
@@ -54,46 +49,26 @@ pub fn winhttp_request(cfg: &HttpCfg<'_>) -> Option<HttpReply> {
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-    if let Some(tag) = cfg.etag.map(str::trim).filter(|tag| !tag.is_empty()) {
-        http_cfg
-            .headers
-            .push(("If-None-Match".to_owned(), tag.to_owned()));
-    }
     if let Some(body) = cfg.body {
         http_cfg.body = body.as_bytes().to_vec();
     }
     http_cfg.max_response_bytes = Some(cfg.max_response_bytes);
     let mut raw = Vec::new();
-    let (status, retry_after, etag) = if cfg.capture_etag {
-        opentaskbar_platform::http::request_with_etag(
-            &http_cfg,
-            cfg.host,
-            cfg.path,
-            cfg.method,
-            |chunk| {
-                raw.extend_from_slice(chunk);
-                true
-            },
-        )?
-    } else {
-        let (status, retry_after) = opentaskbar_platform::http::request_with_meta(
-            &http_cfg,
-            cfg.host,
-            cfg.path,
-            cfg.method,
-            cfg.retry_after,
-            |chunk| {
-                raw.extend_from_slice(chunk);
-                true
-            },
-        )?;
-        (status, retry_after, None)
-    };
+    let (status, retry_after) = opentaskbar_platform::http::request_with_meta(
+        &http_cfg,
+        cfg.host,
+        cfg.path,
+        cfg.method,
+        cfg.retry_after,
+        |chunk| {
+            raw.extend_from_slice(chunk);
+            true
+        },
+    )?;
     Some(HttpReply {
         status,
         body: String::from_utf8_lossy(&raw).into_owned(),
         retry_after,
-        etag,
     })
 }
 
@@ -117,8 +92,6 @@ pub fn winhttp_get_catalog(
         retry_after: false,
         follow_redirects: true,
         max_response_bytes: CATALOG_MAX_BODY_BYTES,
-        etag: None,
-        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body))
 }
@@ -140,8 +113,6 @@ pub fn winhttp_get(
         retry_after: false,
         follow_redirects: true,
         max_response_bytes: HTTP_MAX_BODY_BYTES,
-        etag: None,
-        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body))
 }
@@ -165,8 +136,6 @@ pub fn winhttp_json(
         retry_after: true,
         follow_redirects: true,
         max_response_bytes: HTTP_MAX_BODY_BYTES,
-        etag: None,
-        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body, reply.retry_after))
 }
@@ -189,38 +158,8 @@ pub(super) fn winhttp_developer_json(
         retry_after: true,
         follow_redirects: false,
         max_response_bytes: HTTP_MAX_BODY_BYTES,
-        etag: None,
-        capture_etag: false,
     })
     .map(|reply| (reply.status, reply.body, reply.retry_after))
-}
-
-/// Bounded response size for calendar `.ics` feeds (2 MiB).
-pub const CALENDAR_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-
-/// HTTPS-only calendar `.ics` GET with optional `If-None-Match` ETag, `Retry-After`, and a 2 MiB cap.
-/// HTTPS-to-HTTP downgrade redirects are rejected in `opentaskbar_platform::http`.
-pub(super) fn winhttp_calendar_ics(
-    host: &str,
-    port: u16,
-    path: &str,
-    etag: Option<&str>,
-) -> Option<(u32, String, Option<u32>, Option<String>)> {
-    let reply = winhttp_request(&HttpCfg {
-        method: "GET",
-        host,
-        path,
-        port,
-        headers: &[("Accept", "text/calendar, text/plain;q=0.9")],
-        body: None,
-        timeouts: HTTP_TIMEOUTS_AI,
-        retry_after: true,
-        follow_redirects: true,
-        max_response_bytes: CALENDAR_MAX_BODY_BYTES,
-        etag,
-        capture_etag: true,
-    })?;
-    Some((reply.status, reply.body, reply.retry_after, reply.etag))
 }
 
 // --- ISO-8601 parsing (Howard Hinnant's Gregorian algorithm) ---

@@ -140,13 +140,6 @@ pub(crate) fn card_backdrop(
                 Some(AtmosphereScene::Caffeine { mood }),
             )
         }
-        "calendar" => match crate::widgets::calendar::current_mood(settings) {
-            Some(mood) => (
-                Some(calendar_ambient_palette(mood, dark_family)),
-                Some(AtmosphereScene::Calendar { mood }),
-            ),
-            None => return none,
-        },
         _ => return none,
     };
     let mode = match scene {
@@ -215,24 +208,17 @@ pub enum AtmosphereScene {
     Caffeine {
         mood: CaffeineMood,
     },
-    /// Static four-mood calendar schedule backdrop: single-draw cached surface with zero idle
-    /// timer ticks or per-frame redraws.
-    Calendar {
-        mood: crate::widgets::telemetry::CalendarMood,
-    },
 }
 
 impl AtmosphereScene {
     /// Whether the scene needs the periodic animation timer and per-frame redraws.
-    /// Weather and Clock keep their existing animation; Prayer, Caffeine and Calendar
+    /// Weather and Clock keep their existing animation; Prayer and Caffeine
     /// are static scenes drawn once per (state, size, theme) and reused so they never burn idle
     /// GPU/CPU on redraws.
     pub fn is_animated(&self) -> bool {
         !matches!(
             self,
-            AtmosphereScene::Prayer { .. }
-                | AtmosphereScene::Caffeine { .. }
-                | AtmosphereScene::Calendar { .. }
+            AtmosphereScene::Prayer { .. } | AtmosphereScene::Caffeine { .. }
         )
     }
 }
@@ -487,12 +473,10 @@ impl IslandAtmosphereState {
                     self.meteor = None;
                 }
             }
-            // Prayer, Caffeine and Calendar skies are static: the early `is_animated`
+            // Prayer and Caffeine skies are static: the early `is_animated`
             // return above keeps these arms unreachable, but they stay explicit so the scene set
             // stays exhaustive.
-            AtmosphereScene::Prayer { .. }
-            | AtmosphereScene::Caffeine { .. }
-            | AtmosphereScene::Calendar { .. } => {}
+            AtmosphereScene::Prayer { .. } | AtmosphereScene::Caffeine { .. } => {}
         }
     }
 
@@ -642,9 +626,6 @@ impl IslandAtmosphereState {
                     }
                     AtmosphereScene::Caffeine { mood } => {
                         draw_caffeine_sky(dcomp, &dc, w, h, is_dark, mood)
-                    }
-                    AtmosphereScene::Calendar { mood } => {
-                        draw_calendar_sky(dcomp, &dc, w, h, is_dark, mood)
                     }
                 },
             }
@@ -1950,78 +1931,6 @@ unsafe fn draw_prayer_sky(
             }
         }
         Ok(())
-    }
-}
-
-/// Static cached Dynamic Island backdrop for the Calendar widget (zero idle timer burn).
-unsafe fn draw_calendar_sky(
-    dcomp: &DcompEngine,
-    dc: &ID2D1DeviceContext,
-    w: f32,
-    h: f32,
-    is_dark: bool,
-    mood: crate::widgets::telemetry::CalendarMood,
-) -> Result<()> {
-    let pal = calendar_ambient_palette(mood, is_dark);
-    let compact = h < 64.0;
-    let cx = w - if compact { 24.0 } else { 44.0 };
-    let cy = if compact { h * 0.5 } else { 36.0 };
-    let scale = if compact { 1.15 } else { 1.95 };
-    // SAFETY: `dc` is live between BeginDraw/EndDraw and the transform is restored before exit.
-    unsafe {
-        draw_radial_glow(
-            dc,
-            cx,
-            cy,
-            if compact { 28.0 } else { 62.0 },
-            &[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: rgba(
-                        pal.accent.0,
-                        pal.accent.1,
-                        pal.accent.2,
-                        if is_dark { 0.24 } else { 0.16 },
-                    ),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.0),
-                },
-            ],
-        )?;
-        let mut previous = Matrix3x2::default();
-        dc.GetTransform(&raw mut previous);
-        let local = Matrix3x2 {
-            M11: scale,
-            M12: 0.0,
-            M21: 0.0,
-            M22: scale,
-            M31: cx,
-            M32: cy,
-        };
-        let combined = Matrix3x2 {
-            M11: local.M11 * previous.M11,
-            M12: 0.0,
-            M21: 0.0,
-            M22: local.M22 * previous.M22,
-            M31: local.M31 * previous.M11 + previous.M31,
-            M32: local.M32 * previous.M22 + previous.M32,
-        };
-        dc.SetTransform(&raw const combined);
-        let rt: windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = dc.clone().into();
-        let res = crate::dock::dcomp::draw_atmosphere_motif(
-            &dcomp.d2d_factory,
-            &rt,
-            0.0,
-            0.0,
-            SurfaceAtmosphere::Calendar(mood),
-            pal,
-            is_dark,
-            0.22,
-        );
-        dc.SetTransform(&raw const previous);
-        res
     }
 }
 

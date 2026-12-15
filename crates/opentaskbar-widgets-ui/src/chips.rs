@@ -429,9 +429,6 @@ impl WidgetRuntime {
 
     pub fn chip_spec(&self, id: &str, settings: &DockSettings, is_dark: bool) -> WidgetChipSpec {
         let pal = opentaskbar_design::active_palette(is_dark);
-        if id.eq_ignore_ascii_case("calendar") {
-            return super::calendar::chip(settings);
-        }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::chip(widget, settings, is_dark);
         }
@@ -1502,9 +1499,6 @@ impl WidgetRuntime {
         sub: Option<u8>,
         settings: &DockSettings,
     ) -> String {
-        if id.eq_ignore_ascii_case("calendar") {
-            return super::calendar::tooltip(settings);
-        }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             return super::developer::tooltip(widget, settings);
         }
@@ -2474,7 +2468,6 @@ impl WidgetRuntime {
             | "social_kick"
             | "social_instagram"
             | "social_x"
-            | "calendar"
             | "kick"
             | "twitch"
             | sticky_notes::WIDGET_ID => DirectClickOutcome::OpenFlyout,
@@ -2651,10 +2644,6 @@ impl WidgetRuntime {
             "awake" => {
                 self.awake.toggle(settings, Instant::now());
                 self.tooltip_text = None;
-                true
-            }
-            "calendar" => {
-                super::calendar::force_refresh(settings);
                 true
             }
             "twitch" => {

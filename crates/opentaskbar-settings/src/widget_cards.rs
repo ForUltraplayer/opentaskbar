@@ -4,7 +4,6 @@ use crate::*;
 // Modularized facade: implementation lives in the sibling `mod` files below.
 mod ai_drawer;
 mod analytics_drawer;
-mod calendar_drawer;
 mod card;
 mod developer_drawer;
 mod drawer;
@@ -17,7 +16,6 @@ mod stock_market;
 
 pub use self::ai_drawer::*;
 pub use self::analytics_drawer::*;
-pub use self::calendar_drawer::*;
 pub use self::card::*;
 pub use self::developer_drawer::*;
 pub use self::drawer::*;

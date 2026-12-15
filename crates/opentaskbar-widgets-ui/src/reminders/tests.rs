@@ -360,21 +360,3 @@ fn day_notes_work_on_any_date_persist_and_never_fire_toasts() {
     );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
-
-#[test]
-fn ics_join_rejects_non_https_and_unbound_ids() {
-    let panel = ReminderPanel {
-        meeting_links: vec![
-            "http://meet.google.com/example".into(),
-            "https://meet.google.com/example".into(),
-        ],
-        ..ReminderPanel::default()
-    };
-    assert_eq!(panel.meeting_url(ICS_JOIN_BASE), None);
-    assert_eq!(
-        panel.meeting_url(ICS_JOIN_BASE + 1),
-        Some("https://meet.google.com/example")
-    );
-    assert_eq!(panel.meeting_url(319), None);
-    assert!(!owns(ICS_JOIN_BASE));
-}

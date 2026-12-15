@@ -32,7 +32,6 @@ impl FlyoutState<'_> {
                     | SurfaceAtmosphere::Battery { .. }
                     | SurfaceAtmosphere::Caffeine(_)
                     | SurfaceAtmosphere::Market(_)
-                    | SurfaceAtmosphere::Calendar(_)
             )
         );
         let analytics_header =
@@ -214,8 +213,7 @@ impl FlyoutState<'_> {
             Some(
                 SurfaceAtmosphere::Prayer(_)
                     | SurfaceAtmosphere::Analytics(_)
-                    | SurfaceAtmosphere::MediaCover { .. }
-                    | SurfaceAtmosphere::Calendar(_),
+                    | SurfaceAtmosphere::MediaCover { .. },
             )
         ) || (surface_atmosphere && !themed)
         {
@@ -325,11 +323,8 @@ impl FlyoutState<'_> {
             );
 
             // Header title + optional subtitle. Reserve a right-hand pocket only for
-            // Prayer and Calendar motifs (Clock and Weather render beside the hero).
-            let has_header_motif = matches!(
-                spec.atmosphere,
-                Some(SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::Calendar(_))
-            );
+            // Prayer motifs (Clock and Weather render beside the hero).
+            let has_header_motif = matches!(spec.atmosphere, Some(SurfaceAtmosphere::Prayer(_)));
             let header_right = if has_header_motif {
                 wf - sf(54.0)
             } else {
@@ -4889,7 +4884,7 @@ unsafe fn paint_atmosphere_header(
         target.FillRectangle(&bounds, &wash);
         target.PopLayer();
         std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
-        // Only Prayer, Calendar and LiveStream keep a decorative header motif;
+        // Only Prayer and LiveStream keep a decorative header motif;
         // Clock and Weather draw theirs beside the hero readout.
         if let SurfaceAtmosphere::DayProgress(phase) = scene {
             crate::atmosphere_motif::draw_sky_horizon_motif(
@@ -4905,9 +4900,7 @@ unsafe fn paint_atmosphere_header(
             )?;
         } else if matches!(
             scene,
-            SurfaceAtmosphere::Prayer(_)
-                | SurfaceAtmosphere::Calendar(_)
-                | SurfaceAtmosphere::LiveStream { .. }
+            SurfaceAtmosphere::Prayer(_) | SurfaceAtmosphere::LiveStream { .. }
         ) {
             draw_header_motif_with_progress(
                 d2d,

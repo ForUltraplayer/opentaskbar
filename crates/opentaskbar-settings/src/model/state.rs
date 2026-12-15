@@ -206,7 +206,6 @@ impl SettingsView {
             .chain(DEVELOPER_ACCOUNT_FIELDS)
             .chain([widgets::TWITCH_CHANNELS_SETTING])
             .chain([
-                CALENDAR_SOURCE_INPUT_KEY,
                 widgets::KICK_CHANNELS_SETTING,
                 "weather-extra-city",
                 "prayer-extra-country",

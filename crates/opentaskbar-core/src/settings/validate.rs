@@ -198,9 +198,6 @@ impl DockSettings {
         self.leetcode_username = self.leetcode_username.trim().to_owned();
         self.leetcode_username
             .truncate(self.leetcode_username.floor_char_boundary(64));
-        self.calendar_ics_path = self.calendar_ics_path.trim().trim_matches('"').to_owned();
-        self.calendar_ics_path
-            .truncate(self.calendar_ics_path.floor_char_boundary(512));
         self.prayer_city = self.prayer_city.trim().chars().take(80).collect();
         if self
             .prayer_method

@@ -569,9 +569,6 @@ fn vertical_widget_summary(
                 )
             }
         }
-        WidgetChipSpec::Calendar {
-            primary, secondary, ..
-        } => (primary.clone(), secondary.clone(), None),
         WidgetChipSpec::Twitch {
             live: Some(pill), ..
         }
@@ -1257,7 +1254,6 @@ impl DcompEngine {
             WidgetChipSpec::Prayer { .. }
                 | WidgetChipSpec::Clock { .. }
                 | WidgetChipSpec::Weather { .. }
-                | WidgetChipSpec::Calendar { .. }
                 | WidgetChipSpec::Kick { .. }
                 | WidgetChipSpec::Twitch { .. }
         );
@@ -1731,11 +1727,7 @@ impl DcompEngine {
                     draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), radius, sky, dark_sky, interaction, border_rgb)?;
                 }
             } else if has_sky_chrome
-                && !matches!(
-                    spec,
-                    WidgetChipSpec::Prayer { .. }
-                        | WidgetChipSpec::Calendar { .. }
-                )
+                && !matches!(spec, WidgetChipSpec::Prayer { .. })
                 && width_dips < 180.0
             {
                 draw_card(None)?;
@@ -5421,118 +5413,6 @@ impl DcompEngine {
                         *progress,
                         heatmap_strip.as_ref(),
                     )?;
-                }
-                WidgetChipSpec::Calendar {
-                    available,
-                    mood,
-                    primary,
-                    secondary,
-                    has_meeting_link,
-                } => {
-                    if !*available && atmosphere.is_none() {
-                        draw_card(border_rgb)?;
-                    }
-                    let ink = surface_ink.unwrap_or(if *available {
-                        SurfaceAtmosphere::ink(dark_sky)
-                    } else {
-                        pal.text_primary
-                    });
-                    let ink_brush = dc.CreateSolidColorBrush(
-                        &color_rgba(ink.0, ink.1, ink.2, 1.0),
-                        None,
-                    )?;
-                    let sub_ink_brush = if surface_ink.is_some() {
-                        dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 0.88), None)?
-                    } else {
-                        dc.CreateSolidColorBrush(
-                            &color_rgba(
-                                pal.text_secondary.0,
-                                pal.text_secondary.1,
-                                pal.text_secondary.2,
-                                0.90,
-                            ),
-                            None,
-                        )?
-                    };
-                    let glyph_col = if forced_colors {
-                        ink
-                    } else if let Some((_, sky)) = atmosphere {
-                        sky.accent
-                    } else {
-                        pal.text_secondary
-                    };
-                    // Video-call glyph when actively in a joinable call, calendar leaf otherwise.
-                    let leading_glyph = if *has_meeting_link
-                        && *mood == crate::widgets::telemetry::CalendarMood::InMeeting
-                    {
-                        "\u{E714}"
-                    } else {
-                        "\u{E787}"
-                    };
-                    draw_glyph(
-                        leading_glyph,
-                        rect(7.0, 0.0, 24.0, height_dips),
-                        13.0,
-                        glyph_col,
-                        0.96,
-                    )?;
-                    let text_l = 27.0;
-                    let has_motif = *available
-                        && atmosphere.is_some()
-                        && width_dips >= 120.0
-                        && chrome != ChipChrome::Bare;
-                    let text_r = if has_motif {
-                        (width_dips - 28.0).max(text_l + 24.0)
-                    } else {
-                        (width_dips - 8.0).max(text_l + 16.0)
-                    };
-                    let two_lines_fit =
-                        height_dips >= 28.0 && width_dips >= 116.0 && !secondary.is_empty();
-                    if two_lines_fit {
-                        let mid = height_dips * 0.5;
-                        draw_text(
-                            primary,
-                            &fmt_11_b_l,
-                            rect(text_l, (mid - 12.0).max(1.0), text_r, mid + 1.5),
-                            &ink_brush,
-                        );
-                        draw_text(
-                            secondary,
-                            &fmt_10_l,
-                            rect(
-                                text_l,
-                                mid + 0.5,
-                                text_r,
-                                (mid + 12.5).min(height_dips - 2.0),
-                            ),
-                            &sub_ink_brush,
-                        );
-                    } else {
-                        draw_text(
-                            primary,
-                            &fmt_11_b_l,
-                            rect(text_l, 0.0, text_r, height_dips),
-                            &ink_brush,
-                        );
-                    }
-                    if has_motif && let Some((scene, sky)) = atmosphere {
-                        dc.PushAxisAlignedClip(
-                            &rect(0.0, 0.0, width_dips, height_dips),
-                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        );
-                        let motif_res = draw_atmosphere_motif(
-                            &self.d2d_factory,
-                            dc,
-                            width_dips - 16.0,
-                            cy,
-                            scene,
-                            sky,
-                            dark_sky,
-                            0.22,
-                        );
-                        dc.PopAxisAlignedClip();
-                        motif_res?;
-                    }
                 }
             }
             Ok(())

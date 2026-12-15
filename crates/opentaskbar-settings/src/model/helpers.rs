@@ -447,7 +447,6 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("social_x", "\u{E8BD}"),
     ("stickynotes", "\u{E70F}"),
     ("markets", "\u{EB05}"),
-    ("calendar", "\u{E787}"),
     ("kick", "\u{E93E}"),
 ];
 pub const AI_USAGE_GLYPH: &str = "\u{E99A}";
@@ -526,7 +525,6 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "SocialYoutubeChannelLabel" => "SettingDescSocialYoutubeChannel",
         "SocialYoutubeApiKeyLabel" => "SettingDescSocialYoutubeApiKey",
         "MarketsPrimarySymbol" => "SettingDescMarketsPrimarySymbol",
-        "CalendarShowAllDay" => "CalendarShowAllDayDesc",
         "WeatherUnit" => "SettingDescWeatherUnit",
         "WeatherCompactMode" => "SettingDescWeatherCompactMode",
         "Cpu" => "SettingDescCpu",

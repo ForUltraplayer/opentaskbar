@@ -81,7 +81,6 @@ mod analytics;
 mod app_traffic;
 mod audio;
 mod bluetooth;
-mod calendar;
 /// Shared lifecycle status for live-fetched widget symbol catalogs (zero hardcoded fallbacks).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SymbolCatalogStatus {
@@ -121,7 +120,6 @@ pub use self::analytics::*;
 pub use self::app_traffic::*;
 pub use self::audio::*;
 pub use self::bluetooth::*;
-pub use self::calendar::*;
 pub use self::crypto::*;
 pub use self::currency::*;
 pub use self::detail::*;

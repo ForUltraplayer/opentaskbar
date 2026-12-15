@@ -622,14 +622,6 @@ pub enum WidgetChipSpec {
         /// Fallback detail lines for Dynamic Island when expanded.
         summary_lines: Vec<(String, String)>,
     },
-    /// Calendar & Next Meeting atmospheric chip.
-    Calendar {
-        available: bool,
-        mood: opentaskbar_widgets::telemetry::CalendarMood,
-        primary: String,
-        secondary: String,
-        has_meeting_link: bool,
-    },
     /// Clean 48px-style Dynamic Island compact pill for Developer & Analytics widgets:
     /// left-aligned monochrome vector mark + pure tabular data, zero filler or chevrons.
     IslandDevPill {
@@ -708,11 +700,6 @@ impl WidgetChipSpec {
                 trend,
                 ..
             } => Some(SurfaceAtmosphere::Market(*trend)),
-            Self::Calendar {
-                available: true,
-                mood,
-                ..
-            } => Some(SurfaceAtmosphere::Calendar(*mood)),
             Self::Kick {
                 configured: true,
                 live_count,
@@ -760,7 +747,6 @@ impl WidgetChipSpec {
                 | Self::Prayer { .. }
                 | Self::Analytics { .. }
                 | Self::Markets { .. }
-                | Self::Calendar { .. }
                 | Self::Kick { .. }
                 | Self::Twitch { .. }
                 | Self::Social { .. }
@@ -1345,15 +1331,6 @@ impl WidgetChipSpec {
                 out
             }
             Self::Heatmap { summary_lines, .. } => summary_lines.clone(),
-            Self::Calendar {
-                primary, secondary, ..
-            } => {
-                let mut rows = vec![line("WidgetCalendar", primary.clone())];
-                if !secondary.is_empty() {
-                    rows.push(line("WidgetDetailDetail", secondary.clone()));
-                }
-                rows
-            }
             Self::IslandDevPill {
                 primary, secondary, ..
             } => {
