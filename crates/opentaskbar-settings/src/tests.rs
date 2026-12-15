@@ -1549,8 +1549,9 @@ fn final_review_fixes_drag_persistence_async_signal_disambiguation_full_width_an
     // (2) Non-blocking native window signal coalesces independent changes and exits on close.
     use crate::window_chrome::{
         DeepLink, WindowChanges, clear_window_change_subscriber, next_window_change,
-        notify_window_change, reset_window_change_signal,
+        notify_window_change, reset_window_change_signal, settings_view_test_guard,
     };
+    let _window_guard = settings_view_test_guard();
     reset_window_change_signal();
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
@@ -2751,6 +2752,7 @@ fn settings_slider_keyboard_repeat_fires_on_step_for_every_arrow_press(
     use crate::components::UiTheme;
 
     const SLIDER_ID: &str = "test-slider-kb";
+    let _window_guard = crate::window_chrome::settings_view_test_guard();
 
     struct SliderHost {
         view: Entity<SettingsView>,
