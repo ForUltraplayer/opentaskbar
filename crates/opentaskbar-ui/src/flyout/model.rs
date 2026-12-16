@@ -709,9 +709,9 @@ pub enum ProcessTableSort {
 /// Column widths (DIPs) shared by `ProcessTable` paint and hit-testing so the
 /// clickable headers always line up with the drawn columns.
 pub const PROCESS_TABLE_CPU_WIDTH_DIPS: f32 = 78.0;
-pub const PROCESS_TABLE_MEMORY_WIDTH_DIPS: f32 = 100.0;
-pub const PROCESS_TABLE_HEADER_HEIGHT_DIPS: f32 = 24.0;
-pub const PROCESS_TABLE_ROW_HEIGHT_DIPS: f32 = 32.0;
+pub const PROCESS_TABLE_MEMORY_WIDTH_DIPS: f32 = 87.0;
+pub const PROCESS_TABLE_HEADER_HEIGHT_DIPS: f32 = 36.0;
+pub const PROCESS_TABLE_ROW_HEIGHT_DIPS: f32 = 44.0;
 
 /// Action returned by `show_flyout_interactive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1485,9 +1485,10 @@ pub enum FlyoutBlock {
         size_dips: f32,
         centered: bool,
     },
-    /// Horizontal wheel-scrollable strip of downscaled image thumbnails, each with
-    /// its own copy target and top-right delete button.
+    /// Horizontal wheel-scrollable thumbnails. Each tile toggles its preview.
     ImageStrip(Vec<ImageStripItem>),
+    /// Enlarged clipboard image sharing the cached thumbnail.
+    ClipboardPreview(std::sync::Arc<FlyoutIcon>),
     /// Compact toolbar: `(id, accessible label, Segoe Fluent Icons glyph, active)`.
     IconBar {
         buttons: Vec<(u32, String, u16, bool)>,

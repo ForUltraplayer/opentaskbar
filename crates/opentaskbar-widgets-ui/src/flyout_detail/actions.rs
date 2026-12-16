@@ -212,6 +212,23 @@ const fn bluetooth_device_type_key(kind: telemetry::BluetoothDeviceKind) -> &'st
     }
 }
 
+/// Resolve the visible session icons once per opening, outside the event loop.
+fn load_mixer_icons(update: flyout::LiveUpdateHandle) {
+    let _ = std::thread::Builder::new()
+        .name("mixer-icons".to_owned())
+        .spawn(move || {
+            for session in media_ext::list_app_sessions().into_iter().take(6) {
+                if update.is_closed() {
+                    return;
+                }
+                if let Some(path) = session.exe_path {
+                    let _ = opentaskbar_platform::icon_cache::extract_process_icon_cached(&path);
+                }
+            }
+            update.notify();
+        });
+}
+
 fn wifi_network_detail_label(network: &quick_network::WifiNetwork) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if network.connected {
@@ -654,16 +671,18 @@ impl WidgetRuntime {
                         expanded: is_expanded,
                     });
                     if is_expanded {
-                        blocks.push(FlyoutBlock::Spacer(4.0));
+                        blocks.push(FlyoutBlock::Spacer(8.0));
                         blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(304, loc::t("Cancel"), false),
-                            FlyoutButton::new(305, loc::t("QuickDisconnect"), true),
+                            FlyoutButton::new(304, loc::t("QuickCancel"), false),
+                            FlyoutButton::new(305, loc::t("QuickDisconnect"), true)
+                                .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
                         ]));
                     }
                 }
                 if !other_indices.is_empty() {
-                    blocks.push(FlyoutBlock::Spacer(4.0));
+                    blocks.push(FlyoutBlock::Spacer(12.0));
                     blocks.push(FlyoutBlock::Note(loc::t("QuickAvailableNetworks")));
+                    blocks.push(FlyoutBlock::Spacer(6.0));
                     let mut prompt_shown = false;
                     for index in other_indices {
                         let network = &state.wifi[index];
@@ -707,10 +726,11 @@ impl WidgetRuntime {
                                     max: 0.0,
                                 });
                             }
-                            blocks.push(FlyoutBlock::Spacer(4.0));
+                            blocks.push(FlyoutBlock::Spacer(8.0));
                             blocks.push(FlyoutBlock::ButtonBar(vec![
-                                FlyoutButton::new(304, loc::t("Cancel"), false),
-                                FlyoutButton::new(303, loc::t("QuickWiFiConnect"), true),
+                                FlyoutButton::new(304, loc::t("QuickCancel"), false),
+                                FlyoutButton::new(303, loc::t("QuickWiFiConnect"), true)
+                                    .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
                             ]));
                         }
                     }
@@ -745,6 +765,7 @@ impl WidgetRuntime {
                 .collect();
             if !connected.is_empty() {
                 blocks.push(FlyoutBlock::Note(loc::t("QuickBluetoothConnectedDevices")));
+                blocks.push(FlyoutBlock::Spacer(7.0));
                 for (index, peer) in connected {
                     let is_expanded = expanded_bt.as_deref() == Some(peer.name.as_str());
                     blocks.push(FlyoutBlock::BluetoothPeerRow {
@@ -757,19 +778,21 @@ impl WidgetRuntime {
                         expanded: is_expanded,
                     });
                     if is_expanded {
-                        blocks.push(FlyoutBlock::Spacer(4.0));
+                        blocks.push(FlyoutBlock::Spacer(8.0));
                         blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(304, loc::t("Cancel"), false),
-                            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true),
+                            FlyoutButton::new(304, loc::t("QuickCancel"), false),
+                            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true)
+                                .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
                         ]));
                     }
                 }
             }
             if !paired.is_empty() {
                 if !blocks.is_empty() {
-                    blocks.push(FlyoutBlock::Spacer(4.0));
+                    blocks.push(FlyoutBlock::Spacer(9.0));
                 }
                 blocks.push(FlyoutBlock::Note(loc::t("BluetoothDevices")));
+                blocks.push(FlyoutBlock::Spacer(7.0));
                 for (index, peer) in paired {
                     let is_expanded = expanded_bt.as_deref() == Some(peer.name.as_str());
                     blocks.push(FlyoutBlock::BluetoothPeerRow {
@@ -782,10 +805,11 @@ impl WidgetRuntime {
                         expanded: is_expanded,
                     });
                     if is_expanded {
-                        blocks.push(FlyoutBlock::Spacer(4.0));
+                        blocks.push(FlyoutBlock::Spacer(8.0));
                         blocks.push(FlyoutBlock::ButtonBar(vec![
-                            FlyoutButton::new(304, loc::t("Cancel"), false),
-                            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true),
+                            FlyoutButton::new(304, loc::t("QuickCancel"), false),
+                            FlyoutButton::new(302, loc::t("QuickBluetoothSettings"), true)
+                                .with_tone(super::team_a_panels::gallery_tones(is_dark).blue),
                         ]));
                     }
                 }
@@ -796,14 +820,14 @@ impl WidgetRuntime {
         }
         drop(state);
         if location_button {
-            blocks.push(FlyoutBlock::Spacer(8.0));
+            blocks.push(FlyoutBlock::Spacer(12.0));
             blocks.push(FlyoutBlock::FullWidthButton {
                 id: 301,
                 label: loc::t("QuickOpenLocationSettings"),
                 primary: true,
             });
         } else if !wifi_focus && self.bluetooth_on {
-            blocks.push(FlyoutBlock::Spacer(8.0));
+            blocks.push(FlyoutBlock::Spacer(12.0));
             blocks.push(FlyoutBlock::FullWidthButton {
                 id: 302,
                 label: loc::t("QuickBluetoothAddDevice"),
@@ -818,7 +842,7 @@ impl WidgetRuntime {
             }),
             title: String::new(),
             subtitle: None,
-            width_dips: 360.0,
+            width_dips: 380.0,
             blocks,
         }
     }
@@ -1774,11 +1798,34 @@ impl WidgetRuntime {
                 } else {
                     unavailable()
                 };
+                let update = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(update.clone()));
+                let mut feedback_until = None;
                 show_live!("clipboardhistory", init, |ev| match ev {
+                    LiveEvent::Update => {
+                        if feedback_until.is_some_and(|deadline| Instant::now() >= deadline) {
+                            feedback_until = None;
+                            view.copy_feedback = None;
+                            view.message_key = None;
+                        }
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::clipboard_history_spec(
+                                &store,
+                                &view,
+                                settings.clipboard_history_enabled(),
+                                is_dark,
+                            )
+                        } else {
+                            unavailable()
+                        })
+                    }
                     LiveEvent::TextChange { id, text }
                         if id == local_widgets::CLIPBOARD_SEARCH_ID =>
                     {
                         view.search = text.chars().take(120).collect();
+                        view.enlarged_image_id = None;
+                        view.copy_feedback = None;
+                        view.message_key = None;
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::clipboard_history_spec(
                                 &store,
@@ -1794,6 +1841,9 @@ impl WidgetRuntime {
                         if id == local_widgets::CLIPBOARD_SEARCH_ID =>
                     {
                         view.search = text.chars().take(120).collect();
+                        view.enlarged_image_id = None;
+                        view.copy_feedback = None;
+                        view.message_key = None;
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::clipboard_history_spec(
                                 &store,
@@ -2093,31 +2143,40 @@ impl WidgetRuntime {
                             .map_err(|_| std::io::Error::other("local widget data lock poisoned"))
                             .and_then(|store| {
                                 local_widgets::clipboard_text_entry_at(&store, index, &view.search)
-                                    .map(|(_, content, _)| content)
                             });
                         let owner = owner_hwnd as _;
-                        if content.is_ok_and(|content| {
-                            // SAFETY: `owner` is the live flyout window on this UI thread.
-                            unsafe {
+                        view.copy_feedback = content.ok().map(|(entry, content, _)| {
+                            // SAFETY: the owner window is live on this thread.
+                            let copied = unsafe {
                                 opentaskbar_platform::clipboard_history::write_clipboard_entry(
                                     owner, &content,
                                 )
-                            }
-                        }) {
-                            LiveOutcome::Close
+                            };
+                            (entry, copied)
+                        });
+                        view.message_key = view
+                            .copy_feedback
+                            .is_none()
+                            .then_some("ClipboardCopyFailed");
+                        let delay = Duration::from_millis(1800);
+                        feedback_until = Some(Instant::now() + delay);
+                        let notify = update.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("clipboard-feedback".into())
+                            .spawn(move || {
+                                std::thread::sleep(delay);
+                                notify.notify();
+                            });
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::clipboard_history_spec(
+                                &store,
+                                &view,
+                                settings.clipboard_history_enabled(),
+                                is_dark,
+                            )
                         } else {
-                            view.message_key = Some("ErrorClipboardCopy");
-                            LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
-                                local_widgets::clipboard_history_spec(
-                                    &store,
-                                    &view,
-                                    settings.clipboard_history_enabled(),
-                                    is_dark,
-                                )
-                            } else {
-                                unavailable()
-                            })
-                        }
+                            unavailable()
+                        })
                     }
                     LiveEvent::Click(local_widgets::CLIPBOARD_RETRY_ID) => {
                         if let Ok(mut store) = self.local_widget_store.lock() {
@@ -2180,9 +2239,7 @@ impl WidgetRuntime {
                                 Ok(summary) if summary.limit_reached => {
                                     Some(loc::t("FileDropLimitReached"))
                                 }
-                                Ok(summary) if summary.added > 0 => {
-                                    Some(loc::t_fmt("FileDropAdded", &[&summary.added.to_string()]))
-                                }
+                                Ok(summary) if summary.added > 0 => None,
                                 Ok(summary) if summary.duplicates > 0 => {
                                     Some(loc::t("FileDropAlreadyPresent"))
                                 }
@@ -2217,9 +2274,7 @@ impl WidgetRuntime {
                             Ok(summary) if summary.limit_reached => {
                                 Some(loc::t("FileDropLimitReached"))
                             }
-                            Ok(summary) if summary.added > 0 => {
-                                Some(loc::t_fmt("FileDropAdded", &[&summary.added.to_string()]))
-                            }
+                            Ok(summary) if summary.added > 0 => None,
                             Ok(summary) if summary.duplicates > 0 => {
                                 Some(loc::t("FileDropAlreadyPresent"))
                             }
@@ -2378,7 +2433,7 @@ impl WidgetRuntime {
                             });
                         view.message = result.map_or_else(
                             |error| Some(loc::t(local_widgets::error_key(&error))),
-                            |()| Some(loc::t("FileDropRemoved")),
+                            |()| None,
                         );
                         LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
                             local_widgets::file_drop_spec(&store, &view, is_dark)
@@ -2756,6 +2811,9 @@ impl WidgetRuntime {
             // Exact `AudioWidget.PopulateFlyout` (live interactive Output + Input mixer!)
             "audio" => {
                 let mut picker = None;
+                let update = flyout::LiveUpdateHandle::new();
+                flyout::set_next_live_update_handle(Some(update.clone()));
+                load_mixer_icons(update);
                 let init = self.build_audio_mixer_spec();
                 let audio_options = options.with_wheel_any_slider(0.05).with_background_events();
                 flyout::show_flyout_live_with_options(
@@ -2768,6 +2826,9 @@ impl WidgetRuntime {
                     border,
                     audio_options,
                     |ev| match ev {
+                        LiveEvent::Update => {
+                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                        }
                         LiveEvent::Background => {
                             self.background_refresh(background_id, settings, is_dark, refresh_all);
                             LiveOutcome::Unchanged
@@ -4112,7 +4173,7 @@ impl WidgetRuntime {
                                 active: mic_muted,
                             },
                         ]),
-                        FlyoutBlock::Spacer(4.0),
+                        FlyoutBlock::Spacer(12.0),
                         FlyoutBlock::InlineSlider {
                             id: 10,
                             glyph: 0xE706,
@@ -4125,7 +4186,7 @@ impl WidgetRuntime {
                             ratio: f32::from(br_level) / 100.0,
                             enabled: br_enabled,
                         },
-                        FlyoutBlock::Spacer(4.0),
+                        FlyoutBlock::Spacer(10.0),
                         FlyoutBlock::FullWidthButton {
                             id: 30,
                             label: loc::t("QuickOpenAudioMixer"),
@@ -4149,7 +4210,7 @@ impl WidgetRuntime {
                         atmosphere: None,
                         title: String::new(),
                         subtitle: None,
-                        width_dips: 360.0,
+                        width_dips: 380.0,
                         blocks,
                     }
                 };
@@ -4232,6 +4293,7 @@ impl WidgetRuntime {
                         }
                         (QsView::Home, LiveEvent::Click(30)) => {
                             mode = QsView::Audio;
+                            load_mixer_icons(connect_update.clone());
                             audio_picker = None;
                             LiveOutcome::Update(build_for_mode(self, settings, mode, audio_picker))
                         }

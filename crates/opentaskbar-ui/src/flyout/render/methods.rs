@@ -73,9 +73,8 @@ pub fn show_flyout_impl<'a>(
         margin,
         s(160.0),
     );
-    let height_px = (content_top_px + content_h_px + pad)
-        .min(s(MAX_FLYOUT_H_DIPS))
-        .min(available_h);
+    let height_px =
+        panel_height_px(&spec, content_top_px + content_h_px + pad, dpi).min(available_h);
     // The viewport may be shorter than its content: the flyout then scrolls instead
     // of pushing the bottom controls off-screen.
     let viewport_h_px = (height_px - content_top_px - pad).max(1);

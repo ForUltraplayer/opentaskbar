@@ -1266,7 +1266,7 @@ impl WidgetRuntime {
             FlyoutBlock::PanelHeader {
                 glyph: 0xE767,
                 glyph_color: (0xa6, 0xcb, 0xff),
-                title: loc::t("WidgetAudio"),
+                title: loc::t("AudioMixerTitle"),
                 subtitle: None,
                 action_id: None,
                 action_glyph: None,
@@ -1336,13 +1336,15 @@ impl WidgetRuntime {
         let sessions = media_ext::list_app_sessions();
         if !sessions.is_empty() {
             blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::Spacer(6.0));
             blocks.push(FlyoutBlock::StatRow {
                 label: loc::t("AudioApps"),
                 value: String::new(),
             });
+            blocks.push(FlyoutBlock::Spacer(14.0));
             for (index, session) in sessions.iter().take(6).enumerate() {
                 let icon = session.exe_path.as_deref().and_then(|exe| {
-                    opentaskbar_platform::icon_cache::extract_process_icon_cached(exe).map(|raw| {
+                    opentaskbar_platform::icon_cache::cached_process_icon(exe).map(|raw| {
                         opentaskbar_ui::flyout::FlyoutIcon {
                             width: raw.width,
                             height: raw.height,
@@ -1376,7 +1378,7 @@ impl WidgetRuntime {
             ))),
             title: String::new(),
             subtitle: None,
-            width_dips: 360.0,
+            width_dips: 380.0,
             blocks,
         }
     }

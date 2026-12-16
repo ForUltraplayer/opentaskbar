@@ -522,6 +522,15 @@ fn removing_file_drop_entry_never_deletes_real_file_on_disk() {
     let added = add_file_drop_references(&mut store, &[real_file_str], 10).expect("add ref");
     assert_eq!(added.added, 1);
 
+    let spec = file_drop_spec(&store, &FileDropView::default(), true);
+    assert!(matches!(
+        spec.blocks.last(),
+        Some(FlyoutBlock::FileReferenceRow {
+            size_label: None,
+            remove_id: FILE_DROP_REMOVE_BASE,
+            ..
+        })
+    ));
     let entry_id = store
         .data()
         .expect("data")

@@ -454,6 +454,29 @@ fn is_thumbnail_cache_file(path: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
 }
 
+/// Reject redirected ancestors as well as the final directory. A matching drive
+/// prefix alone does not rule out junctions, mount points or drive-relative paths.
+fn category_root_on_drive(path: &Path, drive: char) -> bool {
+    path.is_absolute()
+        && path.file_name().is_some()
+        && path_drive_letter(path) == Some(drive)
+        && !path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+        && path.ancestors().all(|ancestor| {
+            std::fs::symlink_metadata(ancestor)
+                .is_ok_and(|meta| meta.is_dir() && !is_reparse_point(&meta))
+        })
+}
+
+/// Only walk a dedicated temporary directory. A misconfigured environment can
+/// otherwise point the temporary-file category at a profile or a drive root.
+fn temp_root_on_drive(path: &Path, drive: char) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp"))
+        && category_root_on_drive(path, drive)
+}
+
 /// Scans one drive for reclaimable cleanup categories. Empty categories are omitted.
 pub fn scan_drive_cleanup(letter: char) -> DriveCleanupScan {
     let drive = letter.to_ascii_uppercase();
@@ -467,7 +490,7 @@ pub fn scan_drive_cleanup(letter: char) -> DriveCleanupScan {
     }
 
     let temp = std::env::temp_dir();
-    if path_drive_letter(&temp) == Some(drive) {
+    if temp_root_on_drive(&temp, drive) {
         let (bytes, file_count) = scan_dir_matching(&temp, MAX_SCAN_DEPTH, |_| true);
         push_category(
             &mut categories,
@@ -478,7 +501,7 @@ pub fn scan_drive_cleanup(letter: char) -> DriveCleanupScan {
     }
 
     if let Some(dir) = explorer_cache_dir()
-        && path_drive_letter(&dir) == Some(drive)
+        && category_root_on_drive(&dir, drive)
     {
         let (bytes, file_count) = scan_dir_matching(&dir, 1, is_thumbnail_cache_file);
         push_category(
@@ -490,7 +513,7 @@ pub fn scan_drive_cleanup(letter: char) -> DriveCleanupScan {
     }
 
     if let Some(dir) = crash_dumps_dir()
-        && path_drive_letter(&dir) == Some(drive)
+        && category_root_on_drive(&dir, drive)
     {
         let (bytes, file_count) = scan_dir_matching(&dir, MAX_SCAN_DEPTH, |_| true);
         push_category(
@@ -538,7 +561,7 @@ fn clean_one_category(drive: char, kind: CleanupCategoryKind) -> CleanupResult {
     match kind {
         CleanupCategoryKind::TempFiles => {
             let temp = std::env::temp_dir();
-            if path_drive_letter(&temp) == Some(drive) {
+            if temp_root_on_drive(&temp, drive) {
                 clean_dir_matching(&temp, MAX_SCAN_DEPTH, |_| true, true)
             } else {
                 CleanupResult::default()
@@ -546,7 +569,7 @@ fn clean_one_category(drive: char, kind: CleanupCategoryKind) -> CleanupResult {
         }
         CleanupCategoryKind::ThumbnailCache => {
             if let Some(dir) = explorer_cache_dir()
-                && path_drive_letter(&dir) == Some(drive)
+                && category_root_on_drive(&dir, drive)
             {
                 clean_dir_matching(&dir, 1, is_thumbnail_cache_file, false)
             } else {
@@ -555,7 +578,7 @@ fn clean_one_category(drive: char, kind: CleanupCategoryKind) -> CleanupResult {
         }
         CleanupCategoryKind::CrashDumps => {
             if let Some(dir) = crash_dumps_dir()
-                && path_drive_letter(&dir) == Some(drive)
+                && category_root_on_drive(&dir, drive)
             {
                 clean_dir_matching(&dir, MAX_SCAN_DEPTH, |_| true, false)
             } else {
@@ -647,6 +670,25 @@ mod tests {
         assert_eq!(path_drive_letter(Path::new(r"\\?\E:\baz")), Some('E'));
         assert_eq!(path_drive_letter(Path::new(r"relative\path")), None);
         assert_eq!(path_drive_letter(Path::new("relative")), None);
+    }
+
+    #[test]
+    fn category_roots_reject_wrong_drives_and_unsafe_temp_locations() -> std::io::Result<()> {
+        let dir = TempDir::create("roots")?;
+        let drive = path_drive_letter(&dir.path).expect("local test drive");
+        let other = if drive == 'C' { 'D' } else { 'C' };
+        let temp = dir.path.join("Temp");
+        std::fs::create_dir(&temp)?;
+        assert!(temp_root_on_drive(&temp, drive));
+        assert!(!temp_root_on_drive(&dir.path, drive));
+        assert!(!category_root_on_drive(&temp, other));
+        assert!(!category_root_on_drive(
+            &temp.join("..").join("Temp"),
+            drive
+        ));
+        assert!(!category_root_on_drive(Path::new(r"C:\"), 'C'));
+        assert!(!category_root_on_drive(Path::new(r"C:Temp"), 'C'));
+        Ok(())
     }
 
     #[test]

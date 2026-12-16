@@ -232,8 +232,8 @@ pub struct ClipboardHistoryView {
     pub message_key: Option<&'static str>,
     /// Currently expanded image entry id when the user clicks a thumbnail in the strip.
     pub enlarged_image_id: Option<u64>,
-    /// Entry id briefly highlighted as copied.
-    pub copied_entry_id: Option<u64>,
+    /// Temporary row feedback with the entry ID and copy result.
+    pub copy_feedback: Option<(u64, bool)>,
     /// Bounded per-flyout-session RAM-limited thumbnail cache; dropped on flyout close
     /// and cleared immediately on delete/clear/disable.
     thumb_cache: std::cell::RefCell<crate::clipboard_cache::ClipboardThumbnailCache>,
@@ -453,26 +453,6 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> F
     }
 }
 
-fn format_file_drop_size(path: &str) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.is_dir() {
-        return None;
-    }
-    let bytes = meta.len();
-    if bytes < 1024 {
-        Some(format!("{bytes} B"))
-    } else if bytes < 1024 * 1024 {
-        Some(format!("{:.1} KB", bytes as f64 / 1024.0))
-    } else if bytes < 1024 * 1024 * 1024 {
-        Some(format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)))
-    } else {
-        Some(format!(
-            "{:.2} GB",
-            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-        ))
-    }
-}
-
 pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bool) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetFileDrop", FILE_DROP_RETRY_ID);
@@ -500,7 +480,7 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
         },
     ];
     if !entries.is_empty() {
-        blocks.push(FlyoutBlock::Spacer(6.0));
+        blocks.push(FlyoutBlock::Spacer(16.0));
         let remove_label = loc::t("FileDropRemove");
         for (index, entry) in entries.iter().enumerate() {
             blocks.push(FlyoutBlock::FileReferenceRow {
@@ -508,34 +488,9 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
                 id: FILE_DROP_ROW_BASE + index as u32,
                 remove_id: FILE_DROP_REMOVE_BASE + index as u32,
                 title: file_drop_display_name(&entry.path),
-                size_label: format_file_drop_size(&entry.path),
+                size_label: None,
                 remove_label: Some(remove_label.clone()),
             });
-        }
-        blocks.push(FlyoutBlock::Spacer(8.0));
-        if view.confirm_clear {
-            blocks.push(FlyoutBlock::Note(loc::t("FileDropClearConfirm")));
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(FILE_DROP_CONFIRM_CLEAR_ID, loc::t("FileDropClear"), true)
-                    .with_glyph(0xE74D),
-                FlyoutButton::new(FILE_DROP_CANCEL_CLEAR_ID, loc::t("Cancel"), false)
-                    .with_glyph(0xE711),
-            ]));
-            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-                FILE_DROP_OPEN_FOLDER_ID,
-                loc::t("OpenFolderInExplorer"),
-                false,
-            )]));
-        } else {
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(FILE_DROP_CLEAR_ID, loc::t("FileDropClear"), false)
-                    .with_glyph(0xE74D),
-                FlyoutButton::new(
-                    FILE_DROP_OPEN_FOLDER_ID,
-                    loc::t("OpenFolderInExplorer"),
-                    false,
-                ),
-            ]));
         }
     }
     if let Some(message) = &view.message {
@@ -545,7 +500,7 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
         atmosphere: None,
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks,
     }
 }
@@ -896,7 +851,7 @@ pub fn clipboard_history_spec(
 
         if image_entries.is_empty() && text_entries.is_empty() {
             if has_entries && !view.search.trim().is_empty() {
-                blocks.push(FlyoutBlock::Note(loc::t("SearchNoResults")));
+                blocks.push(FlyoutBlock::Note(loc::t("ClipboardNoMatches")));
             } else {
                 blocks.push(FlyoutBlock::EmptyState {
                     glyph: 0xE77F,
@@ -917,11 +872,7 @@ pub fn clipboard_history_spec(
                         let (label, thumbnail) = match decoded {
                             Some(thumb) => {
                                 if view.enlarged_image_id == Some(entry.id) {
-                                    enlarged_pixels = Some(std::sync::Arc::new((
-                                        thumb.icon.width,
-                                        thumb.icon.height,
-                                        thumb.icon.bgra.clone(),
-                                    )));
+                                    enlarged_pixels = Some(std::sync::Arc::clone(&thumb.icon));
                                 }
                                 (
                                     format!("{source} · {}×{}", thumb.orig_w, thumb.orig_h),
@@ -944,29 +895,16 @@ pub fn clipboard_history_spec(
                     loc::t("ClipboardImage"),
                     image_entries.len()
                 )));
+                blocks.push(FlyoutBlock::Spacer(6.0));
                 blocks.push(FlyoutBlock::ImageStrip(strip_items));
                 if let Some(pixels) = enlarged_pixels {
-                    blocks.push(FlyoutBlock::Image {
-                        glyph: 0xE91B,
-                        path: None,
-                        pixels: Some(pixels),
-                        size_dips: 160.0,
-                        centered: true,
-                    });
-                    blocks.push(FlyoutBlock::ButtonBar(vec![
-                        FlyoutButton::new(
-                            CLIPBOARD_ENLARGED_COPY_ID,
-                            loc::t("ClipboardCopyImage"),
-                            true,
-                        )
-                        .with_glyph(0xE8C8),
-                        FlyoutButton::new(CLIPBOARD_ENLARGED_CLOSE_ID, loc::t("Cancel"), false),
-                    ]));
+                    blocks.push(FlyoutBlock::Spacer(9.0));
+                    blocks.push(FlyoutBlock::ClipboardPreview(pixels));
                 }
             }
             if !text_entries.is_empty() {
                 if !image_entries.is_empty() {
-                    blocks.push(FlyoutBlock::Spacer(6.0));
+                    blocks.push(FlyoutBlock::Spacer(15.0));
                 }
                 blocks.push(FlyoutBlock::Note(format!(
                     "{} ({})",
@@ -985,30 +923,23 @@ pub fn clipboard_history_spec(
                     ClipboardItemKind::Link { .. } | ClipboardItemKind::FilePath { .. }
                 )
                 .then_some(CLIPBOARD_OPEN_BASE + index as u32);
-                let copied = view.copied_entry_id == Some(entry.id);
+                let feedback = view.copy_feedback.filter(|(id, _)| *id == entry.id);
                 blocks.push(FlyoutBlock::ClipboardItemRow {
                     id: CLIPBOARD_COPY_BASE + index as u32,
                     pin_id: CLIPBOARD_PIN_BASE + index as u32,
                     delete_id: CLIPBOARD_DELETE_BASE + index as u32,
                     open_id,
                     kind,
-                    text: if copied {
-                        loc::t("ClipboardCopied")
-                    } else {
-                        clipboard_entry_preview(entry)
+                    text: match feedback {
+                        Some((_, true)) => loc::t("ClipboardCopied"),
+                        Some((_, false)) => loc::t("ClipboardCopyFailed"),
+                        None => clipboard_entry_preview(entry),
                     },
                     meta: None,
                     pinned: entry.pinned,
-                    copied_feedback: copied,
+                    copied_feedback: feedback.is_some(),
                 });
             }
-        }
-        if has_entries {
-            blocks.push(FlyoutBlock::Spacer(8.0));
-            blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(CLIPBOARD_CLEAR_ID, loc::t("ClipboardClear"), false)
-                    .with_glyph(0xE74D),
-            ]));
         }
     }
     if let Some(message) = view.message_key {
@@ -1018,7 +949,7 @@ pub fn clipboard_history_spec(
         atmosphere: None,
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks,
     }
 }
@@ -1144,19 +1075,20 @@ pub fn clipboard_history_chip_text(
 }
 
 fn clipboard_entry_matches(entry: &ClipboardHistoryEntry, search: &str) -> bool {
+    use opentaskbar_core::text::fold_search_text;
     let search = search.trim();
     if search.is_empty() {
         return true;
     }
-    let search = search.to_lowercase();
+    let search = fold_search_text(search);
     entry
         .source_app
         .as_deref()
-        .is_some_and(|source| source.to_lowercase().contains(&search))
+        .is_some_and(|source| fold_search_text(source).contains(&search))
         || match &entry.content {
-            ClipboardEntryContent::Text(text) => text.to_lowercase().contains(&search),
+            ClipboardEntryContent::Text(text) => fold_search_text(text).contains(&search),
             ClipboardEntryContent::PngBase64(_) => {
-                loc::t("ClipboardImage").to_lowercase().contains(&search)
+                fold_search_text(&loc::t("ClipboardImage")).contains(&search)
             }
         }
 }

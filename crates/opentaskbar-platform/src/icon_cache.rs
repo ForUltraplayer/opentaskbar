@@ -1485,6 +1485,16 @@ pub fn extract_default_folder_icon() -> Option<RawIcon> {
         .filter(|raw| raw.width == ICON_PX && raw.height == ICON_PX)
 }
 
+/// Nonblocking lookup for the mixer paint path. Only workers should extract artwork.
+#[must_use]
+pub fn cached_process_icon(exe_path: &str) -> Option<RawIcon> {
+    let cache = PROCESS_ICON_CACHE.try_lock().ok()?;
+    cache
+        .get(&exe_path.trim().to_ascii_lowercase())
+        .cloned()
+        .flatten()
+}
+
 /// Extracts and caches a 32x32 straight-BGRA executable icon for flyout rows
 /// (System Stats top processes and Audio per-app mixer). Bounded to 96 entries / 384 KiB.
 pub fn extract_process_icon_cached(exe_path: &str) -> Option<RawIcon> {
@@ -1498,7 +1508,7 @@ pub fn extract_process_icon_cached(exe_path: &str) -> Option<RawIcon> {
     {
         return cached.clone();
     }
-    let icon = extract_private_icon(trimmed, 32);
+    let icon = extract_private_icon(trimmed, 32).or_else(|| extract_shell_icon_path(trimmed, 32));
     if let Ok(mut cache) = PROCESS_ICON_CACHE.lock() {
         cache.insert(key, icon.clone());
     }
