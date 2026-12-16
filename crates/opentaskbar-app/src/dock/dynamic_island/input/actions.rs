@@ -282,9 +282,8 @@ impl DynamicIslandWindow {
                     || !self.settings.prayer_reminder_enabled
                     || self.settings.focus_mode
                     || self.fullscreen_on_monitor()
-                    || !crate::widgets::telemetry::now_unix_sec().is_some_and(|now| {
-                        (n.timestamp_unix..n.timestamp_unix + 60).contains(&now.unsigned_abs())
-                    }))
+                    || !crate::widgets::telemetry::now_unix_sec()
+                        .is_some_and(|now| next.is_current_prayer_reminder(now.unsigned_abs())))
             {
                 continue;
             }

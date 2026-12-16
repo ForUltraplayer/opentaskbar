@@ -1215,10 +1215,18 @@ impl WidgetRuntime {
 
     /// Back-off collected on a worse connection says nothing about the service, so any
     /// improvement (link up, portal signed in, VPN connected) retries at once.
-    fn note_weather_connectivity(&mut self, reachability: Option<u8>) {
-        let Some(current) = reachability else { return };
-        let before = self.weather_reachability.replace(current);
-        if before.is_some_and(|before| current > before) {
+    fn note_weather_connectivity(&mut self, reachability: Option<u8>, route: Option<u32>) {
+        let level_up = reachability.is_some_and(|current| {
+            self.weather_reachability
+                .replace(current)
+                .is_some_and(|before| current > before)
+        });
+        // A route that appeared or moved to another interface; losing the route is not one.
+        let new_route =
+            self.weather_route_sampled && route.is_some() && route != self.weather_route;
+        self.weather_route = route;
+        self.weather_route_sampled = true;
+        if level_up || new_route {
             if self.weather_fail_count > 0 {
                 self.weather_fail_count = 0;
                 self.weather_retry_at = None;
@@ -1380,7 +1388,10 @@ impl WidgetRuntime {
         }
         if settings.is_widget_enabled("weather") {
             if self.weather_fail_count > 0 || !self.weather_extra_fails.is_empty() {
-                self.note_weather_connectivity(opentaskbar_platform::connectivity::reachability());
+                self.note_weather_connectivity(
+                    opentaskbar_platform::connectivity::reachability(),
+                    opentaskbar_platform::connectivity::route_interface(),
+                );
             }
             // A new district counts as a new location too, so it is fetched at
             // once instead of after the 2-30 minute retry interval.
@@ -3003,10 +3014,10 @@ mod release_tests {
 
         // First sample, steady and downward levels, and unknown readings change nothing.
         for level in [Some(3), Some(3), Some(0), None, Some(0)] {
-            runtime.note_weather_connectivity(level);
+            runtime.note_weather_connectivity(level, Some(7));
             assert_eq!(runtime.weather_retry_at, Some(deadline), "{level:?}");
         }
-        runtime.note_weather_connectivity(Some(3));
+        runtime.note_weather_connectivity(Some(3), Some(7));
         assert_eq!(runtime.weather_retry_at, None);
         assert_eq!(runtime.weather_fail_count, 0);
         assert_eq!(runtime.weather_extra_retry.len(), 1);
@@ -3023,11 +3034,38 @@ mod release_tests {
                 weather_retry_at: Some(Instant::now() + Duration::from_mins(4)),
                 ..WidgetRuntime::default()
             };
-            runtime.note_weather_connectivity(Some(before));
+            runtime.note_weather_connectivity(Some(before), Some(7));
             assert!(runtime.weather_retry_at.is_some());
-            runtime.note_weather_connectivity(Some(after));
+            runtime.note_weather_connectivity(Some(after), Some(7));
             assert_eq!(runtime.weather_retry_at, None, "{before} -> {after}");
             assert_eq!(runtime.weather_fail_count, 0);
+        }
+    }
+
+    #[test]
+    fn a_new_route_interface_retries_weather_at_the_same_level() {
+        let cases = [
+            (Some(7), Some(7), false),
+            (Some(7), Some(12), true),
+            (None, Some(7), true),
+            (Some(7), None, false),
+            (None, None, false),
+        ];
+        for (before, after, retries) in cases {
+            let deadline = Instant::now() + Duration::from_mins(4);
+            let mut runtime = WidgetRuntime {
+                weather_fail_count: 2,
+                weather_retry_at: Some(deadline),
+                ..WidgetRuntime::default()
+            };
+            runtime.note_weather_connectivity(Some(3), before);
+            assert_eq!(runtime.weather_retry_at, Some(deadline), "first sample");
+            runtime.note_weather_connectivity(Some(3), after);
+            assert_eq!(
+                runtime.weather_retry_at.is_none(),
+                retries,
+                "{before:?} -> {after:?}"
+            );
         }
     }
 

@@ -9,7 +9,8 @@ use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows_sys::Win32::NetworkManagement::IpHelper::GetBestInterface;
+use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetBestInterfaceEx};
+use windows_sys::Win32::Networking::WinSock::{AF_INET6, SOCKADDR, SOCKADDR_IN6};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -86,11 +87,42 @@ fn rank(level: i32) -> Option<u8> {
     }
 }
 
-fn has_route_to_internet() -> bool {
+fn ipv4_route() -> Option<u32> {
     let mut interface = 0u32;
     // Route lookup only, nothing is sent.
     // SAFETY: `interface` is a writable DWORD; the address is passed by value.
-    unsafe { GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &raw mut interface) == 0 }
+    let status = unsafe { GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &raw mut interface) };
+    (status == 0).then_some(interface)
+}
+
+fn ipv6_route() -> Option<u32> {
+    // SAFETY: all-zero is a valid `SOCKADDR_IN6`.
+    let mut address: SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+    address.sin6_family = AF_INET6;
+    address.sin6_addr.u.Byte =
+        std::net::Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111).octets();
+    let mut interface = 0u32;
+    // Route lookup only, nothing is sent.
+    // SAFETY: `address` is an initialised IPv6 socket address that outlives the call, and
+    // `interface` is a writable DWORD.
+    let status =
+        unsafe { GetBestInterfaceEx((&raw const address).cast::<SOCKADDR>(), &raw mut interface) };
+    (status == 0).then_some(interface)
+}
+
+fn first_route(
+    ipv4: impl FnOnce() -> Option<u32>,
+    ipv6: impl FnOnce() -> Option<u32>,
+) -> Option<u32> {
+    ipv4().or_else(ipv6)
+}
+
+/// Index of the interface that traffic to a public address would leave through, over IPv4
+/// or else IPv6. `None` when neither has a route. A new index means the path changed, e.g.
+/// a VPN came up or the machine moved to another network.
+#[must_use]
+pub fn route_interface() -> Option<u32> {
+    first_route(ipv4_route, ipv6_route)
 }
 
 /// The connectivity service is absent or wrong on some systems, so its "none" is only
@@ -100,7 +132,7 @@ fn confirmed_offline(level: Option<i32>, has_route: impl FnOnce() -> bool) -> bo
 }
 
 fn is_offline() -> bool {
-    confirmed_offline(level(), has_route_to_internet)
+    confirmed_offline(level(), || route_interface().is_some())
 }
 
 thread_local! {
@@ -190,7 +222,29 @@ pub(crate) fn blocks(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{background_scope, confirmed_offline, inherit, is_background, rank, should_block};
+    use super::{
+        background_scope, confirmed_offline, first_route, inherit, is_background, rank,
+        should_block,
+    };
+
+    #[test]
+    fn offline_needs_both_address_families_without_a_route() {
+        let cases = [
+            (None, None, true),
+            (Some(4), None, false),
+            (None, Some(6), false),
+            (Some(4), Some(6), false),
+        ];
+        for (ipv4, ipv6, offline) in cases {
+            let route = || first_route(|| ipv4, || ipv6).is_some();
+            assert_eq!(
+                confirmed_offline(Some(1), route),
+                offline,
+                "{ipv4:?} {ipv6:?}"
+            );
+        }
+        assert_eq!(first_route(|| Some(4), || panic!("IPv4 wins")), Some(4));
+    }
 
     #[test]
     fn only_background_requests_to_remote_hosts_are_blocked_while_offline() {

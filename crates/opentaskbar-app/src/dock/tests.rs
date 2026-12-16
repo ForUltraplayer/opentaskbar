@@ -445,6 +445,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let main_src = include_str!("../lib.rs");
@@ -1240,6 +1241,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let close = src
@@ -1358,6 +1360,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let hotkey = src.find("HOTKEY_DOCK_ID =>").expect("dock hotkey arm");
@@ -1468,6 +1471,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     for needle in [
@@ -1557,6 +1561,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     for needle in [
@@ -1652,6 +1657,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     for needle in [
@@ -1738,6 +1744,7 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     // The picker screen was removed: no click path opens it; multi-window
@@ -1837,6 +1844,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     );
     let unlock = src
@@ -2153,6 +2161,7 @@ fn dock_production_sources() -> String {
         include_str!("dynamic_island/model.rs"),
         include_str!("dynamic_island/render.rs"),
         include_str!("dynamic_island/strip.rs"),
+        include_str!("dynamic_island/suspension.rs"),
         include_str!("mod.rs"),
     ]
     .into_iter()

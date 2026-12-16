@@ -524,6 +524,12 @@ impl IslandOverlay {
     pub(crate) fn has_progress(&self) -> bool {
         matches!(self, Self::Hud(event) if event.progress.is_some())
     }
+
+    /// A prayer reminder is worth showing for the minute that starts at its time.
+    pub(crate) fn is_current_prayer_reminder(&self, now_unix: u64) -> bool {
+        matches!(self, Self::Notification(n) if n.prayer_reminder
+            && (n.timestamp_unix..n.timestamp_unix + 60).contains(&now_unix))
+    }
 }
 
 /// Overlay geometry shared by the renderer and the hit tester (capsule-local DIPs).

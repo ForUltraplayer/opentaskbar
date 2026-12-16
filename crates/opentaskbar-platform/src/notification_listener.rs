@@ -62,6 +62,8 @@ const MSIX_POLL_INTERVAL: Duration = Duration::from_millis(2000);
 /// Idle/collapsed backoff: with nothing to present, the island only needs a slow
 /// liveness poll, cutting idle WinRT traffic from 30/min to 4/min.
 const MSIX_POLL_IDLE_INTERVAL: Duration = Duration::from_secs(15);
+/// How old a toast may be on resume and still be shown as a pill.
+const RESUME_PILL_WINDOW_SECS: u64 = 5;
 /// Identical `(app, title, body)` alerts inside this window are dropped.
 const DUPLICATE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_COOLDOWN_ENTRIES: usize = 16;
@@ -155,6 +157,8 @@ pub struct NotificationMirror {
     /// When the last toast was accepted; keeps the fast poll cadence while the island
     /// is still presenting it, then backs off to the idle interval.
     last_accept: Option<Instant>,
+    /// Toasts created before this go to the history without a pill (set on resume).
+    overlay_cutoff_unix: u64,
     recent: VecDeque<IslandNotification>,
     cooldowns: VecDeque<(u64, Instant)>,
     next_id: u64,
@@ -183,6 +187,7 @@ impl NotificationMirror {
             worker: None,
             last_msix_poll: None,
             last_accept: None,
+            overlay_cutoff_unix: 0,
             recent: VecDeque::new(),
             cooldowns: VecDeque::new(),
             next_id: 1,
@@ -292,8 +297,15 @@ impl NotificationMirror {
                 timestamp_unix: item.timestamp_unix,
                 target_hwnd: item.target_hwnd,
             };
+            let history_only = candidate.timestamp_unix < self.overlay_cutoff_unix;
+            let last_accept = self.last_accept;
             if let Some(accepted) = self.accept(candidate, settings, now) {
-                newest = Some(accepted);
+                if history_only {
+                    // Nothing is presented, so the fast poll cadence does not start either.
+                    self.last_accept = last_accept;
+                } else {
+                    newest = Some(accepted);
+                }
             }
         }
         newest
@@ -359,6 +371,16 @@ impl NotificationMirror {
     pub fn suspend(&mut self) {
         self.recent = VecDeque::new();
         self.last_msix_poll = None;
+    }
+
+    /// Session unlock / display on. Of the toasts that arrived meanwhile, only those from the
+    /// last few seconds still get a pill; older ones go to the history alone.
+    pub fn resume(&mut self) {
+        self.resume_at(unix_now());
+    }
+
+    fn resume_at(&mut self, now_unix: u64) {
+        self.overlay_cutoff_unix = now_unix.saturating_sub(RESUME_PILL_WINDOW_SECS);
     }
 
     fn release_listener(&mut self) {

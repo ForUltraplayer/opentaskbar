@@ -312,3 +312,61 @@ fn suspend_keeps_the_worker_and_its_baseline() {
     assert!(mirror.recent().is_empty());
     assert!(mirror.last_msix_poll.is_none(), "resume polls at once");
 }
+
+#[test]
+fn after_resume_only_recent_toasts_get_a_pill() {
+    let settings = enabled_settings();
+    let (tx, _rx) = sync_channel::<()>(1);
+    let shared = Arc::new(MsixWorkerShared {
+        in_flight: AtomicBool::new(false),
+        fallback_to_shell: AtomicBool::new(false),
+        pending: Mutex::new(VecDeque::new()),
+    });
+    let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
+    mirror.worker = Some(MsixWorker {
+        tx,
+        shared: Arc::clone(&shared),
+    });
+    let queue = |title: &str, timestamp_unix: u64| {
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .push_back(IslandNotification {
+                prayer_reminder: false,
+                id: 0,
+                app_name: "App".to_owned(),
+                title: title.to_owned(),
+                body: String::new(),
+                timestamp_unix,
+                target_hwnd: 0,
+            });
+    };
+    let titles = |mirror: &NotificationMirror| {
+        let titles: Vec<String> = mirror.recent().iter().map(|n| n.title.clone()).collect();
+        titles
+    };
+
+    mirror.suspend();
+    mirror.resume_at(10_000);
+
+    queue("an hour ago", 6_400);
+    queue("just too old", 9_994);
+    assert!(
+        mirror
+            .drain_worker_pending(&settings, Instant::now())
+            .is_none()
+    );
+    assert_eq!(titles(&mirror), ["an hour ago", "just too old"]);
+    assert!(
+        mirror.last_accept.is_none(),
+        "history does not start the fast cadence"
+    );
+
+    queue("during unlock", 9_995);
+    queue("still older", 9_000);
+    let pill = mirror.drain_worker_pending(&settings, Instant::now());
+    assert_eq!(pill.map(|n| n.title).as_deref(), Some("during unlock"));
+    assert_eq!(mirror.recent().len(), 4);
+    assert!(mirror.last_accept.is_some());
+}

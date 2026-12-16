@@ -394,6 +394,9 @@ pub struct WidgetRuntime {
     pub(crate) weather_extra_fails: std::collections::HashMap<String, u32>,
     /// Last connectivity observed while a weather retry was backing off.
     pub(crate) weather_reachability: Option<u8>,
+    /// Route interface seen by the same samples, once `weather_route_sampled` is set.
+    pub(crate) weather_route: Option<u32>,
+    pub(crate) weather_route_sampled: bool,
     pub weather_retry_at: Option<Instant>,
     pub currency: Arc<Mutex<telemetry::CurrencyCache>>,
     /// Caches of the additional currency pairs (`currency:<BASE>-<QUOTE>` dock chips).
@@ -839,6 +842,8 @@ impl WidgetRuntime {
             weather_fail_count: 0,
             weather_extra_fails: std::collections::HashMap::new(),
             weather_reachability: None,
+            weather_route: None,
+            weather_route_sampled: false,
             weather_retry_at: None,
             currency: Arc::new(Mutex::new(telemetry::CurrencyCache::default())),
             currency_pairs: Arc::new(Mutex::new(telemetry::CurrencyPairCaches::default())),

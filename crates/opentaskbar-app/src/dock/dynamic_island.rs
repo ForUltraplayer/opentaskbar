@@ -104,6 +104,7 @@ mod model;
 pub(crate) mod motion;
 mod render;
 mod strip;
+mod suspension;
 mod tooltip;
 
 pub use self::atmosphere::*;
