@@ -2507,6 +2507,12 @@ fn full_density_widgets_are_excluded_from_automatic_overflow_shrinking() {
 }
 
 #[test]
+fn audio_overflow_keeps_the_percentage_label_readable() {
+    let scales = widget_shrink_factors(&[("audio", 84.0)], 10_000.0, 0, 1.0, 0.0);
+    assert_eq!(scales.get("audio"), Some(&0.90));
+}
+
+#[test]
 fn aumid_first_grouping_separates_hosted_uwp_apps_and_upgrades_identity() {
     let settings_aumid =
         "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";

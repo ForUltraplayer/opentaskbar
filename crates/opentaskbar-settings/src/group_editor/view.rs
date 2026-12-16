@@ -1823,6 +1823,9 @@ mod win32 {
     use gpui::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
         MonitorFromPoint, MonitorFromRect,
@@ -1939,8 +1942,17 @@ mod win32 {
         let Some(hwnd) = hwnd_of(window) else {
             return;
         };
-        // SAFETY: the HWND belongs to this live GPUI window.
+        // This transparent full-work-area window should have no DWM accent outline.
+        // SAFETY: `hwnd` belongs to this live GPUI window and the attribute receives
+        // a pointer to a correctly sized DWORD for the duration of the call.
         unsafe {
+            let border = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&border as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,

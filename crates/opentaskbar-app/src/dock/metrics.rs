@@ -351,6 +351,10 @@ pub fn widget_shrink_factors(
         let widget_scale = match id {
             "clock" => scale.max(clock_min_width_dips * widget_fit_scale / width),
             "stopwatch" => scale.max(crate::widgets::STOPWATCH_MIN_WIDTH_DIPS / width),
+            // The audio chip has no abbreviated state. Preserve enough room for its
+            // speaker glyph and percentage label instead of clipping the label at
+            // the generic overflow scale.
+            "audio" => scale.max(0.90),
             "quicksettings" => {
                 scale.max(layout::QUICK_SETTINGS_MIN_WIDTH_DIPS * widget_fit_scale / width)
             }
