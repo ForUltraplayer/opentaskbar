@@ -744,7 +744,6 @@ impl DockState {
                 dot.hide();
                 badge.hide();
                 group_overflow_badge.hide();
-                self.scroll_container.add_child(&group_overflow_badge);
                 self.slot_visuals.push(SlotVisuals {
                     bg: None,
                     active_tile: None,
@@ -808,6 +807,13 @@ impl DockState {
             self.scroll_container.add_child(&sv.icon);
             self.scroll_container.add_child(&sv.dot);
             if let Some(badge) = &sv.badge {
+                self.scroll_container.add_child(badge);
+            }
+        }
+        // Reattach after rebuilding the child collection and keep the count above
+        // every mosaic icon in DirectComposition's z-order.
+        for sv in &self.slot_visuals {
+            if let Some(badge) = &sv.group_overflow_badge {
                 self.scroll_container.add_child(badge);
             }
         }
