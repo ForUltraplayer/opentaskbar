@@ -60,6 +60,8 @@ const MENU_SCHEDULE_SHUTDOWN_PC: u32 = 1021;
 const MENU_TRAY_OVERFLOW: u32 = 1022;
 const MENU_EDIT_DOCK: u32 = 1023;
 const MENU_NEW_GROUP: u32 = 1024;
+const MENU_GROUP_EDIT_BASE: u32 = 1040;
+const MENU_GROUP_EDIT_MAX: u32 = 5999;
 
 const MENU_PROFILE_APPLY_BASE: u32 = 6000;
 const MENU_PROFILE_APPLY_MAX: u32 = 6199;
@@ -82,6 +84,8 @@ const APP_MENU_MINIMIZE: u32 = 2009;
 const APP_MENU_RESTORE: u32 = 2010;
 const APP_MENU_EDIT_GROUP: u32 = 2011;
 const APP_MENU_UNGROUP: u32 = 2012;
+const APP_MENU_ADD_GROUP_BASE: u32 = 2600;
+const APP_MENU_ADD_GROUP_MAX: u32 = 5999;
 const JUMPLIST_ID_BASE: u32 = 2300;
 const JUMPLIST_ID_MAX: u32 = 2399;
 /// The clicked app's own `GetMenu` / `GetSystemMenu` commands are remapped into
@@ -395,6 +399,8 @@ pub enum ContextAction {
     ToggleFocusMode,
     /// Opens the app-group editor to create a new group.
     NewGroup,
+    /// Opens the app-group editor for an existing group from the dock menu.
+    EditAppGroup(usize),
     /// Enters dock edit mode on the dock that opened the menu.
     EditDock,
     Settings,
@@ -431,6 +437,8 @@ pub enum AppContextAction {
     RunAsAdmin,
     TogglePin,
     CreateGroup,
+    /// Adds the clicked app to an existing group selected in its context menu.
+    AddToGroup(usize),
     /// Opens the app-group editor in edit mode for the clicked group tile.
     EditGroup,
     RenameGroup,
@@ -454,6 +462,12 @@ pub enum TaskViewAction {
     TaskView,
 }
 
+fn map_add_group_action(id: u32) -> Option<AppContextAction> {
+    (APP_MENU_ADD_GROUP_BASE..=APP_MENU_ADD_GROUP_MAX)
+        .contains(&id)
+        .then(|| AppContextAction::AddToGroup((id - APP_MENU_ADD_GROUP_BASE) as usize))
+}
+
 fn map_context_action(id: u32) -> ContextAction {
     match id {
         MENU_SEARCH => ContextAction::Search,
@@ -470,6 +484,9 @@ fn map_context_action(id: u32) -> ContextAction {
         }
         MENU_FOCUS_MODE => ContextAction::ToggleFocusMode,
         MENU_NEW_GROUP => ContextAction::NewGroup,
+        MENU_GROUP_EDIT_BASE..=MENU_GROUP_EDIT_MAX => {
+            ContextAction::EditAppGroup((id - MENU_GROUP_EDIT_BASE) as usize)
+        }
         MENU_EDIT_DOCK => ContextAction::EditDock,
         MENU_SETTINGS => ContextAction::Settings,
         MENU_TASKMGR => ContextAction::TaskManager,
@@ -594,7 +611,31 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
                 loc::t("FocusMode")
             },
         ),
-        MenuEntry::item(MENU_NEW_GROUP, MenuIcon::Layers, loc::t("NewGroup")),
+        MenuEntry::submenu(MenuIcon::Layers, loc::t("AppGroups"), {
+            let group_capacity = (MENU_GROUP_EDIT_MAX - MENU_GROUP_EDIT_BASE + 1) as usize;
+            let mut items: Vec<_> = settings
+                .app_groups
+                .iter()
+                .take(group_capacity)
+                .enumerate()
+                .map(|(index, group)| {
+                    MenuEntry::item(
+                        MENU_GROUP_EDIT_BASE + index as u32,
+                        MenuIcon::Layers,
+                        group.name.clone(),
+                    )
+                })
+                .collect();
+            if !items.is_empty() {
+                items.push(MenuEntry::Separator);
+            }
+            items.push(MenuEntry::item(
+                MENU_NEW_GROUP,
+                MenuIcon::Layers,
+                loc::t("NewGroup"),
+            ));
+            items
+        }),
         MenuEntry::item(MENU_EDIT_DOCK, MenuIcon::Layers, loc::t("DockEditEnter")),
         MenuEntry::item(MENU_SETTINGS, MenuIcon::Settings, loc::t("Settings")),
     ]);
@@ -1023,6 +1064,7 @@ pub(crate) fn build_app_context_menu_sections(
     running: bool,
     minimized: bool,
     is_group: bool,
+    groups: &[opentaskbar_core::settings::DockAppGroup],
 ) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
     let mut top = Vec::new();
     for entry in jump_entries {
@@ -1083,6 +1125,26 @@ pub(crate) fn build_app_context_menu_sections(
             loc::t("AppGroupUngroup"),
         ));
     } else {
+        let group_capacity = (APP_MENU_ADD_GROUP_MAX - APP_MENU_ADD_GROUP_BASE + 1) as usize;
+        let group_items: Vec<_> = groups
+            .iter()
+            .take(group_capacity)
+            .enumerate()
+            .map(|(index, group)| {
+                MenuEntry::item(
+                    APP_MENU_ADD_GROUP_BASE + index as u32,
+                    MenuIcon::Layers,
+                    group.name.clone(),
+                )
+            })
+            .collect();
+        if !group_items.is_empty() {
+            bottom.push(MenuEntry::submenu(
+                MenuIcon::Layers,
+                loc::t("AppGroups"),
+                group_items,
+            ));
+        }
         bottom.push(MenuEntry::item(
             APP_MENU_CREATE_GROUP,
             MenuIcon::Layers,
@@ -1249,6 +1311,7 @@ pub fn show_app_context_menu(
         running,
         minimized,
         is_group,
+        &settings.app_groups,
     );
 
     let icon_loader: Option<menu::MenuIconLoader> = if pending_jump_icons.is_empty() {
@@ -1312,6 +1375,9 @@ pub fn show_app_context_menu(
         APP_MENU_ADMIN => AppContextAction::RunAsAdmin,
         APP_MENU_TOGGLE_PIN => AppContextAction::TogglePin,
         APP_MENU_CREATE_GROUP => AppContextAction::CreateGroup,
+        id if map_add_group_action(id).is_some() => {
+            map_add_group_action(id).unwrap_or(AppContextAction::None)
+        }
         APP_MENU_EDIT_GROUP => AppContextAction::EditGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
         APP_MENU_UNGROUP => AppContextAction::Ungroup,

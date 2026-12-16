@@ -1821,19 +1821,80 @@ fn acquire_instance() -> Option<InstanceGuard> {
 
 mod win32 {
     use gpui::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
+    use opentaskbar_platform::win32_helpers::set_window_long_ptr;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DwmSetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
         MonitorFromPoint, MonitorFromRect,
     };
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetCursorPos, HWND_TOPMOST, SW_RESTORE, SWP_NOACTIVATE, SetForegroundWindow,
-        SetWindowPos, ShowWindow,
+        FindWindowW, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, SW_RESTORE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow,
+        WM_NCCALCSIZE, WM_NCDESTROY, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP, WS_THICKFRAME,
     };
+
+    const OVERLAY_NC_SUBCLASS_ID: usize = 0x4F54_474F;
+
+    unsafe extern "system" fn overlay_nc_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        id: usize,
+        _ref_data: usize,
+    ) -> isize {
+        match msg {
+            WM_NCCALCSIZE if wparam != 0 => 0,
+            WM_NCDESTROY => {
+                // SAFETY: the subclass is attached to this live window and the
+                // default procedure receives the original message unchanged.
+                unsafe {
+                    RemoveWindowSubclass(hwnd, Some(overlay_nc_proc), id);
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }
+            }
+            // SAFETY: all unrelated window messages pass to the existing chain.
+            _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    fn apply_borderless_overlay(hwnd: HWND) {
+        // This work-area surface has no native frame, rounding, or DWM shadow.
+        // SAFETY: style and DWM calls target our own live GPUI window.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let updated =
+                (style & !(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME)) | WS_POPUP;
+            if updated != style {
+                set_window_long_ptr(hwnd, GWL_STYLE, updated as isize);
+            }
+            if SetWindowSubclass(hwnd, Some(overlay_nc_proc), OVERLAY_NC_SUBCLASS_ID, 0) == 0 {
+                opentaskbar_core::log::warn(
+                    "App group editor: could not install the borderless-window subclass",
+                );
+            }
+            let border = DWMWA_COLOR_NONE;
+            let ncrendering = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&raw const border).cast(),
+                size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY as u32,
+                (&raw const ncrendering).cast(),
+                size_of::<i32>() as u32,
+            );
+        }
+    }
 
     fn monitor_info(monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> Option<MONITORINFO> {
         if monitor.is_null() {
@@ -1942,17 +2003,9 @@ mod win32 {
         let Some(hwnd) = hwnd_of(window) else {
             return;
         };
-        // This transparent full-work-area window should have no DWM accent outline.
-        // SAFETY: `hwnd` belongs to this live GPUI window and the attribute receives
-        // a pointer to a correctly sized DWORD for the duration of the call.
+        apply_borderless_overlay(hwnd);
+        // SAFETY: `hwnd` belongs to this live GPUI window.
         unsafe {
-            let border = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR as u32,
-                (&border as *const u32).cast(),
-                size_of::<u32>() as u32,
-            );
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
@@ -1960,7 +2013,7 @@ mod win32 {
                 area.1,
                 area.2 - area.0,
                 area.3 - area.1,
-                SWP_NOACTIVATE,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
     }

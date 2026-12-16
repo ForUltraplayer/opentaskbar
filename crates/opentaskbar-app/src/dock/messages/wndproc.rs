@@ -1837,6 +1837,36 @@ impl DockState {
                     // old partner picker; the editor owns naming and selection.
                     self.open_app_group_editor(None, vec![slot.launch_path.clone()]);
                 }
+                AppContextAction::AddToGroup(group_index) => {
+                    if let Some(group) = self.settings.app_groups.get(group_index).cloned() {
+                        let mut members = group.executable_paths.clone();
+                        let already_member = members.iter().any(|path| {
+                            group_member_matches_slot(
+                                path,
+                                &slot,
+                                &self.pins,
+                                &self.running_windows,
+                            )
+                        });
+                        if !already_member {
+                            members.push(slot.launch_path.clone());
+                            let draft = opentaskbar_core::settings::AppGroupDraft {
+                                group_id: Some(group.id),
+                                name: group.name,
+                                members,
+                            };
+                            match opentaskbar_core::settings::upsert_group(
+                                &mut self.settings,
+                                &draft,
+                            ) {
+                                Ok(_) => self.save_and_reload_settings(),
+                                Err(error) => opentaskbar_core::log::error(format!(
+                                    "Could not add app to group: {error:?}"
+                                )),
+                            }
+                        }
+                    }
+                }
                 AppContextAction::EditGroup => {
                     if let Some(gidx) = slot.group_index
                         && let Some(group) = self.settings.app_groups.get(gidx)
@@ -2037,6 +2067,11 @@ impl DockState {
                 self.reload_settings_live();
             }
             ContextAction::NewGroup => self.open_app_group_editor(None, Vec::new()),
+            ContextAction::EditAppGroup(group_index) => {
+                if let Some(group) = self.settings.app_groups.get(group_index) {
+                    self.open_app_group_editor(Some(group.id.clone()), Vec::new());
+                }
+            }
             ContextAction::EditDock => self.enter_edit_mode(),
             ContextAction::Settings => settings_ui::spawn_settings_window(),
             ContextAction::TaskManager => pins::launch("taskmgr.exe".to_owned()),
@@ -2448,7 +2483,9 @@ impl DockState {
         self.update_visuals();
         // Same group path as the mouse click and Win+1..9 hotkey.
         if let Some(gidx) = group_index {
-            self.open_group_flyout(gidx, &launch_path);
+            if let Some(group) = self.settings.app_groups.get(gidx) {
+                self.open_app_group_editor(Some(group.id.clone()), Vec::new());
+            }
             return;
         }
         if !self.activate_dock_windows(idx, &identities) {
@@ -2560,7 +2597,9 @@ impl DockState {
         self.update_visuals();
 
         if let Some(gidx) = group_index {
-            self.open_group_flyout(gidx, &launch_path);
+            if let Some(group) = self.settings.app_groups.get(gidx) {
+                self.open_app_group_editor(Some(group.id.clone()), Vec::new());
+            }
             return;
         }
         if shift || hwnds.is_empty() {

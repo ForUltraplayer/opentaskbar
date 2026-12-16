@@ -3433,25 +3433,6 @@ fn group_mosaic_cells_adapt_to_member_count_and_cap_at_four() {
 }
 
 #[test]
-fn group_flyout_columns_balance_small_and_large_groups() {
-    assert_eq!(group_flyout_columns(0), 1);
-    assert_eq!(group_flyout_columns(1), 1);
-    assert_eq!(group_flyout_columns(2), 2);
-    assert_eq!(group_flyout_columns(3), 3, "three tiles use three columns");
-    assert_eq!(group_flyout_columns(4), 2, "four tiles form a balanced 2x2");
-    assert_eq!(group_flyout_columns(5), 3, "ceil(sqrt(5)) = 3");
-    assert_eq!(group_flyout_columns(9), 3);
-    assert_eq!(group_flyout_columns(10), 4, "ceil(sqrt(10)) = 4");
-    assert_eq!(group_flyout_columns(12), 4);
-    assert_eq!(
-        group_flyout_columns(25),
-        5,
-        "large groups cap at five columns"
-    );
-    assert_eq!(group_flyout_columns(64), 5);
-}
-
-#[test]
 fn collapse_records_member_icons_in_group_order_for_the_mosaic() {
     let mk_pin = |name: &str, exe: &str| PinnedApp {
         name: name.into(),

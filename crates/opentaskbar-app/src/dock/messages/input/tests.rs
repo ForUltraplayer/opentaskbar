@@ -373,7 +373,7 @@ fn touch_right_click_and_pan_paths_cancel_the_press_first() {
 }
 
 #[test]
-fn keyboard_enter_opens_the_group_flyout_like_mouse_and_hotkey() {
+fn keyboard_enter_opens_the_group_editor_for_a_group_slot() {
     let wndproc = include_str!("../wndproc.rs");
     let activate = wndproc
         .split("fn activate_keyboard_app")
@@ -382,14 +382,14 @@ fn keyboard_enter_opens_the_group_flyout_like_mouse_and_hotkey() {
         .split("fn activate_keyboard_widget")
         .next()
         .unwrap_or_default();
-    let flyout = activate
-        .find("self.open_group_flyout(gidx, &launch_path);")
-        .expect("grouped slot must open the group flyout on Enter");
+    let editor = activate
+        .find("self.open_app_group_editor(Some(group.id.clone()), Vec::new());")
+        .expect("grouped slot must open its editor on Enter");
     let direct = activate
         .find("self.activate_dock_windows(idx, &identities)")
         .expect("ungrouped slots keep direct activation");
     assert!(
-        flyout < direct,
+        editor < direct,
         "the group branch must win over direct window activation"
     );
 }

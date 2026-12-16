@@ -78,8 +78,8 @@ fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
         .position(|e| matches!(e, MenuEntry::Separator))
         .expect("extra separator");
 
-    // Extra entries lead before the first separator; Dock & Workspace (Profiles, FolderStacks,
-    // FocusMode, Settings) come above Quick System Access (Search, Control Center, Notifications).
+    // Extra entries lead before the first separator; dock and organization actions
+    // come above Quick System Access (Search, Control Center, Notifications).
     assert_eq!(extra_one_idx, 0);
     assert_eq!(extra_two_idx, 1);
     assert!(extra_two_idx < first_sep_idx);
@@ -180,6 +180,30 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
     assert_eq!(map_context_action(MENU_EDIT_DOCK), ContextAction::EditDock);
     assert_eq!(map_context_action(MENU_NEW_GROUP), ContextAction::NewGroup);
 
+    let group_tools = entries
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            _ => None,
+        })
+        .expect("group tools submenu");
+    let group_tool_ids: Vec<u32> = group_tools
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(group_tool_ids, [MENU_NEW_GROUP]);
+    assert!(entries.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Submenu { label, .. } if *label == loc::t("FolderStacks")
+    )));
+    assert!(entries.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Item { id, .. } if *id == MENU_EDIT_DOCK
+    )));
+
     // Sanity-check key items across groups exist in order.
     let ordered_ids: Vec<u32> = entries
         .iter()
@@ -192,7 +216,6 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
         ordered_ids,
         vec![
             MENU_FOCUS_MODE,
-            MENU_NEW_GROUP,
             MENU_EDIT_DOCK,
             MENU_SETTINGS,
             MENU_SEARCH,
@@ -208,6 +231,70 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
 }
 
 #[test]
+fn existing_groups_are_listed_for_management_and_app_assignment() {
+    use super::{
+        APP_MENU_ADD_GROUP_BASE, AppContextAction, ContextAction, MENU_GROUP_EDIT_BASE,
+        build_app_context_menu_sections,
+    };
+    use opentaskbar_core::settings::{DockAppGroup, DockSettings};
+
+    let group = DockAppGroup {
+        id: "creative".into(),
+        name: "Creative apps".into(),
+        executable_paths: vec!["C:\\Apps\\Editor.exe".into()],
+    };
+    let settings = DockSettings {
+        app_groups: vec![group.clone()],
+        ..DockSettings::default()
+    };
+    let entries = build_dock_menu_entries(&settings, Vec::new());
+    let group_menu = entries
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            _ => None,
+        })
+        .expect("app groups menu");
+    assert!(group_menu.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Item { id, label, .. }
+            if *id == MENU_GROUP_EDIT_BASE && label == "Creative apps"
+    )));
+    assert_eq!(
+        super::map_context_action(MENU_GROUP_EDIT_BASE),
+        ContextAction::EditAppGroup(0)
+    );
+
+    let (_, app_actions) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        true,
+        false,
+        false,
+        false,
+        std::slice::from_ref(&group),
+    );
+    assert!(app_actions.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Submenu { label, items, .. }
+            if *label == loc::t("AppGroups")
+                && items.iter().any(|item| matches!(
+                    item,
+                    MenuEntry::Item { id, label, .. }
+                        if *id == APP_MENU_ADD_GROUP_BASE && label == "Creative apps"
+                ))
+    )));
+    assert_eq!(
+        super::map_add_group_action(APP_MENU_ADD_GROUP_BASE),
+        Some(AppContextAction::AddToGroup(0))
+    );
+    assert_eq!(
+        super::map_add_group_action(APP_MENU_ADD_GROUP_BASE - 1),
+        None
+    );
+}
+
+#[test]
 fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove() {
     assert_eq!(
         map_context_action(MENU_STACK_ADD_CUSTOM),
@@ -216,7 +303,7 @@ fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove(
     let entries = build_dock_menu_entries(&DockSettings::default(), Vec::new());
     let stack_submenu = entries
         .iter()
-        .find_map(|e| match e {
+        .find_map(|entry| match entry {
             MenuEntry::Submenu { label, items, .. } if *label == loc::t("FolderStacks") => {
                 Some(items)
             }
@@ -488,7 +575,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
 
     // Running & visible & unpinned with no app-specific items: top is empty, bottom has 7 items.
     let (top_empty, bottom_running) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false, false);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false, false, &[]);
     assert!(top_empty.is_empty());
     let bottom_ids: Vec<u32> = bottom_running
         .iter()
@@ -511,7 +598,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     );
     // Minimized running app offers Restore instead of Minimize.
     let (_, bottom_minimized) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, true, false);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, true, false, &[]);
     assert!(
         bottom_minimized
             .iter()
@@ -524,7 +611,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     );
     // A group slot offers edit, rename and ungroup instead of Create group.
     let (_, bottom_group) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true, &[]);
     let group_ids: Vec<u32> = bottom_group
         .iter()
         .filter_map(|entry| match entry {
@@ -586,7 +673,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
 
     // Not running & pinned: bottom has exact 4 items (no Minimize / Close / Terminate) and shows Unpin.
     let (_, bottom_stopped) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false, false);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false, false, &[]);
     let stopped_ids: Vec<u32> = bottom_stopped
         .iter()
         .map(|entry| match entry {
@@ -633,7 +720,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             )],
         ),
     ];
-    let (top, _) = build_app_context_menu_sections(jump, native, true, true, false, false);
+    let (top, _) = build_app_context_menu_sections(jump, native, true, true, false, false, &[]);
     assert_eq!(top.len(), 4);
     assert!(matches!(&top[0], MenuEntry::Item { label, .. } if label == "Store"));
     assert!(matches!(&top[1], MenuEntry::Submenu { label, .. } if label == "Recently Played"));
