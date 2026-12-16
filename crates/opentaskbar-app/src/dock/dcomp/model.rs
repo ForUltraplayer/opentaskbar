@@ -614,6 +614,16 @@ pub fn notification_badge_layout(count: u32) -> (f32, f32, Option<std::borrow::C
     (width_dips, 18.0, Some(label))
 }
 
+pub(crate) fn group_overflow_badge_layout(extra_count: usize) -> (f32, f32, String) {
+    let label = if extra_count > 99 {
+        "+99+".to_owned()
+    } else {
+        format!("+{extra_count}")
+    };
+    let width = if extra_count > 9 { 30.0 } else { 25.0 };
+    (width, 17.0, label)
+}
+
 pub unsafe fn set_dpi_transform(dc: &ID2D1DeviceContext, dpi: f32) -> Matrix3x2 {
     let mut prev = Matrix3x2::identity();
     unsafe {

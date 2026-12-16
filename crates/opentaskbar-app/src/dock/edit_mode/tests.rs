@@ -367,6 +367,20 @@ fn settings_never_drive_edit_mode_and_edit_drags_keep_merge() {
     assert!(!visuals.contains("!self.edit.active()\n                && let Some(cand)"));
 }
 
+#[test]
+fn dropping_an_app_onto_a_group_does_not_open_the_editor() {
+    let visuals = include_str!("../sync/visuals.rs");
+    let finish_drag = visuals
+        .split("pub(crate) fn finish_drag")
+        .nth(1)
+        .expect("finish_drag exists")
+        .split("pub(crate) fn fallback_surface_for")
+        .next()
+        .expect("finish_drag body");
+    assert!(finish_drag.contains("self.merge_slots_into_app_group(drag.idx, target_idx)"));
+    assert!(!finish_drag.contains("open_app_group_editor"));
+}
+
 fn sample_slot(pinned: bool, running: bool, group_index: Option<usize>) -> DockSlot {
     DockSlot {
         key: "notepad".to_owned(),

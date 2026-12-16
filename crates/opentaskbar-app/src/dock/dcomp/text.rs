@@ -2,6 +2,49 @@
 use crate::dock::dcomp::*;
 
 impl DcompEngine {
+    pub(crate) fn create_group_overflow_badge_surface(
+        &self,
+        extra_count: usize,
+        is_dark: bool,
+        dpi: f32,
+    ) -> Result<IDCompositionSurface> {
+        let (width_dips, height_dips, label) = group_overflow_badge_layout(extra_count);
+        let width_px = (width_dips * dpi).ceil().max(1.0) as u32;
+        let height_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let background = if is_dark {
+            color_rgba(0x30, 0x36, 0x40, 0.98)
+        } else {
+            color_rgba(0xf8, 0xfa, 0xfc, 0.98)
+        };
+        let foreground = if is_dark {
+            color_rgba(0xff, 0xff, 0xff, 1.0)
+        } else {
+            color_rgba(0x1f, 0x29, 0x37, 1.0)
+        };
+        let text: windows::core::HSTRING = HSTRING::from(label);
+        self.draw_surface(width_px, height_px, |dc, w, h| unsafe {
+            let bg = dc.CreateSolidColorBrush(&background, None)?;
+            let fg = dc.CreateSolidColorBrush(&foreground, None)?;
+            let pill = rrect(0.5, 0.5, w - 0.5, h - 0.5, h * 0.5);
+            dc.FillRoundedRectangle(&pill, &bg);
+            let format = self.cached_text_format(9.0 * dpi, true, 0)?;
+            dc.DrawText(
+                &text,
+                &format,
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: w,
+                    bottom: h,
+                },
+                &fg,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+            Ok(())
+        })
+    }
+
     pub fn create_widget_text_surface(
         &self,
         primary: &str,

@@ -1173,9 +1173,7 @@ impl DockState {
             if let Some(target_idx) = drag.merge_target {
                 self.drag = None;
                 self.cancel_content_order_drag();
-                if let Some(group_id) = self.merge_slots_into_app_group(drag.idx, target_idx) {
-                    self.open_app_group_editor(Some(group_id), Vec::new());
-                }
+                let _ = self.merge_slots_into_app_group(drag.idx, target_idx);
                 return true;
             }
             // A short pass through a merge zone is still an ordinary reorder.

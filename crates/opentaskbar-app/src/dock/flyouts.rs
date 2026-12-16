@@ -628,6 +628,9 @@ impl DockState {
                 if let Some(badge) = &self.slot_visuals[idx].badge {
                     badge.hide();
                 }
+                if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                    badge.hide();
+                }
             } else {
                 let (width, height, sink) = (
                     dim * pose.scale_x * squish_x,
@@ -669,6 +672,52 @@ impl DockState {
                 let pri_cx = base_cx;
                 let pri_cy = base_cy;
                 let (ix, iy) = (pri_cx - pri_w * 0.5, pri_cy - pri_h * 0.5);
+
+                let extra_count = if in_mosaic {
+                    self.slots[idx].group_members.len().saturating_sub(4)
+                } else {
+                    0
+                };
+                if extra_count == 0 {
+                    if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                        badge.hide();
+                    }
+                    self.slot_visuals[idx].group_overflow_badge_count = 0;
+                } else {
+                    if self.slot_visuals[idx].group_overflow_badge_count != extra_count
+                        && let Ok(surface) = self.dcomp.create_group_overflow_badge_surface(
+                            extra_count,
+                            self.is_dark,
+                            dpi,
+                        )
+                    {
+                        if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                            badge.set_content(Some(&surface));
+                        }
+                        self.slot_visuals[idx].group_overflow_badge_count = extra_count;
+                    }
+                    let (badge_width, badge_height, _) =
+                        crate::dock::dcomp::group_overflow_badge_layout(extra_count);
+                    let badge_width = badge_width * small;
+                    let badge_height = badge_height * small;
+                    let center = if vertical {
+                        axis.point(
+                            icon_main_center + width * 0.32,
+                            icon_cross_center + bounce_direction(edge) * height * 0.32,
+                        )
+                    } else {
+                        (ix + width * 0.78, iy + height * 0.78)
+                    };
+                    if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
+                        badge.set_opacity(desired_opacity);
+                        badge.set_transform(
+                            small,
+                            small,
+                            (center.0 * dpi - badge_width * dpi * 0.5).round(),
+                            (center.1 * dpi - badge_height * dpi * 0.5).round(),
+                        );
+                    }
+                }
 
                 let mosaic_cells = group_mosaic_cells(mosaic_count);
                 let cell_rect = |cell: MosaicCell| {
