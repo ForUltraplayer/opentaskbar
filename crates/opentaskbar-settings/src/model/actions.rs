@@ -349,25 +349,26 @@ impl SettingsView {
         }
     }
 
-    pub(crate) fn brush_active_hsv(&self) -> Hsv {
-        Hsv::from(self.brush_active_color())
-    }
-
-    pub(crate) fn set_brush_hsv(&mut self, hsv: Hsv, cx: &mut Context<Self>) {
-        self.brush_hsv = hsv;
-        let color = hsv.to_rgba(self.brush_alpha);
+    /// Applies a colour coming from the PlainUI picker (HSLA) to the brush:
+    /// the selected gradient stop in gradient mode, otherwise the solid HSV
+    /// and alpha, keeping the preview hex in sync.
+    pub(crate) fn apply_plainui_color(&mut self, color: gpui::Hsla, cx: &mut Context<Self>) {
+        let rgba: gpui::Rgba = color.into();
+        let a = (rgba.a * 255.0).round().clamp(0.0, 255.0) as u8;
+        let rgba = opentaskbar_design::tokens::Rgba::new(
+            (rgba.r * 255.0).round() as u8,
+            (rgba.g * 255.0).round() as u8,
+            (rgba.b * 255.0).round() as u8,
+            a,
+        );
+        self.brush_hsv = Hsv::from(rgba);
+        self.brush_alpha = rgba.a;
         if self.brush_mode == BrushMode::Gradient
             && let Some(stop) = self.brush_stops.get_mut(self.brush_selected_stop)
         {
-            *stop = color;
+            *stop = rgba;
         }
-        self.brush_hex = color.hex();
-        cx.notify();
-    }
-
-    pub(crate) fn set_brush_alpha(&mut self, alpha: u8, cx: &mut Context<Self>) {
-        self.brush_alpha = alpha;
-        self.brush_hex = self.brush_hsv.to_rgba(alpha).hex();
+        self.brush_hex = rgba.hex();
         cx.notify();
     }
 
