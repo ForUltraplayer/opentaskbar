@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "열린 창 위에 표시",
     "DynamicIslandVisibilityDesktopOnly": "바탕 화면이 보일 때만",
     "DynamicIslandVisibilityDescription": "섬이 앱 위에 계속 표시될지, 아니면 해당 디스플레이에 열린 앱 창이 없을 때만 표시될지 선택합니다.",
+    "DynamicIslandClickThrough": "마우스 입력 통과",
+    "DynamicIslandClickThroughDescription": "섬을 표시한 상태에서 뒤쪽 앱으로 마우스 입력을 전달합니다. 마우스로 섬을 조작하려면 이 옵션을 끄세요.",
     "DynamicIslandHideFullscreen": "전체 화면 앱에서 숨기기",
     "DynamicIslandHideFullscreenDescription": "전체 화면 앱이 디스플레이를 사용 중일 때 해당 화면에서 섬을 숨깁니다.",
     "DynamicIslandAutoHide": "자동 숨기기",

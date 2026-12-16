@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Encima de las ventanas abiertas",
     "DynamicIslandVisibilityDesktopOnly": "Cuando el escritorio está visible",
     "DynamicIslandVisibilityDescription": "Elige si la isla permanece por encima de las aplicaciones o solo aparece cuando no hay ninguna ventana de app abierta en su pantalla.",
+    "DynamicIslandClickThrough": "Permitir que el ratón atraviese la isla",
+    "DynamicIslandClickThroughDescription": "Envía las acciones del ratón a las aplicaciones detrás de la isla visible. Desactiva esta opción para usar el ratón en la isla.",
     "DynamicIslandHideFullscreen": "Ocultar en aplicaciones a pantalla completa",
     "DynamicIslandHideFullscreenDescription": "Oculta la isla en una pantalla mientras una aplicación a pantalla completa la esté usando.",
     "DynamicIslandAutoHide": "Ocultar automáticamente",

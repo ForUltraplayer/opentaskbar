@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Über offenen Fenstern",
     "DynamicIslandVisibilityDesktopOnly": "Nur wenn der Desktop sichtbar ist",
     "DynamicIslandVisibilityDescription": "Legen Sie fest, ob die Insel über den Apps bleibt oder nur erscheint, wenn auf ihrem Bildschirm kein App-Fenster geöffnet ist.",
+    "DynamicIslandClickThrough": "Maus durchlassen",
+    "DynamicIslandClickThroughDescription": "Leitet Mauseingaben an Apps hinter der sichtbaren Insel weiter. Zum Bedienen der Insel mit der Maus ausschalten.",
     "DynamicIslandHideFullscreen": "In Vollbild-Apps ausblenden",
     "DynamicIslandHideFullscreenDescription": "Insel auf einem Bildschirm ausblenden, solange dort eine Vollbild-App läuft.",
     "DynamicIslandAutoHide": "Automatisch ausblenden",

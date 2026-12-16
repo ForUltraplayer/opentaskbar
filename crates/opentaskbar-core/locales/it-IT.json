@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Sopra le finestre aperte",
     "DynamicIslandVisibilityDesktopOnly": "Quando il desktop è visibile",
     "DynamicIslandVisibilityDescription": "Scegli se l'isola rimane sopra le app o appare solo quando non ci sono finestre di app aperte sul suo schermo.",
+    "DynamicIslandClickThrough": "Consenti il passaggio del mouse",
+    "DynamicIslandClickThroughDescription": "Invia le azioni del mouse alle app dietro l’isola visibile. Disattiva l’opzione per usare il mouse sull’isola.",
     "DynamicIslandHideFullscreen": "Nascondi nelle app a schermo intero",
     "DynamicIslandHideFullscreenDescription": "Nascondi l'isola su uno schermo mentre un'app a schermo intero lo sta utilizzando.",
     "DynamicIslandAutoHide": "Nascondi automaticamente",

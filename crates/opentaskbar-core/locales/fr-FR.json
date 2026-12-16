@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Au-dessus des fenêtres ouvertes",
     "DynamicIslandVisibilityDesktopOnly": "Lorsque le bureau est visible",
     "DynamicIslandVisibilityDescription": "Choisissez si l'île reste au-dessus des applications ou n'apparaît que lorsqu'aucune fenêtre d'application n'est ouverte sur son écran.",
+    "DynamicIslandClickThrough": "Laisser passer la souris",
+    "DynamicIslandClickThroughDescription": "Transmet les actions de la souris aux applications derrière l’île visible. Désactivez cette option pour utiliser la souris sur l’île.",
     "DynamicIslandHideFullscreen": "Masquer dans les applications en plein écran",
     "DynamicIslandHideFullscreenDescription": "Masquez l'île sur un écran lorsqu'une application en plein écran l'utilise.",
     "DynamicIslandAutoHide": "Masquer automatiquement",

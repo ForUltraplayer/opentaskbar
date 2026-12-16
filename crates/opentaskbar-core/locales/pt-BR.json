@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Acima das janelas abertas",
     "DynamicIslandVisibilityDesktopOnly": "Quando a área de trabalho estiver visível",
     "DynamicIslandVisibilityDescription": "Escolha se a ilha permanece acima dos aplicativos ou aparece apenas quando não há nenhuma janela de app aberta em sua tela.",
+    "DynamicIslandClickThrough": "Permitir que o mouse atravesse a ilha",
+    "DynamicIslandClickThroughDescription": "Envia as ações do mouse aos aplicativos atrás da ilha visível. Desative esta opção para usar o mouse na ilha.",
     "DynamicIslandHideFullscreen": "Ocultar em aplicativos em tela cheia",
     "DynamicIslandHideFullscreenDescription": "Oculte a ilha em uma tela enquanto um aplicativo em tela cheia estiver usando-a.",
     "DynamicIslandAutoHide": "Ocultar automaticamente",

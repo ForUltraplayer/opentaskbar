@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Nad otwartymi oknami",
     "DynamicIslandVisibilityDesktopOnly": "Gdy pulpit jest widoczny",
     "DynamicIslandVisibilityDescription": "Wybierz, czy wyspa ma pozostawać nad aplikacjami, czy pojawiać się tylko wtedy, gdy na jej ekranie nie ma otwartego okna aplikacji.",
+    "DynamicIslandClickThrough": "Przepuszczaj zdarzenia myszy",
+    "DynamicIslandClickThroughDescription": "Przekazuje zdarzenia myszy do aplikacji za widoczną wyspą. Wyłącz tę opcję, aby obsługiwać wyspę myszą.",
     "DynamicIslandHideFullscreen": "Ukryj w aplikacjach pełnoekranowych",
     "DynamicIslandHideFullscreenDescription": "Ukryj wyspę na ekranie, gdy jest ona używana przez aplikację pełnoekranową.",
     "DynamicIslandAutoHide": "Automatyczne ukrywanie",

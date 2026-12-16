@@ -807,6 +807,19 @@ fn dynamic_island_settings_round_trip_with_reference_keys() {
 }
 
 #[test]
+fn dynamic_island_click_through_is_opt_in_and_persists() {
+    let mut settings: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.dynamic_island_click_through);
+
+    settings.dynamic_island_click_through = true;
+    let persisted = serde_json::to_value(&settings).unwrap();
+    assert_eq!(persisted["DynamicIslandClickThrough"], true);
+
+    let reloaded: DockSettings = serde_json::from_value(persisted).unwrap();
+    assert!(reloaded.dynamic_island_click_through);
+}
+
+#[test]
 fn dynamic_island_enable_default_and_reference_alias_agree() {
     // An absent reference key must keep the default; the reference spelling must override it.
     assert!(DockSettings::default().dynamic_island_enable);

@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Поверх открытых окон",
     "DynamicIslandVisibilityDesktopOnly": "Когда рабочий стол виден",
     "DynamicIslandVisibilityDescription": "Выберите, остаётся ли остров поверх приложений или появляется, только когда на его дисплее нет открытых окон.",
+    "DynamicIslandClickThrough": "Пропускать действия мыши",
+    "DynamicIslandClickThroughDescription": "Передаёт действия мыши приложениям за видимым островом. Отключите эту опцию, чтобы управлять островом мышью.",
     "DynamicIslandHideFullscreen": "Скрывать в полноэкранных приложениях",
     "DynamicIslandHideFullscreenDescription": "Скрывать остров на дисплее, пока его занимает полноэкранное приложение.",
     "DynamicIslandAutoHide": "Автоматически скрывать",

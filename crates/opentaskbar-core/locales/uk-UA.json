@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Поверх відкритих вікон",
     "DynamicIslandVisibilityDesktopOnly": "Коли видно робочий стіл",
     "DynamicIslandVisibilityDescription": "Виберіть, чи залишається острів поверх застосунків або з'являється лише тоді, коли на його екрані немає відкритого вікна застосунку.",
+    "DynamicIslandClickThrough": "Пропускати дії миші",
+    "DynamicIslandClickThroughDescription": "Передає дії миші застосункам за видимим островом. Вимкніть цей параметр, щоб керувати островом мишею.",
     "DynamicIslandHideFullscreen": "Ховати в повноекранних застосунках",
     "DynamicIslandHideFullscreenDescription": "Приховувати острів на екрані, поки його використовує повноекранний застосунок.",
     "DynamicIslandAutoHide": "Автоматично приховувати",

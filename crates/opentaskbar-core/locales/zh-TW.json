@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "顯示在開啟的視窗上方",
     "DynamicIslandVisibilityDesktopOnly": "僅在桌面可見時",
     "DynamicIslandVisibilityDescription": "選擇動態島是始終顯示在應用程式上方，還是僅在其所在顯示器上沒有開啟的應用程式視窗時才顯示。",
+    "DynamicIslandClickThrough": "滑鼠穿透",
+    "DynamicIslandClickThroughDescription": "動態島保持可見，滑鼠操作會傳給下方的應用程式。關閉此選項即可用滑鼠操作動態島。",
     "DynamicIslandHideFullscreen": "在全螢幕應用程式中隱藏",
     "DynamicIslandHideFullscreenDescription": "當顯示器上有全螢幕應用程式執行時，在該顯示器上隱藏動態島。",
     "DynamicIslandAutoHide": "自動隱藏",

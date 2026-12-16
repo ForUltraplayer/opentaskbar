@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Above open windows",
     "DynamicIslandVisibilityDesktopOnly": "When the desktop is visible",
     "DynamicIslandVisibilityDescription": "Choose whether the island stays above apps or appears only when no app window is open on its display.",
+    "DynamicIslandClickThrough": "Mouse click-through",
+    "DynamicIslandClickThroughDescription": "Let mouse input reach apps behind the visible island. Turn this off to use the island with the mouse.",
     "DynamicIslandHideFullscreen": "Hide in full-screen apps",
     "DynamicIslandHideFullscreenDescription": "Hide the island on a display while a full-screen app is using it.",
     "DynamicIslandAutoHide": "Auto-hide",

@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Boven geopende vensters",
     "DynamicIslandVisibilityDesktopOnly": "Wanneer het bureaublad zichtbaar is",
     "DynamicIslandVisibilityDescription": "Kies of het eiland boven apps blijft of alleen verschijnt wanneer er geen appvenster op het scherm is geopend.",
+    "DynamicIslandClickThrough": "Muisinvoer doorlaten",
+    "DynamicIslandClickThroughDescription": "Laat muisinvoer door naar apps achter het zichtbare eiland. Schakel dit uit om het eiland met de muis te bedienen.",
     "DynamicIslandHideFullscreen": "Verbergen in apps op volledig scherm",
     "DynamicIslandHideFullscreenDescription": "Verberg het eiland op een scherm zolang een app daar het volledige scherm gebruikt.",
     "DynamicIslandAutoHide": "Automatisch verbergen",

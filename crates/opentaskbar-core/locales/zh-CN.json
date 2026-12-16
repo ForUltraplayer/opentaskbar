@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "显示在打开的窗口上方",
     "DynamicIslandVisibilityDesktopOnly": "仅在桌面可见时",
     "DynamicIslandVisibilityDescription": "选择灵动岛是始终显示在应用上方，还是仅在其所在显示器上没有打开的应用窗口时才显示。",
+    "DynamicIslandClickThrough": "鼠标穿透",
+    "DynamicIslandClickThroughDescription": "灵动岛保持可见，鼠标操作会传给下方的应用。关闭此选项即可用鼠标操作灵动岛。",
     "DynamicIslandHideFullscreen": "在全屏应用中隐藏",
     "DynamicIslandHideFullscreenDescription": "当显示器上有全屏应用运行时，在该显示器上隐藏灵动岛。",
     "DynamicIslandAutoHide": "自动隐藏",

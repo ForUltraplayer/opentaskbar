@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "開いているウィンドウの上に表示",
     "DynamicIslandVisibilityDesktopOnly": "デスクトップが表示されているとき",
     "DynamicIslandVisibilityDescription": "アイランスをアプリの上に表示するか、ディスプレイ上に開いているウィンドウがない場合のみ表示するかを選択します。",
+    "DynamicIslandClickThrough": "マウス入力を透過",
+    "DynamicIslandClickThroughDescription": "アイランドを表示したまま、背後のアプリにマウス入力を通します。アイランドをマウスで操作するにはオフにしてください。",
     "DynamicIslandHideFullscreen": "全画面アプリで非表示",
     "DynamicIslandHideFullscreenDescription": "ディスプレイで全画面アプリが使用されている間、アイランスを非表示にします。",
     "DynamicIslandAutoHide": "自動的に隠す",

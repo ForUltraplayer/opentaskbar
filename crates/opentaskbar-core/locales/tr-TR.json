@@ -809,6 +809,8 @@
     "DynamicIslandVisibilityAlways": "Açık pencerelerin üzerinde",
     "DynamicIslandVisibilityDesktopOnly": "Masaüstü görünürken",
     "DynamicIslandVisibilityDescription": "Ada açık uygulamaların üzerinde kalır veya yalnızca ekranında uygulama penceresi yokken görünür.",
+    "DynamicIslandClickThrough": "Fare girişini geçir",
+    "DynamicIslandClickThroughDescription": "Ada görünürken fare girişini arkasındaki uygulamalara iletir. Adayı fareyle kullanmak için bu seçeneği kapatın.",
     "DynamicIslandHideFullscreen": "Tam ekran uygulamalarda gizle",
     "DynamicIslandHideFullscreenDescription": "Bir ekranda tam ekran uygulama kullanılırken o ekrandaki adayı gizler.",
     "DynamicIslandAutoHide": "Otomatik gizle",
