@@ -1397,7 +1397,7 @@ impl DockState {
         let radius =
             design::shell_style::resolve_dock_corner_radius(&settings, pill_h).min(pill_h * 0.5);
 
-        let pal = design::palette(is_dark);
+        let pal = design::active_palette(is_dark);
         let (pill_rgb, bd_rgb, hover_rgb, press_rgb, div_rgb, dot_act_rgb) = if is_dark {
             (
                 pal.dock_pill,
@@ -1480,7 +1480,7 @@ impl DockState {
         )?;
 
         let shell_px = (base * dpi).ceil() as u32;
-        let shell_accent = design::palette(is_dark).accent;
+        let shell_accent = design::active_palette(is_dark).accent;
         let shell_bg_hover = dcomp.create_shell_pill_surface(
             shell_px,
             10.0 * layout::small_dock_factor(pill_h) * dpi,

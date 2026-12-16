@@ -211,7 +211,7 @@ fn vertical_widget_summary(
     spec: &WidgetChipSpec,
     is_dark: bool,
 ) -> (WidgetIcon, Rgb, String, String, Option<f32>) {
-    let pal = design::palette(is_dark);
+    let pal = design::active_palette(is_dark);
     let default_icon = match id {
         "clock" => WidgetIcon::Glyph(0xE823),
         "worldclock" => WidgetIcon::Glyph(0xE774),
@@ -1015,7 +1015,7 @@ impl DcompEngine {
         )?;
         let secondary_format =
             self.cached_text_format(design::fonts::scaled_size(9.0), false, 0)?;
-        let palette = design::palette(is_dark);
+        let palette = design::active_palette(is_dark);
         let live = crate::widgets::LivePlatform::from_widget_id(id);
         let text_primary = color_rgba(
             palette.text_primary.0,

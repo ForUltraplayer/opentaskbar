@@ -1495,11 +1495,7 @@ impl DynamicIslandWindow {
             .widget_border_color
             .as_deref()
             .and_then(design::parse_hex_rgb)
-            .unwrap_or(if self.is_dark {
-                (0xff, 0xff, 0xff)
-            } else {
-                (0x18, 0x18, 0x1b)
-            });
+            .unwrap_or_else(|| design::active_palette(self.is_dark).border_rgb);
         let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
         let glass_host_active = self.glass_host_active();
         let presentation = self.current_presentation();

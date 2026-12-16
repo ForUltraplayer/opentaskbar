@@ -1843,7 +1843,7 @@ impl DockState {
                         .menu_border_color
                         .as_deref()
                         .and_then(design::parse_hex_rgb)
-                        .unwrap_or(design::palette(self.is_dark).border_rgb),
+                        .unwrap_or(design::active_palette(self.is_dark).border_rgb),
                     self.settings.menu_border_thickness.clamp(0.0, 8.0) as f32,
                 ) {
                     Ok((surf, w_dips, h_dips)) => {
@@ -2232,7 +2232,7 @@ impl DockState {
             + cols as f32 * crate::ui::flyout::APP_TILE_W_DIPS
             + (cols.saturating_sub(1)) as f32 * 8.0)
             .max(236.0);
-        let accent = design::palette(self.is_dark).accent;
+        let accent = design::active_palette(self.is_dark).accent;
         let build_spec = |order: &[String], title: &str, editing_title: bool| {
             let title_block = if editing_title {
                 FlyoutBlock::TextInput {

@@ -1952,7 +1952,7 @@ impl DockState {
             )
             .ok();
         let shell_px = (base * dpi).ceil() as u32;
-        let shell_accent = design::palette(is_dark).accent;
+        let shell_accent = design::active_palette(is_dark).accent;
         if let Ok(s) = self.dcomp.create_shell_pill_surface(
             shell_px,
             10.0 * layout::small_dock_factor(pill_h) * dpi,

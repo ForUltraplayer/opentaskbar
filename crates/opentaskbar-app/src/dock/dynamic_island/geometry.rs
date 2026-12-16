@@ -2591,15 +2591,9 @@ pub fn island_theme_tint(settings: &DockSettings) -> (Option<Rgb>, Option<Rgb>) 
 
 /// Solid / glass-fallback fill colour of the island capsule.
 pub fn island_fill_rgb(settings: &DockSettings, is_dark: bool) -> Rgb {
-    let neutral = if is_dark {
-        (0x2b, 0x2b, 0x30)
-    } else {
-        (0xf7, 0xf7, 0xfa)
-    };
+    let neutral = design::active_palette(is_dark).dock_pill;
     if settings.dynamic_island_use_theme {
-        island_theme_tint(settings)
-            .0
-            .unwrap_or_else(|| design::active_palette(is_dark).dock_pill)
+        island_theme_tint(settings).0.unwrap_or(neutral)
     } else {
         custom_island_rgb(settings).unwrap_or(neutral)
     }
