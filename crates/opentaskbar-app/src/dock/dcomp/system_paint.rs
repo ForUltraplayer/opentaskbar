@@ -10,6 +10,7 @@ use crate::widgets::IslandDetailSpec;
 use crate::widgets::island_system::{
     ProcessList, SystemCard, SystemPill, SystemSlider, WirelessRow, glyph, speaker_glyph,
 };
+use opentaskbar_core::settings::PeriodProgressChipMode;
 
 type Rect = (f32, f32, f32, f32);
 
@@ -534,12 +535,11 @@ impl DcompEngine {
         dc: &ID2D1DeviceContext,
         percent: &str,
         ratio: f32,
-        mode: opentaskbar_core::settings::PeriodProgressChipMode,
+        mode: PeriodProgressChipMode,
         width_dips: f32,
         height_dips: f32,
         is_dark: bool,
     ) -> Result<()> {
-        use opentaskbar_core::settings::PeriodProgressChipMode;
         let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
         let fg = ink.pal.text_primary;
         let accent = ink.pal.widget_accent;
@@ -742,14 +742,19 @@ fn pill_width(pill: &SystemPill, measure: &dyn Fn(&str, f32, bool) -> f32) -> f3
         SystemPill::Timer { text, .. } => {
             PILL_PAD + 26.0 + measure(text, 13.0, true) + PILL_PAD + 2.0
         }
-        SystemPill::Day { label, percent, .. } => {
-            PILL_PAD
-                + measure(label, 11.0, false)
-                + 4.0
-                + measure(percent, 13.0, true).max(measure("100%", 13.0, true))
-                + 10.0
-                + 68.0
-                + PILL_PAD
+        SystemPill::Day {
+            label,
+            percent,
+            mode,
+            ..
+        } => {
+            let percent_width = || measure(percent, 12.5, true).max(measure("100%", 12.5, true));
+            let progress_width = match mode {
+                PeriodProgressChipMode::Both => percent_width() + 8.0 + 68.0,
+                PeriodProgressChipMode::Bar => 68.0,
+                PeriodProgressChipMode::Percent => percent_width(),
+            };
+            PILL_PAD * 2.0 + measure(label, 11.0, false) + 5.0 + progress_width
         }
     }
 }
@@ -985,14 +990,18 @@ unsafe fn paint_pill(
                 label,
                 percent,
                 ratio,
+                mode,
             } => {
                 let compact = height <= 42.0;
                 let pad = if compact { 10.0 } else { PILL_PAD };
                 let mut dx = pad;
                 put(&mut dx, label, 11.0, false, muted, 5.0)?;
-                let pct_w = ink.measure(percent, 12.5, true);
-                ink.text(percent, 12.5, true, 1, full(dx, dx + pct_w + 1.0), fg, 0.98)?;
-                dx += pct_w + 8.0;
+                if *mode != PeriodProgressChipMode::Bar {
+                    put(&mut dx, percent, 12.5, true, fg, 8.0)?;
+                }
+                if *mode == PeriodProgressChipMode::Percent {
+                    return Ok(());
+                }
                 let avail_w = (width - pad - dx).max(30.0);
                 let gap = 2.0_f32;
                 let seg_w = ((avail_w - gap * 9.0) / 10.0).clamp(3.0, 5.0).floor();

@@ -4390,7 +4390,7 @@ fn unconfigured_social_widgets_use_compact_empty_state() {
 }
 
 #[test]
-fn period_progress_chip_modes_widths_and_tooltip_units() {
+fn period_progress_display_modes_reach_dock_chips_and_island_pills() {
     use opentaskbar_core::settings::PeriodProgressChipMode;
 
     let runtime = WidgetRuntime::default();
@@ -4425,6 +4425,14 @@ fn period_progress_chip_modes_widths_and_tooltip_units() {
                     } if actual_mode == mode && !percent.is_empty()
                 ),
                 "{id} {mode:?} spec"
+            );
+            assert!(
+                matches!(
+                    runtime.island_system_pill(id, &settings),
+                    Some(island_system::SystemPill::Day { mode: actual_mode, .. })
+                        if actual_mode == mode
+                ),
+                "{id} {mode:?} island pill"
             );
             let tooltip = runtime.build_hover_tooltip(id, None, &settings);
             assert!(

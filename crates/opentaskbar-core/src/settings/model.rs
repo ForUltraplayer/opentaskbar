@@ -251,7 +251,7 @@ pub enum TemperatureUnit {
     Unknown,
 }
 
-/// Dock chip display mode for Period Progress widgets (`dayprogress`,
+/// Dock chip and Dynamic Island display mode for Period Progress widgets (`dayprogress`,
 /// `weekprogress`, `monthprogress`, `yearprogress`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
