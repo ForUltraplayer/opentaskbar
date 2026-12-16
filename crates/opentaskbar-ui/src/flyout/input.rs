@@ -1315,7 +1315,13 @@ impl FlyoutState<'_> {
                 if target.is_slider || target.is_text {
                     // Sliders commit on drag; text fields commit on Enter/Escape.
                 } else if self.on_live.is_some() {
-                    self.dispatch_live(LiveEvent::Click(target.id));
+                    let id = target.id;
+                    self.dispatch_live(LiveEvent::Click(id));
+                    if self.spec.blocks.iter().any(
+                        |block| matches!(block, FlyoutBlock::TextInput { id: field_id, .. } if *field_id == id),
+                    ) {
+                        self.begin_editing(id);
+                    }
                 } else {
                     self.selected = Some(FlyoutAction::Primary(target.id));
                     self.begin_close();

@@ -1501,6 +1501,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         }
         // ---- Redesign surface blocks ----
         FlyoutBlock::HeaderBar { action_id, .. } => header_bar_height_px(action_id.is_some(), dpi),
+        FlyoutBlock::EditableTitle { .. } => s(36.0),
         FlyoutBlock::ClockHero { .. } => s(62.0) + s(16.0),
         FlyoutBlock::StopwatchHero { .. } => s(78.0) + s(16.0),
         FlyoutBlock::PomodoroHero { .. } => s(56.0) + s(9.0) + s(18.0) + s(16.0),
@@ -2379,6 +2380,20 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += total_h;
             }
             // ---- Redesign surface blocks ----
+            FlyoutBlock::EditableTitle { id, edit_id, .. } => {
+                let h = s(36.0);
+                let button_w = s(34.0);
+                let right = pad + content_w;
+                targets.push(HitTarget::click(
+                    *id,
+                    rect_i32(pad, y, right - button_w, y + h),
+                ));
+                targets.push(HitTarget::click(
+                    *edit_id,
+                    rect_i32(right - button_w, y, right, y + h),
+                ));
+                y += h;
+            }
             FlyoutBlock::HeaderBar { action_id, .. } => {
                 let row_h = s(if action_id.is_some() { 34.0 } else { 24.0 });
                 if let Some(id) = *action_id {
@@ -3049,6 +3064,34 @@ mod height_parity_tests {
             content_top + fifth_row as i32 * (tile_h + gap)
         );
         assert!(targets.iter().all(|t| t.rect.right <= pad + content_w));
+    }
+
+    #[test]
+    fn editable_title_separates_name_click_from_the_edit_button() {
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 264.0,
+            blocks: vec![FlyoutBlock::EditableTitle {
+                id: 98,
+                edit_id: 99,
+                title: "Tools".to_owned(),
+                glyph_color: (80, 160, 240),
+            }],
+        };
+        let (_, _, targets) = layout_flyout(&spec, 264, 1.0);
+        let title = targets
+            .iter()
+            .find(|target| target.id == 98)
+            .expect("title target");
+        let edit = targets
+            .iter()
+            .find(|target| target.id == 99)
+            .expect("edit target");
+        assert!(title.rect.right <= edit.rect.left);
+        assert_eq!(title.rect.top, edit.rect.top);
+        assert_eq!(title.rect.bottom, edit.rect.bottom);
     }
 
     #[test]

@@ -303,6 +303,7 @@ const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
 const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
 const GROUP_FLYOUT_EDIT_ACTION_ID: u32 = 99;
+const GROUP_FLYOUT_TITLE_ID: u32 = 98;
 /// Folder-stack flyout: footer "Open in File Explorer" button and item rows.
 const STACK_FLYOUT_OPEN_FOLDER_ID: u32 = 1;
 const STACK_FLYOUT_ROW_ID_BASE: u32 = 100;

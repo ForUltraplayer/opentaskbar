@@ -2179,49 +2179,54 @@ impl DockState {
             );
         }
         let cols = group_flyout_columns(group.executable_paths.len());
-        let width_dips = 2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
+        let width_dips = (2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
             + cols as f32 * crate::ui::flyout::APP_TILE_W_DIPS
-            + (cols.saturating_sub(1)) as f32 * 8.0;
-        let title = if group.name.trim().is_empty() {
-            loc::t("AppGroups")
-        } else {
-            group.name.clone()
-        };
-        let subtitle = loc::t_fmt(
-            "AppGroupAppsCount",
-            &[&group.executable_paths.len().to_string()],
-        );
+            + (cols.saturating_sub(1)) as f32 * 8.0)
+            .max(236.0);
         let accent = design::palette(self.is_dark).accent;
-        let build_spec = |order: &[String]| FlyoutSpec {
-            atmosphere: None,
-            title: title.clone(),
-            subtitle: Some(subtitle.clone()),
-            width_dips,
-            blocks: vec![
-                FlyoutBlock::AppTileGrid(
-                    order
-                        .iter()
-                        .enumerate()
-                        .map(|(offset, path)| crate::ui::flyout::AppTile {
-                            id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
-                            title: titles.get(path).cloned().unwrap_or_default(),
-                            icon: icons.get(path).cloned().flatten(),
-                            running: running.get(path).copied().unwrap_or(false),
-                        })
-                        .collect(),
-                ),
-                FlyoutBlock::GlyphActionRow {
-                    id: GROUP_FLYOUT_EDIT_ACTION_ID,
-                    glyph: 0xE70F,
+        let build_spec = |order: &[String], title: &str, editing_title: bool| {
+            let title_block = if editing_title {
+                FlyoutBlock::TextInput {
+                    id: GROUP_FLYOUT_TITLE_ID,
+                    label: loc::t("AppGroupEditorNameLabel"),
+                    value: title.to_owned(),
+                    numeric: false,
+                    password: false,
+                    min: 0.0,
+                    max: 0.0,
+                }
+            } else {
+                FlyoutBlock::EditableTitle {
+                    id: GROUP_FLYOUT_TITLE_ID,
+                    edit_id: GROUP_FLYOUT_EDIT_ACTION_ID,
+                    title: title.to_owned(),
                     glyph_color: accent,
-                    title: loc::t("AppGroupEditGroup"),
-                    subtitle: None,
-                    badge: None,
-                },
-            ],
+                }
+            };
+            FlyoutSpec {
+                atmosphere: None,
+                title: String::new(),
+                subtitle: None,
+                width_dips,
+                blocks: vec![
+                    title_block,
+                    FlyoutBlock::AppTileGrid(
+                        order
+                            .iter()
+                            .enumerate()
+                            .map(|(offset, path)| crate::ui::flyout::AppTile {
+                                id: GROUP_FLYOUT_ROW_ID_BASE + offset as u32,
+                                title: titles.get(path).cloned().unwrap_or_default(),
+                                icon: icons.get(path).cloned().flatten(),
+                                running: running.get(path).copied().unwrap_or(false),
+                            })
+                            .collect(),
+                    ),
+                ],
+            }
         };
         let order = std::rc::Rc::new(std::cell::RefCell::new(group.executable_paths.clone()));
-        let spec = build_spec(&order.borrow());
+        let spec = build_spec(&order.borrow(), &group.name, false);
         let group_tag = group.id.clone();
         let (anchor_x, anchor_y) = self
             .slots
@@ -2249,6 +2254,8 @@ impl DockState {
         let mut chosen: Option<String> = None;
         let mut remove_target: Option<String> = None;
         let mut edit_requested = false;
+        let mut editing_title = false;
+        let mut renamed_title: Option<String> = None;
         {
             let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
             let mut on_secondary = |id: u32| -> bool {
@@ -2280,6 +2287,14 @@ impl DockState {
                         edit_requested = true;
                         LiveOutcome::Close
                     }
+                    LiveEvent::Click(GROUP_FLYOUT_TITLE_ID) => {
+                        editing_title = true;
+                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, true))
+                    }
+                    LiveEvent::TextCommit { id, text } if id == GROUP_FLYOUT_TITLE_ID => {
+                        renamed_title = Some(text);
+                        LiveOutcome::Close
+                    }
                     LiveEvent::Click(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
                         chosen = order
                             .borrow()
@@ -2290,9 +2305,11 @@ impl DockState {
                     LiveEvent::Reorder { from, to, .. } => {
                         let mut current = order.borrow_mut();
                         *current = layout::group_reorder(&current, from, to);
-                        LiveOutcome::Update(build_spec(&current))
+                        LiveOutcome::Update(build_spec(&current, &group.name, editing_title))
                     }
-                    _ => LiveOutcome::Update(build_spec(&order.borrow())),
+                    _ => {
+                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, editing_title))
+                    }
                 }
             };
             let _ = crate::ui::flyout::show_flyout_interactive_live_with_options(
@@ -2310,6 +2327,35 @@ impl DockState {
         }
         self.hover_flyout_open = false;
         let order = order.borrow().clone();
+        let mut renamed = false;
+        if let Some(name) = renamed_title {
+            let name = name.trim();
+            let mut candidate = self.settings.clone();
+            if let Some(candidate_group) = candidate
+                .app_groups
+                .iter_mut()
+                .find(|candidate_group| candidate_group.id == group_tag)
+            {
+                name.clone_into(&mut candidate_group.name);
+            }
+            let valid_name = !name.is_empty()
+                && name.chars().count() <= opentaskbar_core::settings::GROUP_NAME_MAX_CHARS
+                && !candidate.validate().contains(&"AppGroupsInvalid");
+            if valid_name {
+                if let Some(current_group) = self
+                    .settings
+                    .app_groups
+                    .iter_mut()
+                    .find(|current_group| current_group.id == group_tag)
+                {
+                    renamed = current_group.name != name;
+                    name.clone_into(&mut current_group.name);
+                }
+            } else {
+                self.open_app_group_editor(Some(group_tag), Vec::new());
+                return;
+            }
+        }
         // A drag reorder is persisted first so a member removal or the editor
         // (which reads the saved file) never starts from the stale order.
         let reordered = order != group.executable_paths;
@@ -2319,7 +2365,7 @@ impl DockState {
         let removed = remove_target.is_some_and(|path| {
             opentaskbar_core::settings::remove_member(&mut self.settings, &group_tag, &path)
         });
-        if reordered || removed {
+        if reordered || removed || renamed {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                 opentaskbar_core::log::error(format!("Could not save app group change: {error}"));
                 tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));

@@ -5565,6 +5565,54 @@ impl FlyoutState<'_> {
                             y += rows * bh + (rows - 1).max(0) * gap + s(6.0);
                         }
                     }
+                    FlyoutBlock::EditableTitle {
+                        edit_id,
+                        title,
+                        glyph_color,
+                        ..
+                    } => {
+                        let h = sf(36.0);
+                        let button = sf(32.0);
+                        let right = pad_f + content_wf;
+                        let button_left = right - button;
+                        d2d.draw_text(
+                            title,
+                            d2d_rect(pad_f, yf, button_left - sf(8.0), yf + h),
+                            sf(14.5),
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            TextAlign::Left,
+                            text_fg,
+                            false,
+                        );
+                        let hot = hovered_id == Some(*edit_id) || focused_id == Some(*edit_id);
+                        d2d.fill_rrect_bordered(
+                            button_left,
+                            yf + sf(1.0),
+                            right,
+                            yf + sf(33.0),
+                            sf(8.0),
+                            if hot {
+                                hover_bg
+                            } else {
+                                d2d_rgba((0, 0, 0), 0.0)
+                            },
+                            if hot {
+                                border_col
+                            } else {
+                                d2d_rgba((0, 0, 0), 0.0)
+                            },
+                            1.0,
+                        );
+                        if let Some(ch) = char::from_u32(0xE70F) {
+                            d2d.draw_glyph(
+                                ch,
+                                d2d_rect(button_left, yf + sf(1.0), right, yf + sf(33.0)),
+                                sf(15.0),
+                                d2d_rgba(*glyph_color, 1.0),
+                            );
+                        }
+                        y += block_h;
+                    }
                     FlyoutBlock::PanelHeader {
                         glyph,
                         glyph_color,

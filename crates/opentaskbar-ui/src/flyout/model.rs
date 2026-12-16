@@ -1659,6 +1659,13 @@ pub enum FlyoutBlock {
     },
 
     // ---- Redesign surface blocks ----
+    /// Group title that can switch to inline text editing, with a separate edit action.
+    EditableTitle {
+        id: u32,
+        edit_id: u32,
+        title: String,
+        glyph_color: Rgb,
+    },
     /// Compact section strip: tinted icon well, title, optional right text/action.
     HeaderBar {
         glyph: u16,
