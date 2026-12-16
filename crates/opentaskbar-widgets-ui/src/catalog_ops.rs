@@ -131,6 +131,13 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             // Known `extra`-only keys: already checked above, so avoid serializing `DockSettings`.
             "aiusageringoverrides"
             | "weathercompactmode"
+            | "prayercompactmode"
+            | "prayercountdownhours"
+            | "netspeedcompactmode"
+            | "netspeedperappusage"
+            | "quicknotesshowtitle"
+            | "twitchchannels"
+            | "kickchannels"
             | "storagecompactmode"
             | "customwidgetconsent"
             | "customwidgeticons"

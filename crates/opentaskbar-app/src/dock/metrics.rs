@@ -309,6 +309,10 @@ pub fn idle_millis() -> Option<u64> {
     Some(u64::from(now.wrapping_sub(info.dwTime)))
 }
 
+pub(crate) fn widget_needs_shrink(overflow_dips: f32) -> bool {
+    overflow_dips.is_finite() && overflow_dips > 0.5
+}
+
 /// ShrinkPriority compaction: when the resting widgets overflow by `overflow_dips`, the
 /// lowest-priority widgets (`widget_shrink_priority`) are compacted first until the
 /// overflow is absorbed. `bias > 0` compacts harder and reaches higher priorities,
@@ -321,7 +325,7 @@ pub fn widget_shrink_factors(
     clock_min_width_dips: f32,
 ) -> HashMap<&'static str, f32> {
     let mut out = HashMap::new();
-    if !overflow_dips.is_finite() || overflow_dips <= 0.5 || widths.is_empty() {
+    if !widget_needs_shrink(overflow_dips) || widths.is_empty() {
         return out;
     }
     let bias = bias.clamp(-10, 10);

@@ -1095,13 +1095,12 @@ impl DockState {
             }
         }
         let paint = self.chip_paint(&self.settings);
-        let mut key = String::with_capacity(256);
         let redrawn = paint.repaint(
             &self.dcomp,
             &mut self.widget_visuals[index],
             &spec,
             interaction,
-            &mut key,
+            &mut self.widget_key_scratch,
         );
         if redrawn
             && self.animations_effective()
@@ -1231,6 +1230,11 @@ impl DockState {
                 .width_dips
                 .map_or(mon_w - 16.0, |w| w.min(mon_w - 16.0))
                 .max(200.0);
+            let overflow = natural - available;
+            if !widget_needs_shrink(overflow) {
+                self.widget_shrink.clear();
+                return full;
+            }
             let shrinkable = widget_shrink_candidates(&self.settings, &full);
             let clock_min_width = if shrinkable.iter().any(|(id, _)| *id == "clock") {
                 self.clock_min_width_dips().unwrap_or(0.0)
@@ -1239,7 +1243,7 @@ impl DockState {
             };
             widget_shrink_factors(
                 &shrinkable,
-                natural - available,
+                overflow,
                 self.settings.shrink_priority_bias(),
                 fit,
                 clock_min_width,

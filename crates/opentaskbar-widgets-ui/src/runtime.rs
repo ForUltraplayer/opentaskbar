@@ -598,9 +598,7 @@ impl WidgetRuntime {
         }
     }
 
-    /// Allocation-free fingerprint of the raw widget toggles. `is_widget_enabled` canonicalises
-    /// and allocates per lookup, so `tick` compares this hash every frame and rescans the
-    /// enabled set only when a settings reload changed something.
+    /// Compare raw toggles before rescanning all release-managed widget IDs.
     fn widget_toggles_fingerprint(settings: &DockSettings) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for id in &settings.enabled_widgets {
@@ -813,9 +811,11 @@ impl WidgetRuntime {
             tombstones.shrink_to_fit();
         }
         if released & REL_STATS != 0 {
-            if let Ok(mut top) = self.stats_top.lock() {
-                *top = Vec::new();
-            }
+            // Detach every result slot so a pending sweep can only populate its old buffers.
+            self.stats_top = Arc::default();
+            self.stats_top_cpu = Arc::default();
+            self.stats_cpu_baseline = Arc::default();
+            self.stats_island_seen = None;
             self.last_stats_top = None;
             // Sparkline histories plus their CPU baseline; a fresh sampler reads 0 % for one
             // sample after re-enabling instead of a stale delta.
@@ -1374,7 +1374,13 @@ impl WidgetRuntime {
             }
             // Extra cities: same per-location retry shape, bounded by the cap.
             let extras = settings.weather_extra_cities();
-            if !extras.is_empty() {
+            if extras.is_empty() {
+                self.weather_extra
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+                self.weather_extra_retry.clear();
+            } else {
                 let wanted: std::collections::HashSet<String> =
                     extras.iter().map(|c| c.to_lowercase()).collect();
                 self.weather_extra
@@ -1562,7 +1568,15 @@ impl WidgetRuntime {
             && let Some(now_sec) = telemetry::now_unix_sec()
         {
             let extras = settings.prayer_extra_locations();
-            if !extras.is_empty() {
+            if extras.is_empty() {
+                if let Some(cache) = std::sync::LazyLock::get(&self.prayer_extra) {
+                    cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
+                }
+                self.prayer_extra_retry.clear();
+            } else {
                 let mut wanted = std::collections::HashSet::new();
                 for (country, city) in extras {
                     let key = telemetry::PrayerRefreshKey::new(
@@ -1722,7 +1736,7 @@ impl WidgetRuntime {
         for ai in telemetry::AI_PROVIDERS {
             if settings.is_widget_enabled(ai.id) {
                 telemetry::refresh_ai_provider(&self.ai_usage, ai.id, false);
-                if self.ai_full_detail(ai.id).is_none() && self.ai_full_retry_due(ai.id) {
+                if !self.has_ai_full_detail(ai.id) && self.ai_full_retry_due(ai.id) {
                     self.refresh_ai_full(ai.id);
                 }
             }
@@ -2698,9 +2712,7 @@ impl WidgetRuntime {
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-stats".to_owned())
             .spawn(move || {
-                let _flight = BoolFlightGuard {
-                    in_flight: Arc::clone(&in_flight),
-                };
+                let _flight = BoolFlightGuard { in_flight };
                 let sampled_at = Instant::now();
                 let mut processes = telemetry::sample_processes();
                 let icon = |process: &telemetry::TopProcess| {
@@ -2714,27 +2726,23 @@ impl WidgetRuntime {
                         )
                     })
                 };
-                // CPU share for every sampled process (not just the busiest
-                // three): the memory-ranked flyout rows show it as their detail,
-                // and the island card takes its top three from the same map.
-                let percent_by_name = baseline.lock().map_or_else(
-                    |_| std::collections::HashMap::new(),
+                // Rank once using indices into the memory-sorted sample. The first
+                // eight rows also need CPU details even if outside the busiest eight.
+                processes.sort_by_key(|p| std::cmp::Reverse(p.bytes));
+                let ranked = baseline.lock().map_or_else(
+                    |_| Vec::new(),
                     |mut slot| {
-                        let mut percents: std::collections::HashMap<String, f32> =
-                            std::collections::HashMap::new();
-                        if let Some((at, previous)) = slot.as_ref() {
+                        let ranked = slot.as_ref().map_or_else(Vec::new, |(at, previous)| {
                             let elapsed = sampled_at.saturating_duration_since(*at);
-                            for (index, percent) in telemetry::rank_processes_by_cpu(
+                            telemetry::rank_processes_by_cpu(
                                 previous,
                                 &processes,
                                 u64::try_from(elapsed.as_nanos() / 100).unwrap_or(u64::MAX),
                                 std::thread::available_parallelism()
                                     .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
                                 processes.len(),
-                            ) {
-                                percents.insert(processes[index].name.clone(), percent);
-                            }
-                        }
+                            )
+                        });
                         *slot = Some((
                             sampled_at,
                             processes
@@ -2742,46 +2750,25 @@ impl WidgetRuntime {
                                 .map(|p| (p.name.clone(), p.cpu_time))
                                 .collect(),
                         ));
-                        percents
+                        ranked
                     },
                 );
-                let mut busiest: Vec<(&String, &f32)> = percent_by_name.iter().collect();
-                busiest.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                let busiest = busiest
-                    .into_iter()
+                let busiest = ranked
+                    .iter()
                     .take(3)
-                    .map(|(name, percent)| {
-                        let icon = processes
-                            .iter()
-                            .find(|process| &process.name == name)
-                            .and_then(icon);
-                        (name.clone(), icon, *percent)
+                    .map(|&(index, percent)| {
+                        let process = &processes[index];
+                        (process.name.clone(), icon(process), percent)
                     })
                     .collect::<Vec<_>>();
                 // Stored rows are the union of the heaviest (memory) and
                 // busiest (CPU) processes so the flyout table can sort by
                 // either column without a resample; the spec picks the top 8
                 // for the active sort. Icons are extracted only for these.
-                processes.sort_by_key(|p| std::cmp::Reverse(p.bytes));
-                let mut selected: Vec<&telemetry::TopProcess> = processes.iter().take(8).collect();
-                let mut cpu_ranked: Vec<(&String, &f32)> = percent_by_name.iter().collect();
-                cpu_ranked.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                for (name, _) in cpu_ranked.into_iter().take(8) {
-                    if let Some(process) = processes.iter().find(|p| &p.name == name)
-                        && !selected.iter().any(|chosen| chosen.name == process.name)
-                    {
-                        selected.push(process);
-                    }
-                }
-                let top = selected
-                    .into_iter()
-                    .map(|process| {
-                        (
-                            process.name.clone(),
-                            icon(process),
-                            process.bytes,
-                            percent_by_name.get(&process.name).copied(),
-                        )
+                let top = process_row_indices(processes.len(), &ranked)
+                    .map(|(index, percent)| {
+                        let process = &processes[index];
+                        (process.name.clone(), icon(process), process.bytes, percent)
                     })
                     .collect();
                 if let Ok(mut guard) = shared.lock() {
@@ -2790,7 +2777,6 @@ impl WidgetRuntime {
                 if let Ok(mut guard) = shared_cpu.lock() {
                     *guard = busiest;
                 }
-                in_flight.store(false, Ordering::Release);
             })
             .is_ok();
         if !spawned {
@@ -2831,9 +2817,50 @@ impl WidgetRuntime {
     }
 }
 
+fn process_row_indices(
+    count: usize,
+    ranked: &[(usize, f32)],
+) -> impl Iterator<Item = (usize, Option<f32>)> {
+    const LIMIT: usize = 8;
+    let mut memory = [None; LIMIT];
+    for &(index, percent) in ranked {
+        if index < LIMIT {
+            memory[index] = Some(percent);
+        }
+    }
+    memory.into_iter().take(count).enumerate().chain(
+        ranked
+            .iter()
+            .take(LIMIT)
+            .filter_map(|&(index, percent)| (index >= LIMIT).then_some((index, Some(percent)))),
+    )
+}
+
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    #[test]
+    fn process_rows_include_both_rankings_without_duplicates() {
+        let ranked = [
+            (9, 90.),
+            (0, 80.),
+            (8, 70.),
+            (1, 60.),
+            (2, 50.),
+            (3, 40.),
+            (4, 30.),
+            (5, 20.),
+            (6, 10.),
+            (10, 5.),
+        ];
+        let rows: Vec<_> = process_row_indices(11, &ranked).collect();
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[6], (6, Some(10.)));
+        assert_eq!(rows[7], (7, None));
+        assert_eq!(&rows[8..], &[(9, Some(90.)), (8, Some(70.))]);
+        assert_eq!(process_row_indices(2, &[]).count(), 2);
+    }
 
     /// Runtime with the three cache-bearing widgets enabled and their caches seeded the way a
     /// real poll would leave them.
@@ -2862,6 +2889,40 @@ mod release_tests {
         // First pass only records the enable mask; releasing starts with the next change.
         runtime.release_disabled_widget_state(&settings);
         (runtime, settings)
+    }
+
+    #[test]
+    fn removing_last_extra_location_releases_data_and_retry_deadlines() {
+        let settings = DockSettings {
+            enabled_widgets: vec!["Weather".into(), "Prayer".into()],
+            weather_city: "Lisbon".into(),
+            show_system_stats_widget: false,
+            ..DockSettings::default()
+        };
+        let deadline = Instant::now() + Duration::from_mins(30);
+        let mut runtime = WidgetRuntime {
+            weather_last_city: telemetry::weather_request_key(&settings.weather_city, None),
+            weather_retry_at: Some(deadline),
+            ..WidgetRuntime::default()
+        };
+        runtime
+            .weather_extra
+            .lock()
+            .unwrap()
+            .insert("old".into(), Arc::default());
+        runtime
+            .prayer_extra
+            .lock()
+            .unwrap()
+            .insert("old".into(), Arc::default());
+        runtime.weather_extra_retry.insert("old".into(), deadline);
+        runtime.prayer_extra_retry.insert("old".into(), deadline);
+        runtime.tick(&settings);
+        assert_eq!(runtime.weather_extra.lock().unwrap().len(), 0);
+        assert_eq!(runtime.prayer_extra.lock().unwrap().len(), 0);
+        assert_eq!(runtime.weather_extra_retry.len(), 0);
+        assert_eq!(runtime.prayer_extra_retry.len(), 0);
+        assert_eq!(runtime.weather_retry_at, Some(deadline));
     }
 
     #[test]
@@ -2898,9 +2959,23 @@ mod release_tests {
     #[test]
     fn disabling_stats_releases_top_process_rows_and_meters() {
         let (mut runtime, mut settings) = seeded_runtime();
+        let pending = Arc::clone(&runtime.stats_top);
+        runtime
+            .stats_top_cpu
+            .lock()
+            .unwrap()
+            .push(("busy".into(), None, 10.0));
+        *runtime.stats_cpu_baseline.lock().unwrap() =
+            Some((Instant::now(), HashMap::from([("busy".into(), 42)])));
         settings.set_widget_enabled("stats", false);
         runtime.release_disabled_widget_state(&settings);
-        assert!(runtime.stats_top.lock().unwrap().is_empty());
+        pending
+            .lock()
+            .unwrap()
+            .push(("late".into(), None, 128, None));
+        assert_eq!(runtime.stats_top.lock().unwrap().len(), 0);
+        assert_eq!(runtime.stats_top_cpu.lock().unwrap().len(), 0);
+        assert!(runtime.stats_cpu_baseline.lock().unwrap().is_none());
         assert_eq!(runtime.cpu_pct, 0);
         assert_eq!(runtime.stats.cpu_history.as_vec(), [] as [f32; 0]);
     }

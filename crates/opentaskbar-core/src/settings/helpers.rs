@@ -1996,7 +1996,7 @@ impl DockSettings {
     }
 
     pub fn is_widget_enabled(&self, id: &str) -> bool {
-        let id = canonical_widget_setting_id(id);
+        let id = widget_comparison_id(id);
         // `WidgetCoordinator.Apply` deactivates every widget while Focus Mode is on. Clock and
         // Focus stay available in this port because the focus timer is the mode's visible control.
         if self.focus_mode && !id.eq_ignore_ascii_case("Focus") && !id.eq_ignore_ascii_case("Clock")
@@ -2013,7 +2013,7 @@ impl DockSettings {
         // files written by reference (PascalCase) both resolve to the same widget.
         self.enabled_widgets
             .iter()
-            .any(|w| canonical_widget_setting_id(w).eq_ignore_ascii_case(&id))
+            .any(|w| widget_comparison_id(w).eq_ignore_ascii_case(id))
     }
 
     pub fn set_widget_enabled(&mut self, id: &str, enabled: bool) {

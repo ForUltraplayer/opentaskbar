@@ -153,6 +153,16 @@ fn process(name: &str, cpu_time: u64) -> TopProcess {
 }
 
 #[test]
+fn cpu_ranking_breaks_ties_by_name_before_truncation() {
+    let previous = HashMap::from([("B".to_owned(), 0), ("A".to_owned(), 0)]);
+    let current = [process("B", 10), process("A", 10)];
+    assert_eq!(
+        rank_processes_by_cpu(&previous, &current, 100, 1, 1),
+        [(1, 10.0)]
+    );
+}
+
+#[test]
 fn cpu_ranking_uses_deltas_and_skips_new_or_shrunk_processes() {
     let previous: HashMap<String, u64> = [("Chrome", 1_000), ("Code", 500), ("Exited", 900)]
         .into_iter()

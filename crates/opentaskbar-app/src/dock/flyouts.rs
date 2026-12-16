@@ -2526,10 +2526,9 @@ impl DockState {
         let paint = self.chip_paint(&clock_settings);
         let engine = &self.dcomp;
         let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
-        let keys = std::cell::RefCell::new(HashMap::<&'static str, String>::new());
+        let scratch = std::cell::RefCell::new(String::new());
         let repaint = |chip_id: &'static str, spec: &dcomp::WidgetChipSpec| -> bool {
             let mut visuals = visuals.borrow_mut();
-            let mut keys = keys.borrow_mut();
             visuals
                 .iter_mut()
                 .find(|wv| wv.id == chip_id)
@@ -2539,7 +2538,7 @@ impl DockState {
                         wv,
                         spec,
                         WidgetInteraction::Idle,
-                        keys.entry(chip_id).or_default(),
+                        &mut scratch.borrow_mut(),
                     )
                 })
         };
@@ -2551,10 +2550,16 @@ impl DockState {
             }
         };
         let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
-            let ids: Vec<&'static str> = visuals.borrow().iter().map(|wv| wv.id).collect();
             let mut changed = false;
-            for chip_id in ids {
-                changed |= repaint(chip_id, &spec_for(chip_id));
+            for wv in visuals.borrow_mut().iter_mut() {
+                let spec = spec_for(wv.id);
+                changed |= paint.repaint(
+                    engine,
+                    wv,
+                    &spec,
+                    WidgetInteraction::Idle,
+                    &mut scratch.borrow_mut(),
+                );
             }
             if changed {
                 engine.commit();
@@ -3229,7 +3234,6 @@ impl DockState {
             }
         }
         let paint = self.chip_paint(&self.settings);
-        let mut key_scratch = String::with_capacity(256);
         let mut changed = false;
         for wv in &mut self.widget_visuals {
             if !matches!(
@@ -3248,7 +3252,13 @@ impl DockState {
             let spec = self
                 .widget_runtime
                 .chip_spec(wv.id, &self.settings, self.is_dark);
-            changed |= paint.repaint(&self.dcomp, wv, &spec, interaction, &mut key_scratch);
+            changed |= paint.repaint(
+                &self.dcomp,
+                wv,
+                &spec,
+                interaction,
+                &mut self.widget_key_scratch,
+            );
         }
         changed
     }

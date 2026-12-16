@@ -951,17 +951,24 @@ pub fn canonical_builtin_widget_id(id: &str) -> Option<&'static str> {
     None
 }
 
-pub fn canonical_widget_setting_id(id: &str) -> String {
+/// Borrow the comparison key. Case-insensitive comparisons already ignore
+/// the case of a custom prefix, so only persistence needs to rewrite it.
+pub(crate) fn widget_comparison_id(id: &str) -> &str {
     let id = id.trim();
     if let Some(canonical) = canonical_builtin_widget_id(id) {
-        return canonical.to_owned();
+        return canonical;
     }
     // Dynamic Island instances such as `worldclock@tokyo` belong to their widget.
     if let Some((base, _)) = id.split_once('@')
         && let Some(canonical) = canonical_builtin_widget_id(base)
     {
-        return canonical.to_owned();
+        return canonical;
     }
+    id
+}
+
+pub fn canonical_widget_setting_id(id: &str) -> String {
+    let id = widget_comparison_id(id);
     if let Some(slug) = custom_widget_slug(id) {
         return format!("custom:{slug}");
     }

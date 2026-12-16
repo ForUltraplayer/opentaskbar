@@ -269,29 +269,42 @@ pub fn weather_unit(settings: &DockSettings) -> opentaskbar_core::settings::Temp
     }
 }
 
-/// One source for chip, flyout and tooltip temperature strings: `(temp, feels-like, today range)`.
-pub fn weather_display(
+pub(crate) fn weather_temperature(
     snap: &telemetry::WeatherCache,
     settings: &DockSettings,
-) -> (String, String, String) {
-    let unit = weather_unit(settings);
-    let temp = snap.temp_c_val.map_or_else(
+) -> String {
+    snap.temp_c_val.map_or_else(
         || snap.temp_c.clone(),
-        |c| telemetry::format_temperature(c, unit),
-    );
-    let feels = snap.feels_like_c_val.map_or_else(
-        || snap.feels_like.clone(),
-        |c| telemetry::format_temperature(c, unit),
-    );
-    let range = match (snap.today_hi_c, snap.today_lo_c) {
+        |c| telemetry::format_temperature(c, weather_unit(settings)),
+    )
+}
+
+pub(crate) fn weather_range(snap: &telemetry::WeatherCache, settings: &DockSettings) -> String {
+    let unit = weather_unit(settings);
+    match (snap.today_hi_c, snap.today_lo_c) {
         (Some(hi), Some(lo)) => format!(
             "{} / {}",
             telemetry::format_temperature(hi, unit),
             telemetry::format_temperature(lo, unit)
         ),
         _ => snap.today_range.clone(),
-    };
-    (temp, feels, range)
+    }
+}
+
+/// Flyout temperature strings: `(temp, feels-like, today range)`.
+pub fn weather_display(
+    snap: &telemetry::WeatherCache,
+    settings: &DockSettings,
+) -> (String, String, String) {
+    let feels = snap.feels_like_c_val.map_or_else(
+        || snap.feels_like.clone(),
+        |c| telemetry::format_temperature(c, weather_unit(settings)),
+    );
+    (
+        weather_temperature(snap, settings),
+        feels,
+        weather_range(snap, settings),
+    )
 }
 
 /// Native Windows 10/11 `Segoe Fluent Icons` weather glyph.

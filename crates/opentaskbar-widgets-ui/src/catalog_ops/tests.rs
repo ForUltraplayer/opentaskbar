@@ -28,6 +28,30 @@ fn settings_helper_reads_typed_and_extra_keys() {
 }
 
 #[test]
+fn optional_widget_settings_match_the_serialized_lookup() {
+    let mut settings = DockSettings::default();
+    let root = serde_json::to_value(&settings).unwrap_or_default();
+    for key in [
+        "PrayerCompactMode",
+        "PrayerCountdownHours",
+        "NetSpeedCompactMode",
+        "NetSpeedPerAppUsage",
+        "QuickNotesShowTitle",
+        TWITCH_CHANNELS_SETTING,
+        KICK_CHANNELS_SETTING,
+    ] {
+        assert_eq!(
+            setting_value(&settings, key),
+            setting_value_from(&root, key)
+        );
+        settings
+            .extra
+            .insert(key.to_ascii_lowercase(), serde_json::json!(true));
+        assert!(setting_bool(&settings, key, false));
+    }
+}
+
+#[test]
 fn typed_authority_keys_win_over_stale_extra_copies() {
     use opentaskbar_core::settings::{AiUsageRing, TemperatureUnit};
 

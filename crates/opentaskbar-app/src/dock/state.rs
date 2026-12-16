@@ -1101,6 +1101,8 @@ pub struct DockState {
     pub(crate) bin_full_surf_px: f32,
     pub(crate) bin_is_full: bool,
     pub(crate) widget_visuals: Vec<WidgetVisual>,
+    /// One temporary surface key shared by sequential chip repaints.
+    pub(crate) widget_key_scratch: String,
     /// One native folder icon per `settings.stack_folders` entry (none on a light strip).
     pub(crate) stack_visuals: Vec<StackVisual>,
     /// Shared in-memory folder snapshot cache (zero synchronous `read_dir` on hover/click).
@@ -1779,6 +1781,7 @@ impl DockState {
             bin_full_surf_px,
             bin_is_full,
             widget_visuals: Vec::new(),
+            widget_key_scratch: String::new(),
             frame_scratch: FrameScratch::default(),
             content_order_cache: RefCell::default(),
             tray_order_cache: RefCell::default(),

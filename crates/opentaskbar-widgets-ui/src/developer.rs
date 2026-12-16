@@ -127,19 +127,20 @@ fn github_repositories(settings: &DockSettings) -> Vec<String> {
 pub fn poll(settings: &DockSettings, reloaded: bool) {
     let Ok(mut feeds) = FEEDS.lock() else { return };
     let now = Instant::now();
+    let mut repositories = None;
     for group in GROUPS {
         let enabled = Widget::ALL
             .into_iter()
             .filter(|widget| widget.group() == group && settings.is_widget_enabled(widget.id()));
-        let identity = account(group, settings);
-        let repositories = github_repositories(settings);
         if enabled.clone().next().is_none() && !feeds.contains_key(&group) {
             continue;
         }
+        let identity = account(group, settings);
+        let repositories = repositories.get_or_insert_with(|| github_repositories(settings));
         let feed = feeds.entry(group).or_default();
         let membership_changed = !enabled.clone().eq(feed.widgets.iter().copied());
         let identity_changed = feed.account != identity;
-        let repositories_changed = feed.repositories != repositories;
+        let repositories_changed = feed.repositories != *repositories;
         let credential_stamp = if reloaded || membership_changed || identity_changed {
             let secret_stamp = group.secret_key().and_then(|key| {
                 telemetry::secret_file_path(key)
@@ -162,7 +163,7 @@ pub fn poll(settings: &DockSettings, reloaded: bool) {
         if membership_changed || identity_changed || repositories_changed || credentials_changed {
             feed.widgets = enabled.collect();
             identity.clone_into(&mut feed.account);
-            feed.repositories.clone_from(&repositories);
+            feed.repositories.clone_from(repositories);
             feed.credential_stamp = credential_stamp;
             feed.generation = feed.generation.wrapping_add(1);
             feed.next_poll = None;

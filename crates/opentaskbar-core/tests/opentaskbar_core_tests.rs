@@ -542,6 +542,37 @@ fn widget_ids_are_canonicalized_to_the_reference_catalog() {
 }
 
 #[test]
+fn enabled_widget_comparisons_match_persisted_ids() {
+    let mut settings = DockSettings {
+        show_clock_widget: false,
+        show_system_stats_widget: false,
+        ..DockSettings::default()
+    };
+    let ids = [
+        " stats ",
+        "SystemStats",
+        "worldclock@tokyo",
+        "WorldClock",
+        "CUSTOM:Foo-bar",
+        "custom:foo-BAR",
+        "custom:foobar",
+        "unknown@a",
+        "unknown@b",
+    ];
+    for stored in ids {
+        settings.enabled_widgets = vec![stored.to_owned()];
+        for query in ids {
+            assert_eq!(
+                settings.is_widget_enabled(query),
+                canonical_widget_setting_id(stored)
+                    .eq_ignore_ascii_case(&canonical_widget_setting_id(query)),
+                "{stored} vs {query}",
+            );
+        }
+    }
+}
+
+#[test]
 fn focus_mode_and_widget_flags_keep_effective_state() {
     let mut settings = DockSettings::default();
     settings.set_widget_enabled("media", true);

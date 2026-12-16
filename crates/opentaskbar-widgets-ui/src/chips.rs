@@ -15,6 +15,18 @@ pub const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
 pub const TIMED_CHIP_BUTTON_MAX_DIPS: f32 = 25.0;
 pub const TIMED_CHIP_BUTTON_INSET_DIPS: f32 = 7.0;
 
+fn weather_tooltip(
+    cache: &Mutex<telemetry::WeatherCache>,
+    settings: &DockSettings,
+) -> Option<String> {
+    cache.lock().ok().and_then(|snap| {
+        (!snap.temp_c.is_empty()).then(|| {
+            let temp = weather_temperature(&snap, settings);
+            format!("{} · {} · {}", snap.city, temp, snap.condition)
+        })
+    })
+}
+
 /// Formats a configured YouTube handle or `UC...` channel ID as the chip's fallback
 /// label while live channel statistics are unavailable or awaiting an API token.
 pub(crate) fn format_youtube_channel_label(channel_id: &str) -> String {
@@ -698,22 +710,36 @@ impl WidgetRuntime {
             }
             "clock" => clock_chip_spec(settings),
             "weather" => {
-                let snap = self.weather_snapshot_for_widget(raw_id, settings);
-                let available = !snap.temp_c.is_empty();
-                let (formatted_temp, _, formatted_range) = weather_display(&snap, settings);
-                let place = if snap.city.is_empty() {
+                // Only the flyout needs the forecast vectors and hourly labels.
+                let cache = self.weather_cache_for_widget(raw_id, settings);
+                let (available, loading, kind, city, condition, formatted_temp, formatted_range) =
+                    cache
+                        .lock()
+                        .map(|snap| {
+                            (
+                                !snap.temp_c.is_empty(),
+                                snap.loading,
+                                snap.kind,
+                                snap.city.clone(),
+                                snap.condition.clone(),
+                                weather_temperature(&snap, settings),
+                                weather_range(&snap, settings),
+                            )
+                        })
+                        .unwrap_or_default();
+                let place = if city.is_empty() {
                     settings.weather_city_for_widget(raw_id).unwrap_or_default()
                 } else {
-                    snap.city
+                    city
                 };
                 let condition = if available {
-                    snap.condition
-                } else if snap.loading {
+                    condition
+                } else if loading {
                     loc::t("WeatherLoading").to_owned()
                 } else {
                     loc::t("WeatherUnavailable").to_owned()
                 };
-                let icon_color = weather_icon_color(snap.kind, is_dark);
+                let icon_color = weather_icon_color(kind, is_dark);
                 WidgetChipSpec::Weather {
                     sky_time: if available {
                         SkyTime::from_minutes(telemetry::local_minutes_of_day())
@@ -723,7 +749,7 @@ impl WidgetRuntime {
                     available,
                     icon_only: weather_icon_only(settings),
                     icon_color,
-                    kind: snap.kind,
+                    kind,
                     temp: formatted_temp,
                     place,
                     condition,
@@ -1626,14 +1652,11 @@ impl WidgetRuntime {
         if opentaskbar_core::settings::split_location_instance(id).is_some() {
             match canonical_widget_id(id) {
                 "weather" => {
-                    let snap = self.weather_snapshot_for_widget(id, settings);
-                    let city = settings.weather_city_for_widget(id).unwrap_or_default();
-                    return if !snap.temp_c.is_empty() {
-                        let (temp, _, _) = weather_display(&snap, settings);
-                        format!("{} · {} · {}", snap.city, temp, snap.condition)
-                    } else {
+                    let cache = self.weather_cache_for_widget(id, settings);
+                    return weather_tooltip(&cache, settings).unwrap_or_else(|| {
+                        let city = settings.weather_city_for_widget(id).unwrap_or_default();
                         loc::t_fmt("WeatherTooltip", &[&city])
-                    };
+                    });
                 }
                 "prayer" => {
                     if let Some(moment) = self.prayer_moment_for(id, settings)
@@ -1773,20 +1796,8 @@ impl WidgetRuntime {
                     }
                 }
             }
-            "weather" => {
-                let snap = self
-                    .weather
-                    .lock()
-                    .ok()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                if !snap.temp_c.is_empty() {
-                    let (temp, _, _) = weather_display(&snap, settings);
-                    format!("{} · {} · {}", snap.city, temp, snap.condition)
-                } else {
-                    loc::t_fmt("WeatherTooltip", &[&settings.weather_city])
-                }
-            }
+            "weather" => weather_tooltip(&self.weather, settings)
+                .unwrap_or_else(|| loc::t_fmt("WeatherTooltip", &[&settings.weather_city])),
             "currency" => self.currency_tooltip("currency", settings),
             "crypto" => {
                 let display = crypto_display_from_shared(&self.crypto, settings);

@@ -857,6 +857,7 @@ fn cached_ai_full_detail_from_a_rotated_credential_is_hidden() {
         },
     );
     assert!(runtime.ai_full_detail("aiusage_claude").is_none());
+    assert!(!runtime.has_ai_full_detail("aiusage_claude"));
 
     // Same credential again: the cached detail is served.
     runtime
@@ -868,6 +869,7 @@ fn cached_ai_full_detail_from_a_rotated_credential_is_hidden() {
         .unwrap()
         .credential_id = "fnv1a:old-account".to_owned();
     assert!(runtime.ai_full_detail("aiusage_claude").is_some());
+    assert!(runtime.has_ai_full_detail("aiusage_claude"));
 }
 
 #[test]

@@ -91,8 +91,8 @@ pub fn window_width_for_page(
 /// (for example `"stats"` vs `"SystemStats"`, `"keyboard"` vs `"KeyboardLayout"`, and
 /// `"aiusage_claude"` vs `"AiUsageClaude"`).
 pub fn same_widget_id(a: &str, b: &str) -> bool {
-    crate::settings::canonical_widget_setting_id(a)
-        .eq_ignore_ascii_case(&crate::settings::canonical_widget_setting_id(b))
+    crate::settings::widget_comparison_id(a)
+        .eq_ignore_ascii_case(crate::settings::widget_comparison_id(b))
 }
 
 fn canonical_widget_key(id: &str) -> String {

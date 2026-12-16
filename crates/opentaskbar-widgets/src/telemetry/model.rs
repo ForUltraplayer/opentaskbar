@@ -337,7 +337,11 @@ pub fn rank_processes_by_cpu<S: std::hash::BuildHasher>(
             (percent > 0.0).then_some((index, percent))
         })
         .collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Both the table and the compact card break ties by display name.
+    ranked.sort_unstable_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| current[a.0].name.cmp(&current[b.0].name))
+    });
     ranked.truncate(limit);
     ranked
 }
@@ -400,7 +404,8 @@ pub fn sample_processes() -> Vec<TopProcess> {
         return Vec::new();
     }
     let count = (needed as usize / size_of::<u32>()).min(pids.len());
-    let mut entries: Vec<(String, String, u64, u64)> = Vec::with_capacity(64);
+    // Merge helpers as we enumerate them so duplicate paths are dropped immediately.
+    let mut merged: HashMap<String, (Option<String>, u64, u64)> = HashMap::new();
     let mut path_buf = [0u16; 260];
     let filetime = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     for &pid in &pids[..count] {
@@ -434,21 +439,15 @@ pub fn sample_processes() -> Vec<TopProcess> {
                 let full = String::from_utf16_lossy(&path_buf[..len as usize]);
                 let name = process_name_from_path(&full);
                 if !name.is_empty() {
-                    entries.push((name, full, pmc.WorkingSetSize as u64, cpu_time));
+                    let entry = merged.entry(name).or_insert((None, 0, 0));
+                    if entry.0.is_none() && !full.is_empty() {
+                        entry.0 = Some(full);
+                    }
+                    entry.1 += pmc.WorkingSetSize as u64;
+                    entry.2 = entry.2.saturating_add(cpu_time);
                 }
             }
         }
-    }
-    // Aggregate multiple helper processes with the same executable name (e.g. Chrome/Edge/Code),
-    // keeping the first resolved full path so the flyout can extract its real icon.
-    let mut merged: HashMap<String, (Option<String>, u64, u64)> = HashMap::new();
-    for (name, full, bytes, cpu_time) in entries {
-        let entry = merged.entry(name).or_insert((None, 0, 0));
-        if entry.0.is_none() && !full.is_empty() {
-            entry.0 = Some(full);
-        }
-        entry.1 += bytes;
-        entry.2 = entry.2.saturating_add(cpu_time);
     }
     merged
         .into_iter()
