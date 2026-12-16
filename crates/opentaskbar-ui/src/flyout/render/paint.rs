@@ -7562,7 +7562,19 @@ pub fn render_flyout_spec_bgra(
     is_dark: bool,
     dpi: f32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    render_spec_to_bgra(spec, is_dark, dpi, None)
+    render_spec_to_bgra(spec, is_dark, dpi, None, None)
+}
+
+/// Like [`render_flyout_spec_bgra`], but paints the popup with an explicit
+/// [`BorderStyle`] so previews render exactly the configured widget surface
+/// (border colour/thickness, glass tint) instead of stock defaults.
+pub fn render_flyout_spec_with_border_bgra(
+    spec: &FlyoutSpec,
+    is_dark: bool,
+    dpi: f32,
+    border: BorderStyle,
+) -> Option<(u32, u32, Vec<u8>)> {
+    render_spec_to_bgra(spec, is_dark, dpi, None, Some(border))
 }
 
 /// Subtle translucent precipitation cues inside the Weather flyout header band.
@@ -7712,6 +7724,7 @@ pub fn render_spec_to_bgra(
     is_dark: bool,
     dpi: f32,
     hover_pt: Option<(f32, f32)>,
+    border_override: Option<BorderStyle>,
 ) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Foundation::RECT as WinRect;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -7739,17 +7752,17 @@ pub fn render_spec_to_bgra(
     let (strip_viewport, strip_content_w_px) = image_strip_bounds(spec, width_px, safe_dpi)
         .map_or((None, 0), |(rect, width)| (Some(rect), width));
     let viewport_h_px = (height_px - content_top_px - pad).max(1);
-    let mut border = BorderStyle::from_widget_settings(
-        is_dark,
-        &opentaskbar_core::settings::DockSettings::default(),
-    );
-    border.glass_mode = false;
-    border.glass_config.enabled = false;
-    border.rgb = if is_dark {
-        (0x36, 0x3b, 0x44)
-    } else {
-        (0xd5, 0xda, 0xe2)
-    };
+    let mut border = border_override.unwrap_or_else(|| {
+        BorderStyle::from_widget_settings(
+            is_dark,
+            &opentaskbar_core::settings::DockSettings::default(),
+        )
+    });
+    if border_override.is_none() {
+        border.glass_mode = false;
+        border.glass_config.enabled = false;
+        border.rgb = opentaskbar_design::active_palette(is_dark).border_rgb;
+    }
     let now = Instant::now();
     let mut state = FlyoutState {
         hwnd: std::ptr::null_mut(),
@@ -7862,7 +7875,7 @@ pub fn render_spec_to_png_file(
     hover_pt: Option<(f32, f32)>,
     path: &std::path::Path,
 ) -> std::io::Result<()> {
-    let (w, h, bgra) = render_spec_to_bgra(spec, is_dark, dpi, hover_pt)
+    let (w, h, bgra) = render_spec_to_bgra(spec, is_dark, dpi, hover_pt, None)
         .ok_or_else(|| std::io::Error::other("Direct2D offscreen render failed"))?;
     let mut rgba = Vec::with_capacity(bgra.len());
     for px in bgra.as_chunks::<4>().0 {

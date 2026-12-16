@@ -1852,7 +1852,7 @@ fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
     assert!(!point_in_interactive_plot(&spec, 380, 1.0, 0, (4.0, 180.0)));
 
     // Headless Direct2D offscreen render succeeds and produces exact BGRA buffer.
-    let rendered = render_spec_to_bgra(&spec, true, 1.0, Some((160.0, 180.0)));
+    let rendered = render_spec_to_bgra(&spec, true, 1.0, Some((160.0, 180.0)), None);
     assert!(rendered.is_some());
     if let Some((w, h, bgra)) = rendered {
         assert_eq!(w, 380);
