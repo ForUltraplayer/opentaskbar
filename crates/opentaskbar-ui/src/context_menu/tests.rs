@@ -573,15 +573,15 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     };
     use std::collections::HashMap;
 
-    // Running & visible & unpinned with no app-specific items: top is empty, bottom has 7 items.
+    // Running & visible & unpinned with no app-specific items: group actions are nested.
     let (top_empty, bottom_running) =
         build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false, false, &[]);
     assert!(top_empty.is_empty());
     let bottom_ids: Vec<u32> = bottom_running
         .iter()
-        .map(|entry| match entry {
-            MenuEntry::Item { id, .. } => *id,
-            other => panic!("expected flat item in fixed bottom section, got {other:?}"),
+        .filter_map(|entry| match entry {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
         })
         .collect();
     assert_eq!(
@@ -590,11 +590,22 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             APP_MENU_NEW_WINDOW,
             APP_MENU_ADMIN,
             APP_MENU_TOGGLE_PIN,
-            APP_MENU_CREATE_GROUP,
             APP_MENU_MINIMIZE,
             APP_MENU_CLOSE,
             APP_MENU_TERMINATE,
         ]
+    );
+    let groups = bottom_running
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            _ => None,
+        })
+        .expect("app groups submenu");
+    assert!(
+        groups.iter().any(
+            |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_CREATE_GROUP)
+        )
     );
     // Minimized running app offers Restore instead of Minimize.
     let (_, bottom_minimized) =
@@ -612,7 +623,14 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     // A group slot offers edit, rename and ungroup instead of Create group.
     let (_, bottom_group) =
         build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true, &[]);
-    let group_ids: Vec<u32> = bottom_group
+    let groups = bottom_group
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            _ => None,
+        })
+        .expect("group actions submenu");
+    let group_ids: Vec<u32> = groups
         .iter()
         .filter_map(|entry| match entry {
             MenuEntry::Item { id, .. } => Some(*id),
@@ -622,7 +640,11 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     assert!(group_ids.contains(&APP_MENU_EDIT_GROUP));
     assert!(group_ids.contains(&APP_MENU_RENAME_GROUP));
     assert!(group_ids.contains(&APP_MENU_UNGROUP));
-    assert!(group_ids.contains(&APP_MENU_TERMINATE));
+    assert!(
+        bottom_group
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_TERMINATE))
+    );
     assert!(
         !group_ids.contains(&APP_MENU_CREATE_GROUP),
         "a group tile must not offer Create group"
@@ -638,7 +660,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
         "Ungroup comes after Rename group"
     );
     assert!(matches!(
-        bottom_group
+        groups
             .iter()
             .find(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_UNGROUP)),
         Some(MenuEntry::Item {
@@ -676,20 +698,22 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
         build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false, false, &[]);
     let stopped_ids: Vec<u32> = bottom_stopped
         .iter()
-        .map(|entry| match entry {
-            MenuEntry::Item { id, .. } => *id,
-            other => panic!("expected flat item in fixed bottom section, got {other:?}"),
+        .filter_map(|entry| match entry {
+            MenuEntry::Item { id, .. } => Some(*id),
+            _ => None,
         })
         .collect();
     assert_eq!(
         stopped_ids,
-        vec![
-            APP_MENU_NEW_WINDOW,
-            APP_MENU_ADMIN,
-            APP_MENU_TOGGLE_PIN,
-            APP_MENU_CREATE_GROUP,
-        ]
+        vec![APP_MENU_NEW_WINDOW, APP_MENU_ADMIN, APP_MENU_TOGGLE_PIN,]
     );
+    assert!(bottom_stopped.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Submenu { label, items, .. }
+            if *label == loc::t("AppGroups") && items.iter().any(
+                |item| matches!(item, MenuEntry::Item { id, .. } if *id == APP_MENU_CREATE_GROUP)
+            )
+    )));
     assert!(matches!(
         &bottom_stopped[2],
         MenuEntry::Item { label, .. } if *label == loc::t("Unpin")

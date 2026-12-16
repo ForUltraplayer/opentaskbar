@@ -1109,20 +1109,26 @@ pub(crate) fn build_app_context_menu_sections(
         ),
     ];
     if is_group {
-        bottom.push(MenuEntry::item(
-            APP_MENU_EDIT_GROUP,
-            MenuIcon::Settings,
-            loc::t("AppGroupEditGroup"),
-        ));
-        bottom.push(MenuEntry::item(
-            APP_MENU_RENAME_GROUP,
+        bottom.push(MenuEntry::submenu(
             MenuIcon::Layers,
-            loc::t("RenameGroup"),
-        ));
-        bottom.push(MenuEntry::destructive(
-            APP_MENU_UNGROUP,
-            MenuIcon::Close,
-            loc::t("AppGroupUngroup"),
+            loc::t("AppGroups"),
+            vec![
+                MenuEntry::item(
+                    APP_MENU_EDIT_GROUP,
+                    MenuIcon::Settings,
+                    loc::t("AppGroupEditGroup"),
+                ),
+                MenuEntry::item(
+                    APP_MENU_RENAME_GROUP,
+                    MenuIcon::Layers,
+                    loc::t("RenameGroup"),
+                ),
+                MenuEntry::destructive(
+                    APP_MENU_UNGROUP,
+                    MenuIcon::Close,
+                    loc::t("AppGroupUngroup"),
+                ),
+            ],
         ));
     } else {
         let group_capacity = (APP_MENU_ADD_GROUP_MAX - APP_MENU_ADD_GROUP_BASE + 1) as usize;
@@ -1138,17 +1144,19 @@ pub(crate) fn build_app_context_menu_sections(
                 )
             })
             .collect();
+        let mut group_items = group_items;
         if !group_items.is_empty() {
-            bottom.push(MenuEntry::submenu(
-                MenuIcon::Layers,
-                loc::t("AppGroups"),
-                group_items,
-            ));
+            group_items.push(MenuEntry::Separator);
         }
-        bottom.push(MenuEntry::item(
+        group_items.push(MenuEntry::item(
             APP_MENU_CREATE_GROUP,
             MenuIcon::Layers,
             loc::t("NewGroup"),
+        ));
+        bottom.push(MenuEntry::submenu(
+            MenuIcon::Layers,
+            loc::t("AppGroups"),
+            group_items,
         ));
     }
     if running {
