@@ -949,7 +949,6 @@ struct PropVariant {
 /// `KNOTIFICATION` layout used by the private destination list's GetCategory.
 /// Windows fills this struct by offset, so the padding/reserved fields must stay.
 #[repr(C)]
-#[allow(dead_code)]
 struct Category {
     category_type: i32,
     padding: i32,

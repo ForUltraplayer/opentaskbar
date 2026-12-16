@@ -583,21 +583,11 @@ pub fn quote_row_targets(left: i32, right: i32, top: i32, dpi: f32) -> [RECT; 2]
     ]
 }
 
-/// Shared geometry for `AudioSliderSection`: whether the header opens a device
-/// picker (`Output` = 1, `Input` = 3) and the exact `(slider_l, slider_r)` bounds
-/// used by both hit-testing and painting.
+/// Whether the `AudioSliderSection` header opens a device picker
+/// (`Output` = 1, `Input` = 3).
 #[must_use]
 pub const fn audio_slider_has_picker(mute_id: u32) -> bool {
     matches!(mute_id, 1 | 3)
-}
-
-#[must_use]
-pub fn audio_slider_track_bounds(pad: i32, content_w: i32, mute_sz: i32, dpi: f32) -> (i32, i32) {
-    let s = |v: f32| (v * dpi).round() as i32;
-    let mute_l = pad + s(8.0);
-    let slider_l = mute_l + mute_sz + s(8.0);
-    let slider_r = (pad + content_w - s(10.0)).max(slider_l + s(16.0));
-    (slider_l, slider_r)
 }
 
 /// Height of a `ButtonBar` row (DIPs), excluding its bottom gap.

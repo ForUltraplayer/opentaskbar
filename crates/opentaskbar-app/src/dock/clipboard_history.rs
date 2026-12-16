@@ -3,21 +3,18 @@ use image::ImageEncoder;
 use opentaskbar_core::local_widget_data::{
     ClipboardEntryContent, MAX_CLIPBOARD_IMAGE_BASE64_CHARS, MAX_CLIPBOARD_TEXT_CHARS,
 };
-use std::io::Cursor;
 use std::mem::size_of;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, GetClipboardData, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW,
 };
-use windows_sys::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
-};
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
 use crate::dock::DockState;
 

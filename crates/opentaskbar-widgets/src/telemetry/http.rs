@@ -2,9 +2,6 @@ use crate::telemetry::*;
 
 // --- In-Process WinHTTP HTTPS Helper (delegates to `platform::http`) ---
 
-#[cfg(test)]
-use opentaskbar_platform::http::parse_retry_after as parse_retry_after_header;
-
 /// Whether a response status warrants an immediate retry: only server errors. A 429 is not
 /// retried within the same request, since retrying seconds later only extends the rate limit;
 /// callers back off for the provider's `Retry-After` instead. The mere *presence* of

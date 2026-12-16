@@ -28,7 +28,6 @@ use opentaskbar_core::wide;
 use opentaskbar_shell::tracker;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::OnceLock;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{

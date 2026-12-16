@@ -1136,19 +1136,6 @@ impl WidgetRuntime {
             .0
     }
 
-    pub fn compact_tz_badge(tz_name: &str, tz_label: &str) -> String {
-        let offset = tz_label.trim();
-        if !offset.is_empty() {
-            return offset.to_owned();
-        }
-        let name = tz_name.trim();
-        if !name.is_empty() && name.chars().count() <= 10 {
-            name.to_owned()
-        } else {
-            "UTC".to_owned()
-        }
-    }
-
     pub fn friendly_app_session_name(app_name: &str) -> String {
         let trimmed = app_name.trim();
         if trimmed.is_empty()
@@ -2216,20 +2203,12 @@ impl WidgetRuntime {
     }
 }
 
-/// NetSpeed flyout click id of the Windows network settings button.
-pub const NETWORK_SETTINGS_ID: u32 = 5;
 /// NetSpeed flyout click id of the per-application enable/update action.
 pub const NET_APPS_ENABLE_ID: u32 = 22;
 /// Applications listed in the NetSpeed flyout (top 10 by network usage).
 const NET_APPS_LIMIT: usize = 10;
 
 impl WidgetRuntime {
-    /// The NetSpeed flyout: 2-column area-filled download/upload sparklines with
-    /// session totals and active connection row.
-    pub fn netspeed_flyout(&self, _settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
-        self.build_netspeed_gallery_spec(is_dark)
-    }
-
     /// Per-application section of the NetSpeed flyout (shown while its widget
     /// setting is on): the busiest apps while the network monitor runs,
     /// otherwise what it is doing or a way to retry the setup.

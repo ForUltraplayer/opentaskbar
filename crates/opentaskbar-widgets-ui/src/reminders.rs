@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use super::format::time_of_day_text;
 use super::local_store::{self, JsonDocument, JsonFile};
 use super::telemetry;
-use opentaskbar_design;
 use opentaskbar_ui::flyout::FlyoutBlock;
 use opentaskbar_ui::flyout::FlyoutButton;
 

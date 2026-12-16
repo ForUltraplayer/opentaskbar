@@ -1,5 +1,4 @@
 use crate::*;
-use opentaskbar_ui::flyout::FlyoutButton;
 
 fn review_request_increased(previous: Option<u32>, current: u32) -> bool {
     previous.is_some_and(|previous| current > previous)

@@ -1,7 +1,7 @@
 use super::{
-    DropdownOption, Duration, Instant, SearchDebounce, SearchableDropdownState, SharedString,
-    StepKind, StepMode, clamp_scroll_top, compute_popover_placement, filter_dropdown_options,
-    fold_search_text, no_results_message, options_fingerprint, repeat_delay, scroll_top_for_active,
+    DropdownOption, Duration, Instant, SearchDebounce, SharedString, StepKind, StepMode,
+    clamp_scroll_top, compute_popover_placement, filter_dropdown_options, fold_search_text,
+    no_results_message, options_fingerprint, repeat_delay, scroll_top_for_active,
     scroll_top_from_wheel, step_amount, step_index, visible_row_range,
 };
 

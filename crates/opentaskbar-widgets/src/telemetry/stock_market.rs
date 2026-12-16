@@ -4,7 +4,7 @@ use opentaskbar_core::settings::{
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const MARKET_DATA_HOST: &str = "api.marketdata.app";
 const YAHOO_FINANCE_HOST: &str = "query1.finance.yahoo.com";

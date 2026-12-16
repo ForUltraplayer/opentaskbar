@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{
     DockSettings, FlyoutBlock, FlyoutSpec, IslandDevBadgeTone, IslandDevBody, IslandDevDetail,
-    IslandDevIcon, IslandDevListItem, IslandDevStatCell, IssueCount, Rgb, WidgetChipSpec,
-    WidgetIcon, design, format, loc,
+    IslandDevIcon, IslandDevListItem, IslandDevStatCell, IssueCount, Rgb, WidgetChipSpec, format,
+    loc,
     telemetry::{
         self, DeveloperData as Data, DeveloperError as Error, DeveloperWidget as Widget,
         HEATMAP_DOCK_DAYS,

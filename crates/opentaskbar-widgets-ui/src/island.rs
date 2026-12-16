@@ -7,7 +7,6 @@
 use crate::*;
 
 pub const GROUPS_FLYOUT_ACTION_BASE: u32 = 100;
-pub const GROUPS_FLYOUT_ICON_PX: u32 = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GroupFlyoutAction {

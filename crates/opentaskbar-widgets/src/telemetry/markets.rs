@@ -11,8 +11,8 @@
 //! and exponential backoff.
 
 use crate::telemetry::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 /// Conservative automatic polling interval (5 minutes).
 pub const MARKETS_POLL_SECS: u64 = 300;

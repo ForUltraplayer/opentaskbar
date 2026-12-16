@@ -20,11 +20,6 @@
 // terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-// Bare `design::` uniform paths in the moved flyout/menu code resolve to the
-// design crate through this root alias (same pattern the app used pre-split).
-#[allow(unused_imports)]
-use opentaskbar_design as design;
-
 pub mod atmosphere;
 pub mod atmosphere_motif;
 pub mod chip_spec;

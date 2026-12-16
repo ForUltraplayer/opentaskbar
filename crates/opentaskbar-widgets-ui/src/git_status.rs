@@ -1,5 +1,4 @@
 use crate::*;
-use opentaskbar_ui::flyout::FlyoutButton;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitStatusDisplay {
