@@ -2292,8 +2292,9 @@ impl DockState {
                         LiveOutcome::Update(build_spec(&order.borrow(), &group.name, true))
                     }
                     LiveEvent::TextCommit { id, text } if id == GROUP_FLYOUT_TITLE_ID => {
-                        renamed_title = Some(text);
-                        LiveOutcome::Close
+                        renamed_title = Some(text.clone());
+                        editing_title = false;
+                        LiveOutcome::Update(build_spec(&order.borrow(), &text, false))
                     }
                     LiveEvent::Click(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
                         chosen = order

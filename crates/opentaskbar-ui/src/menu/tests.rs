@@ -962,7 +962,10 @@ fn viewport_height_is_capped_by_dip_limit_and_monitor_work_area() {
     // Monitor shorter than the cap: the work area wins.
     assert_eq!(capped_viewport_height_px(1_200, 400, 8, 1.0), 384);
     // The cap scales with DPI so its on-screen size stays constant.
-    assert_eq!(capped_viewport_height_px(2_000, 2_160, 16, 2.0), 1_200);
+    assert_eq!(
+        capped_viewport_height_px(2_000, 2_160, 16, 2.0),
+        (MENU_MAX_H_DIPS * 2.0) as i32
+    );
     // Degenerate geometry never yields a zero-height HWND.
     assert_eq!(capped_viewport_height_px(0, 0, 0, 1.0), 1);
 }

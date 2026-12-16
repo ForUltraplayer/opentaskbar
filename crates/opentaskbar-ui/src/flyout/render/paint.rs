@@ -4648,8 +4648,8 @@ impl FlyoutState<'_> {
                             } else {
                                 card_bg
                             },
-                            if editing { accent } else { border_col },
-                            if editing { 1.5 } else { 1.0 },
+                            border_col,
+                            1.0,
                         );
                         let shown = if editing {
                             let buf = editing_state

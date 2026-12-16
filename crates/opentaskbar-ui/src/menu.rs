@@ -118,7 +118,7 @@ const PAD_X_DIPS: f32 = 5.0;
 const PAD_Y_DIPS: f32 = 5.0;
 /// Maximum popup-menu viewport height in DIPs. Taller menus keep their full
 /// content but scroll inside a window that always fits on the monitor.
-const MENU_MAX_H_DIPS: f32 = 600.0;
+const MENU_MAX_H_DIPS: f32 = 720.0;
 /// Time the pointer is allowed to travel from a parent row into the submenu
 /// before the submenu is considered abandoned.
 const SUBMENU_HOVER_GRACE_MS: u64 = 200;
