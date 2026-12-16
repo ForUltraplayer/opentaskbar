@@ -19,6 +19,12 @@ pub(crate) enum ContentItem {
     Tray,
 }
 
+/// The tray group moves only when it is the dragged item. It stays in place
+/// while apps, stacks, or widgets are reordered around it.
+pub(crate) fn can_reorder_content_item(source: ContentItem, candidate: ContentItem) -> bool {
+    source == ContentItem::Tray || candidate != ContentItem::Tray
+}
+
 pub(crate) const KEYBOARD_FOCUS_MARGIN_DIPS: f32 = 2.0;
 pub(crate) const KEYBOARD_FOCUS_STROKE_DIPS: f32 = 2.0;
 
@@ -375,6 +381,25 @@ pub(crate) fn move_content_token(
         })
         .collect();
     move_visible_item(&saved, visible, moved, insertion)
+}
+
+/// Reorders content around a trailing tray group without moving the tray
+/// token out of its trailing position.
+pub(crate) fn move_content_token_before_trailing_tray(
+    saved: &[String],
+    visible: &[String],
+    moved: &str,
+    insertion: usize,
+) -> Vec<String> {
+    let has_tray = saved
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case(TRAY_GROUP_TOKEN));
+    let mut order = move_content_token(saved, visible, moved, insertion);
+    if has_tray && tray_group_trails(saved, visible.iter()) {
+        order.retain(|token| !token.eq_ignore_ascii_case(TRAY_GROUP_TOKEN));
+        order.push(TRAY_GROUP_TOKEN.to_owned());
+    }
+    order
 }
 
 pub const PINNED_LEAD_TOKENS: [&str; 3] = ["start", "search", "taskview"];

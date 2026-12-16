@@ -968,6 +968,18 @@ pub fn canonical_widget_setting_id(id: &str) -> String {
     id.to_owned()
 }
 
+/// Canonical ID for a dock-order entry. Instance suffixes distinguish separate
+/// dock chips such as individual World Clock city clocks.
+pub fn canonical_widget_order_id(id: &str) -> String {
+    let id = id.trim();
+    if let Some((base, instance)) = id.split_once('@')
+        && let Some(canonical) = canonical_builtin_widget_id(base)
+    {
+        return format!("{canonical}@{}", instance.trim());
+    }
+    canonical_widget_setting_id(id)
+}
+
 /// Canonicalizes a free-form dock-order item. Only `widget:` tokens carry a widget
 /// ID; shell/app/stack tokens are returned unchanged.
 pub fn canonicalize_widget_token(item: &str) -> String {
@@ -978,7 +990,7 @@ pub fn canonicalize_widget_token(item: &str) -> String {
     if !prefix.eq_ignore_ascii_case("widget") {
         return trimmed.to_owned();
     }
-    format!("widget:{}", canonical_widget_setting_id(id))
+    format!("widget:{}", canonical_widget_order_id(id))
 }
 
 /// A precise weather location inside `DockSettings::weather_city`, such as a

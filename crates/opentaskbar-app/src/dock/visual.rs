@@ -1287,7 +1287,7 @@ impl DockState {
                     None
                 };
                 self.widget_visuals.push(WidgetVisual {
-                    order_token: format!("widget:{}", settings::canonical_widget_setting_id(wd.id)),
+                    order_token: format!("widget:{}", settings::canonical_widget_order_id(wd.id)),
                     slide_x: 0.0,
                     slide_vel_x: 0.0,
                     id: wd.id,

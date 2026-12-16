@@ -2918,6 +2918,31 @@ fn currency_pairs_are_independent_deduplicated_and_capped() {
 }
 
 #[test]
+fn multi_instance_widget_order_tokens_keep_the_instance_id() {
+    let pairs = [
+        ("widget:worldclock@tokyo", "widget:WorldClock@tokyo"),
+        ("widget:worldclock@london", "widget:WorldClock@london"),
+        ("widget:weather@london", "widget:Weather@london"),
+        ("widget:weather@tokyo", "widget:Weather@tokyo"),
+        ("widget:prayer@istanbul", "widget:Prayer@istanbul"),
+        ("widget:prayer@ankara", "widget:Prayer@ankara"),
+    ];
+    for (input, expected) in pairs {
+        assert_eq!(canonicalize_widget_token(input), expected);
+    }
+
+    let mut settings = DockSettings {
+        dock_item_order: pairs.iter().map(|(input, _)| (*input).to_owned()).collect(),
+        ..DockSettings::default()
+    };
+    settings.canonicalize_widget_keys();
+    assert_eq!(
+        settings.dock_item_order,
+        pairs.map(|(_, expected)| expected)
+    );
+}
+
+#[test]
 fn legacy_single_currency_file_opens_as_one_instance_and_keeps_its_keys() {
     let dir = temp_dir("cfg-currency-legacy");
     let path = dir.join("settings.json");

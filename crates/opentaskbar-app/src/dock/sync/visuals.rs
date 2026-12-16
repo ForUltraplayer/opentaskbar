@@ -649,6 +649,10 @@ impl DockState {
             .content_cells(&sm, top, height, now, true)
             .into_iter()
             .filter(|cell| cell.item != layout::ContentItem::Start)
+            // The tray is a separate, explicitly draggable group. Moving a
+            // widget across it must not reorder or animate the background-apps
+            // button as a side effect.
+            .filter(|cell| layout::can_reorder_content_item(source, cell.item))
             .filter(|cell| !matches!(cell.item, layout::ContentItem::App(index) if self.slots[index].is_exiting()))
             .collect();
         let Some(from) = cells.iter().position(|cell| cell.item == source) else {
@@ -779,12 +783,21 @@ impl DockState {
         let source = drag.source;
         let insertion = target + usize::from(target > drag.from);
         let moved = &drag.visible[drag.from];
-        let preview = layout::move_content_token(
-            &self.settings.dock_item_order,
-            &drag.visible,
-            moved,
-            insertion,
-        );
+        let preview = if source == layout::ContentItem::Tray {
+            layout::move_content_token(
+                &self.settings.dock_item_order,
+                &drag.visible,
+                moved,
+                insertion,
+            )
+        } else {
+            layout::move_content_token_before_trailing_tray(
+                &self.settings.dock_item_order,
+                &drag.visible,
+                moved,
+                insertion,
+            )
+        };
         let animate = self.animations_effective();
         let mut centers = self
             .content_order_drag

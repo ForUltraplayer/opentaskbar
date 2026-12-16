@@ -2481,6 +2481,39 @@ fn tray_group_cell_resolves_between_the_saved_widgets() {
 }
 
 #[test]
+fn tray_group_does_not_move_when_reordering_other_content() {
+    assert!(!can_reorder_content_item(
+        ContentItem::Widget(0),
+        ContentItem::Tray
+    ));
+    assert!(!can_reorder_content_item(
+        ContentItem::App(0),
+        ContentItem::Tray
+    ));
+    assert!(can_reorder_content_item(
+        ContentItem::Tray,
+        ContentItem::Widget(0)
+    ));
+    assert!(can_reorder_content_item(
+        ContentItem::Tray,
+        ContentItem::Tray
+    ));
+}
+
+#[test]
+fn widget_drag_keeps_trailing_tray_after_the_reordered_widgets() {
+    let saved = ["widget:Clock", "widget:Master", "widget:Time", "tray-group"].map(str::to_owned);
+    let visible = ["widget:Clock", "widget:Master", "widget:Time"].map(str::to_owned);
+    let moved =
+        move_content_token_before_trailing_tray(&saved, &visible, "widget:Master", visible.len());
+
+    assert_eq!(
+        moved,
+        ["widget:Clock", "widget:Time", "widget:Master", "tray-group"]
+    );
+}
+
+#[test]
 fn urgent_window_snapshots_force_a_fresh_pass() {
     assert_eq!(window_snapshot_max_age(true), None);
     assert_eq!(
