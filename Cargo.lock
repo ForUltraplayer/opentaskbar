@@ -2070,7 +2070,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "opentaskbar-app"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "base64",
  "embed-resource",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-core"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "serde",
  "serde_json",
@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-design"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "gpui",
  "image",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-platform"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "base64",
  "cc",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-settings"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "gpui",
  "gpui_platform_windows",
@@ -2158,7 +2158,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-shell"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "cc",
  "opentaskbar-core",
@@ -2168,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-ui"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "gpui",
  "image",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-widgets"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "image",
  "opentaskbar-core",
@@ -2200,7 +2200,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-widgets-ui"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "base64",
  "image",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "opentaskbar-xtask"
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 dependencies = [
  "cc",
  "dunce",

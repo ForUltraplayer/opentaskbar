@@ -1025,7 +1025,7 @@ impl WidgetRuntime {
                     i64::from(settings.wireless_battery_low_threshold.max(0)),
                 )
                 .max(0) as u32;
-                let devices: Vec<(telemetry::BluetoothDeviceKind, u32, bool, bool)> = self
+                let devices: Vec<(telemetry::BluetoothDeviceKind, u32, bool, bool, bool)> = self
                     .bt_battery
                     .lock()
                     .ok()
@@ -1045,6 +1045,7 @@ impl WidgetRuntime {
                                     d.percent,
                                     live && low_threshold > 0 && d.percent <= low_threshold,
                                     live && d.charging,
+                                    !live,
                                 )
                             })
                             .collect()
@@ -2872,6 +2873,34 @@ mod chip_behavior_tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].0, BluetoothDeviceKind::Mouse);
         assert_eq!(devices[0].1, 82);
+    }
+
+    #[test]
+    fn bluetooth_chip_marks_retained_failed_scan_values_as_stale() {
+        let runtime = WidgetRuntime::default();
+        {
+            let mut cache = runtime.bt_battery.lock().unwrap();
+            let mut device = BluetoothBatteryDevice::new(
+                "bt:AABBCCDDEEFF".to_owned(),
+                "Headphones".to_owned(),
+                42,
+                BluetoothDeviceKind::Headphones,
+            );
+            device.connected = false;
+            device.stale = true;
+            cache.devices.push(device);
+        }
+
+        let WidgetChipSpec::Bluetooth { devices } =
+            runtime.chip_spec("bluetoothbattery", &DockSettings::default(), true)
+        else {
+            panic!("expected Bluetooth chip");
+        };
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            devices[0],
+            (BluetoothDeviceKind::Headphones, 42, false, false, true)
+        );
     }
 
     #[test]

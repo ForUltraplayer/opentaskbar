@@ -191,6 +191,14 @@ fn team_b_dark_gradient(spec: &FlyoutSpec) -> GradientSpec {
     }
 }
 
+fn team_b_surface_alpha(glass_mode: bool, glass_tint_alpha: f32) -> f32 {
+    if glass_mode {
+        glass_tint_alpha.clamp(0.0, 0.65)
+    } else {
+        1.0
+    }
+}
+
 fn lerp_channel(a: u8, b: u8, t: f32) -> u8 {
     (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
 }
@@ -239,13 +247,7 @@ pub(crate) fn paint_team_b_surface(
     }
 
     let grad = team_b_dark_gradient(spec);
-    let alpha = if !border.glass_mode {
-        1.0
-    } else if use_spatial_glass {
-        if is_dark { 0.84 } else { 0.88 }
-    } else {
-        border.glass_tint_alpha.clamp(0.76, 0.94)
-    };
+    let alpha = team_b_surface_alpha(border.glass_mode, border.glass_tint_alpha);
     let d2d_stops: Vec<D2D1_GRADIENT_STOP> = grad
         .stops
         .iter()
@@ -2498,5 +2500,18 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::team_b_surface_alpha;
+
+    #[test]
+    fn glass_surface_uses_configured_transparency_in_every_presentation_path() {
+        assert_eq!(team_b_surface_alpha(true, 0.12), 0.12);
+        assert_eq!(team_b_surface_alpha(true, 0.18), 0.18);
+        assert_eq!(team_b_surface_alpha(true, 1.0), 0.65);
+        assert_eq!(team_b_surface_alpha(false, 0.12), 1.0);
     }
 }

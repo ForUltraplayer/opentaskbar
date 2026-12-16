@@ -351,10 +351,9 @@ pub fn widget_shrink_factors(
         let widget_scale = match id {
             "clock" => scale.max(clock_min_width_dips * widget_fit_scale / width),
             "stopwatch" => scale.max(crate::widgets::STOPWATCH_MIN_WIDTH_DIPS / width),
-            // The audio chip has no abbreviated state. Preserve enough room for its
-            // speaker glyph and percentage label instead of clipping the label at
-            // the generic overflow scale.
-            "audio" => scale.max(0.90),
+            // These chips have no abbreviated state. Keep their glyphs and counts at
+            // the same minimum scale as the audio readout instead of clipping them.
+            "audio" | "dev_github_notifications" => scale.max(0.90),
             "quicksettings" => {
                 scale.max(layout::QUICK_SETTINGS_MIN_WIDTH_DIPS * widget_fit_scale / width)
             }
@@ -417,6 +416,20 @@ fn quick_settings_overflow_respects_compact_width_at_each_dock_scale() {
             widget_shrink_factors(&[("quicksettings", compact_width)], 100.0, 10, fit, 0.0);
         assert_eq!(scales.len(), 0);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn github_pr_issues_keeps_the_audio_minimum_width_when_dock_overflows() {
+    let scales = widget_shrink_factors(
+        &[("audio", 84.0), ("dev_github_notifications", 84.0)],
+        1_000.0,
+        0,
+        1.0,
+        0.0,
+    );
+    assert_eq!(scales["audio"], 0.90);
+    assert_eq!(scales["dev_github_notifications"], 0.90);
 }
 
 #[cfg(test)]

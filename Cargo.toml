@@ -17,7 +17,7 @@ members = [
 # Use X.Y.Z-dev for development or X.Y.Z-stable for stable releases.
 # Development release tags are derived from Git HEAD, not a manually bumped counter.
 # Bump the numeric base here and in packaging/msix/AppxManifest.Rust.xml together.
-version = "0.3.5-stable"
+version = "0.3.6-stable"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"

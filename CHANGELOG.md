@@ -4,7 +4,13 @@ All notable changes to the Rust workspace are recorded here. Versions follow the
 `version` in the root `Cargo.toml`; the release tag and the MSIX identity are
 gated against it by `cargo xtask gate version`.
 
-## Unreleased
+## 0.3.6-stable
+
+### Widgets and flyouts
+
+- Bluetooth battery values retained after a failed refresh now appear subdued, making cached readings distinct from live device status.
+- GitHub PR & Issues keeps the audio widget's minimum width when the dock is crowded and has slightly wider count spacing.
+- Redesigned flyouts now respect the configured glass transparency instead of forcing a mostly opaque gradient layer.
 
 ### Settings
 

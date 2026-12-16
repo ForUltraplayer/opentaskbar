@@ -433,10 +433,11 @@ pub enum WidgetChipSpec {
     },
     /// `BluetoothBatteryWidget.cs`: horizontal connected device tiles (`device-kind icon + %`) or centered `—`
     Bluetooth {
-        /// `(kind, percent, low_warning, full_charge)`
+        /// `(kind, percent, low_warning, full_charge, stale)`
         devices: Vec<(
             opentaskbar_widgets::telemetry::BluetoothDeviceKind,
             u32,
+            bool,
             bool,
             bool,
         )>,
@@ -1031,7 +1032,7 @@ impl WidgetChipSpec {
             ],
             Self::Bluetooth { devices } => devices
                 .iter()
-                .map(|(kind, percent, _, _)| {
+                .map(|(kind, percent, _, _, _)| {
                     line(
                         "WidgetDetailDevice",
                         format!(
@@ -1567,7 +1568,7 @@ pub fn stream_offline_count_label(
 // Content-sized count chip layout geometry (equal leading and trailing padding).
 // ---------------------------------------------------------------------------
 
-pub const PR_ISSUES_PAD: f32 = 10.0;
+pub const PR_ISSUES_PAD: f32 = 13.0;
 pub const PR_ISSUES_ICON: f32 = 12.0;
 pub const PR_ISSUES_ICON_GAP: f32 = 4.0;
 pub const PR_ISSUES_DIV_GAP: f32 = 7.0;

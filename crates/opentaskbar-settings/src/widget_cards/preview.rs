@@ -506,10 +506,12 @@ fn with_preview_fixtures(
                 84,
                 false,
                 false,
+                false,
             ));
             devices.push((
                 widgets::telemetry::BluetoothDeviceKind::Generic,
                 62,
+                false,
                 false,
                 false,
             ));
@@ -945,10 +947,12 @@ mod tests {
                     84,
                     false,
                     false,
+                    false,
                 ),
                 (
                     widgets::telemetry::BluetoothDeviceKind::Generic,
                     62,
+                    false,
                     false,
                     false,
                 ),

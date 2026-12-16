@@ -404,7 +404,7 @@ fn vertical_widget_summary(
         ),
         WidgetChipSpec::Bluetooth { devices } => devices.first().map_or_else(
             || (unavailable(), String::new(), None),
-            |(kind, percent, _, _)| {
+            |(kind, percent, _, _, _)| {
                 (
                     crate::widgets::format_percent(*percent),
                     crate::widgets::telemetry::bluetooth_kind_label(*kind).clone(),
@@ -3380,23 +3380,39 @@ impl DcompEngine {
                         let count = devices.len();
                         let em = if is_dark { (0x34, 0xd3, 0x99) } else { (0x05, 0x96, 0x69) };
                         let bar_y = (height_dips - 6.0).max(height_dips * 0.78);
-                        for (i, (kind, pct, low, charging)) in
+                        for (i, (kind, pct, low, charging, stale)) in
                             devices.iter().take(crate::widgets::BLUETOOTH_MAX_TILES).enumerate()
                         {
                             let (tx, tile_w) = crate::widgets::bluetooth_tile_span(width_dips, count, i);
                             if i > 0 {
                                 draw_vdiv(tx - 1.5, 18.0);
                             }
-                            let bar_col = if *low { pal.warning } else if *charging { em } else { pal.accent };
+                            let bar_col = if *stale {
+                                pal.text_secondary
+                            } else if *low {
+                                pal.warning
+                            } else if *charging {
+                                em
+                            } else {
+                                pal.accent
+                            };
                             draw_glyph(
                                 kind.fluent_glyph(),
                                 rect(tx + 2.0, cy - 9.0, tx + 17.0, cy + 6.0),
                                 13.5,
-                                if *low { pal.warning } else { pal.text_secondary },
-                                0.94,
+                                if *low && !*stale { pal.warning } else { pal.text_secondary },
+                                if *stale { 0.62 } else { 0.94 },
                             )?;
-                            let val_col = if *low { pal.warning } else if *charging { em } else { pal.text_primary };
-                            let vb = dc.CreateSolidColorBrush(&color_rgba(val_col.0, val_col.1, val_col.2, 0.98), None)?;
+                            let val_col = if *stale {
+                                pal.text_secondary
+                            } else if *low {
+                                pal.warning
+                            } else if *charging {
+                                em
+                            } else {
+                                pal.text_primary
+                            };
+                            let vb = dc.CreateSolidColorBrush(&color_rgba(val_col.0, val_col.1, val_col.2, if *stale { 0.72 } else { 0.98 }), None)?;
                             let pct_str = crate::widgets::format_percent(*pct);
                             let show_bolt = *charging && tile_w >= 62.0;
                             let pct_l = tx + 18.0;
@@ -3424,7 +3440,7 @@ impl DcompEngine {
                                 1.5,
                                 &tr_brush,
                                 bar_col,
-                                0.95,
+                                if *stale { 0.45 } else { 0.95 },
                             )?;
                         }
                     }
