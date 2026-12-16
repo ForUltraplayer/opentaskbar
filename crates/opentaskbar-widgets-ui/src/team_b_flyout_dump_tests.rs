@@ -315,16 +315,291 @@ fn team_b_all_11_panels_render_native_bgra_offscreen() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Native Direct2D offscreen dump for all 11 Team B panels in Turkish (`tr-TR`)
-/// saved to `C:/AIS/OpenTaskbar/artifacts-pool-d/flyouts-B-html-final`.
+fn dump_service_panels(dir: &std::path::Path) {
+    use crate::{
+        CryptoAssetDisplay, CryptoDisplay, CurrencyDisplay, EmailActivityDisplay,
+        GitHubActivityDisplay, GitStatusDisplay, StockMarketDisplay,
+    };
+    let settings = DockSettings::default();
+
+    let weather = telemetry::WeatherCache {
+        city: "İstanbul".to_owned(),
+        temp_c: "7°C".to_owned(),
+        temp_c_val: Some(7.0),
+        condition: "Bulutlu".to_owned(),
+        kind: telemetry::WeatherKind::Cloudy,
+        feels_like: "5°C".to_owned(),
+        feels_like_c_val: Some(5.0),
+        humidity: "%74".to_owned(),
+        wind: "7 km/sa".to_owned(),
+        wind_kmh_val: Some(7.0),
+        today_hi_c: Some(9.0),
+        today_lo_c: Some(1.0),
+        forecast_days: ["Çarşamba", "Perşembe", "Cuma"]
+            .map(|d| (d.to_owned(), String::new(), String::new()))
+            .to_vec(),
+        forecast_hi_lo_c: vec![
+            (Some(6.0), Some(1.0)),
+            (Some(8.0), Some(0.0)),
+            (Some(11.0), Some(2.0)),
+        ],
+        forecast_kinds: vec![
+            telemetry::WeatherKind::Cloudy,
+            telemetry::WeatherKind::Clear,
+            telemetry::WeatherKind::Cloudy,
+        ],
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "weather.png",
+        &WidgetRuntime::weather_spec(&weather, &settings, true),
+        true,
+    );
+
+    let asset = |symbol: &str, price: &str, change: &str, up: bool| CryptoAssetDisplay {
+        symbol: symbol.to_owned(),
+        pair: format!("{symbol} / USD"),
+        price: Some(price.to_owned()),
+        change: Some(change.to_owned()),
+        change_positive: Some(up),
+        day_change: Some(change.to_owned()),
+        status_key: "",
+    };
+    let series = |values: &[f32]| values.iter().map(|&v| Some(v)).collect::<Vec<_>>();
+    let crypto = CryptoDisplay {
+        symbol: "BTC".to_owned(),
+        pair: "BTC / USD".to_owned(),
+        price: Some("$44.888,40".to_owned()),
+        change: Some("−%4,12".to_owned()),
+        period_label: "24 saat".to_owned(),
+        history: series(&[
+            59., 58., 59., 56., 60., 58., 54., 56., 58., 54., 51., 34., 40., 39., 36., 32., 31.,
+            24., 20., 14., 5., 11., 17., 24.,
+        ]),
+        watchlist: vec![
+            asset("ETH", "$1.373,26", "−%5,98", false),
+            asset("SOL", "$83,14", "+%1,62", true),
+        ],
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "crypto.png",
+        &WidgetRuntime::crypto_spec(&crypto, true),
+        true,
+    );
+
+    let currency = CurrencyDisplay {
+        pair: "USD / TRY".to_owned(),
+        base: "USD".to_owned(),
+        quote: "TRY".to_owned(),
+        rate: Some("51,2315".to_owned()),
+        rate_value: Some(51.2315),
+        change: Some("+%0,05".to_owned()),
+        change_positive: true,
+        published_on: Some("14 Aralık 2026".to_owned()),
+        high_30d: Some("51,2315".to_owned()),
+        low_30d: Some("49,9974".to_owned()),
+        history: series(&[
+            4., 5., 10., 11., 14., 15., 21., 22., 24., 26., 32., 34., 36., 37., 43., 44., 45., 46.,
+            52., 53., 54., 56., 62.,
+        ]),
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "currency.png",
+        &WidgetRuntime::currency_spec(&currency, true),
+        true,
+    );
+
+    let stock = StockMarketDisplay {
+        symbol: "ACME".to_owned(),
+        exchange: "Acme Corp".to_owned(),
+        currency: Some("USD".to_owned()),
+        price: Some("$423,58".to_owned()),
+        change: Some("+%1,32".to_owned()),
+        change_positive: true,
+        candles: [
+            8., 16., 12., 23., 24., 17., 29., 27., 40., 37., 50., 44., 50., 58.,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| telemetry::StockCandle {
+            timestamp_unix: i as u64,
+            open: v,
+            high: v,
+            low: v,
+            close: v,
+        })
+        .collect(),
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "stockmarket.png",
+        &WidgetRuntime::stock_market_spec(&stock, true),
+        true,
+    );
+
+    let runtime = WidgetRuntime::default();
+    if let Ok(mut cache) = runtime.analytics.lock() {
+        cache.providers.insert(
+            "dev_plausible",
+            telemetry::AnalyticsSnapshot {
+                primary_count: Some(3014),
+                trend_pct: Some(20.4),
+                sources: vec![
+                    ("Doğrudan".to_owned(), 48),
+                    ("Arama".to_owned(), 33),
+                    ("Sosyal".to_owned(), 19),
+                ],
+                daily: [296, 355, 327, 510, 456, 386, 484]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, count)| telemetry::AnalyticsDailyPoint {
+                        date: format!("2026-12-{:02}", 9 + i),
+                        count,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        );
+    }
+    save_spec_png(
+        dir,
+        "analytics.png",
+        &runtime.build_analytics_spec("dev_plausible", &settings, true),
+        true,
+    );
+
+    let git = GitStatusDisplay {
+        repository_name: Some("OpenTaskbar".to_owned()),
+        branch: Some("master".to_owned()),
+        ahead: Some(0),
+        behind: Some(0),
+        changed_files: Some(0),
+        last_commit_sha: Some("7d615e75".to_owned()),
+        last_commit_subject: Some(
+            "feat(flyout): unify all dock widget popups onto the single Dock Flyout with 14 DIP corners"
+                .to_owned(),
+        ),
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "gitstatus.png",
+        &runtime.git_status_spec(&git, &settings, true),
+        true,
+    );
+
+    let activity = GitHubActivityDisplay {
+        repository: Some("example/project".to_owned()),
+        account_login: Some("example".to_owned()),
+        open_pull_requests: Some(2),
+        open_issues: Some(1),
+        reviews_requested: Some(1),
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "githubactivity.png",
+        &runtime.github_activity_spec(&activity, &settings, true),
+        true,
+    );
+
+    let mut heat_blocks = Vec::new();
+    crate::developer::build_flyout_blocks(
+        &telemetry::DeveloperData::GitHubActivity {
+            login: "example".to_owned(),
+            today: 3,
+            week: 21,
+            month: 64,
+            year: 912,
+            streak: 5,
+            dock_cells: [1; telemetry::HEATMAP_DOCK_DAYS],
+            flyout_cells: (0..telemetry::HEATMAP_FLYOUT_DAYS)
+                .map(|i| ((i * 7 + i / 7) % 5) as u8)
+                .collect(),
+            flyout_total: 172,
+            island_cells: vec![1; telemetry::HEATMAP_ISLAND_DAYS],
+            island_start_day: 20_000,
+        },
+        crate::developer::DeveloperFlyoutState::default(),
+        &mut heat_blocks,
+    );
+    let heat = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 360.0,
+        blocks: heat_blocks,
+    };
+    save_spec_png(dir, "contributionmap.png", &heat, true);
+
+    let email = EmailActivityDisplay {
+        total_unread: Some(3),
+        accounts: vec![telemetry::EmailAccountSnapshot {
+            address: "ornek@example.com".to_owned(),
+            provider: telemetry::EmailProvider::default(),
+            unread_count: Some(3),
+            state: telemetry::EmailAccountState::default(),
+            stale: false,
+        }],
+        ..Default::default()
+    };
+    save_spec_png(
+        dir,
+        "email.png",
+        &runtime.email_activity_spec("email", &email, &settings, true),
+        true,
+    );
+
+    let awake = crate::awake::AwakeSnapshot {
+        mood: opentaskbar_ui::atmosphere::CaffeineMood::Off,
+        remaining_secs: None,
+        preset_minutes: None,
+        keep_display: true,
+        default_minutes: 60,
+    };
+    save_spec_png(
+        dir,
+        "awake.png",
+        &crate::awake::build_awake_flyout(&awake, false),
+        true,
+    );
+
+    let layouts = [
+        (1, "TR".to_owned(), "Türkçe (Türkiye)".to_owned()),
+        (2, "EN".to_owned(), "İngilizce (ABD)".to_owned()),
+    ];
+    let mut keyboard = runtime.keyboard_flyout_spec(&layouts, true);
+    for block in &mut keyboard.blocks {
+        if let FlyoutBlock::Gallery {
+            item: opentaskbar_ui::flyout::GalleryItem::Button { pressed, .. },
+            ..
+        } = block
+        {
+            *pressed = true;
+            break;
+        }
+    }
+    save_spec_png(dir, "keyboard.png", &keyboard, true);
+}
+
+/// Native Direct2D offscreen dump of the gallery panels in Turkish (`tr-TR`), for side-by-side
+/// comparison with the design. Writes to `OPENTASKBAR_PARITY_PNG_DIR`.
 #[test]
-#[ignore = "writes visual comparison PNGs to C:/AIS/OpenTaskbar/artifacts-pool-d/flyouts-B-html-final"]
-fn dump_team_b_html_final_pngs() {
+#[ignore = "writes visual comparison PNGs; run explicitly with OPENTASKBAR_PARITY_PNG_DIR set"]
+fn dump_gallery_parity_pngs() {
+    let Some(out_dir) = std::env::var_os("OPENTASKBAR_PARITY_PNG_DIR").map(PathBuf::from) else {
+        return;
+    };
     let prev_lang = loc::language().to_owned();
     loc::set_language("tr-TR");
-
-    let out_dir = PathBuf::from(r"C:\AIS\OpenTaskbar\artifacts-pool-d\flyouts-B-html-final");
-    std::fs::create_dir_all(&out_dir).expect("create flyouts-B-html-final dir");
+    std::fs::create_dir_all(&out_dir).expect("create PNG output dir");
+    dump_service_panels(&out_dir);
 
     let settings = DockSettings::default();
 

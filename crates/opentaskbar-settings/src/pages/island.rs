@@ -674,6 +674,35 @@ impl SettingsView {
                         cx,
                     )
                     .into_any_element(),
+                    disabled_hint(
+                        SharedString::from("hint-island-click-through"),
+                        t,
+                        di_disabled,
+                        loc::t_fmt(
+                            "DisabledReasonEnableAbove",
+                            &[&loc::t("DynamicIslandEnable")],
+                        ),
+                        self.setting_row(
+                            Some("DynamicIslandClickThrough"),
+                            t,
+                            Some("\u{E962}"),
+                            loc::t("DynamicIslandClickThrough"),
+                            Some(loc::t("DynamicIslandClickThroughDescription").into()),
+                            self.bool_switch(
+                                "di-click-through",
+                                t,
+                                BoolSwitchBinding::Field {
+                                    checked: self.settings.dynamic_island_click_through,
+                                    field: |s| &mut s.dynamic_island_click_through,
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
+                        ),
+                        self.disabled_hint_state(),
+                        cx,
+                    )
+                    .into_any_element(),
                 ],
             ),
             setting_section(loc::t("Appearance"), appearance_rows),

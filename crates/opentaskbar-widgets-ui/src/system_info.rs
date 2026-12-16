@@ -72,16 +72,6 @@ impl SystemInfo {
             gpus: read_gpus(),
         }
     }
-
-    /// Preferred GPU display name for the System Stats card: picks the first
-    /// discrete adapter when present, otherwise the first non-empty GPU name.
-    pub fn primary_gpu_name(&self) -> Option<&str> {
-        self.gpus
-            .iter()
-            .find(|gpu| gpu.kind == GpuKind::Discrete && !gpu.name.is_empty())
-            .or_else(|| self.gpus.iter().find(|gpu| !gpu.name.is_empty()))
-            .map(|gpu| gpu.name.as_str())
-    }
 }
 
 /// Drops trademark marks and repeated spaces from a hardware name.

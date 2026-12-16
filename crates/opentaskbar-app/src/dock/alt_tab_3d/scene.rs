@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::{Duration, Instant};
 
-use crate::design::{self, d2d::d2d_rect as rect};
+use crate::design;
 use crate::dock::dcomp::{DcompEngine, VisualNode, color_rgba, rrect};
 use crate::platform::icon_cache::{self, RawIcon};
 use opentaskbar_core::settings::AltTabStyle;
@@ -15,8 +15,7 @@ use windows::Win32::Graphics::DirectComposition::{
     IDCompositionMatrixTransform3D, IDCompositionSurface, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,

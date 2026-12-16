@@ -28,24 +28,8 @@ fn bgra_to_rgba_image(width: u32, height: u32, bgra: &[u8]) -> Result<image::Rgb
         .ok_or_else(|| format!("invalid RGBA dimensions {width}x{height}"))
 }
 
-fn synthetic_app_icon(rgb: (u8, u8, u8)) -> FlyoutIcon {
-    let (w, h) = (24u32, 24u32);
-    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let dx = x as f32 - 11.5;
-            let dy = y as f32 - 11.5;
-            let inside = dx * dx + dy * dy <= 10.5 * 10.5;
-            let alpha = if inside { 255 } else { 0 };
-            bgra.extend_from_slice(&[rgb.2, rgb.1, rgb.0, alpha]);
-        }
-    }
-    FlyoutIcon {
-        width: w,
-        height: h,
-        bgra,
-    }
-}
+#[path = "support/process_icons.rs"]
+mod process_icons;
 
 fn synthetic_thumb(top: (u8, u8, u8), bottom: (u8, u8, u8)) -> Arc<FlyoutIcon> {
     let (w, h) = (86u32, 62u32);
@@ -67,7 +51,11 @@ fn synthetic_thumb(top: (u8, u8, u8), bottom: (u8, u8, u8)) -> Arc<FlyoutIcon> {
 }
 
 fn render_and_maybe_dump(name: &str, spec: &FlyoutSpec, is_dark: bool) -> Result<(), String> {
-    let Some((w, h, bgra)) = render_flyout_spec_bgra(spec, is_dark, 1.5) else {
+    let dump_dir = std::env::var("OPENTASKBAR_DUMP_FLYOUTS_C")
+        .ok()
+        .filter(|dir| !dir.trim().is_empty());
+    let dpi = if dump_dir.is_some() { 1.0 } else { 1.5 };
+    let Some((w, h, bgra)) = render_flyout_spec_bgra(spec, is_dark, dpi) else {
         return Err(format!("offscreen D2D render failed for {name}"));
     };
     assert_ne!(w, 0);
@@ -75,9 +63,7 @@ fn render_and_maybe_dump(name: &str, spec: &FlyoutSpec, is_dark: bool) -> Result
     assert_eq!(bgra.len(), (w * h * 4) as usize);
     assert!(bgra.iter().any(|&b| b != 0), "blank surface for {name}");
 
-    if let Ok(dir) = std::env::var("OPENTASKBAR_DUMP_FLYOUTS_C")
-        && !dir.trim().is_empty()
-    {
+    if let Some(dir) = dump_dir {
         let out_dir = PathBuf::from(dir);
         std::fs::create_dir_all(&out_dir)
             .map_err(|err| format!("failed to create dump dir: {err}"))?;
@@ -98,7 +84,7 @@ fn quick_settings_fixture(is_dark: bool) -> FlyoutSpec {
         atmosphere: None,
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks: vec![
             FlyoutBlock::PanelHeader {
                 glyph: 0xE713,
@@ -174,7 +160,7 @@ fn quick_settings_fixture(is_dark: bool) -> FlyoutSpec {
                     active: false,
                 },
             ]),
-            FlyoutBlock::Spacer(4.0),
+            FlyoutBlock::Spacer(12.0),
             FlyoutBlock::InlineSlider {
                 id: 10,
                 glyph: 0xE706,
@@ -183,7 +169,7 @@ fn quick_settings_fixture(is_dark: bool) -> FlyoutSpec {
                 ratio: 1.0,
                 enabled: true,
             },
-            FlyoutBlock::Spacer(4.0),
+            FlyoutBlock::Spacer(10.0),
             FlyoutBlock::FullWidthButton {
                 id: 30,
                 label: loc::t("QuickOpenAudioMixer"),
@@ -216,14 +202,15 @@ fn wifi_fixture(expanded_connected: bool) -> FlyoutSpec {
         },
     ];
     if expanded_connected {
-        blocks.push(FlyoutBlock::Spacer(4.0));
+        blocks.push(FlyoutBlock::Spacer(8.0));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(304, loc::t("Cancel"), false),
-            FlyoutButton::new(305, loc::t("QuickDisconnect"), true),
+            FlyoutButton::new(304, loc::t("QuickCancel"), false),
+            FlyoutButton::new(305, loc::t("QuickDisconnect"), true).with_tone((0xa6, 0xcb, 0xff)),
         ]));
     }
-    blocks.push(FlyoutBlock::Spacer(4.0));
+    blocks.push(FlyoutBlock::Spacer(12.0));
     blocks.push(FlyoutBlock::Note(loc::t("QuickAvailableNetworks")));
+    blocks.push(FlyoutBlock::Spacer(6.0));
     for (i, (ssid, bars, sec, detail)) in [
         ("Salon", 5u8, true, "5 GHz · WPA2".to_owned()),
         (
@@ -252,7 +239,7 @@ fn wifi_fixture(expanded_connected: bool) -> FlyoutSpec {
         atmosphere: Some(SurfaceAtmosphere::QuickNetworkWifi),
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks,
     }
 }
@@ -263,7 +250,7 @@ fn bluetooth_fixture() -> FlyoutSpec {
         atmosphere: Some(SurfaceAtmosphere::QuickNetworkBluetooth),
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks: vec![
             FlyoutBlock::RadioHeader {
                 back_id: Some(10),
@@ -275,6 +262,7 @@ fn bluetooth_fixture() -> FlyoutSpec {
                 accent: blue,
             },
             FlyoutBlock::Note(loc::t("QuickBluetoothConnectedDevices")),
+            FlyoutBlock::Spacer(7.0),
             FlyoutBlock::BluetoothPeerRow {
                 id: 200,
                 name: "Stüdyo Kulaklık".to_owned(),
@@ -293,8 +281,9 @@ fn bluetooth_fixture() -> FlyoutSpec {
                 connected: true,
                 expanded: false,
             },
-            FlyoutBlock::Spacer(4.0),
+            FlyoutBlock::Spacer(9.0),
             FlyoutBlock::Note(loc::t("BluetoothDevices")),
+            FlyoutBlock::Spacer(7.0),
             FlyoutBlock::BluetoothPeerRow {
                 id: 202,
                 name: "Mekanik Klavye".to_owned(),
@@ -313,7 +302,7 @@ fn bluetooth_fixture() -> FlyoutSpec {
                 connected: false,
                 expanded: false,
             },
-            FlyoutBlock::Spacer(8.0),
+            FlyoutBlock::Spacer(12.0),
             FlyoutBlock::FullWidthButton {
                 id: 302,
                 label: loc::t("QuickBluetoothAddDevice"),
@@ -324,16 +313,19 @@ fn bluetooth_fixture() -> FlyoutSpec {
 }
 
 fn audio_fixture() -> FlyoutSpec {
+    let mut icons = std::env::var_os("OPENTASKBAR_DUMP_FLYOUTS_C")
+        .into_iter()
+        .flat_map(|_| process_icons::review_icons(4));
     FlyoutSpec {
         atmosphere: Some(SurfaceAtmosphere::Audio(AudioMood::Balanced)),
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks: vec![
             FlyoutBlock::PanelHeader {
                 glyph: 0xE767,
                 glyph_color: (0xa6, 0xcb, 0xff),
-                title: loc::t("WidgetAudio"),
+                title: loc::t("AudioMixerTitle"),
                 subtitle: None,
                 action_id: None,
                 action_glyph: None,
@@ -362,10 +354,12 @@ fn audio_fixture() -> FlyoutSpec {
                 compact: false,
             },
             FlyoutBlock::Separator,
+            FlyoutBlock::Spacer(6.0),
             FlyoutBlock::StatRow {
                 label: loc::t("AudioApps"),
                 value: String::new(),
             },
+            FlyoutBlock::Spacer(14.0),
             FlyoutBlock::AudioSliderSection {
                 label: String::new(),
                 device_name: "Web Tarayıcı".to_owned(),
@@ -374,7 +368,7 @@ fn audio_fixture() -> FlyoutSpec {
                 muted: false,
                 mute_id: 100,
                 slider_id: 101,
-                icon: Some(synthetic_app_icon((0x3b, 0x82, 0xf6))),
+                icon: icons.next(),
                 compact: true,
             },
             FlyoutBlock::AudioSliderSection {
@@ -385,7 +379,7 @@ fn audio_fixture() -> FlyoutSpec {
                 muted: false,
                 mute_id: 102,
                 slider_id: 103,
-                icon: Some(synthetic_app_icon((0x22, 0xc5, 0x5e))),
+                icon: icons.next(),
                 compact: true,
             },
             FlyoutBlock::AudioSliderSection {
@@ -396,7 +390,7 @@ fn audio_fixture() -> FlyoutSpec {
                 muted: true,
                 mute_id: 104,
                 slider_id: 105,
-                icon: Some(synthetic_app_icon((0x47, 0x55, 0x69))),
+                icon: icons.next(),
                 compact: true,
             },
             FlyoutBlock::AudioSliderSection {
@@ -407,7 +401,7 @@ fn audio_fixture() -> FlyoutSpec {
                 muted: false,
                 mute_id: 106,
                 slider_id: 107,
-                icon: Some(synthetic_app_icon((0x63, 0x66, 0xf1))),
+                icon: icons.next(),
                 compact: true,
             },
         ],
@@ -444,6 +438,7 @@ fn clipboard_fixture(with_enlarged_preview: bool) -> FlyoutSpec {
             max: 0.0,
         },
         FlyoutBlock::Note(format!("{} (4)", loc::t("ClipboardImage"))),
+        FlyoutBlock::Spacer(6.0),
         FlyoutBlock::ImageStrip(vec![
             ImageStripItem {
                 id: 4000,
@@ -473,24 +468,10 @@ fn clipboard_fixture(with_enlarged_preview: bool) -> FlyoutSpec {
     ];
     if with_enlarged_preview {
         let preview = synthetic_thumb((0x38, 0x74, 0xa8), (0x1b, 0x3b, 0x59));
-        blocks.push(FlyoutBlock::Spacer(4.0));
-        blocks.push(FlyoutBlock::Image {
-            glyph: 0xE91B,
-            path: None,
-            pixels: Some(Arc::new((
-                preview.width,
-                preview.height,
-                preview.bgra.clone(),
-            ))),
-            size_dips: 160.0,
-            centered: true,
-        });
-        blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(4100, loc::t("ClipboardCopyImage"), true),
-            FlyoutButton::new(4101, loc::t("Cancel"), false),
-        ]));
+        blocks.push(FlyoutBlock::Spacer(9.0));
+        blocks.push(FlyoutBlock::ClipboardPreview(preview));
     }
-    blocks.push(FlyoutBlock::Spacer(6.0));
+    blocks.push(FlyoutBlock::Spacer(15.0));
     blocks.push(FlyoutBlock::Note(format!(
         "{} ({})",
         loc::t("ClipboardText"),
@@ -519,7 +500,7 @@ fn clipboard_fixture(with_enlarged_preview: bool) -> FlyoutSpec {
         atmosphere: None,
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks,
     }
 }
@@ -541,7 +522,7 @@ fn file_drop_fixture(populated: bool) -> FlyoutSpec {
         },
     ];
     if populated {
-        blocks.push(FlyoutBlock::Spacer(6.0));
+        blocks.push(FlyoutBlock::Spacer(16.0));
         let remove = loc::t("FileDropRemove");
         for (idx, (path, name, sz)) in [
             (r"C:\Projeler\sunum.pdf", "sunum.pdf", "2.4 MB"),
@@ -568,7 +549,7 @@ fn file_drop_fixture(populated: bool) -> FlyoutSpec {
         atmosphere: None,
         title: String::new(),
         subtitle: None,
-        width_dips: 360.0,
+        width_dips: 380.0,
         blocks,
     }
 }

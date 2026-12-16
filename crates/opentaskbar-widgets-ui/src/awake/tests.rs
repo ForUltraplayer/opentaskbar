@@ -166,39 +166,41 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
     let selected = |spec: &FlyoutSpec| -> Vec<u32> {
         spec.blocks
             .iter()
-            .filter_map(|block| match block {
-                FlyoutBlock::ButtonBar(buttons)
-                    if buttons
+            .find_map(|block| match block {
+                FlyoutBlock::Gallery {
+                    item: opentaskbar_ui::flyout::GalleryItem::SelectRow { select, .. },
+                    ..
+                } => Some(
+                    select
+                        .options
                         .iter()
-                        .any(|FlyoutButton { id, .. }| *id >= AWAKE_ACTION_PRESET_BASE) =>
-                {
-                    Some(
-                        buttons
-                            .iter()
-                            .filter(|button| button.primary)
-                            .filter_map(|FlyoutButton { id, .. }| preset_for_action(*id))
-                            .collect::<Vec<_>>(),
-                    )
-                }
+                        .filter(|(_, _, chosen)| *chosen)
+                        .filter_map(|(id, _, _)| preset_for_action(*id))
+                        .collect(),
+                ),
                 _ => None,
             })
-            .flatten()
-            .collect()
+            .unwrap_or_default()
     };
-    let has_extend = |spec: &FlyoutSpec| {
+    let toggle_pressed = |spec: &FlyoutSpec| {
         spec.blocks.iter().any(|block| {
-            matches!(block, FlyoutBlock::ButtonBar(buttons)
-                if buttons.iter().any(|FlyoutButton { id, .. }| *id == AWAKE_ACTION_EXTEND))
+            matches!(
+                block,
+                FlyoutBlock::Gallery {
+                    item: opentaskbar_ui::flyout::GalleryItem::Button {
+                        id: AWAKE_ACTION_TOGGLE,
+                        pressed: true,
+                        ..
+                    },
+                    ..
+                }
+            )
         })
     };
 
-    let off = build_awake_flyout(&base, true);
-    assert_eq!(
-        off.atmosphere,
-        Some(SurfaceAtmosphere::Caffeine(CaffeineMood::Off))
-    );
+    let off = build_awake_flyout(&base, false);
     assert_eq!(selected(&off), vec![60]);
-    assert!(!has_extend(&off));
+    assert!(!toggle_pressed(&off));
 
     let timed = AwakeSnapshot {
         mood: CaffeineMood::ActiveTimed,
@@ -208,7 +210,7 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
     };
     let spec = build_awake_flyout(&timed, false);
     assert_eq!(selected(&spec), vec![15]);
-    assert!(has_extend(&spec));
+    assert!(toggle_pressed(&spec));
 
     let forever = AwakeSnapshot {
         mood: CaffeineMood::ActiveIndefinite,
@@ -217,11 +219,7 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
     };
     let spec = build_awake_flyout(&forever, true);
     assert_eq!(selected(&spec), vec![0]);
-    assert!(!has_extend(&spec));
-    assert_eq!(
-        spec.atmosphere,
-        Some(SurfaceAtmosphere::Caffeine(CaffeineMood::ActiveIndefinite))
-    );
+    assert!(toggle_pressed(&spec));
 }
 
 #[test]

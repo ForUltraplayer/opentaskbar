@@ -334,6 +334,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
     assert_eq!(FLYOUT_CLASS_NAME, "OpenTaskBarFlyout");
     let code = concat!(
         include_str!("input.rs"),
+        include_str!("gallery.rs"),
         include_str!("layout.rs"),
         include_str!("model.rs"),
         include_str!("render.rs"),
@@ -341,6 +342,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
         include_str!("render/helpers.rs"),
         include_str!("render/methods.rs"),
         include_str!("render/paint.rs"),
+        include_str!("render/gallery.rs"),
         include_str!("render/team_b.rs"),
         include_str!("spec.rs"),
         include_str!("../flyout.rs"),
@@ -1304,7 +1306,7 @@ fn a_long_check_row_grows_so_its_whole_text_shows() {
 }
 
 #[test]
-fn image_strip_horizontal_scroll_and_hit_testing_prioritizes_delete_button() {
+fn image_strip_horizontal_scroll_and_hit_testing_uses_entire_tile() {
     use super::{
         ImageStripItem, image_strip_bounds, image_strip_tile_rects, layout_flyout,
         next_strip_scroll_x, resolve_hit_target,
@@ -1351,7 +1353,7 @@ fn image_strip_horizontal_scroll_and_hit_testing_prioritizes_delete_button() {
             0,
             (del0.left + 2, del0.top + 2),
         );
-        assert_eq!(hit_del.map(|t| t.id), Some(5_000));
+        assert_eq!(hit_del.map(|t| t.id), Some(4_000));
 
         let hit_tile = resolve_hit_target(
             &targets,
@@ -1826,19 +1828,19 @@ fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
     };
 
     let (content_top, content_h, targets) = layout_flyout(&spec, 380, 1.0);
-    assert_eq!(content_top, 16);
+    assert_eq!(content_top, 21);
     assert!(content_h > 500);
     // Disabled button id=30 must not register a hit target.
     let ids: Vec<u32> = targets.iter().map(|t| t.id).collect();
     assert_eq!(ids, vec![1, 10, 11, 12, 20, 21, 22]);
 
-    // Plot starts after PanelHeader (36) + MetricTabs (64) = 100 below content_top (16).
+    // The plot follows the 50 DIP action header and 82 DIP metric row.
     assert!(point_in_interactive_plot(
         &spec,
         380,
         1.0,
         0,
-        (120.0, 150.0)
+        (120.0, 180.0)
     ));
     assert!(!point_in_interactive_plot(
         &spec,
@@ -1847,10 +1849,10 @@ fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
         0,
         (120.0, 40.0)
     ));
-    assert!(!point_in_interactive_plot(&spec, 380, 1.0, 0, (4.0, 150.0)));
+    assert!(!point_in_interactive_plot(&spec, 380, 1.0, 0, (4.0, 180.0)));
 
     // Headless Direct2D offscreen render succeeds and produces exact BGRA buffer.
-    let rendered = render_spec_to_bgra(&spec, true, 1.0, Some((160.0, 150.0)));
+    let rendered = render_spec_to_bgra(&spec, true, 1.0, Some((160.0, 180.0)));
     assert!(rendered.is_some());
     if let Some((w, h, bgra)) = rendered {
         assert_eq!(w, 380);
@@ -1940,13 +1942,11 @@ fn quick_settings_grid_split_tiles_emit_distinct_toggle_and_more_targets() {
             .any(|t| t.id == 10 && t.is_slider && !t.is_seek)
     );
     assert!(targets.iter().any(|t| t.id == 50 && !t.is_slider));
-    for id in [200, 201, 202, 203] {
-        assert!(
-            targets.iter().any(|t| t.id == id),
-            "missing clipboard target {id}"
-        );
-    }
-
+    assert!(targets.iter().any(|t| t.id == 200));
+    assert!(
+        !targets.iter().any(|t| matches!(t.id, 201..=203)),
+        "the entire row copies text"
+    );
     let rendered = render_flyout_spec_bgra(&spec, true, 1.0);
     assert!(rendered.is_some());
     if let Some((w, h, pixels)) = rendered {
@@ -1954,5 +1954,42 @@ fn quick_settings_grid_split_tiles_emit_distinct_toggle_and_more_targets() {
         assert!(h > 100);
         assert_eq!(pixels.len(), (w * h * 4) as usize);
         assert!(pixels.iter().any(|&b| b != 0));
+    }
+}
+
+#[test]
+fn clipboard_list_caps_only_the_text_rows_at_each_scale() {
+    let mut spec = FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 380.0,
+        blocks: vec![FlyoutBlock::Note("Text".into())],
+    };
+    for id in 0..8 {
+        spec.blocks.push(FlyoutBlock::ClipboardItemRow {
+            id,
+            pin_id: id + 10,
+            delete_id: id + 20,
+            open_id: None,
+            kind: super::ClipboardItemKind::Text,
+            text: id.to_string(),
+            meta: None,
+            pinned: false,
+            copied_feedback: false,
+        });
+    }
+    for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+        let width = (spec.width_dips * dpi).round() as i32;
+        let (top, content, targets) = layout_flyout(&spec, width, dpi);
+        let fixed = targets[0].rect.top;
+        assert_eq!(
+            top + content - fixed,
+            super::clipboard_text_height(&spec, dpi)
+        );
+        assert_eq!(
+            super::panel_height_px(&spec, top + content + top, dpi),
+            fixed + (266.0 * dpi).round() as i32 + top
+        );
     }
 }

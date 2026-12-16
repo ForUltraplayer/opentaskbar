@@ -221,7 +221,7 @@ pub fn point_in_interactive_plot(
     pt: (f32, f32),
 ) -> bool {
     let s = |v: f32| (v * dpi).round() as i32;
-    let pad = s(FLYOUT_PAD_DIPS);
+    let pad = s(flyout_pad_dips(spec));
     let content_w = (width_px - pad * 2).max(s(120.0));
     let (content_top, _, _) = layout_flyout(spec, width_px, dpi);
     let (hx, hy) = pt;
@@ -264,7 +264,11 @@ pub fn wheel_slider_dispatch(
 impl FlyoutState<'_> {
     /// Resting thumb radius used for hit-testing (see `thumb_geometry`).
     fn slider_hit_radius_px(&self) -> f32 {
-        hover_radius_px(self.dpi)
+        if is_gallery_panel(&self.spec) {
+            PANEL_THUMB_RADIUS_DIPS * self.dpi
+        } else {
+            hover_radius_px(self.dpi)
+        }
     }
 
     /// Pointer x → slider ratio using the same thumb inset as the painter.
@@ -427,6 +431,10 @@ impl FlyoutState<'_> {
             for block in &next.blocks {
                 let next_value = match block {
                     FlyoutBlock::TextInput { id, value, .. }
+                    | FlyoutBlock::Gallery {
+                        item: GalleryItem::Converter { id, value, .. },
+                        ..
+                    }
                     | FlyoutBlock::TextArea { id, value, .. }
                     | FlyoutBlock::NotePaperEditor { id, value, .. }
                     | FlyoutBlock::InlineAddRow {
@@ -445,6 +453,10 @@ impl FlyoutState<'_> {
                     && let Some(previous) =
                         self.spec.blocks.iter_mut().find_map(|block| match block {
                             FlyoutBlock::TextInput { id, value, .. }
+                            | FlyoutBlock::Gallery {
+                                item: GalleryItem::Converter { id, value, .. },
+                                ..
+                            }
                             | FlyoutBlock::TextArea { id, value, .. }
                             | FlyoutBlock::NotePaperEditor { id, value, .. }
                             | FlyoutBlock::InlineAddRow {
@@ -491,7 +503,7 @@ impl FlyoutState<'_> {
             margin,
             s(160.0),
         );
-        let new_height_px = (ct + ch + pad).min(s(MAX_FLYOUT_H_DIPS)).min(available_h);
+        let new_height_px = panel_height_px(&next, ct + ch + pad, self.dpi).min(available_h);
         self.spec = next;
         self.content_top_px = ct;
         self.content_h_px = ch;
@@ -624,7 +636,11 @@ impl FlyoutState<'_> {
             return;
         }
         let initial = self.spec.blocks.iter().find_map(|block| match block {
-            FlyoutBlock::TextInput { id: bid, value, .. } if *bid == id => Some(value.clone()),
+            FlyoutBlock::TextInput { id: bid, value, .. }
+            | FlyoutBlock::Gallery {
+                item: GalleryItem::Converter { id: bid, value, .. },
+                ..
+            } if *bid == id => Some(value.clone()),
             FlyoutBlock::TextArea { id: bid, value, .. } if *bid == id => Some(value.clone()),
             FlyoutBlock::NotePaperEditor { id: bid, value, .. } if *bid == id => {
                 Some(value.clone())
@@ -672,7 +688,11 @@ impl FlyoutState<'_> {
         let numeric = self.spec.blocks.iter().any(|block| {
             matches!(
                 block,
-                FlyoutBlock::TextInput { id: bid, numeric: true, .. } if *bid == id
+                FlyoutBlock::TextInput { id: bid, numeric: true, .. }
+                    | FlyoutBlock::Gallery {
+                        item: GalleryItem::Converter { id: bid, .. },
+                        ..
+                    } if *bid == id
             )
         });
         let max_chars = if is_number {
@@ -744,6 +764,10 @@ impl FlyoutState<'_> {
             | FlyoutBlock::NotePaperEditor { id: area_id, .. }
             | FlyoutBlock::InlineNumberInput { id: area_id, .. } => area_id == id,
             FlyoutBlock::InlineAddRow { input_id, .. } => input_id == id,
+            FlyoutBlock::Gallery {
+                item: GalleryItem::Converter { id: input_id, .. },
+                ..
+            } => input_id == id,
             _ => false,
         });
         if !emits_change {
@@ -1019,6 +1043,24 @@ impl FlyoutState<'_> {
         }
     }
 
+    pub(crate) fn fixed_clipboard_height(&self) -> i32 {
+        let rows = clipboard_text_height(&self.spec, self.dpi);
+        let fixed = self.content_h_px - rows;
+        if rows > 0 && self.viewport_h_px - fixed >= (42.0 * self.dpi).round() as i32 {
+            fixed
+        } else {
+            0
+        }
+    }
+
+    fn scroll_at(&self, y: i32) -> i32 {
+        if y < self.content_top_px + self.fixed_clipboard_height() {
+            0
+        } else {
+            self.scroll_y
+        }
+    }
+
     pub(crate) fn max_scroll(&self) -> i32 {
         (self.content_h_px - self.viewport_h_px).max(0)
     }
@@ -1035,7 +1077,7 @@ impl FlyoutState<'_> {
             self.strip_viewport,
             self.content_top_px,
             self.viewport_h_px,
-            self.scroll_y,
+            self.scroll_at(y),
             self.strip_scroll_x,
             (x, y),
         )
@@ -1409,11 +1451,11 @@ impl FlyoutState<'_> {
         };
         let rect = self.targets[index].rect;
         let start = rect.bottom - self.content_top_px - self.viewport_h_px;
-        let end = rect.top - self.content_top_px;
+        let end = rect.top - self.content_top_px - self.fixed_clipboard_height();
         self.scroll_y = self
             .scroll_y
             .max(start)
-            .min(end)
+            .min(end.max(0))
             .clamp(0, self.max_scroll());
         if self.targets[index].in_image_strip()
             && let Some(vp) = self.strip_viewport
@@ -1543,7 +1585,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             }
             if state
                 .strip_viewport
-                .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_y))
+                .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_at(pt.y)))
             {
                 let max_sx = state.max_strip_scroll_x();
                 if max_sx > 0 {
@@ -1592,7 +1634,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             }
             if state
                 .strip_viewport
-                .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_y))
+                .is_some_and(|vp| pt_in_rect(&vp, pt.x, pt.y + state.scroll_at(pt.y)))
             {
                 let max_sx = state.max_strip_scroll_x();
                 if max_sx > 0 {

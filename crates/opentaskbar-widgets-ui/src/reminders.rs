@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use super::format::time_of_day_text;
 use super::local_store::{self, JsonDocument, JsonFile};
 use super::telemetry;
-use opentaskbar_design;
 use opentaskbar_ui::flyout::FlyoutBlock;
 use opentaskbar_ui::flyout::FlyoutButton;
 
@@ -704,10 +703,14 @@ impl ReminderPanel {
     ) -> Vec<FlyoutBlock> {
         let use_24_hour = settings.clock_24_hour;
         let day_entries: Vec<&Reminder> = book.on_day(day).take(MAX_ROWS as usize).collect();
-        let mut blocks = vec![FlyoutBlock::StatRow {
-            label: loc::t_fmt("CalendarNotesHeading", &[&day_text(day)]),
-            value: String::new(),
-        }];
+        let mut blocks = vec![
+            FlyoutBlock::Spacer(6.0),
+            FlyoutBlock::StatRow {
+                label: loc::t_fmt("CalendarNotesHeading", &[&day_text(day)]),
+                value: String::new(),
+            },
+            FlyoutBlock::Spacer(12.0),
+        ];
         for (index, entry) in day_entries.iter().enumerate() {
             let meta = (entry.kind == EntryKind::Reminder)
                 .then(|| time_of_day_text(entry.at.minute, use_24_hour));

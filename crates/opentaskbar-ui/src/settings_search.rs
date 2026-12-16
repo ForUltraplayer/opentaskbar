@@ -646,6 +646,11 @@ pub fn catalog(
                 "dynamic island auto hide top edge hover",
             ),
             (
+                "DynamicIslandClickThrough",
+                "",
+                "dynamic island mouse click through passthrough pointer input overlay",
+            ),
+            (
                 "DynamicIslandIdleMode",
                 "",
                 "dynamic island idle resting mode full minimal closed hidden",

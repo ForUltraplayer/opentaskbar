@@ -1592,7 +1592,6 @@ impl BrightnessController {
     }
 
     /// Internal constructor allowing unit tests to override secondary timing windows.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn with_timings(
         backend: Arc<dyn BrightnessBackend>,
         write_debounce: Duration,

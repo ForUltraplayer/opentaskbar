@@ -1,7 +1,7 @@
 #![allow(clippy::unreadable_literal)]
 use crate::*;
 use opentaskbar_core::settings::{DockSettings, WidgetDensityMode};
-use opentaskbar_ui::chip_spec::{ChipChrome, ChipPaintData, WidgetInteraction};
+use opentaskbar_ui::chip_spec::{ChipChrome, ChipPaintData};
 use std::{
     cell::{OnceCell, RefCell},
     collections::HashMap,

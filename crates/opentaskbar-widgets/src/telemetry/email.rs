@@ -2,7 +2,7 @@ use crate::telemetry::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const OUTLOOK_CREDENTIALS_SECRET: &str = "email:outlook-accounts";
 const GMAIL_CREDENTIALS_SECRET: &str = "email:gmail-accounts";

@@ -5,6 +5,8 @@
 //! The laptop `battery` widget keeps its dedicated island component and is not
 //! handled here.
 
+use opentaskbar_core::settings::PeriodProgressChipMode;
+
 use crate::*;
 
 /// Segoe Fluent glyphs shared by the expanded cards and the compact pills.
@@ -254,6 +256,7 @@ pub enum SystemPill {
         label: String,
         percent: String,
         ratio: f32,
+        mode: PeriodProgressChipMode,
     },
 }
 
@@ -788,6 +791,7 @@ impl WidgetRuntime {
                     label: loc::t("DayProgressDay"),
                     percent: day_progress_percent_text(day),
                     ratio: day.clamp(0.0, 1.0),
+                    mode: settings.period_progress_chip_mode(id),
                 }
             }
             "weekprogress" | "monthprogress" | "yearprogress" => {
@@ -801,6 +805,7 @@ impl WidgetRuntime {
                     label: loc::t(label_key),
                     percent: day_progress_percent_text(ratio),
                     ratio: ratio.clamp(0.0, 1.0),
+                    mode: settings.period_progress_chip_mode(id),
                 }
             }
             _ => return None,

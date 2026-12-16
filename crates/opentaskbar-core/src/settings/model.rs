@@ -251,7 +251,7 @@ pub enum TemperatureUnit {
     Unknown,
 }
 
-/// Dock chip display mode for Period Progress widgets (`dayprogress`,
+/// Dock chip and Dynamic Island display mode for Period Progress widgets (`dayprogress`,
 /// `weekprogress`, `monthprogress`, `yearprogress`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1176,6 +1176,7 @@ pub struct DockSettings {
     pub dynamic_island_visibility: DynamicIslandVisibilityMode,
     #[serde(default = "default_true")]
     pub dynamic_island_hide_in_fullscreen: bool,
+    pub dynamic_island_click_through: bool,
     /// reference writes `DynamicIslandEnabled`; the port's historic spelling is `DynamicIslandEnable`.
     #[serde(alias = "DynamicIslandEnabled", default = "default_true")]
     pub dynamic_island_enable: bool,
@@ -1502,6 +1503,7 @@ impl Default for DockSettings {
             dynamic_island_placements: HashMap::new(),
             dynamic_island_visibility: DynamicIslandVisibilityMode::Always,
             dynamic_island_hide_in_fullscreen: true,
+            dynamic_island_click_through: false,
             dynamic_island_enable: true,
             dynamic_island_auto_hide: false,
             dynamic_island_background: SurfaceBackground::Glass,

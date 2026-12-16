@@ -43,7 +43,6 @@ pub(crate) struct GalleryTones {
     pub blue: Rgb,
     pub mint: Rgb,
     pub amber: Rgb,
-    pub red: Rgb,
 }
 
 pub(crate) fn gallery_tones(is_dark: bool) -> GalleryTones {
@@ -52,7 +51,6 @@ pub(crate) fn gallery_tones(is_dark: bool) -> GalleryTones {
             blue: (0xa6, 0xcb, 0xff),
             mint: (0x74, 0xe2, 0xc4),
             amber: (0xff, 0xd1, 0x8a),
-            red: (0xff, 0xac, 0xa5),
         }
     } else {
         let pal = opentaskbar_design::palette(false);
@@ -60,7 +58,6 @@ pub(crate) fn gallery_tones(is_dark: bool) -> GalleryTones {
             blue: pal.widget_blue,
             mint: pal.success,
             amber: pal.warning,
-            red: pal.danger,
         }
     }
 }
@@ -114,21 +111,10 @@ impl StatsFlyoutSession {
         }
     }
 
-    /// Selects a metric tab and aligns the default process sort for CPU/RAM.
+    /// Switches the chart without changing the selected process sort.
     pub fn select_tab(&mut self, tab: StatsMetricTab) {
         self.active_tab = tab;
         self.frozen_samples = None;
-        match tab {
-            StatsMetricTab::Cpu => {
-                self.sort = StatsProcessSort::Cpu;
-                self.sort_ascending = false;
-            }
-            StatsMetricTab::Ram => {
-                self.sort = StatsProcessSort::Memory;
-                self.sort_ascending = false;
-            }
-            StatsMetricTab::Gpu => {}
-        }
     }
 }
 
@@ -198,7 +184,6 @@ pub fn handle_stats_flyout_event(
         }
         LiveEvent::Click(STATS_TAB_CPU) => {
             session.select_tab(StatsMetricTab::Cpu);
-            runtime.stats_process_sort = session.sort;
             if session.paused {
                 session.frozen_samples = Some(runtime.active_stats_samples(session.active_tab));
             }
@@ -213,7 +198,6 @@ pub fn handle_stats_flyout_event(
         }
         LiveEvent::Click(STATS_TAB_RAM) => {
             session.select_tab(StatsMetricTab::Ram);
-            runtime.stats_process_sort = session.sort;
             if session.paused {
                 session.frozen_samples = Some(runtime.active_stats_samples(session.active_tab));
             }
@@ -407,7 +391,7 @@ impl WidgetRuntime {
                 directed.then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
             });
             let max_bytes = sorted_top.iter().map(|row| row.2).max().unwrap_or(1).max(1);
-            blocks.push(FlyoutBlock::Spacer(4.0));
+            blocks.push(FlyoutBlock::Spacer(16.0));
             blocks.push(FlyoutBlock::ProcessTable {
                 name_header_id: STATS_SORT_NAME,
                 cpu_header_id: STATS_SORT_CPU,
@@ -428,12 +412,16 @@ impl WidgetRuntime {
                     .map(|(name, icon, bytes, cpu_percent)| ProcessTableRow {
                         icon,
                         label: name,
-                        cpu: cpu_percent
-                            .filter(|percent| *percent >= 0.5)
-                            .map(
-                                |percent| format_percent(percent.round().clamp(0.0, 100.0) as u32),
-                            ),
-                        memory: telemetry::format_bytes(bytes),
+                        cpu: cpu_percent.map(|percent| {
+                            loc::t_fmt(
+                                "Percent",
+                                &[&format_trimmed_decimal(
+                                    f64::from(percent.clamp(0.0, 100.0)),
+                                    1,
+                                )],
+                            )
+                        }),
+                        memory: format_cleanup_bytes(bytes),
                         share: Some((bytes as f32 / max_bytes as f32).clamp(0.0, 1.0)),
                         fallback_glyph: Some(0xE943),
                         col1_color: None,
@@ -468,6 +456,17 @@ impl WidgetRuntime {
         } else {
             self.net_up_history.iter().map(|&v| v as f32).collect()
         };
+        let traffic_rate = |rate| {
+            let speed = network_speed_text(rate);
+            if let Some(amount) = speed.strip_suffix("/s") {
+                format!(
+                    "{amount}/{}",
+                    loc::t_fmt("StatsAxisSecondsShort", &[""]).trim()
+                )
+            } else {
+                speed
+            }
+        };
         let received_total = network_total_text(net.session_rx, net.rx_bps.is_some());
         let sent_total = network_total_text(net.session_tx, net.tx_bps.is_some());
         let connection = if net.adapter_name.is_empty() {
@@ -493,20 +492,20 @@ impl WidgetRuntime {
                 FlyoutBlock::TrafficSplit {
                     left: TrafficColumn {
                         label: loc::t("NetworkDownload"),
-                        speed: network_speed_text(net.rx_bps),
+                        speed: traffic_rate(net.rx_bps),
                         total: loc::t_fmt("NetworkReceivedTotal", &[&received_total]),
                         samples: down_series,
                         accent: tones.blue,
                     },
                     right: TrafficColumn {
                         label: loc::t("NetworkUpload"),
-                        speed: network_speed_text(net.tx_bps),
+                        speed: traffic_rate(net.tx_bps),
                         total: loc::t_fmt("NetworkSentTotal", &[&sent_total]),
                         samples: up_series,
                         accent: tones.mint,
                     },
                 },
-                FlyoutBlock::Spacer(6.0),
+                FlyoutBlock::Spacer(12.0),
                 FlyoutBlock::StatRow {
                     label: loc::t("NetworkConnection"),
                     value: connection,
@@ -544,6 +543,7 @@ pub struct StorageFlyoutState {
     pub selected_drive_idx: usize,
     pub checked: HashSet<telemetry::CleanupCategoryKind>,
     pub phase: StorageCleanupPhase,
+    reviewed: Option<(char, Vec<telemetry::CleanupCategoryKind>, u64)>,
 }
 
 impl StorageFlyoutState {
@@ -556,14 +556,13 @@ impl StorageFlyoutState {
             selected_drive_idx: 0,
             checked: HashSet::new(),
             phase: StorageCleanupPhase::Collapsed,
+            reviewed: None,
         }
     }
 
     #[must_use]
     pub fn selected_drive(&self) -> Option<&telemetry::DriveSpace> {
-        self.drives
-            .get(self.selected_drive_idx)
-            .or_else(|| self.drives.first())
+        self.drives.get(self.selected_drive_idx)
     }
 
     #[must_use]
@@ -653,6 +652,7 @@ pub fn apply_storage_click(state: &mut StorageFlyoutState, id: u32) -> StorageEf
                 }
             } else if state.phase != StorageCleanupPhase::Cleaning {
                 state.checked.clear();
+                state.reviewed = None;
                 state.phase = StorageCleanupPhase::Collapsed;
                 StorageEffect::None
             } else {
@@ -660,7 +660,12 @@ pub fn apply_storage_click(state: &mut StorageFlyoutState, id: u32) -> StorageEf
             }
         }
         STORAGE_CYCLE_DRIVE => {
-            if state.drives.len() > 1 && state.phase != StorageCleanupPhase::Cleaning {
+            if state.drives.len() > 1
+                && matches!(
+                    state.phase,
+                    StorageCleanupPhase::Checklist | StorageCleanupPhase::Scanning
+                )
+            {
                 state.selected_drive_idx = (state.selected_drive_idx + 1) % state.drives.len();
                 state.checked.clear();
                 if let Some(letter) = state.selected_drive_letter() {
@@ -675,30 +680,39 @@ pub fn apply_storage_click(state: &mut StorageFlyoutState, id: u32) -> StorageEf
             StorageEffect::None
         }
         STORAGE_REVIEW_CLEAN => {
-            if state.phase == StorageCleanupPhase::Checklist && state.selected_bytes() > 0 {
+            if state.phase == StorageCleanupPhase::Checklist
+                && state.selected_bytes() > 0
+                && let Some(letter) = state.selected_drive_letter()
+            {
+                state.reviewed = Some((letter, state.selected_kinds(), state.selected_bytes()));
                 state.phase = StorageCleanupPhase::Confirm;
             }
             StorageEffect::None
         }
         STORAGE_CANCEL_CONFIRM => {
             if state.phase == StorageCleanupPhase::Confirm {
+                state.reviewed = None;
                 state.phase = StorageCleanupPhase::Checklist;
             }
             StorageEffect::None
         }
         STORAGE_CONFIRM_CLEAN => {
-            if state.phase == StorageCleanupPhase::Confirm
-                && let Some(letter) = state.selected_drive_letter()
-            {
-                let kinds = state.selected_kinds();
-                if !kinds.is_empty() {
+            if state.phase == StorageCleanupPhase::Confirm {
+                state.phase = StorageCleanupPhase::Checklist;
+                if let Some((letter, kinds, bytes)) = state.reviewed.take()
+                    && state.selected_drive_letter() == Some(letter)
+                    && letter.is_ascii_uppercase()
+                    && !kinds.is_empty()
+                    && kinds == state.selected_kinds()
+                    && bytes == state.selected_bytes()
+                {
                     state.phase = StorageCleanupPhase::Cleaning;
                     return StorageEffect::CleanDrive(letter, kinds);
                 }
             }
             StorageEffect::None
         }
-        STORAGE_DONE => {
+        STORAGE_DONE if matches!(state.phase, StorageCleanupPhase::Done { .. }) => {
             state.checked.clear();
             state.phase = StorageCleanupPhase::Collapsed;
             StorageEffect::None
@@ -713,7 +727,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
     let mut blocks = vec![FlyoutBlock::PanelHeader {
         glyph: 0xE7B8,
         glyph_color: tones.mint,
-        title: loc::t("WidgetStorage"),
+        title: loc::t("StoragePanelTitle"),
         subtitle: None,
         action_id: None,
         action_glyph: None,
@@ -733,14 +747,6 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
             let denom = total_gb.max(1.0);
             let used_ratio = ((used_gb - reclaim_gb).max(0.0) / denom) as f32;
             let reclaimable_ratio = (reclaim_gb / denom) as f32;
-            let total_used_ratio = used_gb / denom;
-            let used_tone = if total_used_ratio >= 0.90 {
-                tones.red
-            } else if total_used_ratio >= 0.75 {
-                tones.amber
-            } else {
-                tones.mint
-            };
             blocks.push(FlyoutBlock::DriveCapacity {
                 id: Some(STORAGE_DRIVE_BASE + idx as u32),
                 letter: format!("{letter}:"),
@@ -748,7 +754,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                 free_text: loc::t_fmt("StorageFreeSpace", &[&format_storage_gb(free_gb)]),
                 used_ratio,
                 reclaimable_ratio,
-                used_tone,
+                used_tone: tones.mint,
                 reclaimable_tone: tones.amber,
                 used_total_text: format!(
                     "{} / {}",
@@ -769,6 +775,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
     }
 
     if !state.drives.is_empty() {
+        blocks.push(FlyoutBlock::Spacer(1.0));
         blocks.push(FlyoutBlock::ButtonBar(vec![
             FlyoutButton::new(STORAGE_TOGGLE_CLEANUP, loc::t("StorageDiskCleanup"), false)
                 .with_glyph(0xEA99)
@@ -778,7 +785,9 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
     }
 
     if state.phase != StorageCleanupPhase::Collapsed {
+        blocks.push(FlyoutBlock::Spacer(4.0));
         blocks.push(FlyoutBlock::Separator);
+        blocks.push(FlyoutBlock::Spacer(8.0));
         let drive_label = state
             .selected_drive_letter()
             .map_or_else(String::new, |ch| format!("{ch}:"));
@@ -822,7 +831,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                     } else {
                         loc::t("StorageCleanSelected")
                     };
-                    blocks.push(FlyoutBlock::Spacer(4.0));
+                    blocks.push(FlyoutBlock::Spacer(12.0));
                     blocks.push(FlyoutBlock::ButtonBar(vec![
                         FlyoutButton::new(STORAGE_REVIEW_CLEAN, label, true)
                             .with_tone(tones.blue)
@@ -1172,12 +1181,35 @@ mod tests {
         );
 
         // Re-enter Confirm and explicitly confirm -> returns CleanDrive effect.
+        assert_eq!(
+            apply_storage_click(&mut state, STORAGE_CONFIRM_CLEAN),
+            StorageEffect::None
+        );
         let _ = apply_storage_click(&mut state, STORAGE_REVIEW_CLEAN);
+        let mut switched = state.clone();
+        switched.selected_drive_idx = 1;
+        switched.scans.insert('D', state.scans[&'C'].clone());
+        assert_eq!(
+            apply_storage_click(&mut switched, STORAGE_CONFIRM_CLEAN),
+            StorageEffect::None
+        );
+        let mut changed = state.clone();
+        changed
+            .checked
+            .insert(telemetry::CleanupCategoryKind::RecycleBin);
+        assert_eq!(
+            apply_storage_click(&mut changed, STORAGE_CONFIRM_CLEAN),
+            StorageEffect::None
+        );
         assert_eq!(
             apply_storage_click(&mut state, STORAGE_CONFIRM_CLEAN),
             StorageEffect::CleanDrive('C', vec![telemetry::CleanupCategoryKind::TempFiles])
         );
         assert_eq!(state.phase, StorageCleanupPhase::Cleaning);
+        assert_eq!(
+            apply_storage_click(&mut state, STORAGE_CONFIRM_CLEAN),
+            StorageEffect::None
+        );
 
         // Clicking a drive row emits OpenDrive without modifying cleanup state.
         assert_eq!(
@@ -1212,36 +1244,77 @@ mod tests {
         };
         let cpu_src = [
             19, 22, 16, 14, 18, 28, 44, 31, 20, 17, 19, 24, 16, 21, 29, 26, 43, 68, 45, 33, 22, 26,
-            19, 24, 16, 15, 21, 28, 19, 14, 12, 17, 23, 22, 38, 52, 34, 22, 15, 14, 21, 26, 30, 18,
-            15, 17, 13, 22, 25, 33, 22, 27, 18, 15, 14, 20, 16, 27, 22, 14,
+            19, 24, 16, 15, 21, 28, 19, 14, 12,
         ];
         let gpu_src = [
             4, 4, 6, 8, 5, 3, 4, 4, 6, 12, 32, 29, 25, 30, 36, 34, 45, 43, 42, 33, 10, 8, 7, 5, 6,
-            4, 3, 4, 5, 4, 3, 4, 5, 7, 4, 5, 7, 12, 18, 20, 17, 5, 3, 6, 7, 9, 21, 43, 39, 24, 18,
-            12, 7, 6, 5, 3, 4, 5, 5, 4,
+            4, 3, 4, 5, 4, 3,
         ];
         let ram_src = [
             52, 52, 51, 52, 56, 56, 56, 55, 56, 55, 54, 54, 55, 55, 55, 56, 58, 61, 64, 65, 65, 66,
-            66, 65, 64, 64, 63, 63, 62, 63, 63, 64, 63, 63, 67, 68, 68, 68, 69, 69, 64, 63, 62, 62,
-            62, 60, 60, 60, 59, 59, 59, 57, 58, 58, 57, 56, 55, 55, 52, 52,
+            66, 65, 64, 64, 63, 63, 62, 63, 63,
         ];
+        runtime.cpu_pct = cpu_src[30];
+        runtime.gpu_pct = gpu_src[30];
+        runtime.ram_pct = ram_src[30];
         for i in 0..cpu_src.len() {
             runtime.stats.cpu_history.push(cpu_src[i] as f32 / 100.0);
             runtime.stats.gpu_history.push(gpu_src[i] as f32 / 100.0);
             runtime.stats.ram_history.push(ram_src[i] as f32 / 100.0);
         }
+        mod process_icons {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/process_icons.rs"
+            ));
+        }
+        let mut icons = process_icons::review_icons(7);
         if let Ok(mut top) = runtime.stats_top.lock() {
-            top.push(("Browser".to_owned(), None, 7_480_000_000, Some(1.4)));
-            top.push(("Code Editor".to_owned(), None, 5_160_000_000, Some(3.2)));
-            top.push(("Analyzer".to_owned(), None, 4_650_000_000, Some(2.8)));
-            top.push(("Language Server".to_owned(), None, 2_190_000_000, Some(0.6)));
-            top.push(("Game Client".to_owned(), None, 1_060_000_000, None));
-            top.push(("Chat App".to_owned(), None, 946_000_000, Some(1.1)));
-            top.push(("Music Player".to_owned(), None, 384_000_000, Some(0.5)));
+            top.push(("Browser".to_owned(), icons.next(), 7_480_000_000, Some(1.4)));
+            top.push((
+                "Code Editor".to_owned(),
+                icons.next(),
+                5_160_000_000,
+                Some(3.2),
+            ));
+            top.push((
+                "Analyzer".to_owned(),
+                icons.next(),
+                4_650_000_000,
+                Some(2.8),
+            ));
+            top.push((
+                "Language Server".to_owned(),
+                icons.next(),
+                2_190_000_000,
+                Some(0.6),
+            ));
+            top.push((
+                "Game Client".to_owned(),
+                icons.next(),
+                1_060_000_000,
+                Some(0.0),
+            ));
+            top.push(("Chat App".to_owned(), icons.next(), 946_000_000, Some(1.1)));
+            top.push((
+                "Music Player".to_owned(),
+                icons.next(),
+                384_000_000,
+                Some(0.5),
+            ));
         }
 
         let mut stats_session = StatsFlyoutSession::new(false, StatsProcessSort::Memory);
-        let stats_cpu = runtime.build_stats_spec_with_session(&stats_session, &settings, true);
+        let mut stats_cpu = runtime.build_stats_spec_with_session(&stats_session, &settings, true);
+        // The review series spans one minute with a reading every two seconds.
+        for block in &mut stats_cpu.blocks {
+            if let FlyoutBlock::InteractiveAreaPlot {
+                sample_step_secs, ..
+            } = block
+            {
+                *sample_step_secs = 2;
+            }
+        }
         let _ = opentaskbar_ui::flyout::render_spec_to_png_file(
             &stats_cpu,
             true,
@@ -1253,7 +1326,7 @@ mod tests {
             &stats_cpu,
             true,
             1.0,
-            Some((175.0, 150.0)),
+            Some((175.0, 200.0)),
             &out_dir.join("stats-hover.png"),
         );
         stats_session.select_tab(StatsMetricTab::Gpu);

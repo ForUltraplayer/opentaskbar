@@ -93,7 +93,7 @@ pub fn chip_switch_bounds(width: f32, height: f32) -> Option<(f32, f32, f32, f32
 
 /// Flyout action IDs.
 pub const AWAKE_ACTION_TOGGLE: u32 = 1;
-pub const AWAKE_ACTION_EXTEND: u32 = 2;
+pub const AWAKE_ACTION_SELECT: u32 = 3;
 pub const AWAKE_ACTION_KEEP_DISPLAY: u32 = 10;
 pub const AWAKE_ACTION_SYSTEM_ONLY: u32 = 11;
 /// Duration presets use `AWAKE_ACTION_PRESET_BASE + index into AWAKE_DURATION_PRESETS`.
@@ -391,70 +391,76 @@ pub fn status_tiles(snapshot: &AwakeSnapshot) -> Vec<(String, String)> {
     ]
 }
 
-pub fn build_awake_flyout(snapshot: &AwakeSnapshot, is_dark: bool) -> FlyoutSpec {
-    let mood = snapshot.mood;
-    let active = mood.is_active();
-    let mut primary = vec![FlyoutButton::new(
-        AWAKE_ACTION_TOGGLE,
-        loc::t(if active {
-            "AwakeTurnOff"
-        } else {
-            "AwakeStayAwake"
-        }),
-        true,
-    )];
-    if mood == CaffeineMood::ActiveTimed {
-        primary.push(FlyoutButton::new(
-            AWAKE_ACTION_EXTEND,
-            loc::t_fmt("AwakeExtend", &[&AWAKE_EXTEND_MINUTES.to_string()]),
-            false,
-        ));
-    }
-    // While a session runs its own preset is highlighted; otherwise the saved default.
+pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool) -> FlyoutSpec {
+    use crate::flyout_detail::{gallery, gallery_spec};
+    use opentaskbar_ui::flyout::{GalleryItem, GallerySelect, GallerySurface};
+    let active = snapshot.mood.is_active();
+    // While a session runs its own preset is selected; otherwise the saved default.
     let selected = snapshot.preset_minutes.unwrap_or(snapshot.default_minutes);
-    let presets = AWAKE_DURATION_PRESETS
-        .iter()
-        .zip(AWAKE_ACTION_PRESET_BASE..)
-        .map(|(&minutes, id)| {
-            FlyoutButton::new(id, duration_label(u64::from(minutes)), minutes == selected)
-        })
-        .collect();
-    let caption = if active {
-        Some(status_badge(snapshot))
-    } else {
-        Some(loc::t("AwakeRemainingOff"))
+    let value = match snapshot.mood {
+        CaffeineMood::ActiveTimed => {
+            remaining_label(snapshot).unwrap_or_else(|| option_label(selected))
+        }
+        _ => option_label(selected),
     };
-    let blocks = vec![
-        FlyoutBlock::GalleryHeader {
-            glyph: AWAKE_GLYPH,
-            glyph_color: mood_accent(mood, is_dark),
+    let select = GallerySelect {
+        id: AWAKE_ACTION_SELECT,
+        value,
+        width: 116.0,
+        options: AWAKE_DURATION_PRESETS
+            .iter()
+            .zip(AWAKE_ACTION_PRESET_BASE..)
+            .map(|(&minutes, id)| (id, option_label(minutes), minutes == selected))
+            .collect(),
+        open: menu_open,
+    };
+    let mut spec = gallery_spec(GallerySurface::Awake, 360.0);
+    spec.blocks.push(gallery(
+        GalleryItem::Head {
+            glyph: 0xe7e8,
+            tone: (0xa6, 0xcb, 0xff),
             title: loc::t("WidgetAwake"),
-            right_caption: caption,
+            right: None,
+            select: None,
         },
-        FlyoutBlock::ButtonBar(presets),
-        FlyoutBlock::BadgeRow {
+        16.0,
+    ));
+    spec.blocks.push(gallery(
+        GalleryItem::SelectRow {
+            label: loc::t("AwakeDuration"),
+            select,
+        },
+        16.0,
+    ));
+    spec.blocks.push(gallery(
+        GalleryItem::Check {
             id: if snapshot.keep_display {
                 AWAKE_ACTION_SYSTEM_ONLY
             } else {
                 AWAKE_ACTION_KEEP_DISPLAY
             },
-            code: if snapshot.keep_display {
-                "\u{E7F4}".to_owned()
-            } else {
-                "\u{E708}".to_owned()
-            },
-            title: loc::t("AwakeKeepDisplay"),
-            active: snapshot.keep_display,
+            label: loc::t("AwakeKeepDisplayToo"),
+            checked: snapshot.keep_display,
         },
-        FlyoutBlock::Separator,
-        FlyoutBlock::ButtonBar(primary),
-    ];
-    FlyoutSpec {
-        atmosphere: Some(SurfaceAtmosphere::Caffeine(mood)),
-        title: String::new(),
-        subtitle: None,
-        width_dips: 348.0,
-        blocks,
+        16.0,
+    ));
+    spec.blocks.push(gallery(
+        GalleryItem::Button {
+            id: AWAKE_ACTION_TOGGLE,
+            label: loc::t(if active { "AwakeStop" } else { "Start" }),
+            pressed: active,
+        },
+        0.0,
+    ));
+    spec
+}
+
+fn option_label(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => loc::t("AwakeIndefiniteShort"),
+        (0, m) => loc::t_fmt("AwakeOptionMinutes", &[&m.to_string()]),
+        (h, 0) => loc::t_fmt("AwakeOptionHours", &[&h.to_string()]),
+        _ => duration_label(u64::from(minutes)),
     }
 }
 

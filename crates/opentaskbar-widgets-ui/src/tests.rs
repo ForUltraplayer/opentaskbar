@@ -424,8 +424,8 @@ fn live_stats_tick_keeps_the_cached_top_process_list() {
 fn stats_flyout_top_processes_show_cpu_share_next_to_memory() {
     let runtime = WidgetRuntime::default();
     if let Ok(mut top) = runtime.stats_top.lock() {
-        top.push(("librewolf".to_owned(), None, 5_450_000_000, Some(12.4)));
-        // Near-zero shares are noise at this rounding and stay hidden.
+        top.push(("worker".to_owned(), None, 5_450_000_000, Some(12.4)));
+        // Small measured values still get a fractional digit.
         top.push(("idle".to_owned(), None, 1_000_000, Some(0.2)));
         // First-sweep rows have no previous baseline to diff against.
         top.push(("fresh".to_owned(), None, 2_000_000, None));
@@ -438,18 +438,21 @@ fn stats_flyout_top_processes_show_cpu_share_next_to_memory() {
     let rows = table.expect("process table present");
     let busy = rows
         .iter()
-        .find(|row| row.label == "librewolf")
-        .expect("librewolf row present");
+        .find(|row| row.label == "worker")
+        .expect("worker row present");
     assert_eq!(
         busy.cpu.as_deref(),
-        Some(format_percent(12).as_str()),
+        Some(loc::t_fmt("Percent", &[&telemetry::culture_number(12.4, 1)]).as_str()),
         "CPU share shown in its column: {busy:?}"
     );
     let idle = rows
         .iter()
         .find(|row| row.label == "idle")
         .expect("idle row present");
-    assert_eq!(idle.cpu, None, "near-zero CPU share hidden: {idle:?}");
+    assert_eq!(
+        idle.cpu,
+        Some(loc::t_fmt("Percent", &[&telemetry::culture_number(0.2, 1)]))
+    );
     let fresh = rows
         .iter()
         .find(|row| row.label == "fresh")
@@ -458,10 +461,7 @@ fn stats_flyout_top_processes_show_cpu_share_next_to_memory() {
 
     // Sorting by memory (default) puts the heaviest process first; switching
     // to the CPU column reorders by CPU share instead.
-    assert_eq!(
-        rows.first().map(|row| row.label.as_str()),
-        Some("librewolf")
-    );
+    assert_eq!(rows.first().map(|row| row.label.as_str()), Some("worker"));
     let mut runtime = runtime;
     runtime.stats_process_sort = StatsProcessSort::Cpu;
     let spec = runtime.build_stats_spec(&DockSettings::default(), true);
@@ -476,10 +476,7 @@ fn stats_flyout_top_processes_show_cpu_share_next_to_memory() {
             _ => None,
         })
         .expect("process table present");
-    assert_eq!(
-        rows.first().map(|row| row.label.as_str()),
-        Some("librewolf")
-    );
+    assert_eq!(rows.first().map(|row| row.label.as_str()), Some("worker"));
 }
 
 #[test]
@@ -2662,17 +2659,17 @@ fn crypto_snapshot_is_shared_by_chip_island_and_flyout_with_completed_candles() 
 
     let flyout = WidgetRuntime::crypto_spec(&flyout_display, false);
     assert_eq!(flyout.width_dips, 344.0);
-    assert!(flyout.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::HistoryChart { points, .. } if points.len() == 24
+    assert!(gallery_items(&flyout).any(|item| matches!(
+        item,
+        GalleryItem::Area { values, .. } if values.len() == 24
     )));
-    let watchlist_rows: Vec<_> = flyout
-        .blocks
-        .iter()
-        .filter_map(|block| match block {
-            FlyoutBlock::StatRow { label, .. } => Some(label.as_str()),
+    let watchlist_rows: Vec<String> = gallery_items(&flyout)
+        .filter_map(|item| match item {
+            GalleryItem::Quotes(rows) => Some(rows),
             _ => None,
         })
+        .flatten()
+        .map(|row| format!("{} {}", row.name, row.symbol))
         .collect();
     assert_eq!(watchlist_rows, vec!["Bitcoin BTC", "Ethereum ETH"]);
     // Pinning ETH updates the primary `crypto` dock chip immediately from cache
@@ -2774,9 +2771,8 @@ fn markets_widget_is_retired_from_catalog() {
 }
 
 #[test]
-fn weather_flyout_uses_dark_icon_colors_for_true_black_in_light_theme() {
-    let mut settings = DockSettings::default();
-    settings.widget_background = opentaskbar_core::settings::SurfaceBackground::TrueBlack;
+fn weather_flyout_uses_the_gallery_surface_in_every_theme() {
+    let settings = DockSettings::default();
     let cache = telemetry::WeatherCache {
         city: "Ankara".to_owned(),
         temp_c: "14".to_owned(),
@@ -2786,27 +2782,22 @@ fn weather_flyout_uses_dark_icon_colors_for_true_black_in_light_theme() {
         forecast_kinds: vec![WeatherKind::Rain],
         ..telemetry::WeatherCache::default()
     };
-    let spec = WidgetRuntime::weather_spec(&cache, &settings, false);
-    assert!(spec.atmosphere.is_some());
-    assert!(spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::WeatherSummary { glyph_color, .. }
-            if *glyph_color == weather_icon_color(WeatherKind::Cloudy, true)
-    )));
-    assert!(spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::WeatherForecastRow { glyph_color, .. }
-            if *glyph_color == weather_icon_color(WeatherKind::Rain, true)
-    )));
-    // Unavailable weather stays neutral, so Light theme keeps its light-mode icon color.
+    for is_dark in [false, true] {
+        let spec = WidgetRuntime::weather_spec(&cache, &settings, is_dark);
+        assert!(spec.atmosphere.is_some());
+        assert!(matches!(
+            gallery_items(&spec).next(),
+            Some(GalleryItem::Surface(GallerySurface::Weather))
+        ));
+        assert!(
+            gallery_items(&spec)
+                .any(|item| matches!(item, GalleryItem::WeatherDays(rows) if rows.len() == 1))
+        );
+    }
+    // Unavailable weather stays neutral.
     let unavailable = telemetry::WeatherCache::default();
     let neutral = WidgetRuntime::weather_spec(&unavailable, &settings, false);
     assert!(neutral.atmosphere.is_none());
-    assert!(neutral.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::WeatherSummary { glyph_color, .. }
-            if *glyph_color == weather_icon_color(WeatherKind::Clear, false)
-    )));
 }
 
 #[test]
@@ -3108,6 +3099,7 @@ fn analytics_widgets_render_chips_island_details_and_flyouts_from_cached_data() 
         cache.providers.insert(
             "dev_datafast",
             telemetry::AnalyticsSnapshot {
+                sources: Vec::new(),
                 primary_count: Some(4012),
                 trend_pct: Some(32.0),
                 daily: vec![
@@ -3126,6 +3118,7 @@ fn analytics_widgets_render_chips_island_details_and_flyouts_from_cached_data() 
         cache.providers.insert(
             "dev_dub",
             telemetry::AnalyticsSnapshot {
+                sources: Vec::new(),
                 primary_count: Some(3910),
                 trend_pct: Some(9.0),
                 daily: vec![
@@ -3176,39 +3169,19 @@ fn analytics_widgets_render_chips_island_details_and_flyouts_from_cached_data() 
         assert_ne!(island.rows, Vec::new());
 
         let flyout = runtime.build_analytics_spec(id, &settings, true);
-        assert!(flyout.blocks.iter().any(|b| matches!(
-            b,
-            FlyoutBlock::Hero { right_meta: Some(meta), .. } if meta == expected_trend
-        )));
+        assert!(
+            gallery_items(&flyout)
+                .any(|item| matches!(item, GalleryItem::Spread { right: Some(_), .. }))
+        );
     }
 
     // DataFast and Dub flyouts include a daily BarChart (without fabricated traffic source shares).
     let df_flyout = runtime.build_analytics_spec("dev_datafast", &settings, true);
-    assert!(
-        df_flyout
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::BarChart { .. }))
-    );
-    assert!(
-        !df_flyout
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::ShareBarRow { .. }))
-    );
+    assert!(gallery_items(&df_flyout).any(|item| matches!(item, GalleryItem::Bars { .. })));
+    assert!(!gallery_items(&df_flyout).any(|item| matches!(item, GalleryItem::Shares { .. })));
     let dub_flyout = runtime.build_analytics_spec("dev_dub", &settings, true);
-    assert!(
-        dub_flyout
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::BarChart { .. }))
-    );
-    assert!(
-        !dub_flyout
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::ShareBarRow { .. }))
-    );
+    assert!(gallery_items(&dub_flyout).any(|item| matches!(item, GalleryItem::Bars { .. })));
+    assert!(!gallery_items(&dub_flyout).any(|item| matches!(item, GalleryItem::Shares { .. })));
 }
 
 #[test]
@@ -3831,142 +3804,31 @@ fn awake_widget_is_a_flyout_catalog_widget() {
 }
 
 #[test]
-fn analytics_flyouts_attach_brand_headers_and_structured_blocks() {
-    use opentaskbar_ui::atmosphere::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
-
+fn analytics_flyouts_open_with_the_gallery_head_and_period_selector() {
     let runtime = WidgetRuntime::default();
-    let settings = DockSettings {
-        plausible_site_id: "example.com".to_owned(),
-        ..Default::default()
-    };
-    let daily = |base: u64| {
-        vec![
-            telemetry::AnalyticsDailyPoint {
-                date: "12-05".to_owned(),
-                count: base,
-            },
-            telemetry::AnalyticsDailyPoint {
-                date: "12-06".to_owned(),
-                count: base + 120,
-            },
-        ]
-    };
-    {
-        let mut cache = runtime.analytics.lock().unwrap();
-        cache.providers.insert(
-            "dev_plausible",
-            telemetry::AnalyticsSnapshot {
-                primary_count: Some(8240),
-                secondary_count: Some(19420),
-                trend_pct: Some(16.0),
-                secondary_trend_pct: Some(12.0),
-                daily: daily(290),
-                ..Default::default()
-            },
-        );
-        cache.providers.insert(
-            "dev_datafast",
-            telemetry::AnalyticsSnapshot {
-                primary_count: Some(4012),
-                trend_pct: Some(32.0),
-                daily: daily(410),
-                ..Default::default()
-            },
-        );
-        cache.providers.insert(
-            "dev_dub",
-            telemetry::AnalyticsSnapshot {
-                primary_count: Some(3910),
-                trend_pct: Some(9.0),
-                daily: daily(540),
-                ..Default::default()
-            },
-        );
-    }
-
-    for (id, kind, title) in [
-        (
-            "dev_plausible",
-            AnalyticsAtmosphereKind::Plausible { live_active: true },
-            "example.com".to_owned(),
-        ),
-        (
-            "dev_datafast",
-            AnalyticsAtmosphereKind::DataFast { live_active: true },
-            widget_name("dev_datafast"),
-        ),
-        (
-            "dev_dub",
-            AnalyticsAtmosphereKind::Dub { has_clicks: true },
-            widget_name("dev_dub"),
-        ),
-    ] {
+    let settings = DockSettings::default();
+    for id in ["dev_plausible", "dev_datafast", "dev_dub"] {
         let spec = runtime.build_analytics_spec(id, &settings, true);
-        assert_eq!(
-            spec.atmosphere,
-            Some(SurfaceAtmosphere::Analytics(kind)),
-            "{id} must carry its brand header wash"
-        );
-        // The branded HeroHeader row owns the identity, like the Weather flyout.
         assert!(
             spec.title.is_empty(),
             "{id} header title comes from the block"
         );
-
-        let header = spec
-            .blocks
-            .iter()
-            .find_map(|block| match block {
-                FlyoutBlock::GalleryHeader {
-                    glyph,
-                    glyph_color,
-                    title,
-                    right_caption,
-                } => Some((*glyph, *glyph_color, title, right_caption)),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{id} must open with a GalleryHeader row"));
-        assert_eq!(header.0, 0xE9D2);
-        assert_eq!(header.1, kind.accent(true));
-        assert_eq!(header.2, &title);
-        assert!(header.3.is_some());
-
-        // Hero primary metric keeps the period trend in its status pill.
-        assert!(spec.blocks.iter().any(|block| matches!(
-            block,
-            FlyoutBlock::Hero { right_meta: Some(meta), large: true, .. } if meta.starts_with('+')
-        )));
-        assert!(spec.blocks.iter().any(|block| matches!(
-            block,
-            FlyoutBlock::BarChart { accent, .. } if *accent == kind.accent(true)
-        )));
+        assert!(matches!(
+            gallery_items(&spec).next(),
+            Some(GalleryItem::Surface(GallerySurface::Analytics))
+        ));
+        assert!(
+            gallery_items(&spec).any(|item| matches!(
+                item,
+                GalleryItem::Head { select: Some(select), .. } if select.options.len() == 3
+            )),
+            "{id} must offer the three periods"
+        );
         assert!(!spec.blocks.iter().any(|block| matches!(
             block,
             FlyoutBlock::HeroHeader { .. } | FlyoutBlock::MetricTiles(_)
         )));
     }
-
-    // Without cached traffic the calm wash stays attached and the status reads Idle.
-    runtime.analytics.lock().unwrap().providers.clear();
-    let calm = runtime.build_analytics_spec("dev_plausible", &settings, false);
-    assert_eq!(
-        calm.atmosphere,
-        Some(SurfaceAtmosphere::Analytics(
-            AnalyticsAtmosphereKind::Plausible { live_active: false }
-        ))
-    );
-    assert!(calm.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::GalleryHeader {
-            glyph: 0xE9D2,
-            right_caption: Some(_),
-            ..
-        }
-    )));
-    assert!(!calm.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::Hero { .. } | FlyoutBlock::MetricTiles(_) | FlyoutBlock::Chart { .. }
-    )));
 }
 
 #[test]
@@ -4390,7 +4252,7 @@ fn unconfigured_social_widgets_use_compact_empty_state() {
 }
 
 #[test]
-fn period_progress_chip_modes_widths_and_tooltip_units() {
+fn period_progress_display_modes_reach_dock_chips_and_island_pills() {
     use opentaskbar_core::settings::PeriodProgressChipMode;
 
     let runtime = WidgetRuntime::default();
@@ -4425,6 +4287,14 @@ fn period_progress_chip_modes_widths_and_tooltip_units() {
                     } if actual_mode == mode && !percent.is_empty()
                 ),
                 "{id} {mode:?} spec"
+            );
+            assert!(
+                matches!(
+                    runtime.island_system_pill(id, &settings),
+                    Some(island_system::SystemPill::Day { mode: actual_mode, .. })
+                        if actual_mode == mode
+                ),
+                "{id} {mode:?} island pill"
             );
             let tooltip = runtime.build_hover_tooltip(id, None, &settings);
             assert!(
@@ -4591,24 +4461,18 @@ fn weather_flyout_renders_hourly_strip_daily_range_rows_and_failure_banner() {
     };
 
     let spec = WidgetRuntime::weather_spec(&cache, &settings, true);
-    assert!(spec.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::WeatherSummary {
-            columns,
-            feels_like: Some(_),
-            ..
-        } if columns.len() == 3
+    assert!(gallery_items(&spec).any(|item| matches!(
+        item,
+        GalleryItem::WeatherStats(columns) if columns.len() == 3
     )));
     assert!(!spec.blocks.iter().any(|b| matches!(
         b,
         FlyoutBlock::HourlyStrip(_) | FlyoutBlock::DailyRangeRow { .. }
     )));
-    let daily_rows = spec
-        .blocks
-        .iter()
-        .filter(|b| matches!(b, FlyoutBlock::WeatherForecastRow { .. }))
-        .count();
-    assert_eq!(daily_rows, 2);
+    assert!(gallery_items(&spec).any(|item| matches!(
+        item,
+        GalleryItem::WeatherDays(rows) if rows.len() == 2
+    )));
     assert!(spec.blocks.iter().any(|b| matches!(
         b,
         FlyoutBlock::StateBanner {
@@ -4636,26 +4500,25 @@ fn currency_converter_formats_forward_and_swapped_rates_and_builds_controls() {
         history: vec![Some(0.915), Some(0.918), Some(0.92)],
     };
     assert_eq!(
-        currency::format_converted_currency("100", display.rate_value, false, "USD", "EUR"),
-        "92.00 EUR"
+        currency::format_converted_currency("100", display.rate_value, "XYZ"),
+        stock_market::format_price_with_currency(92.0, Some("XYZ"))
     );
     assert_eq!(
-        currency::format_converted_currency("92", display.rate_value, true, "USD", "EUR"),
-        "100.00 USD"
+        currency::format_converted_currency("12,5", display.rate_value, "EUR"),
+        stock_market::format_price_with_currency(11.5, Some("EUR"))
     );
     assert_eq!(
-        currency::format_converted_currency("12,5", display.rate_value, false, "USD", "EUR"),
-        "11.50 EUR"
+        currency::format_converted_currency("x", display.rate_value, "EUR"),
+        "—"
     );
 
-    let spec = WidgetRuntime::currency_spec_with_converter(&display, true, "100", false);
+    let spec = WidgetRuntime::currency_spec_with_converter(&display, true, "100");
     assert!(spec.blocks.iter().any(|b| matches!(
         b,
-        FlyoutBlock::TextInput { id, .. } if *id == currency::CURRENCY_INPUT_AMOUNT
-    )));
-    assert!(spec.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::ButtonBar(btns) if btns.iter().any(|btn| btn.id == currency::CURRENCY_ACTION_SWAP)
+        FlyoutBlock::Gallery {
+            item: opentaskbar_ui::flyout::GalleryItem::Converter { id, .. },
+            ..
+        } if *id == currency::CURRENCY_INPUT_AMOUNT
     )));
     assert!(spec.blocks.iter().any(|b| matches!(
         b,
@@ -4693,16 +4556,13 @@ fn stock_and_crypto_flyouts_expose_mode_controls_and_status_banners() {
         }],
     };
     let crypto_spec = WidgetRuntime::crypto_spec_with_period(&crypto_display, true, 24);
-    assert!(crypto_spec.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::GalleryHeader {
-            right_caption: Some(cap),
-            ..
-        } if cap == "24H"
+    assert!(gallery_items(&crypto_spec).any(|item| matches!(
+        item,
+        GalleryItem::Market { right, .. } if right.text == "24H"
     )));
-    assert!(crypto_spec.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::StatRow { label, .. } if label.contains("ETH")
+    assert!(gallery_items(&crypto_spec).any(|item| matches!(
+        item,
+        GalleryItem::Quotes(rows) if rows.iter().any(|row| row.symbol == "ETH")
     )));
 
     let unconfigured_stock = stock_market::StockMarketDisplay {
@@ -4747,9 +4607,9 @@ fn email_disclosure_rows_toggle_expanded_state() {
         stale: false,
     };
     let collapsed = rt.email_activity_spec_with_expanded("email", &display, &settings, true, None);
-    assert!(collapsed.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::DisclosureRow {
+    assert!(gallery_items(&collapsed).any(|item| matches!(
+        item,
+        GalleryItem::Mail {
             id: 100,
             expanded: false,
             ..
@@ -4757,9 +4617,9 @@ fn email_disclosure_rows_toggle_expanded_state() {
     )));
     let expanded =
         rt.email_activity_spec_with_expanded("email", &display, &settings, true, Some(0));
-    assert!(expanded.blocks.iter().any(|b| matches!(
-        b,
-        FlyoutBlock::DisclosureRow {
+    assert!(gallery_items(&expanded).any(|item| matches!(
+        item,
+        GalleryItem::Mail {
             id: 100,
             expanded: true,
             ..
@@ -4796,12 +4656,10 @@ fn git_status_flyout_renders_callout_for_commit_and_empty_banner_when_unconfigur
         stale: false,
     };
     let populated = rt.git_status_spec(&populated_display, &settings, true);
-    assert!(
-        populated
-            .blocks
-            .iter()
-            .any(|b| matches!(b, FlyoutBlock::Callout { .. }))
-    );
+    assert!(gallery_items(&populated).any(|item| matches!(
+        item,
+        GalleryItem::Commit { sha, .. } if sha == "a1b2c3d"
+    )));
 }
 
 #[test]
@@ -5044,8 +4902,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
             Some(0.9214),
         ],
     };
-    let currency_spec =
-        WidgetRuntime::currency_spec_with_converter(&currency_display, true, "250", false);
+    let currency_spec = WidgetRuntime::currency_spec_with_converter(&currency_display, true, "250");
     save_spec("03-currency", &currency_spec, true);
 
     // 4. Stock Market (Line + Candlestick)
@@ -5179,6 +5036,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         flyout_cells: (0..telemetry::HEATMAP_FLYOUT_DAYS)
             .map(|i| ((i * 3 + 1) % 5) as u8)
             .collect(),
+        flyout_total: 280,
         island_cells: vec![2; telemetry::HEATMAP_ISLAND_DAYS],
         island_start_day: 20_000,
     };
@@ -5252,6 +5110,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         an.providers.insert(
             "dev_datafast",
             telemetry::AnalyticsSnapshot {
+                sources: Vec::new(),
                 primary_count: Some(14_820),
                 secondary_count: Some(3_410),
                 trend_pct: Some(12.4),
@@ -5301,7 +5160,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
 }
 
 #[test]
-fn stock_day_range_uses_full_width_stat_row_for_both_endpoints() {
+fn stock_flyout_follows_the_design_without_a_day_range_row() {
     let display = stock_market::StockMarketDisplay {
         symbol: "INDEXA".to_owned(),
         exchange: "US".to_owned(),
@@ -5334,13 +5193,13 @@ fn stock_day_range_uses_full_width_stat_row_for_both_endpoints() {
     };
     for show_candles in [false, true] {
         let spec = WidgetRuntime::stock_market_spec_with_mode(&display, true, show_candles);
-        assert_eq!(spec.width_dips, 380.0);
-        assert!(spec.blocks.iter().any(|block| matches!(
+        assert!(matches!(
+            gallery_items(&spec).next(),
+            Some(GalleryItem::Surface(GallerySurface::Stock))
+        ));
+        assert!(!spec.blocks.iter().any(|block| matches!(
             block,
-            FlyoutBlock::StatRow { label, value }
-                if label == &loc::t("StockDayRange")
-                    && value.contains("$211.10")
-                    && value.contains("$216.40")
+            FlyoutBlock::StatRow { label, .. } if label == &loc::t("StockDayRange")
         )));
     }
 }
@@ -5362,18 +5221,18 @@ fn weather_uses_gallery_summary_and_unboxed_columns_without_boxed_tiles() {
     };
     let spec = WidgetRuntime::weather_spec(&cache, &settings, true);
     assert_eq!(spec.width_dips, 328.0);
-    assert!(spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::WeatherSummary {
-            location,
-            condition,
-            feels_like: Some(feels),
-            columns,
-            ..
-        } if location == "Coastal Harbor"
-            && condition == "Light rain"
-            && feels.contains("18")
-            && columns.len() == 3
+    assert!(gallery_items(&spec).any(|item| matches!(
+        item,
+        GalleryItem::Head { title, .. } if title == "Coastal Harbor"
+    )));
+    assert!(gallery_items(&spec).any(|item| matches!(
+        item,
+        GalleryItem::WeatherNow { condition, feels, .. }
+            if condition == "Light rain" && feels.contains("18")
+    )));
+    assert!(gallery_items(&spec).any(|item| matches!(
+        item,
+        GalleryItem::WeatherStats(columns) if columns.len() == 3
     )));
     assert!(!spec.blocks.iter().any(|block| matches!(
         block,
@@ -5414,7 +5273,7 @@ fn github_repo_header_omits_sentence_status_and_wraps_it_in_note() {
 }
 
 #[test]
-fn analytics_peak_day_uses_full_width_stat_row_and_wraps_setup_hint() {
+fn analytics_flyout_charts_cached_days_without_extra_summary_rows() {
     let rt = WidgetRuntime::default();
     let settings = DockSettings::default();
     {
@@ -5423,9 +5282,7 @@ fn analytics_peak_day_uses_full_width_stat_row_and_wraps_setup_hint() {
             "dev_datafast",
             telemetry::AnalyticsSnapshot {
                 primary_count: Some(14_820),
-                secondary_count: None,
                 trend_pct: Some(12.4),
-                secondary_trend_pct: None,
                 daily: vec![
                     telemetry::AnalyticsDailyPoint {
                         date: "2026-01-12".to_owned(),
@@ -5436,50 +5293,27 @@ fn analytics_peak_day_uses_full_width_stat_row_and_wraps_setup_hint() {
                         count: 2_890,
                     },
                 ],
-                loading: false,
-                error: None,
                 last_fetched: Some(std::time::Instant::now()),
-                next_retry_at: None,
-                config_fingerprint: String::new(),
                 generation: 1,
+                ..Default::default()
             },
         );
     }
     let spec = rt.build_analytics_spec("dev_datafast", &settings, true);
-    assert!(spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::StatRow { label, value }
-            if label == &loc::t("AnalyticsPeakDay")
-                && value.contains("2026-01-13")
-                && value.contains(&telemetry::format_exact_count(2_890))
+    assert!(gallery_items(&spec).any(|item| matches!(
+        item,
+        GalleryItem::Bars { values, .. } if values.len() == 2
     )));
     assert!(
         !spec
             .blocks
             .iter()
-            .any(|block| matches!(block, FlyoutBlock::ShareBarRow { .. }))
+            .any(|block| matches!(block, FlyoutBlock::StatRow { .. }))
     );
-
-    // Unconfigured empty analytics renders wrapped setup hint Note without truncation.
-    rt.analytics
-        .lock()
-        .expect("analytics lock")
-        .providers
-        .clear();
-    let empty_spec = rt.build_analytics_spec("dev_datafast", &settings, true);
-    let expected_hint = if !telemetry::analytics_has_api_key("dev_datafast") {
-        loc::t("AnalyticsConfigureHint")
-    } else {
-        loc::t("AnalyticsSiteMissing")
-    };
-    assert!(empty_spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::Note(text) if text == &expected_hint
-    )));
 }
 
 #[test]
-fn email_connected_accounts_summary_renders_as_full_width_note() {
+fn email_flyout_lists_one_row_per_connected_account() {
     let rt = WidgetRuntime::default();
     let settings = DockSettings::default();
     let display = email::EmailActivityDisplay {
@@ -5504,16 +5338,22 @@ fn email_connected_accounts_summary_renders_as_full_width_note() {
         stale: false,
     };
     let spec = rt.email_activity_spec_with_expanded("email", &display, &settings, true, Some(0));
-    assert!(spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::GalleryHeader {
-            right_caption: Some(rv),
-            ..
-        } if rv == &loc::t_fmt("EmailUnreadCount", &["5"])
-    )));
-    let expected = loc::t_fmt("EmailConnectedAccounts", &["2"]);
-    assert!(spec.blocks.iter().any(|block| matches!(
-        block,
-        FlyoutBlock::Note(text) if text == &expected
-    )));
+    assert!(
+        gallery_items(&spec).any(|item| matches!(item, GalleryItem::Head { glyph: 0xe715, .. }))
+    );
+    let rows = gallery_items(&spec)
+        .filter(|item| matches!(item, GalleryItem::Mail { .. }))
+        .count();
+    assert_eq!(rows, 2);
 }
+
+fn gallery_items(
+    spec: &opentaskbar_ui::flyout::FlyoutSpec,
+) -> impl Iterator<Item = &opentaskbar_ui::flyout::GalleryItem> {
+    spec.blocks.iter().filter_map(|block| match block {
+        FlyoutBlock::Gallery { item, .. } => Some(item),
+        _ => None,
+    })
+}
+
+use opentaskbar_ui::flyout::{GalleryItem, GallerySurface};

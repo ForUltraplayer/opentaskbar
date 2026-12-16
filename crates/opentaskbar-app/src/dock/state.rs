@@ -666,7 +666,6 @@ pub struct DockSlot {
     /// Stable id of the app group this slot was collapsed from (`""` when the
     /// slot is not a group slot). Set together with `group_index` by
     /// `collapse_app_groups`; unlike the index it survives group reordering.
-    #[allow(dead_code)]
     pub(crate) group_id: String,
     pub(crate) secondary_icon_source: Option<String>,
 }

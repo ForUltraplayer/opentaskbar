@@ -9,12 +9,10 @@
 //!   `StatusHeader`, `Hero`, `ToggleGrid`, `ProgressBar`, `StatRow`, `ActionRow`, `AppRow`, `ButtonBar`
 //! - Mouse-wheel vertical scrolling + thin scrollbar thumb + toggle-close suppression.
 
-#![allow(unused_imports)]
-
 use opentaskbar_core::i18n as loc;
 use opentaskbar_design::d2d::{
     D2dIconBitmapCache, DcD2d, DibBuffer, TextAlign, d2d_color as d2d_rgba, d2d_rect,
-    paint_buffered_d2d, render_offscreen_d2d,
+    paint_buffered_d2d,
 };
 use opentaskbar_platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
 
@@ -52,7 +50,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::DragAcceptFiles;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GWLP_USERDATA, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, HC_ACTION, HHOOK, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
     IsWindow, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MSLLHOOKSTRUCT, PostMessageW,
     RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
@@ -105,12 +103,14 @@ pub fn dismiss_active_flyout() {
     }
 }
 
+mod gallery;
 mod input;
 mod layout;
 mod model;
 mod render;
 mod spec;
 
+pub use self::gallery::*;
 pub use self::input::*;
 pub use self::layout::*;
 pub(crate) use self::layout::{paragraph_height_px, text_area_height_px};

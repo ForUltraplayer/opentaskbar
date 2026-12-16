@@ -246,7 +246,7 @@ impl DockSettings {
             normalized_crypto_symbol(&self.crypto_pinned_symbol).unwrap_or_default();
     }
 
-    /// Returns the sanitized dock chip display mode for a period progress widget.
+    /// Returns the sanitized display mode for a period progress widget.
     pub fn period_progress_chip_mode(&self, widget_id: &str) -> PeriodProgressChipMode {
         let raw = if eq_compact_ascii(widget_id, "weekprogress") {
             &self.week_progress_chip_mode
@@ -260,7 +260,7 @@ impl DockSettings {
         PeriodProgressChipMode::from_str_sanitized(raw)
     }
 
-    /// Updates the dock chip display mode for a period progress widget.
+    /// Updates the display mode for a period progress widget.
     pub fn set_period_progress_chip_mode(&mut self, widget_id: &str, mode: PeriodProgressChipMode) {
         let value = mode.as_str().to_owned();
         if eq_compact_ascii(widget_id, "weekprogress") {

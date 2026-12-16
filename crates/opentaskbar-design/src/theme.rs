@@ -19,7 +19,6 @@ use serde_json::Value;
 
 use super::palette;
 use super::radius::RadiusManager;
-#[allow(unused_imports)]
 use super::tokens::{
     CornerRadius, Gradient, Rgba, TokenKind, TokenMap, TokenValue, editor_token_kind,
 };

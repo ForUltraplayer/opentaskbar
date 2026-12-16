@@ -6,8 +6,6 @@
 //! keyboard layout switcher with localized display names, day progress, cached weather (Open-Meteo),
 //! Recycle Bin status, AI CLI credential presence, and optional GPU usage/temperature sampling.
 
-#![allow(unused_imports)]
-
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;

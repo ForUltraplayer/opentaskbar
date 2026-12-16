@@ -20,7 +20,6 @@ use opentaskbar_widgets::telemetry::{
 };
 use opentaskbar_widgets::telemetry::{MarketTrend, PrayerPeriod};
 
-#[allow(unused_imports)]
 use WeatherKindT as WeatherKind;
 
 /// Local solar time for cached static surfaces. Only the quarter hour enters surface keys.

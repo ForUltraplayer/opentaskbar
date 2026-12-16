@@ -326,7 +326,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             state.handle_lbutton_up(loword_i16(lparam), hiword_i16(lparam));
@@ -340,7 +340,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_RBUTTONUP => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             state.handle_rbutton_up();
@@ -348,7 +348,8 @@ pub unsafe extern "system" fn island_wnd_proc(
         }
         WM_TOUCH => {
             if is_modal_flyout_active() || state.input_passthrough {
-                return 0;
+                // The default procedure closes the touch handle for unhandled input.
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
             let events =
                 unsafe { crate::touch::win32::decode_wm_touch(hwnd, wparam, lparam, state.dpi()) };
@@ -358,7 +359,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             let horizontal = msg == WM_MOUSEHWHEEL;
@@ -373,7 +374,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_APP_ISLAND_WHEEL_ROUTE => {
-            if is_modal_flyout_active() {
+            if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
             // Same payload as the dock route: bit 0 = horizontal, the rest = delta.

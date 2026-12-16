@@ -630,32 +630,58 @@ impl DynamicIslandWindow {
         }
     }
 
-    /// Toggles `WS_EX_TRANSPARENT` on this island's HWND without altering Z-order,
-    /// allowing pointer events to pass through to cross-process screen-capture
-    /// overlays (such as Snipping Tool / `Win+Shift+S`) while keeping the island
-    /// visible in the screenshot.
-    pub(crate) fn set_input_passthrough(&mut self, passthrough: bool) {
-        if self.input_passthrough == passthrough {
+    /// Toggles pointer hit testing independently of the island's visibility and Z-order.
+    pub(crate) fn set_input_passthrough(&mut self, temporary: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOSIZE, SetLayeredWindowAttributes,
+            WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+
+        let hwnd = self.hwnd as HWND;
+        // SAFETY: `hwnd` is the island's live window on its owning UI thread.
+        let previous = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if previous == 0 {
             return;
         }
-        self.input_passthrough = passthrough;
-        if passthrough && self.pointer_inside {
-            self.handle_mouse_leave();
-        }
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOSIZE, WS_EX_TRANSPARENT,
+        let click_through = self.settings.dynamic_island_click_through;
+        let passthrough = temporary || click_through;
+        // Cross-process mouse hit testing needs both styles on the visible HWND.
+        let input_style = if click_through {
+            WS_EX_LAYERED | WS_EX_TRANSPARENT
+        } else if passthrough {
+            WS_EX_TRANSPARENT
+        } else {
+            0
         };
-        let hwnd = self.hwnd as HWND;
-        // SAFETY: `self.hwnd` is this island's live window on the owning UI thread.
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if passthrough {
-                ex | WS_EX_TRANSPARENT
-            } else {
-                ex & !WS_EX_TRANSPARENT
-            };
-            if next != ex {
-                set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize);
+        let next = (previous & !(WS_EX_LAYERED | WS_EX_TRANSPARENT)) | input_style;
+        if previous == next && self.input_passthrough == passthrough {
+            return;
+        }
+
+        // Settings reload can arrive through the dock, outside this island's window procedure.
+        let _wnd_guard = super::super::geometry::IslandWndProcGuard::try_enter();
+        if previous != next {
+            if set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize) == 0 {
+                return;
+            }
+            let became_layered = previous & WS_EX_LAYERED == 0 && next & WS_EX_LAYERED != 0;
+            // Initialize the native layer at full alpha so DirectComposition owns the appearance.
+            // SAFETY: the owned HWND now has WS_EX_LAYERED and accepts layered attributes.
+            if became_layered && unsafe { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) } == 0
+            {
+                let error = std::io::Error::last_os_error();
+                // An uninitialized layered window would stop displaying the island.
+                set_window_long_ptr(hwnd, GWL_EXSTYLE, previous as isize);
+                static LOG_LAYER_FAILURE: std::sync::Once = std::sync::Once::new();
+                LOG_LAYER_FAILURE.call_once(|| {
+                    opentaskbar_core::log::warn(format!(
+                        "Dynamic Island: cannot enable layered mouse click-through: {error}"
+                    ));
+                });
+                return;
+            }
+            // SAFETY: flush style changes on the owned HWND without repositioning it.
+            unsafe {
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -665,6 +691,25 @@ impl DynamicIslandWindow {
                     0,
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 );
+            }
+        }
+
+        let entered_passthrough = passthrough && !self.input_passthrough;
+        self.input_passthrough = passthrough;
+        if entered_passthrough {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+
+            // The guard can suppress the synchronous WM_CAPTURECHANGED.
+            self.touch.cancel();
+            self.handle_capture_changed();
+            // SAFETY: only release capture held by this island on the owning UI thread.
+            unsafe {
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+            }
+            if self.pointer_inside {
+                self.handle_mouse_leave();
             }
         }
     }

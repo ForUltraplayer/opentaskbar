@@ -1783,6 +1783,31 @@ impl WidgetRuntime {
         )
     }
 
+    /// Fetches the analytics flyout's selected period in the background when it is stale.
+    pub fn refresh_analytics_period(
+        &self,
+        provider_id: &str,
+        period: telemetry::AnalyticsPeriod,
+        settings: &DockSettings,
+        force: bool,
+    ) -> bool {
+        let live_update = Arc::clone(&self.analytics_live_update);
+        telemetry::refresh_analytics_period_with(
+            &self.analytics,
+            provider_id,
+            period,
+            settings,
+            force,
+            move || {
+                if let Ok(slot) = live_update.lock()
+                    && let Some(handle) = slot.as_ref()
+                {
+                    handle.notify();
+                }
+            },
+        )
+    }
+
     /// Time since the battery charging wave started, which drives its phase.
     pub fn battery_wave_elapsed(&self) -> Duration {
         self.battery_anim_start.elapsed()

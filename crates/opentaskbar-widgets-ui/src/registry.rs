@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 
-use super::catalog_ops::{setting_bool, setting_value};
+use super::catalog_ops::setting_bool;
 
 /// `DockWidget.ShrinkPriority` — lower values shrink first when the dock overflows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
