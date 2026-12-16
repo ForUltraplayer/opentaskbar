@@ -3433,6 +3433,17 @@ fn group_mosaic_cells_adapt_to_member_count_and_cap_at_four() {
 }
 
 #[test]
+fn group_flyout_columns_keep_small_groups_compact_and_bound_large_groups() {
+    assert_eq!(group_flyout_columns(0), 1);
+    assert_eq!(group_flyout_columns(1), 1);
+    assert_eq!(group_flyout_columns(2), 2);
+    assert_eq!(group_flyout_columns(3), 3);
+    assert_eq!(group_flyout_columns(4), 2);
+    assert_eq!(group_flyout_columns(25), 5);
+    assert_eq!(group_flyout_columns(100), 5);
+}
+
+#[test]
 fn collapse_records_member_icons_in_group_order_for_the_mosaic() {
     let mk_pin = |name: &str, exe: &str| PinnedApp {
         name: name.into(),

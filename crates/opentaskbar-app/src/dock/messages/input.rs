@@ -1362,9 +1362,7 @@ impl DockState {
             self.update_visuals();
 
             if let Some(gidx) = group_index {
-                if let Some(group) = self.settings.app_groups.get(gidx) {
-                    self.open_app_group_editor(Some(group.id.clone()), Vec::new());
-                }
+                self.open_group_flyout(gidx, &launch_path);
                 return;
             }
 

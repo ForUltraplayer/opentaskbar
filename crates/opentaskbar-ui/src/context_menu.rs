@@ -1085,7 +1085,54 @@ pub(crate) fn build_app_context_menu_sections(
         top.extend(native_entries);
     }
 
+    let group_menu = if is_group {
+        MenuEntry::submenu(
+            MenuIcon::Layers,
+            loc::t("AppGroups"),
+            vec![
+                MenuEntry::item(
+                    APP_MENU_EDIT_GROUP,
+                    MenuIcon::Settings,
+                    loc::t("AppGroupEditGroup"),
+                ),
+                MenuEntry::item(
+                    APP_MENU_RENAME_GROUP,
+                    MenuIcon::Layers,
+                    loc::t("RenameGroup"),
+                ),
+                MenuEntry::destructive(
+                    APP_MENU_UNGROUP,
+                    MenuIcon::Close,
+                    loc::t("AppGroupUngroup"),
+                ),
+            ],
+        )
+    } else {
+        let group_capacity = (APP_MENU_ADD_GROUP_MAX - APP_MENU_ADD_GROUP_BASE + 1) as usize;
+        let mut group_items: Vec<_> = groups
+            .iter()
+            .take(group_capacity)
+            .enumerate()
+            .map(|(index, group)| {
+                MenuEntry::item(
+                    APP_MENU_ADD_GROUP_BASE + index as u32,
+                    MenuIcon::Layers,
+                    group.name.clone(),
+                )
+            })
+            .collect();
+        if !group_items.is_empty() {
+            group_items.push(MenuEntry::Separator);
+        }
+        group_items.push(MenuEntry::item(
+            APP_MENU_CREATE_GROUP,
+            MenuIcon::Layers,
+            loc::t("NewGroup"),
+        ));
+        MenuEntry::submenu(MenuIcon::Layers, loc::t("AppGroups"), group_items)
+    };
     let mut bottom = vec![
+        group_menu,
         MenuEntry::with_shortcut(
             APP_MENU_NEW_WINDOW,
             MenuIcon::Plus,
@@ -1108,57 +1155,6 @@ pub(crate) fn build_app_context_menu_sections(
             },
         ),
     ];
-    if is_group {
-        bottom.push(MenuEntry::submenu(
-            MenuIcon::Layers,
-            loc::t("AppGroups"),
-            vec![
-                MenuEntry::item(
-                    APP_MENU_EDIT_GROUP,
-                    MenuIcon::Settings,
-                    loc::t("AppGroupEditGroup"),
-                ),
-                MenuEntry::item(
-                    APP_MENU_RENAME_GROUP,
-                    MenuIcon::Layers,
-                    loc::t("RenameGroup"),
-                ),
-                MenuEntry::destructive(
-                    APP_MENU_UNGROUP,
-                    MenuIcon::Close,
-                    loc::t("AppGroupUngroup"),
-                ),
-            ],
-        ));
-    } else {
-        let group_capacity = (APP_MENU_ADD_GROUP_MAX - APP_MENU_ADD_GROUP_BASE + 1) as usize;
-        let group_items: Vec<_> = groups
-            .iter()
-            .take(group_capacity)
-            .enumerate()
-            .map(|(index, group)| {
-                MenuEntry::item(
-                    APP_MENU_ADD_GROUP_BASE + index as u32,
-                    MenuIcon::Layers,
-                    group.name.clone(),
-                )
-            })
-            .collect();
-        let mut group_items = group_items;
-        if !group_items.is_empty() {
-            group_items.push(MenuEntry::Separator);
-        }
-        group_items.push(MenuEntry::item(
-            APP_MENU_CREATE_GROUP,
-            MenuIcon::Layers,
-            loc::t("NewGroup"),
-        ));
-        bottom.push(MenuEntry::submenu(
-            MenuIcon::Layers,
-            loc::t("AppGroups"),
-            group_items,
-        ));
-    }
     if running {
         if minimized {
             bottom.push(MenuEntry::item(

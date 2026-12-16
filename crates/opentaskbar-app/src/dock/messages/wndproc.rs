@@ -2483,9 +2483,7 @@ impl DockState {
         self.update_visuals();
         // Same group path as the mouse click and Win+1..9 hotkey.
         if let Some(gidx) = group_index {
-            if let Some(group) = self.settings.app_groups.get(gidx) {
-                self.open_app_group_editor(Some(group.id.clone()), Vec::new());
-            }
+            self.open_group_flyout(gidx, &launch_path);
             return;
         }
         if !self.activate_dock_windows(idx, &identities) {
@@ -2597,9 +2595,7 @@ impl DockState {
         self.update_visuals();
 
         if let Some(gidx) = group_index {
-            if let Some(group) = self.settings.app_groups.get(gidx) {
-                self.open_app_group_editor(Some(group.id.clone()), Vec::new());
-            }
+            self.open_group_flyout(gidx, &launch_path);
             return;
         }
         if shift || hwnds.is_empty() {

@@ -301,6 +301,8 @@ const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).
 const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
+const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
+const GROUP_FLYOUT_EDIT_ACTION_ID: u32 = 99;
 /// Folder-stack flyout: footer "Open in File Explorer" button and item rows.
 const STACK_FLYOUT_OPEN_FOLDER_ID: u32 = 1;
 const STACK_FLYOUT_ROW_ID_BASE: u32 = 100;

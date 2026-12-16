@@ -602,6 +602,14 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             _ => None,
         })
         .expect("app groups submenu");
+    assert!(matches!(
+        bottom_running.first(),
+        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t("AppGroups")
+    ));
+    assert!(matches!(
+        bottom_running.get(1),
+        Some(MenuEntry::Item { id, .. }) if *id == APP_MENU_NEW_WINDOW
+    ));
     assert!(
         groups.iter().any(
             |entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_CREATE_GROUP)
@@ -630,6 +638,10 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             _ => None,
         })
         .expect("group actions submenu");
+    assert!(matches!(
+        bottom_group.first(),
+        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t("AppGroups")
+    ));
     let group_ids: Vec<u32> = groups
         .iter()
         .filter_map(|entry| match entry {
@@ -682,7 +694,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     ));
     // Pin label dynamically reflects pinned state, and Terminate stays destructive.
     assert!(matches!(
-        &bottom_running[2],
+        &bottom_running[3],
         MenuEntry::Item { label, .. } if *label == loc::t("PinApplication")
     ));
     assert!(matches!(
@@ -715,7 +727,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             )
     )));
     assert!(matches!(
-        &bottom_stopped[2],
+        &bottom_stopped[3],
         MenuEntry::Item { label, .. } if *label == loc::t("Unpin")
     ));
 

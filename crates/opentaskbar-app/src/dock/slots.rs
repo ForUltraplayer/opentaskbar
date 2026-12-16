@@ -847,6 +847,20 @@ pub fn group_mosaic_cells(count: usize) -> &'static [MosaicCell] {
     }
 }
 
+/// Chooses a compact, balanced grid for a group's app tiles.
+pub(crate) fn group_flyout_columns(member_count: usize) -> usize {
+    match member_count {
+        0 | 1 => 1,
+        3 => 3,
+        count => {
+            let mut columns = 2;
+            while columns * columns < count {
+                columns += 1;
+            }
+            columns.clamp(2, 5)
+        }
+    }
+}
 /// Chrome's live window icon already contains a profile avatar in the right
 /// half of its artwork (top on Windows 11, bottom on Windows 10). Place a
 /// native taskbar overlay over that same area, including for Chrome web apps
