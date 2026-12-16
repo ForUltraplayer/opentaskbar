@@ -178,15 +178,15 @@ impl DcompEngine {
             root_alpha: Cell::new(None),
             root_x: Cell::new(None),
             root_y: Cell::new(None),
-            glyph_formats: RefCell::new(HashMap::new()),
+            glyph_formats: RefCell::default(),
             _d3d_device: d3d_device,
             d2d_factory,
             _d2d_device: d2d_device,
             dwrite_factory,
             tooltip_format,
             fallback_format,
-            text_formats: Mutex::new(HashMap::new()),
-            chip_text_widths: RefCell::new(HashMap::new()),
+            text_formats: RefCell::default(),
+            chip_text_widths: RefCell::default(),
             tnum_typo,
             round_stroke,
             dcomp_device,
@@ -488,10 +488,7 @@ impl DcompEngine {
     pub fn clear_text_format_cache(&self) {
         self.glyph_formats.borrow_mut().clear();
         self.chip_text_widths.borrow_mut().clear();
-        self.text_formats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.text_formats.borrow_mut().clear();
     }
 
     /// Animate only the card root. Both properties start on the same commit.
@@ -826,12 +823,7 @@ impl DcompEngine {
         align: u8,
     ) -> Result<IDWriteTextFormat> {
         let key = ((size * 2.0) as u16, bold, mono, align);
-        if let Some(cached) = self
-            .text_formats
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-        {
+        if let Some(cached) = self.text_formats.borrow_mut().get_mut(&key) {
             return Ok(cached.clone());
         }
         let family = if mono {
@@ -872,10 +864,7 @@ impl DcompEngine {
             if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
                 let _ = fmt.SetTrimming(&trim, &ellipsis);
             }
-            self.text_formats
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, fmt.clone());
+            self.text_formats.borrow_mut().insert(key, fmt.clone());
             Ok(fmt)
         }
     }

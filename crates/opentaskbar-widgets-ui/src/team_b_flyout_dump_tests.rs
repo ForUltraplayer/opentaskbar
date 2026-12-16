@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::local_widget_data::load_from;
 use opentaskbar_core::settings::DockSettings;
+use opentaskbar_ui::atmosphere::{SkyTime, SurfaceAtmosphere};
 use opentaskbar_ui::flyout::{self, FlyoutBlock, FlyoutSpec, render_flyout_spec_bgra};
 
 use crate::focus_break::{FocusPhase, FocusSession, build_focus_flyout};
@@ -350,12 +351,12 @@ fn dump_service_panels(dir: &std::path::Path) {
         ],
         ..Default::default()
     };
-    save_spec_png(
-        dir,
-        "weather.png",
-        &WidgetRuntime::weather_spec(&weather, &settings, true),
-        true,
-    );
+    // Keep the sky in the same quarter hour as the gallery clock.
+    let mut spec = WidgetRuntime::weather_spec(&weather, &settings, true);
+    if let Some(SurfaceAtmosphere::Weather(_, time)) = &mut spec.atmosphere {
+        *time = SkyTime::from_minutes(14 * 60 + 30);
+    }
+    save_spec_png(dir, "weather.png", &spec, true);
 
     let asset = |symbol: &str, price: &str, change: &str, up: bool| CryptoAssetDisplay {
         symbol: symbol.to_owned(),

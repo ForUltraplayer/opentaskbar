@@ -120,3 +120,6 @@ pub use self::spec::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "flyout-perf"))]
+mod perf_tests;

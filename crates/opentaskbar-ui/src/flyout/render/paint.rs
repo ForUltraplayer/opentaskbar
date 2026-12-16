@@ -1183,7 +1183,8 @@ impl FlyoutState<'_> {
                             let icon_l = mute_l + (mute_sz - icon_sz) * 0.5;
                             let icon_t = mute_t + (mute_sz - icon_sz) * 0.5;
                             if let Some(ic) = icon {
-                                d2d.draw_bgra_bitmap(
+                                icon_bitmaps.draw_revision_icon(
+                                    d2d,
                                     ic.width,
                                     ic.height,
                                     &ic.bgra,
@@ -2545,7 +2546,8 @@ impl FlyoutState<'_> {
                         let icon_sz = sf(20.0);
                         let it = yf + (hf - icon_sz) * 0.5;
                         if let Some(ic) = icon {
-                            d2d.draw_bgra_bitmap(
+                            icon_bitmaps.draw_revision_icon(
+                                d2d,
                                 ic.width,
                                 ic.height,
                                 &ic.bgra,
@@ -2762,7 +2764,8 @@ impl FlyoutState<'_> {
                             let icon_sz = sf(18.0);
                             let it = cy + (row_h - icon_sz) * 0.5;
                             if let Some(ic) = &row.icon {
-                                d2d.draw_bgra_bitmap(
+                                icon_bitmaps.draw_revision_icon(
+                                    d2d,
                                     ic.width,
                                     ic.height,
                                     &ic.bgra,
@@ -7726,9 +7729,22 @@ pub fn render_spec_to_bgra(
     hover_pt: Option<(f32, f32)>,
     border_override: Option<BorderStyle>,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    use windows::Win32::Foundation::RECT as WinRect;
-    use windows::Win32::Graphics::Gdi::HDC as WinHdc;
+    render_offscreen_state(offscreen_state(
+        spec,
+        is_dark,
+        dpi,
+        hover_pt,
+        border_override,
+    ))
+}
 
+pub(crate) fn offscreen_state(
+    spec: &FlyoutSpec,
+    is_dark: bool,
+    dpi: f32,
+    hover_pt: Option<(f32, f32)>,
+    border_override: Option<BorderStyle>,
+) -> FlyoutState<'static> {
     let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi.max(0.5)
     } else {
@@ -7764,7 +7780,7 @@ pub fn render_spec_to_bgra(
         border.rgb = opentaskbar_design::active_palette(is_dark).border_rgb;
     }
     let now = Instant::now();
-    let mut state = FlyoutState {
+    FlyoutState {
         hwnd: std::ptr::null_mut(),
         tag: String::new(),
         dpi: safe_dpi,
@@ -7836,7 +7852,13 @@ pub fn render_spec_to_bgra(
         selected: None,
         recorded_close: false,
         done: AtomicBool::new(false),
-    };
+    }
+}
+
+fn render_offscreen_state(mut state: FlyoutState<'_>) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Foundation::RECT as WinRect;
+    use windows::Win32::Graphics::Gdi::HDC as WinHdc;
+    let (width_px, height_px) = (state.width_px, state.height_px);
     // SAFETY: passing null screen DC creates a memory DC compatible with the primary display.
     let buffer = unsafe { DibBuffer::new(std::ptr::null_mut(), width_px, height_px)? };
     let mut d2d = DcD2d::create()?;

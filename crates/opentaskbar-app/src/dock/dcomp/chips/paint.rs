@@ -749,13 +749,13 @@ impl DcompEngine {
             mono,
             height.max(16.0).round() as u16,
         );
-        if let Some(&width) = self
+        if let Some(width) = self
             .chip_text_widths
-            .borrow()
-            .get(&bucket_key)
-            .and_then(|bucket| bucket.get(text))
+            .borrow_mut()
+            .get_mut(&bucket_key)
+            .and_then(|bucket| bucket.get_mut(text))
         {
-            return Some(width);
+            return Some(*width);
         }
         let fmt = if mono {
             self.cached_mono_text_format(size).ok()?
@@ -763,12 +763,19 @@ impl DcompEngine {
             self.cached_text_format(size, bold, 1).ok()?
         };
         let width = self.measure_chip_text(text, &fmt, height);
-        let mut cache = self.chip_text_widths.borrow_mut();
-        let bucket = cache.entry(bucket_key).or_default();
-        if bucket.len() >= 256 {
-            bucket.clear();
+        // Long user-provided strings still get measured in full, but a single
+        // outlier must not dominate the retained chip label cache.
+        if text.len() > 256 {
+            return Some(width);
         }
-        bucket.insert(text.to_owned(), width);
+        let mut cache = self.chip_text_widths.borrow_mut();
+        if let Some(bucket) = cache.get_mut(&bucket_key) {
+            bucket.insert(text.to_owned(), width);
+        } else {
+            let mut bucket = opentaskbar_design::fonts::TextCache::default();
+            bucket.insert(text.to_owned(), width);
+            cache.insert(bucket_key, bucket);
+        }
         Some(width)
     }
 

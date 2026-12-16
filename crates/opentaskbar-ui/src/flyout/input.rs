@@ -289,18 +289,24 @@ impl FlyoutState<'_> {
             * 1000.0;
         self.hover_frame = now;
         // Prune ids that are no longer slider targets (spec changed, row scrolled away).
-        let mut slider_ids: Vec<u32> = Vec::new();
-        for target in &self.targets {
-            if target.is_slider && !slider_ids.contains(&target.id) {
-                slider_ids.push(target.id);
-            }
-        }
-        self.hover_t.retain(|id, _| slider_ids.contains(id));
+        self.hover_t
+            .retain(|id, _| self.targets.iter().any(|t| t.is_slider && t.id == *id));
         let dragging = self.dragging_slider;
         let mut changed = false;
         self.hover_anim = false;
-        for id in slider_ids {
+        for (index, target) in self.targets.iter().enumerate() {
+            let id = target.id;
+            if !target.is_slider {
+                continue;
+            }
             let hot = self.hovered_id == Some(id) || dragging.is_some_and(|(sid, _, _)| sid == id);
+            if (!hot && !self.hover_t.contains_key(&id))
+                || self.targets[..index]
+                    .iter()
+                    .any(|t| t.is_slider && t.id == id)
+            {
+                continue;
+            }
             let (redraw, pending) = advance_slider(&mut self.hover_t, id, hot, elapsed_ms, ms);
             changed |= redraw;
             self.hover_anim |= pending;
@@ -1231,41 +1237,37 @@ impl FlyoutState<'_> {
             self.dispatch_live(event);
             return;
         }
-        let has_interactive_chart = self.spec.blocks.iter().any(|b| {
+        let next_pt = Some((x as f32, y as f32));
+        let pt_changed = self.hover_pt != next_pt;
+        self.hover_pt = next_pt;
+        let hit = self.hit_at(x, y);
+        let next_id = hit.map(|target| target.id);
+        let changed = next_id != self.hovered_id;
+        self.hovered_id = next_id;
+        if changed || (pt_changed && self.uses_pointer_position()) {
+            // SAFETY: invalidating this thread's flyout HWND.
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+        if (changed && !self.hover_t.is_empty())
+            || hit.is_some_and(|t| t.is_slider && self.hover_t.get(&t.id) != Some(&1.0))
+        {
+            self.sync_hover_animation();
+        }
+    }
+
+    fn uses_pointer_position(&self) -> bool {
+        self.spec.blocks.iter().any(|b| {
             matches!(
                 b,
                 FlyoutBlock::HistoryChart { .. }
                     | FlyoutBlock::InteractiveAreaPlot { .. }
                     | FlyoutBlock::ProcessTable { .. }
+                    | FlyoutBlock::BarChart { .. }
                     | FlyoutBlock::TrafficSplit { .. }
             )
-        });
-        let next_pt = Some((x as f32, y as f32));
-        let pt_changed = self.hover_pt != next_pt;
-        self.hover_pt = next_pt;
-        let hit = self.hit_at(x, y).map(|target| target.id);
-        let was_slider_hover = self
-            .hovered_id
-            .is_some_and(|id| self.targets.iter().any(|t| t.id == id && t.is_slider));
-        let is_slider_hover = self
-            .targets
-            .iter()
-            .any(|t| Some(t.id) == hit && t.is_slider);
-        if hit != self.hovered_id {
-            self.hovered_id = hit;
-            // SAFETY: invalidating this thread's flyout HWND.
-            unsafe {
-                InvalidateRect(self.hwnd, std::ptr::null(), 0);
-            }
-        } else if is_slider_hover || (has_interactive_chart && pt_changed) {
-            // SAFETY: invalidating this thread's flyout HWND.
-            unsafe {
-                InvalidateRect(self.hwnd, std::ptr::null(), 0);
-            }
-        }
-        if was_slider_hover || is_slider_hover {
-            self.sync_hover_animation();
-        }
+        })
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, x: i32, y: i32) {
@@ -1549,7 +1551,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if let Some(ref mut glass) = state.spatial_glass {
                 glass.clear_pointer();
             }
-            let cleared_hover_pt = state.hover_pt.take().is_some();
+            let cleared_hover_pt = state.hover_pt.take().is_some() && state.uses_pointer_position();
             if (state.dragging_slider.is_none() && state.hovered_id.take().is_some())
                 || cleared_hover_pt
             {

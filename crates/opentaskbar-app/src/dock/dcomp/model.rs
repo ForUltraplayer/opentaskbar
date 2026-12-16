@@ -3,6 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::semicolon_if_nothing_returned)]
 use crate::dock::dcomp::*;
+use opentaskbar_design::fonts::TextCache;
 
 // Chip model types now live in `opentaskbar-ui` (shared with the widgets layer);
 // re-exported so every `crate::dock::dcomp::*` path keeps resolving.
@@ -451,14 +452,15 @@ impl PillNodes {
 }
 
 /// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
-pub(crate) type ChipTextWidthCache = HashMap<(u16, bool, bool, u16), HashMap<String, f32>>;
+pub(crate) type ChipTextWidthCache =
+    TextCache<(u16, bool, bool, u16), TextCache<String, f32, 256>, 32>;
 
 pub struct DcompEngine {
     pub(crate) dirty: Rc<Cell<bool>>,
     pub(crate) root_alpha: Cell<Option<f32>>,
     pub(crate) root_x: Cell<Option<f32>>,
     pub(crate) root_y: Cell<Option<f32>>,
-    pub(crate) glyph_formats: RefCell<HashMap<u32, IDWriteTextFormat>>,
+    pub(crate) glyph_formats: RefCell<TextCache<u32, IDWriteTextFormat, 128>>,
     pub(crate) _d3d_device: ID3D11Device,
     pub(crate) d2d_factory: ID2D1Factory1,
     pub(crate) _d2d_device: ID2D1Device,
@@ -467,7 +469,7 @@ pub struct DcompEngine {
     pub(crate) fallback_format: IDWriteTextFormat,
     /// Chip typography is a fixed set; creating 21 formats on every chip redraw cost ~300+
     /// COM object constructions/sec during the 15 Hz battery animation.
-    pub(crate) text_formats: Mutex<HashMap<(u16, bool, bool, u8), IDWriteTextFormat>>,
+    pub(crate) text_formats: RefCell<TextCache<(u16, bool, bool, u8), IDWriteTextFormat, 128>>,
     /// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
     /// Cleared whenever UI font settings change (`clear_text_format_cache`).
     pub(crate) chip_text_widths: RefCell<ChipTextWidthCache>,

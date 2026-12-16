@@ -12,6 +12,7 @@ workspace = true
 
 [features]
 default = []
+flyout-perf = ["opentaskbar-design/testing"]
 # GPUI-backed caret widget (`text_input::blinking_caret`); only the
 # settings-process host enables this.
 gpui = ["dep:gpui", "dep:raw-window-handle"]

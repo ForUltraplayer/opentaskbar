@@ -423,6 +423,11 @@ pub fn show_flyout_impl<'a>(
     state.buffer = None;
     state.dcomp_fg = None;
     state.spatial_glass = None;
+    if previous_flyout.is_null() {
+        // Standalone callers may not have the dock's modal guard. Keep a
+        // parent popup's cover textures warm until its own session ends.
+        opentaskbar_design::d2d::release_transient_covers();
+    }
     // Never steal focus from the window that caused the popup to dismiss
     // (including Windows screen capture). Only restore if we still own it.
     let owns_foreground = unsafe { GetForegroundWindow() } == hwnd;

@@ -289,6 +289,7 @@ struct IslandCardState<'a> {
     visuals: CardVisuals,
     sky: IslandAtmosphereState,
     sky_timer: bool,
+    render_timer: bool,
     /// Scene, pixel size and theme of the drawn sky frame.
     sky_key: Option<(AtmosphereScene, i32, i32, bool)>,
     spatial_glass: Option<design::spatial_glass::SpatialGlassHost>,
@@ -449,6 +450,7 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
         visuals,
         sky: IslandAtmosphereState::default(),
         sky_timer: false,
+        render_timer: false,
         sky_key: None,
         spatial_glass,
         screen,
@@ -519,9 +521,6 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
         SetForegroundWindow(hwnd);
         SetTimer(hwnd, TIMER_LIVE, 1000, None);
         SetTimer(hwnd, TIMER_DISMISS, DISMISS_POLL_MS, None);
-        if needs_fast_render(&state.widget_id) {
-            SetTimer(hwnd, TIMER_RENDER, RENDER_FAST_MS, None);
-        }
         if has_background_tick() {
             SetTimer(hwnd, TIMER_BACKGROUND_TICK, BACKGROUND_TICK_MS, None);
         }
@@ -667,11 +666,12 @@ fn explorer_window_at(pt: POINT) -> bool {
 }
 
 /// Cards whose content moves between data ticks (media timeline, running timers).
-fn needs_fast_render(widget_id: &str) -> bool {
-    matches!(
-        registry::canonical_widget_id(widget_id),
-        "media" | "stopwatch" | "countdown" | "focus" | "twitch" | "kick" | "social_youtube"
-    )
+fn needs_fast_render(widget_id: &str, timers_active: bool) -> bool {
+    (timers_active && is_timer_card(widget_id))
+        || matches!(
+            registry::canonical_widget_id(widget_id),
+            "media" | "twitch" | "kick" | "social_youtube"
+        )
 }
 
 impl IslandCardState<'_> {
@@ -731,6 +731,7 @@ impl IslandCardState<'_> {
         if self.dcomp.is_none() || self.done || self.closing() {
             return;
         }
+        self.sync_render_timer();
         if self
             .copied_clip
             .is_some_and(|(_, at)| at.elapsed() >= crate::dock::dynamic_island::COPIED_FLASH)
@@ -813,6 +814,29 @@ impl IslandCardState<'_> {
         self.sync_plate();
         if !initial && let Some(dcomp) = self.dcomp.as_mut() {
             dcomp.commit_if_dirty();
+        }
+    }
+
+    fn sync_render_timer(&mut self) {
+        // tick_timers also advances background sessions and expires Keep Awake.
+        // Preserve that cadence while any of them is active. Start and Resume
+        // both render synchronously and rearm before the next data tick.
+        let active = self.runtime.stopwatch_running
+            || self.runtime.countdown_running
+            || self.runtime.focus_running
+            || self.runtime.awake.is_active();
+        let needed = needs_fast_render(&self.widget_id, active);
+        if needed == self.render_timer {
+            return;
+        }
+        // SAFETY: the timer is scoped to this card's live HWND on the UI thread.
+        unsafe {
+            if needed {
+                self.render_timer = SetTimer(self.hwnd, TIMER_RENDER, RENDER_FAST_MS, None) != 0;
+            } else {
+                KillTimer(self.hwnd, TIMER_RENDER);
+                self.render_timer = false;
+            }
         }
     }
 
@@ -2439,6 +2463,9 @@ unsafe extern "system" fn island_card_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_RENDER => {
+            if !state.render_timer || state.closing() {
+                return 0;
+            }
             if is_timer_card(&state.widget_id) {
                 state.runtime.tick_timers(state.settings);
             }
@@ -2665,9 +2692,14 @@ mod tests {
 
     #[test]
     fn timers_and_media_repaint_between_data_ticks() {
-        assert!(needs_fast_render("media"));
-        assert!(needs_fast_render("Stopwatch"));
-        assert!(!needs_fast_render("weather"));
+        for id in ["Stopwatch", "countdown", "focus"] {
+            assert!(needs_fast_render(id, true));
+            assert!(!needs_fast_render(id, false));
+        }
+        for active in [true, false] {
+            assert!(needs_fast_render("media", active));
+            assert!(!needs_fast_render("weather", active));
+        }
     }
 
     #[test]

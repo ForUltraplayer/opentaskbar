@@ -168,6 +168,21 @@ mod dc_renderer {
 
     static NEXT_TARGET_GEN: AtomicU64 = AtomicU64::new(1);
 
+    type FormatKey = (bool, u16, u16, u8, &'static str, &'static str);
+
+    fn wide_text<'a>(text: &str, scratch: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
+        // UTF-8 byte length bounds the number of UTF-16 code units.
+        if text.len() > scratch.len() {
+            return std::borrow::Cow::Owned(text.encode_utf16().collect());
+        }
+        let mut len = 0;
+        for unit in text.encode_utf16() {
+            scratch[len] = unit;
+            len += 1;
+        }
+        std::borrow::Cow::Borrowed(&scratch[..len])
+    }
+
     /// Thread-local Direct2D + DirectWrite renderer bound to a 32-bit DIB section.
     ///
     /// Shared across dock flyouts, live thumbnail previews, and the window picker so
@@ -181,7 +196,7 @@ mod dc_renderer {
         covers: HashMap<String, (u64, Option<ID2D1Bitmap>, usize)>,
         cover_bytes: usize,
         cover_clock: u64,
-        formats: HashMap<(bool, u16, u16, u8, String), IDWriteTextFormat>,
+        formats: fonts::TextCache<FormatKey, IDWriteTextFormat, 96>,
         tabular: Option<IDWriteTypography>,
         target: ID2D1DCRenderTarget,
         target_generation: u64,
@@ -191,6 +206,10 @@ mod dc_renderer {
 
     thread_local! {
         static DC_D2D: RefCell<Option<DcD2d>> = const { RefCell::new(None) };
+        #[cfg(feature = "testing")]
+        static UPLOADS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+        #[cfg(feature = "testing")]
+        static PRESENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     impl DcD2d {
@@ -227,7 +246,7 @@ mod dc_renderer {
                     target,
                     target_generation,
                     tabular,
-                    formats: HashMap::new(),
+                    formats: fonts::TextCache::default(),
                     covers: HashMap::new(),
                     cover_bytes: 0,
                     cover_clock: 0,
@@ -275,7 +294,7 @@ mod dc_renderer {
         fn text_format_with_family(
             &mut self,
             fluent: bool,
-            family_override: Option<&str>,
+            family_override: Option<&'static str>,
             size_px: f32,
             weight: DWRITE_FONT_WEIGHT,
             align: TextAlign,
@@ -286,36 +305,37 @@ mod dc_renderer {
                 fonts::scaled_size(size_px).max(9.0)
             };
             let family = match family_override {
-                Some(family) => family.to_owned(),
-                None if fluent => icons::icon_font_family().to_owned(),
-                None => fonts::dwrite_ui_family_for_weight(weight.0 as u16),
+                Some(family) => family,
+                None if fluent => icons::icon_font_family(),
+                None => fonts::resolved_family(weight.0 as u16),
+            };
+            let locale = if fluent {
+                "en-US"
+            } else {
+                opentaskbar_core::i18n::language()
             };
             let key = (
                 fluent,
                 (eff_size * 2.0).round() as u16,
                 weight.0 as u16,
                 align.code(),
-                family.clone(),
+                family,
+                locale,
             );
-            if let Some(fmt) = self.formats.get(&key) {
+            if let Some(fmt) = self.formats.get_mut(&key) {
                 return Some(fmt.clone());
             }
-            let locale = if fluent {
-                "en-US".to_owned()
-            } else {
-                fonts::ui_locale()
-            };
             unsafe {
                 let fmt = self
                     .dwrite
                     .CreateTextFormat(
-                        &HSTRING::from(family.as_str()),
+                        &HSTRING::from(family),
                         None,
                         weight,
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
                         eff_size,
-                        &HSTRING::from(locale.as_str()),
+                        &HSTRING::from(locale),
                     )
                     .ok()?;
                 let _ = fmt.SetTextAlignment(match align {
@@ -332,9 +352,6 @@ mod dc_renderer {
                 };
                 let sign = self.dwrite.CreateEllipsisTrimmingSign(&fmt).ok();
                 let _ = fmt.SetTrimming(&trimming, sign.as_ref());
-                if self.formats.len() > 96 {
-                    self.formats.clear();
-                }
                 self.formats.insert(key, fmt.clone());
                 Some(fmt)
             }
@@ -543,7 +560,8 @@ mod dc_renderer {
             let Some(brush) = self.brush(color) else {
                 return;
             };
-            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            let mut scratch = [0; 96];
+            let wtxt = wide_text(text, &mut scratch);
             unsafe {
                 if let Ok(layout) = self.dwrite.CreateTextLayout(
                     &wtxt,
@@ -596,7 +614,8 @@ mod dc_renderer {
             let Some(brush) = self.brush(color) else {
                 return;
             };
-            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            let mut scratch = [0; 96];
+            let wtxt = wide_text(text, &mut scratch);
             unsafe {
                 if let Ok(layout) = self.dwrite.CreateTextLayout(
                     &wtxt,
@@ -639,7 +658,8 @@ mod dc_renderer {
             let Some(brush) = self.brush(color) else {
                 return;
             };
-            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            let mut scratch = [0; 96];
+            let wtxt = wide_text(text, &mut scratch);
             // SAFETY: `dwrite`, `fmt`, `target` and `brush` are valid COM objects owned by `self`.
             unsafe {
                 if let Ok(layout) = self.dwrite.CreateTextLayout(
@@ -678,7 +698,8 @@ mod dc_renderer {
             let Some(fmt) = self.text_format(false, size_px, weight, TextAlign::Left) else {
                 return 0.0;
             };
-            let wtxt: Vec<u16> = text.encode_utf16().collect();
+            let mut scratch = [0; 96];
+            let wtxt = wide_text(text, &mut scratch);
             // SAFETY: `dwrite` and `fmt` are valid COM interfaces owned by `self`.
             unsafe {
                 if let Ok(layout) = self.dwrite.CreateTextLayout(&wtxt, &fmt, 4096.0, 256.0) {
@@ -760,7 +781,7 @@ mod dc_renderer {
                 dpiX: 96.0,
                 dpiY: 96.0,
             };
-            unsafe {
+            let bitmap = unsafe {
                 self.target
                     .CreateBitmap(
                         D2D_SIZE_U {
@@ -771,8 +792,14 @@ mod dc_renderer {
                         w.checked_mul(4)?,
                         &props,
                     )
-                    .ok()
+                    .ok()?
+            };
+            #[cfg(feature = "testing")]
+            {
+                let (count, bytes) = UPLOADS.get();
+                UPLOADS.set((count + 1, bytes + premul.len()));
             }
+            Some(bitmap)
         }
 
         /// Premultiplies a straight-alpha BGRA32 buffer and uploads it to an `ID2D1Bitmap`
@@ -855,21 +882,23 @@ mod dc_renderer {
         /// Loads an album cover from disk and premultiplies it for D2D. Returns the
         /// bitmap together with its `w * h * 4` byte size so the caller can budget it.
         fn load_cover_bitmap(&self, path: &str) -> Option<(ID2D1Bitmap, usize)> {
-            let img = image::open(path).ok()?.to_rgba8();
+            let mut img = image::open(path).ok()?.into_rgba8();
             let (w, h) = (img.width(), img.height());
             if w == 0 || h == 0 {
                 return None;
             }
             let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-            let mut premul = Vec::with_capacity(bytes);
-            for px in img.as_raw().as_chunks::<4>().0 {
-                let a = u16::from(px[3]);
-                premul.push(((u16::from(px[2]) * a + 127) / 255) as u8);
-                premul.push(((u16::from(px[1]) * a + 127) / 255) as u8);
-                premul.push(((u16::from(px[0]) * a + 127) / 255) as u8);
-                premul.push(px[3]);
+            for px in img.as_mut().as_chunks_mut::<4>().0 {
+                let [r, g, b, alpha] = *px;
+                let a = u16::from(alpha);
+                *px = [
+                    ((u16::from(b) * a + 127) / 255) as u8,
+                    ((u16::from(g) * a + 127) / 255) as u8,
+                    ((u16::from(r) * a + 127) / 255) as u8,
+                    alpha,
+                ];
             }
-            let bitmap = self.create_premul_bitmap(w, h, &premul)?;
+            let bitmap = self.create_premul_bitmap(w, h, img.as_raw())?;
             Some((bitmap, bytes))
         }
 
@@ -963,6 +992,24 @@ mod dc_renderer {
     }
 
     impl D2dIconBitmapCache {
+        #[cfg(feature = "testing")]
+        pub fn presentation_attempts() -> usize {
+            PRESENTS.get()
+        }
+
+        /// Retained bitmap count and payload bytes plus cumulative uploads on this thread.
+        #[cfg(feature = "testing")]
+        pub fn bitmap_stats(&self) -> ((usize, usize), (usize, usize)) {
+            let mut retained = (self.entries.len(), self.bytes);
+            DC_D2D.with(|slot| {
+                if let Some(d2d) = slot.borrow().as_ref() {
+                    retained.0 += d2d.covers.values().filter(|v| v.1.is_some()).count();
+                    retained.1 += d2d.cover_bytes;
+                }
+            });
+            (retained, UPLOADS.get())
+        }
+
         pub fn clear(&mut self) {
             self.entries.clear();
             self.target_gen = 0;
@@ -995,10 +1042,16 @@ mod dc_renderer {
                 self.target_gen = target_gen;
             }
             let pixels = &straight_bgra[..expected];
-            let hash = *self
-                .revision_keys
-                .entry(pixels.as_ptr() as usize)
-                .or_insert_with(|| bgra_content_hash(width, height, pixels));
+            let identity = pixels.as_ptr() as usize;
+            let hash = if let Some(&hash) = self.revision_keys.get(&identity) {
+                hash
+            } else {
+                let hash = bgra_content_hash(width, height, pixels);
+                if self.revision_keys.len() < MAX_CACHED_ICON_BITMAPS {
+                    self.revision_keys.insert(identity, hash);
+                }
+                hash
+            };
             let key = (hash, width, height);
             self.clock = self.clock.wrapping_add(1);
             if let Some((stamp, _, bitmap)) = self.entries.get_mut(&key) {
@@ -1043,7 +1096,7 @@ mod dc_renderer {
                 return;
             };
             if let Some(d2d) = guard.as_mut() {
-                d2d.covers.clear();
+                d2d.covers = HashMap::new();
                 d2d.cover_bytes = 0;
             }
         });
@@ -1216,6 +1269,7 @@ mod dc_renderer {
     ) {
         let mut ps = unsafe { std::mem::zeroed() };
         let screen_hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+        let dirty = ps.rcPaint;
         let paint = Paint(hwnd, ps);
         if screen_hdc.is_null() {
             return;
@@ -1278,13 +1332,32 @@ mod dc_renderer {
         if result != Some(true) {
             return;
         }
+        #[cfg(feature = "testing")]
+        PRESENTS.set(PRESENTS.get() + 1);
         if let Some(fg) = dcomp_fg {
             let pixels =
                 unsafe { std::slice::from_raw_parts(buffer.bits.cast::<u8>(), buffer.bytes) };
             let _ = fg.upload_bgra(cw as u32, ch as u32, pixels);
         } else {
+            // BeginPaint clips the destination to the update region. Restrict
+            // the source copy as well, keeping client and DIB origins aligned.
+            let dirty = if dirty.right > dirty.left && dirty.bottom > dirty.top {
+                dirty
+            } else {
+                client
+            };
             unsafe {
-                BitBlt(screen_hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY);
+                BitBlt(
+                    screen_hdc,
+                    dirty.left,
+                    dirty.top,
+                    dirty.right - dirty.left,
+                    dirty.bottom - dirty.top,
+                    mem_dc,
+                    dirty.left,
+                    dirty.top,
+                    SRCCOPY,
+                );
             }
         }
     }
@@ -1337,6 +1410,56 @@ mod dc_renderer {
         // SAFETY: `buffer` owns `buffer.bytes` readable BGRA bytes for its lifetime.
         let slice = unsafe { std::slice::from_raw_parts(buffer.bits.cast::<u8>(), buffer.bytes) };
         Some(slice.to_vec())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn short_and_long_labels_preserve_utf16_units() {
+            for label in ["", "90%", "音楽 🎶", &"ë".repeat(130)] {
+                let mut scratch = [0; 96];
+                assert_eq!(
+                    wide_text(label, &mut scratch).as_ref(),
+                    label.encode_utf16().collect::<Vec<_>>()
+                );
+            }
+        }
+
+        #[test]
+        fn duplicate_icons_share_a_bitmap_until_the_target_changes() {
+            let mut cache = D2dIconBitmapCache::default();
+            let mut pixels = [40, 80, 128, 160].repeat(16);
+            let duplicate = pixels.clone();
+            let dst = d2d_rect(0., 0., 4., 4.);
+            let draw = |cache: &mut D2dIconBitmapCache, data: &[u8]| {
+                render_offscreen_d2d(4, 4, |dc, _, _| {
+                    dc.clear(super::super::d2d_color((0, 0, 0), 0.0));
+                    cache.draw_revision_icon(dc, 4, 4, data, dst);
+                })
+                .expect("offscreen paint")
+            };
+            let original = draw(&mut cache, &pixels);
+            assert_eq!(draw(&mut cache, &duplicate), original);
+            assert_eq!((cache.entries.len(), cache.bytes), (1, 64));
+            cache.end_revision();
+            pixels[0] = 240;
+            let updated = draw(&mut cache, &pixels);
+            assert_ne!(original, updated);
+            assert_eq!(cache.entries.len(), 2);
+            let generation = cache.target_gen;
+            release_thread_resources();
+            assert_eq!(draw(&mut cache, &pixels), updated);
+            assert_ne!(cache.target_gen, generation);
+            assert_eq!((cache.entries.len(), cache.bytes), (1, 64));
+            cache.clear();
+            assert_eq!(
+                (cache.entries.len(), cache.bytes, cache.revision_keys.len()),
+                (0, 0, 0)
+            );
+            release_thread_resources();
+        }
     }
 }
 

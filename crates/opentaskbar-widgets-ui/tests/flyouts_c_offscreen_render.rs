@@ -5,6 +5,7 @@
 //! Always verifies offscreen Direct2D rasterization and layout integrity. When
 //! `OPENTASKBAR_DUMP_FLYOUTS_C` is set to a directory path, also writes PNG files
 //! for visual side-by-side comparison against the design gallery.
+//! Set `OPENTASKBAR_PARITY_PNG_DIR` as well for reproducible mixer artwork.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -312,9 +313,19 @@ fn bluetooth_fixture() -> FlyoutSpec {
 }
 
 fn audio_fixture() -> FlyoutSpec {
-    let mut icons = std::env::var_os("OPENTASKBAR_DUMP_FLYOUTS_C")
-        .into_iter()
-        .flat_map(|_| process_icons::review_icons(4));
+    let mut icons = if std::env::var_os("OPENTASKBAR_PARITY_PNG_DIR").is_some() {
+        // The live review samples processes in arbitrary order. Use two
+        // repeated, separately owned icons for byte-for-byte cache parity.
+        let a = synthetic_thumb((65, 118, 209), (37, 62, 145));
+        let b = synthetic_thumb((237, 137, 76), (124, 36, 106));
+        vec![(*a).clone(), (*b).clone(), (*a).clone(), (*b).clone()]
+    } else {
+        std::env::var_os("OPENTASKBAR_DUMP_FLYOUTS_C")
+            .into_iter()
+            .flat_map(|_| process_icons::review_icons(4))
+            .collect()
+    }
+    .into_iter();
     FlyoutSpec {
         atmosphere: None,
         title: String::new(),

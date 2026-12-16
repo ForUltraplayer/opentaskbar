@@ -47,6 +47,15 @@ impl Cache {
         }
         self.ready.push_back((entry, result));
     }
+
+    // A cached decode failure is a hit as well. Avoid scheduling the same
+    // unreadable file again every time the shelf repaints.
+    fn lookup(&mut self, entry: &FileDropEntry) -> Option<&Option<Thumbnail>> {
+        let index = self.ready.iter().position(|(key, _)| key == entry)?;
+        let item = self.ready.remove(index)?;
+        self.ready.push_back(item);
+        self.ready.back().map(|(_, result)| result)
+    }
 }
 
 static CACHE: Mutex<Cache> = Mutex::new(Cache::new());
@@ -61,7 +70,7 @@ fn format(path: &Path) -> Option<image::ImageFormat> {
 pub fn request(entry: &FileDropEntry, repaint: Option<usize>) -> Option<Thumbnail> {
     format(Path::new(&entry.path))?;
     let mut cache = CACHE.lock().ok()?;
-    if let Some((_, result)) = cache.ready.iter().find(|(key, _)| key == entry) {
+    if let Some(result) = cache.lookup(entry) {
         return result.clone();
     }
     if let Some(job) = cache.pending.iter_mut().find(|job| job.entry == *entry) {
@@ -169,6 +178,23 @@ mod tests {
             MAX_FILE_DROP_ITEMS as u64
         );
         assert!(cache.ready.len() * bytes <= 1024 * 1024);
+    }
+
+    #[test]
+    fn a_cached_failure_is_reused_and_refreshes_recency() {
+        let entry = |id| FileDropEntry {
+            id,
+            path: format!("{id}.png"),
+            added_at_unix_ms: id,
+        };
+        let mut cache = Cache::new();
+        for id in 0..MAX_FILE_DROP_ITEMS as u64 {
+            cache.insert(entry(id), None);
+        }
+        assert_eq!(cache.lookup(&entry(0)), Some(&None));
+        cache.insert(entry(MAX_FILE_DROP_ITEMS as u64), None);
+        assert_eq!(cache.lookup(&entry(1)), None);
+        assert_eq!(cache.lookup(&entry(0)), Some(&None));
     }
 
     #[test]

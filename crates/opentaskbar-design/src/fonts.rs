@@ -17,6 +17,9 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod cache;
+pub use cache::TextCache;
+
 use super::tokens::TypeRole;
 use opentaskbar_core::settings::DockSettings;
 use windows::Win32::Graphics::DirectWrite::{
@@ -32,31 +35,26 @@ const DEFAULT_FONT_SIZE: f32 = 13.0;
 static NATIVE_FACE: OnceLock<String> = OnceLock::new();
 static INSTALLED_FONTS: OnceLock<Vec<String>> = OnceLock::new();
 static FONT_SIZE_CENTI: AtomicU32 = AtomicU32::new((DEFAULT_FONT_SIZE * 100.0) as u32);
-static SELECTED_FAMILY: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static SELECTED_FAMILY: RwLock<Option<&'static str>> = RwLock::new(None);
 
-fn selected_family() -> Option<String> {
-    SELECTED_FAMILY
-        .get_or_init(|| RwLock::new(None))
-        .read()
-        .expect("font lock poisoned")
-        .clone()
-        .filter(|name| {
-            installed_fonts()
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(name))
-        })
+fn selected_family() -> Option<&'static str> {
+    *SELECTED_FAMILY.read().expect("font lock poisoned")
+}
+
+fn installed_family(name: &str) -> Option<&'static str> {
+    installed_fonts()
+        .iter()
+        .find(|f| f.eq_ignore_ascii_case(name))
+        .map(String::as_str)
 }
 
 pub fn set_selected_family(family: &str) {
     let selected = if family.trim().is_empty() {
         None
     } else {
-        Some(family.trim().to_owned())
+        installed_family(family.trim())
     };
-    *SELECTED_FAMILY
-        .get_or_init(|| RwLock::new(None))
-        .write()
-        .expect("font lock poisoned") = selected;
+    *SELECTED_FAMILY.write().expect("font lock poisoned") = selected;
 }
 
 /// The app's default UI family. Inter is bundled (four weights) so every machine
@@ -163,11 +161,7 @@ unsafe fn family_name(
 #[cfg(test)]
 /// Comma-separated family list for CSS/GPUI style fallback chains.
 pub fn ui_family_list() -> String {
-    family_list_with(
-        selected_family()
-            .as_deref()
-            .unwrap_or_else(|| native_ui_face()),
-    )
+    family_list_with(selected_family().unwrap_or_else(native_ui_face))
 }
 
 /// Single verified installed font family name for DirectWrite `CreateTextFormat`.
@@ -178,16 +172,7 @@ pub fn ui_family_list() -> String {
 /// installed family (if set), else `"Inter"` when present in
 /// `IDWriteFactory::GetSystemFontCollection`, else [`system_menu_face()`].
 pub fn dwrite_ui_family() -> String {
-    if let Some(selected) = selected_family() {
-        return selected;
-    }
-    if let Some(inter) = installed_fonts()
-        .iter()
-        .find(|f| f.eq_ignore_ascii_case(INTER_FAMILY))
-    {
-        return inter.clone();
-    }
-    system_menu_face().to_owned()
+    resolved_family(400).to_owned()
 }
 
 /// [`dwrite_ui_family`] resolved for a specific weight.
@@ -200,20 +185,27 @@ pub fn dwrite_ui_family() -> String {
 /// renders symbol-like glyphs (issue #424), while 400/600 still resolve.
 /// Map those weights to their legacy family names when installed.
 pub fn dwrite_ui_family_for_weight(weight: u16) -> String {
-    let base = dwrite_ui_family();
+    resolved_family(weight).to_owned()
+}
+
+// The installed collection is immutable. Keep references into it instead of
+// scanning and copying family names on every text-format cache hit.
+pub(crate) fn resolved_family(weight: u16) -> &'static str {
+    static DEFAULT: OnceLock<&str> = OnceLock::new();
+    static MEDIUM: OnceLock<Option<&str>> = OnceLock::new();
+    static SEMIBOLD: OnceLock<Option<&str>> = OnceLock::new();
+    let base = selected_family().unwrap_or_else(|| {
+        DEFAULT.get_or_init(|| installed_family(INTER_FAMILY).unwrap_or_else(system_menu_face))
+    });
     if !base.eq_ignore_ascii_case(INTER_FAMILY) {
         return base;
     }
     let legacy = match weight {
-        500 => "Inter Medium",
-        600 => "Inter SemiBold",
+        500 => MEDIUM.get_or_init(|| installed_family("Inter Medium")),
+        600 => SEMIBOLD.get_or_init(|| installed_family("Inter SemiBold")),
         _ => return base,
     };
-    installed_fonts()
-        .iter()
-        .find(|f| f.eq_ignore_ascii_case(legacy))
-        .cloned()
-        .unwrap_or(base)
+    legacy.unwrap_or(base)
 }
 
 #[cfg(test)]
