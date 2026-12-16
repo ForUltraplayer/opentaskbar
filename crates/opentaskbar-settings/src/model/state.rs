@@ -321,13 +321,6 @@ impl SettingsView {
                 ThemeNavFilter::All
             },
             theme_surface_tab: ThemeSurfaceTab::Dock,
-            theme_preview_bg: if is_dark {
-                ThemePreviewBg::Dark
-            } else {
-                ThemePreviewBg::Light
-            },
-            theme_preview_flyout_open: false,
-            theme_preview_island_expanded: false,
             theme_packs_cache: None,
             last_glass_sync: None,
             system_is_dark: opentaskbar_design::windows_palette::system_is_dark(),

@@ -15,8 +15,6 @@ mod animations;
 mod brush_picker;
 mod cards;
 mod page;
-mod presets;
-mod preview;
 mod studio;
 
 pub use self::accent::*;
@@ -24,6 +22,12 @@ pub use self::animations::*;
 pub use self::brush_picker::*;
 pub use self::cards::*;
 pub use self::page::*;
-pub use self::presets::*;
-pub use self::preview::*;
 pub use self::studio::*;
+
+/// Resolves an editor token (or the theme manager override) to RGBA, falling
+/// back to the supplied palette colour. Used by the Theme Studio swatches.
+pub(crate) fn resolved_theme_token_rgba(key: &str, fallback: (u8, u8, u8)) -> TokenRgba {
+    ThemeManager::resolve(key)
+        .and_then(|v| opentaskbar_design::theme::token_rgba(&v))
+        .unwrap_or_else(|| TokenRgba::from_rgb(fallback.0, fallback.1, fallback.2))
+}

@@ -1555,17 +1555,6 @@ impl Render for SettingsView {
                     let mode = modes[*index];
                     if this.settings.theme != mode {
                         this.settings.theme = mode;
-                        this.theme_preview_bg = match mode {
-                            AppTheme::Light => ThemePreviewBg::Light,
-                            AppTheme::Dark => ThemePreviewBg::Dark,
-                            AppTheme::System | AppTheme::Unknown => {
-                                if opentaskbar_design::windows_palette::system_is_dark() {
-                                    ThemePreviewBg::Dark
-                                } else {
-                                    ThemePreviewBg::Light
-                                }
-                            }
-                        };
                         this.apply_theme_change(Some(win), cx);
                     }
                 });
@@ -1621,16 +1610,6 @@ impl Render for SettingsView {
                                     }),
                                 )),
                         ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex_shrink_0()
-                        .px(inset)
-                        .py(px(14.0))
-                        .border_b_1()
-                        .border_color(rgba(t.border))
-                        .child(self.render_theme_live_preview(&t, is_dark, cx)),
                 )
             })
             .when(!dedicated_gallery, |main| {

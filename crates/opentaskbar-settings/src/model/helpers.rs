@@ -947,13 +947,6 @@ pub(crate) enum ThemeSurfaceTab {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ThemePreviewBg {
-    Dark,
-    Light,
-    Grid,
-}
-
 pub(crate) struct SettingsScrollDrag {
     pub handle: ScrollHandle,
     pub start_y: f32,
@@ -967,9 +960,6 @@ pub struct SettingsView {
     pub(crate) widget_category: &'static str,
     pub(crate) theme_nav_filter: ThemeNavFilter,
     pub(crate) theme_surface_tab: ThemeSurfaceTab,
-    pub(crate) theme_preview_bg: ThemePreviewBg,
-    pub(crate) theme_preview_flyout_open: bool,
-    pub(crate) theme_preview_island_expanded: bool,
     pub(crate) theme_packs_cache: Option<(bool, Vec<crate::pages::themes::ThemeCardSpec>)>,
     pub(crate) last_glass_sync: Option<(SpatialGlassConfig, u32, u32, u32)>,
     pub(crate) system_is_dark: bool,
