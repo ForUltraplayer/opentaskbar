@@ -55,10 +55,8 @@ const MAX_OWNER_ENTRIES: usize = 8;
 /// Package family prefixes of the identities that can own this helper: the
 /// Store package (`Identity Name` + `_` + publisher hash) and the independent
 /// sparse package (its own `Identity Name`, deliberately unchanged).
-const PACKAGE_FAMILY_PREFIXES: &[&str] = &[
-    "Alicanztrk.OpenTaskbar_",
-    "Alicanztrk.OpenTaskbar.Sparse_",
-];
+const PACKAGE_FAMILY_PREFIXES: &[&str] =
+    &["Alicanztrk.OpenTaskbar_", "Alicanztrk.OpenTaskbar.Sparse_"];
 /// How long installing waits for a running helper to release its file.
 const HELPER_EXIT_WAIT: Duration = Duration::from_secs(5);
 
