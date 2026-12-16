@@ -702,11 +702,11 @@ impl DockState {
                     let badge_height = badge_height * small;
                     let center = if vertical {
                         axis.point(
-                            icon_main_center + width * 0.32,
-                            icon_cross_center + bounce_direction(edge) * height * 0.32,
+                            icon_main_center - height * 0.28,
+                            icon_cross_center + bounce_direction(edge) * width * 0.28,
                         )
                     } else {
-                        (ix + width * 0.78, iy + height * 0.78)
+                        (ix + width * 0.78, iy + height * 0.22)
                     };
                     if let Some(badge) = &self.slot_visuals[idx].group_overflow_badge {
                         badge.set_opacity(desired_opacity);

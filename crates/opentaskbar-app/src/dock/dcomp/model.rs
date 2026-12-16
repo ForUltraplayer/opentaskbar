@@ -620,8 +620,8 @@ pub(crate) fn group_overflow_badge_layout(extra_count: usize) -> (f32, f32, Stri
     } else {
         format!("+{extra_count}")
     };
-    let width = if extra_count > 9 { 30.0 } else { 25.0 };
-    (width, 17.0, label)
+    let width = if extra_count > 9 { 35.0 } else { 30.0 };
+    (width, 20.0, label)
 }
 
 pub unsafe fn set_dpi_transform(dc: &ID2D1DeviceContext, dpi: f32) -> Matrix3x2 {

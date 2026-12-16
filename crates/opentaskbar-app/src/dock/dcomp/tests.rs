@@ -198,19 +198,19 @@ fn notification_badge_layout_handles_unread_dot_and_numbered_pills() {
 fn group_overflow_badge_layout_shows_extra_members_and_caps_large_counts() {
     assert_eq!(
         group_overflow_badge_layout(1),
-        (25.0, 17.0, "+1".to_owned())
+        (30.0, 20.0, "+1".to_owned())
     );
     assert_eq!(
         group_overflow_badge_layout(9),
-        (25.0, 17.0, "+9".to_owned())
+        (30.0, 20.0, "+9".to_owned())
     );
     assert_eq!(
         group_overflow_badge_layout(10),
-        (30.0, 17.0, "+10".to_owned())
+        (35.0, 20.0, "+10".to_owned())
     );
     assert_eq!(
         group_overflow_badge_layout(100),
-        (30.0, 17.0, "+99+".to_owned())
+        (35.0, 20.0, "+99+".to_owned())
     );
 }
 
