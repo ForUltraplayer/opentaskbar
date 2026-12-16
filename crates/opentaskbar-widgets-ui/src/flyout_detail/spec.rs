@@ -1,9 +1,6 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::*;
-use opentaskbar_ui::atmosphere::{
-    AnalyticsAtmosphereKind, AudioMood, BrightnessMood, CountdownMood, DayArcPhase, SkyTime,
-    StorageMood, SurfaceAtmosphere, TimerMood,
-};
+use opentaskbar_ui::atmosphere::{DayArcPhase, SkyTime, SurfaceAtmosphere};
 use opentaskbar_ui::flyout::{
     FlyoutButton, GalleryBadge, GalleryInk, GalleryItem, GalleryQuote, GallerySelect,
     GallerySurface, GalleryText,
@@ -141,7 +138,6 @@ fn stream_flyout_with_logins<FC, FL>(
     offline_color: (u8, u8, u8),
     format_count: FC,
     followers_label: FL,
-    atmosphere: SurfaceAtmosphere,
 ) -> (FlyoutSpec, Vec<String>)
 where
     FC: Fn(u64) -> String,
@@ -228,7 +224,7 @@ where
     ]));
     (
         FlyoutSpec {
-            atmosphere: Some(atmosphere),
+            atmosphere: None,
             title: loc::t(title_key),
             subtitle: None,
             width_dips: 320.0,
@@ -249,7 +245,7 @@ impl WidgetRuntime {
         show_candles: bool,
     ) -> FlyoutSpec {
         use opentaskbar_core::settings::StockMarketPeriod;
-        let mut spec = gallery_spec(GallerySurface::Stock, 380.0);
+        let mut spec = gallery_spec(GallerySurface::Neutral, 380.0);
         let has_change = display.change.is_some();
         spec.blocks.push(gallery(
             GalleryItem::Market {
@@ -381,7 +377,7 @@ impl WidgetRuntime {
         _is_dark: bool,
         _period_hours: u32,
     ) -> FlyoutSpec {
-        let mut spec = gallery_spec(GallerySurface::Crypto, 344.0);
+        let mut spec = gallery_spec(GallerySurface::Neutral, 344.0);
         let badge = match display.symbol.as_str() {
             "BTC" => GalleryBadge::Coin {
                 symbol: "\u{20bf}".to_owned(),
@@ -498,7 +494,7 @@ impl WidgetRuntime {
         _is_dark: bool,
         amount_text: &str,
     ) -> FlyoutSpec {
-        let mut spec = gallery_spec(GallerySurface::Currency, 356.0);
+        let mut spec = gallery_spec(GallerySurface::Neutral, 356.0);
         spec.blocks.push(gallery(
             GalleryItem::Spread {
                 left: GalleryText::new(display.pair.clone(), 21.0, true, GalleryInk::Text),
@@ -1058,7 +1054,6 @@ impl WidgetRuntime {
             (0x8b, 0x8b, 0x93),
             telemetry::format_twitch_count,
             format_twitch_followers,
-            SurfaceAtmosphere::LiveStream { live_count },
         )
     }
 
@@ -1117,7 +1112,6 @@ impl WidgetRuntime {
             offline_color,
             telemetry::format_kick_count,
             |followers| loc::t_fmt("KickFollowers", &[&telemetry::format_kick_count(followers)]),
-            SurfaceAtmosphere::KickLive { live_count },
         )
     }
 
@@ -1396,9 +1390,7 @@ impl WidgetRuntime {
             }
         }
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Audio(AudioMood::from_output(
-                out_vol, out_muted,
-            ))),
+            atmosphere: None,
             title: String::new(),
             subtitle: None,
             width_dips: 380.0,
@@ -1410,7 +1402,6 @@ impl WidgetRuntime {
         let elapsed_total_cs =
             self.stopwatch_secs.saturating_mul(100) + u64::from(self.stopwatch_cs);
         let has_elapsed = elapsed_total_cs > 0;
-        let mood = TimerMood::from_stopwatch(self.stopwatch_running, has_elapsed);
         let blue = (0xa6, 0xcb, 0xff);
         let decimal = locale_decimal_sep();
         let whole = format_mm_secs(self.stopwatch_secs);
@@ -1505,7 +1496,7 @@ impl WidgetRuntime {
         }
 
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Stopwatch(mood)),
+            atmosphere: None,
             title: String::new(),
             subtitle: None,
             width_dips: 360.0,
@@ -1546,11 +1537,7 @@ impl WidgetRuntime {
             .unwrap_or_else(|| mins.to_string());
 
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Countdown(CountdownMood::from_remaining(
-                self.countdown_running,
-                self.countdown_remaining_secs,
-                self.countdown_total_secs,
-            ))),
+            atmosphere: None,
             title: String::new(),
             subtitle: None,
             width_dips: 360.0,
@@ -1860,7 +1847,7 @@ impl WidgetRuntime {
                 }
             })
             .unwrap_or_default();
-        let mut spec = gallery_spec(GallerySurface::Analytics, 360.0);
+        let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
         let select = GallerySelect {
             id: ANALYTICS_SELECT_ID,
             value: loc::t(view.period.label_key()),
@@ -2103,15 +2090,8 @@ impl WidgetRuntime {
             false,
         )]));
 
-        let brightness_mood = BrightnessMood::from_levels(
-            snap.monitors
-                .iter()
-                .filter(|m| m.is_supported())
-                .map(|m| m.level),
-            self.night_light_on,
-        );
         FlyoutSpec {
-            atmosphere: Some(SurfaceAtmosphere::Brightness(brightness_mood)),
+            atmosphere: None,
             // The hero carries the title; a header strip would repeat it.
             title: String::new(),
             subtitle: None,

@@ -7,7 +7,6 @@
 use super::spec::AnalyticsFlyoutView;
 use crate::*;
 use opentaskbar_platform::quick_network;
-use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
 use opentaskbar_ui::flyout::{FlyoutButton, QuickTile};
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -830,11 +829,7 @@ impl WidgetRuntime {
             });
         }
         FlyoutSpec {
-            atmosphere: Some(if wifi_focus {
-                SurfaceAtmosphere::QuickNetworkWifi
-            } else {
-                SurfaceAtmosphere::QuickNetworkBluetooth
-            }),
+            atmosphere: None,
             title: String::new(),
             subtitle: None,
             width_dips: 380.0,

@@ -359,7 +359,7 @@ pub fn quick_notes_spec(
     }
 
     FlyoutSpec {
-        atmosphere: Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::QuickNotes),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 360.0,
@@ -447,7 +447,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> F
         blocks.push(FlyoutBlock::Note(loc::t(key)));
     }
     FlyoutSpec {
-        atmosphere: Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::Todo),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 360.0,

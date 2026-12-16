@@ -13,7 +13,6 @@ use super::{
     },
     widget_name,
 };
-use opentaskbar_ui::atmosphere::{DevAtmosphereKind, SurfaceAtmosphere};
 use opentaskbar_ui::flyout::FlyoutButton;
 
 const POLL_INTERVAL: Duration = Duration::from_mins(5);
@@ -631,51 +630,6 @@ pub(super) fn tooltip(widget: Widget, settings: &DockSettings) -> String {
     lines.join("\n")
 }
 
-/// State-reactive flyout atmosphere for one developer widget. A widget without a reading
-/// keeps its dim scene instead of dropping the wash, so every Developer flyout shares the
-/// same header treatment.
-fn atmosphere(widget: Widget, data: Option<&Data>) -> SurfaceAtmosphere {
-    let kind = match data {
-        Some(Data::GitHubActivity { today, .. }) => DevAtmosphereKind::GitHubActivity {
-            active_today: *today > 0,
-        },
-        Some(Data::GitHubOverview {
-            day_growth,
-            week_growth,
-            ..
-        }) => DevAtmosphereKind::GitHubStars {
-            rising: *day_growth > 0 || *week_growth > 0,
-        },
-        Some(Data::GitHubNotifications {
-            open_prs,
-            open_issues,
-            ..
-        }) => DevAtmosphereKind::GitHubPrIssues {
-            has_open: *open_prs > 0 || *open_issues > 0,
-        },
-        Some(Data::LeetCode { flyout_cells, .. }) => DevAtmosphereKind::LeetCode {
-            active_today: flyout_cells.last().is_some_and(|&level| level > 0),
-        },
-        Some(Data::Linear { .. }) => DevAtmosphereKind::Linear,
-        Some(Data::Resend { .. }) => DevAtmosphereKind::Resend,
-        Some(Data::Supabase { .. }) => DevAtmosphereKind::Supabase,
-        None => match widget {
-            Widget::GitHubActivity => DevAtmosphereKind::GitHubActivity {
-                active_today: false,
-            },
-            Widget::GitHubOverview => DevAtmosphereKind::GitHubStars { rising: false },
-            Widget::GitHubNotifications => DevAtmosphereKind::GitHubPrIssues { has_open: false },
-            Widget::LeetCode => DevAtmosphereKind::LeetCode {
-                active_today: false,
-            },
-            Widget::Linear => DevAtmosphereKind::Linear,
-            Widget::Resend => DevAtmosphereKind::Resend,
-            Widget::Supabase => DevAtmosphereKind::Supabase,
-        },
-    };
-    SurfaceAtmosphere::Developer(kind)
-}
-
 pub(crate) fn flyout_with_state(
     widget: Widget,
     settings: &DockSettings,
@@ -715,7 +669,7 @@ pub(crate) fn flyout_with_state(
         };
     }
     FlyoutSpec {
-        atmosphere: Some(atmosphere(widget, data.as_deref())),
+        atmosphere: None,
         title: widget_name(widget.id()),
         subtitle: data.as_deref().and_then(subtitle),
         width_dips: 360.0,
@@ -1896,117 +1850,15 @@ mod tests {
     }
 
     #[test]
-    fn every_developer_flyout_carries_its_bespoke_atmosphere() {
-        // An unconfigured widget keeps its dim scene instead of dropping the wash.
+    fn every_developer_flyout_has_no_atmosphere() {
         let settings = DockSettings::default();
-        for (widget, kind) in [
-            (
-                Widget::GitHubNotifications,
-                DevAtmosphereKind::GitHubPrIssues { has_open: false },
-            ),
-            (
-                Widget::GitHubActivity,
-                DevAtmosphereKind::GitHubActivity {
-                    active_today: false,
-                },
-            ),
-            (
-                Widget::GitHubOverview,
-                DevAtmosphereKind::GitHubStars { rising: false },
-            ),
-            (
-                Widget::LeetCode,
-                DevAtmosphereKind::LeetCode {
-                    active_today: false,
-                },
-            ),
-            (Widget::Linear, DevAtmosphereKind::Linear),
-            (Widget::Resend, DevAtmosphereKind::Resend),
-            (Widget::Supabase, DevAtmosphereKind::Supabase),
-        ] {
+        for widget in Widget::ALL {
             assert_eq!(
                 flyout_with_state(widget, &settings, DeveloperFlyoutState::default()).atmosphere,
-                Some(SurfaceAtmosphere::Developer(kind)),
+                None,
                 "{widget:?}"
             );
         }
-    }
-
-    #[test]
-    fn developer_atmospheres_follow_live_state() {
-        let idle = activity(0);
-        let busy = activity(3);
-        assert_eq!(
-            atmosphere(Widget::GitHubActivity, Some(&idle)),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::GitHubActivity {
-                active_today: false,
-            })
-        );
-        assert_eq!(
-            atmosphere(Widget::GitHubActivity, Some(&busy)),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::GitHubActivity { active_today: true })
-        );
-
-        let overview = |day_growth, week_growth| Data::GitHubOverview {
-            login: "octocat".to_owned(),
-            stars: 1_240,
-            day_growth,
-            week_growth,
-            month_growth: 14,
-            year_growth: 210,
-            day_series: vec![0, 1, 2],
-            week_series: vec![1, 3, 8],
-            month_series: vec![0, 4, 9, 14],
-            year_series: vec![20, 80, 150, 210],
-            top_repos: Vec::new(),
-        };
-        assert_eq!(
-            atmosphere(Widget::GitHubOverview, Some(&overview(0, 0))),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::GitHubStars { rising: false })
-        );
-        assert_eq!(
-            atmosphere(Widget::GitHubOverview, Some(&overview(0, 4))),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::GitHubStars { rising: true })
-        );
-
-        let notifications = |open_prs, open_issues| Data::GitHubNotifications {
-            login: "octocat".to_owned(),
-            open_prs,
-            open_issues,
-            prs: Vec::new(),
-            issues: Vec::new(),
-        };
-        assert_eq!(
-            atmosphere(Widget::GitHubNotifications, Some(&notifications(0, 0))),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::GitHubPrIssues { has_open: false })
-        );
-        assert_eq!(
-            atmosphere(Widget::GitHubNotifications, Some(&notifications(2, 0))),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::GitHubPrIssues { has_open: true })
-        );
-
-        let leetcode = |dock_level: u8| Data::LeetCode {
-            username: "coder".to_owned(),
-            solved: 412,
-            easy: 150,
-            medium: 210,
-            hard: 52,
-            streak: 19,
-            active: 140,
-            ranking: Some(14_280),
-            dock_cells: [dock_level; HEATMAP_DOCK_DAYS],
-            flyout_cells: vec![dock_level; HEATMAP_FLYOUT_DAYS],
-        };
-        assert_eq!(
-            atmosphere(Widget::LeetCode, Some(&leetcode(0))),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::LeetCode {
-                active_today: false,
-            })
-        );
-        assert_eq!(
-            atmosphere(Widget::LeetCode, Some(&leetcode(2))),
-            SurfaceAtmosphere::Developer(DevAtmosphereKind::LeetCode { active_today: true })
-        );
     }
 
     #[test]

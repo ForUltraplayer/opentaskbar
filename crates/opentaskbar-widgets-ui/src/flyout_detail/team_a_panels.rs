@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use crate::*;
 use opentaskbar_design::Rgb;
-use opentaskbar_ui::atmosphere::{StorageMood, SurfaceAtmosphere};
 use opentaskbar_ui::flyout::{
     FlyoutBlock, FlyoutButton, FlyoutIcon, FlyoutSpec, LiveEvent, LiveOutcome, LiveUpdateHandle,
     MetricTab, ProcessTableRow, ProcessTableSort, TrafficColumn,
@@ -890,15 +889,8 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
         }
     }
 
-    let peak_ratio = state
-        .drives
-        .iter()
-        .map(|d| ((d.total_gb - d.free_gb).max(0.0)) / d.total_gb.max(1.0))
-        .fold(0.0_f64, f64::max);
     FlyoutSpec {
-        atmosphere: Some(SurfaceAtmosphere::Storage(StorageMood::from_usage(
-            peak_ratio,
-        ))),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: TEAM_A_FLYOUT_WIDTH_DIPS,

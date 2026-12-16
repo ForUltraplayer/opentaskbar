@@ -563,17 +563,6 @@ pub fn live_tick_delay_now(interval: u32) -> u32 {
     live_tick_delay_ms(interval, u32::from(now.wMilliseconds))
 }
 
-/// `true` when the spec's primary action button reads "Start", i.e. the
-/// centisecond timer behind it is idle or paused.
-#[must_use]
-fn spec_timer_is_stopped(spec: &FlyoutSpec) -> bool {
-    let start_label = loc::t("TimedWidgetStart");
-    spec.blocks.iter().any(|block| {
-        matches!(block, FlyoutBlock::ButtonBar(buttons)
-            if buttons.iter().any(|FlyoutButton { label, .. }| *label == start_label))
-    })
-}
-
 /// Live tick interval for a live flyout showing `spec`, or `None` when the
 /// flyout must not tick at all. A running stopwatch repaints at
 /// [`LIVE_FAST_TICK_MS`] so the hundredths stay live; an idle or paused
@@ -614,12 +603,8 @@ pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> Option<u32> {
         return (has_motion && decorative_motion_enabled()).then_some(LIVE_FAST_TICK_MS);
     }
     if spec_shows_centiseconds(spec) {
-        if spec_timer_is_running(spec) {
-            return Some(LIVE_FAST_TICK_MS);
-        }
-        if spec_timer_is_stopped(spec) {
-            return None;
-        }
+        // Running timers repaint fast; idle and paused timers are frozen.
+        return spec_timer_is_running(spec).then_some(LIVE_FAST_TICK_MS);
     }
     Some(LIVE_TICK_MS)
 }

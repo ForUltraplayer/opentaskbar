@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::local_widget_data::FileDropEntry;
-use opentaskbar_ui::atmosphere::{AudioMood, SurfaceAtmosphere};
 use opentaskbar_ui::flyout::{
     ClipboardItemKind, FlyoutBlock, FlyoutButton, FlyoutIcon, FlyoutSpec, ImageStripItem,
     QuickTile, render_flyout_spec_bgra,
@@ -236,7 +235,7 @@ fn wifi_fixture(expanded_connected: bool) -> FlyoutSpec {
         });
     }
     FlyoutSpec {
-        atmosphere: Some(SurfaceAtmosphere::QuickNetworkWifi),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 380.0,
@@ -247,7 +246,7 @@ fn wifi_fixture(expanded_connected: bool) -> FlyoutSpec {
 fn bluetooth_fixture() -> FlyoutSpec {
     let blue = (0xa6, 0xcb, 0xff);
     FlyoutSpec {
-        atmosphere: Some(SurfaceAtmosphere::QuickNetworkBluetooth),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 380.0,
@@ -317,7 +316,7 @@ fn audio_fixture() -> FlyoutSpec {
         .into_iter()
         .flat_map(|_| process_icons::review_icons(4));
     FlyoutSpec {
-        atmosphere: Some(SurfaceAtmosphere::Audio(AudioMood::Balanced)),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 380.0,

@@ -460,16 +460,8 @@ pub fn build_focus_flyout(session: &FocusSession, _is_dark: bool) -> FlyoutSpec 
         blocks.push(FlyoutBlock::Note(loc::t("TimerDurationInvalid")));
     }
 
-    let focus_mood = if is_break {
-        opentaskbar_ui::atmosphere::FocusMood::Break
-    } else {
-        opentaskbar_ui::atmosphere::FocusMood::Focusing
-    };
-
     FlyoutSpec {
-        atmosphere: Some(opentaskbar_ui::atmosphere::SurfaceAtmosphere::Focus(
-            focus_mood,
-        )),
+        atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 360.0,

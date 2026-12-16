@@ -414,7 +414,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool) -> FlyoutSp
             .collect(),
         open: menu_open,
     };
-    let mut spec = gallery_spec(GallerySurface::Awake, 360.0);
+    let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
     spec.blocks.push(gallery(
         GalleryItem::Head {
             glyph: 0xe7e8,

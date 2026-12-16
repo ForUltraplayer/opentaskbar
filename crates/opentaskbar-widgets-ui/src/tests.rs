@@ -899,7 +899,6 @@ fn stopped_stopwatch_centiseconds_do_not_drift() {
 
 #[test]
 fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
-    use opentaskbar_ui::atmosphere::{SurfaceAtmosphere, TimerMood};
     use opentaskbar_ui::flyout::live_tick_ms_for_spec;
 
     fn buttons(spec: &FlyoutSpec) -> Vec<(u32, String, bool)> {
@@ -919,12 +918,9 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
 
     let mut runtime = WidgetRuntime::default();
 
-    // Ready: idle mood, Start is the tinted primary, Lap and Reset disabled, no laps, no live tick.
+    // Ready: Start is the tinted primary, Lap and Reset disabled, no laps, no live tick.
     let idle = runtime.build_stopwatch_spec();
-    assert_eq!(
-        idle.atmosphere,
-        Some(SurfaceAtmosphere::Stopwatch(TimerMood::Idle))
-    );
+    assert_eq!(idle.atmosphere, None);
     assert!(idle.blocks.iter().any(|b| matches!(
         b,
         FlyoutBlock::StopwatchHero { whole, elapsed_cs: 0, .. } if whole == "00:00"
@@ -951,10 +947,7 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
     runtime.stopwatch_cs = 9;
     runtime.stopwatch_laps = vec![(30, 10), (61, 50)];
     let running = runtime.build_stopwatch_spec();
-    assert_eq!(
-        running.atmosphere,
-        Some(SurfaceAtmosphere::Stopwatch(TimerMood::Running))
-    );
+    assert_eq!(running.atmosphere, None);
     assert!(running.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::StopwatchHero { whole, elapsed_cs: 7509, .. } if whole == "01:15"
@@ -984,10 +977,7 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
     // Paused: elapsed time is kept, primary button reads Resume, and the live tick stops.
     runtime.stopwatch_running = false;
     let paused = runtime.build_stopwatch_spec();
-    assert_eq!(
-        paused.atmosphere,
-        Some(SurfaceAtmosphere::Stopwatch(TimerMood::Paused))
-    );
+    assert_eq!(paused.atmosphere, None);
     assert_eq!(buttons(&paused)[0], (1, loc::t("TimedWidgetResume"), true));
     assert_eq!(live_tick_ms_for_spec(&paused), None);
 }
@@ -2728,7 +2718,6 @@ fn disconnected_wireless_devices_are_not_shown() {
 
 #[test]
 fn twitch_flyout_builds_clickable_live_and_offline_rows_with_followers() {
-    use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
     use opentaskbar_ui::flyout::FlyoutBlock;
     let mut settings = opentaskbar_core::settings::DockSettings::default();
     settings.extra.insert(
@@ -2759,10 +2748,7 @@ fn twitch_flyout_builds_clickable_live_and_offline_rows_with_followers() {
         ];
     }
     let (spec, row_logins) = runtime.twitch_flyout_with_logins(&settings);
-    assert_eq!(
-        spec.atmosphere,
-        Some(SurfaceAtmosphere::LiveStream { live_count: 1 })
-    );
+    assert_eq!(spec.atmosphere, None);
     assert_eq!(row_logins, vec!["alpha".to_owned(), "beta".to_owned()]);
     assert!(matches!(
         &spec.blocks[0],
@@ -3722,7 +3708,7 @@ fn analytics_flyouts_open_with_the_gallery_head_and_period_selector() {
         );
         assert!(matches!(
             gallery_items(&spec).next(),
-            Some(GalleryItem::Surface(GallerySurface::Analytics))
+            Some(GalleryItem::Surface(GallerySurface::Neutral))
         ));
         assert!(
             gallery_items(&spec).any(|item| matches!(
@@ -3740,7 +3726,6 @@ fn analytics_flyouts_open_with_the_gallery_head_and_period_selector() {
 
 #[test]
 fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
-    use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
     use opentaskbar_ui::flyout::FlyoutBlock;
 
     let mut settings = opentaskbar_core::settings::DockSettings::default();
@@ -3775,10 +3760,7 @@ fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
         ];
     }
     let (spec, slugs) = runtime.kick_flyout_with_logins(&settings, true);
-    assert_eq!(
-        spec.atmosphere,
-        Some(SurfaceAtmosphere::KickLive { live_count: 1 })
-    );
+    assert_eq!(spec.atmosphere, None);
     assert_eq!(slugs, vec!["xqc".to_owned(), "elraenn".to_owned()]);
     let rows: Vec<(u32, String, Option<String>, Option<String>)> = spec
         .blocks
@@ -5102,7 +5084,7 @@ fn stock_flyout_follows_the_design_without_a_day_range_row() {
         let spec = WidgetRuntime::stock_market_spec_with_mode(&display, true, show_candles);
         assert!(matches!(
             gallery_items(&spec).next(),
-            Some(GalleryItem::Surface(GallerySurface::Stock))
+            Some(GalleryItem::Surface(GallerySurface::Neutral))
         ));
         assert!(!spec.blocks.iter().any(|block| matches!(
             block,
