@@ -492,6 +492,22 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
 }
 
 #[test]
+fn handled_media_chip_click_expands_the_island_detail_card() {
+    // Media has no flyout, but its chip body click must still maximize the
+    // island to the dedicated media detail card (transport zones and album
+    // art return earlier and never reach this gate).
+    assert!(island_handled_click_expands("media", false, false));
+    assert!(island_handled_click_expands("Media", false, false));
+    // Flyout-capable widgets keep expanding on handled clicks...
+    assert!(island_handled_click_expands("stats", false, false));
+    // ...unless the click launched an app instead (Claude), and inline
+    // sub-controls never expand.
+    assert!(!island_handled_click_expands("aiusage_claude", false, true));
+    assert!(!island_handled_click_expands("media", true, false));
+    assert!(!island_handled_click_expands("stats", true, false));
+}
+
+#[test]
 fn island_widget_matching_canonicalizes_legacy_ids() {
     assert!(island_widget_matches("stats", "SystemStats"));
     assert!(island_widget_matches("keyboard", "KeyboardLayout"));

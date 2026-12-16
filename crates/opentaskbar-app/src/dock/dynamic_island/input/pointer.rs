@@ -951,10 +951,11 @@ impl DynamicIslandWindow {
                 // a separate flyout window.
                 self.render_all();
                 self.update_fast_tick();
-                if !on_control
-                    && has_real_widget_flyout(&wid)
-                    && !widgets::telemetry::chip_click_opens_claude(&wid, &self.settings)
-                {
+                if island_handled_click_expands(
+                    &wid,
+                    on_control,
+                    widgets::telemetry::chip_click_opens_claude(&wid, &self.settings),
+                ) {
                     self.expand_or_toggle_chip(idx);
                 }
             }

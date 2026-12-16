@@ -62,6 +62,21 @@ pub fn has_real_widget_flyout(widget_id: &str) -> bool {
     is_custom || registry::widget_has_flyout(registry::canonical_widget_id(id))
 }
 
+/// Whether an in-place (`Handled`) island chip click should expand the inline
+/// detail card. Flyout-capable widgets expand unless the click launches an app
+/// instead (Claude); Media is flyout-free by design but has a full detail card,
+/// so its body click expands too (transport zones are dispatched earlier and
+/// never reach this gate).
+pub(crate) fn island_handled_click_expands(
+    widget_id: &str,
+    on_control: bool,
+    click_opens_app: bool,
+) -> bool {
+    !on_control
+        && (registry::canonical_widget_id(widget_id) == "media"
+            || (has_real_widget_flyout(widget_id) && !click_opens_app))
+}
+
 /// Every widget has an expanded live detail card (`WidgetRuntime::island_detail_spec`);
 /// only an empty island has nothing to expand.
 pub fn has_expandable_content(widget_id: Option<&str>) -> bool {
