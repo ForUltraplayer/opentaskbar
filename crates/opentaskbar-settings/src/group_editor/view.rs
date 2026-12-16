@@ -27,7 +27,7 @@ use plainui::components::text_input::TextInputState;
 
 use super::catalog::{self, Catalog, EditTarget};
 use super::layout::{self, Palette};
-use super::model::{EditorModel, NavMove, SelectionSummary};
+use super::model::{EditorModel, Entry, NavMove, SelectionSummary};
 use super::persist::{self, EditorCommit};
 
 actions!(
@@ -46,8 +46,6 @@ const GLYPH_CLOSE: &str = "\u{E711}";
 const GLYPH_SEARCH: &str = "\u{E721}";
 const GLYPH_SORT: &str = "\u{E8CB}";
 const GLYPH_CHECK: &str = "\u{E73E}";
-const GLYPH_CHEVRON_DOWN: &str = "\u{E70D}";
-const GLYPH_CHEVRON_UP: &str = "\u{E70E}";
 const GLYPH_DELETE: &str = "\u{E74D}";
 
 /// Opens the editor and runs until it closes. Returns immediately when an
@@ -241,7 +239,6 @@ enum Control {
     Search,
     Sort,
     Grid,
-    Summary,
     Delete,
     Cancel,
     Primary,
@@ -253,7 +250,6 @@ struct Handles {
     close: FocusHandle,
     sort: FocusHandle,
     grid: FocusHandle,
-    summary: FocusHandle,
     delete: FocusHandle,
     cancel: FocusHandle,
     primary: FocusHandle,
@@ -346,7 +342,6 @@ impl EditorView {
                 close: cx.focus_handle(),
                 sort: cx.focus_handle(),
                 grid: cx.focus_handle(),
-                summary: cx.focus_handle(),
                 delete: cx.focus_handle(),
                 cancel: cx.focus_handle(),
                 primary: cx.focus_handle(),
@@ -576,26 +571,6 @@ impl EditorView {
         }
     }
 
-    fn toggle_selected_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(model) = self.model.as_mut() else {
-            return;
-        };
-        if model.selected_count() == 0 {
-            return;
-        }
-        let on = !model.selected_only();
-        model.set_selected_only(on);
-        // The filter clears the search text, like the prototype.
-        self.search_input.update(cx, |input, cx| {
-            if input.set_value("") {
-                cx.notify();
-            }
-        });
-        self.scroll_grid_to_top();
-        let _ = window;
-        cx.notify();
-    }
-
     fn toggle_visible(&mut self, visible_index: usize, cx: &mut Context<Self>) {
         let Some(model) = self.model.as_mut() else {
             return;
@@ -701,13 +676,6 @@ impl EditorView {
             Control::Sort,
             Control::Grid,
         ];
-        if self
-            .model
-            .as_ref()
-            .is_some_and(|model| model.selected_count() > 0)
-        {
-            order.push(Control::Summary);
-        }
         if self.is_edit() {
             order.push(Control::Delete);
         }
@@ -725,7 +693,6 @@ impl EditorView {
             Control::Search => self.search_input.focus_handle(cx),
             Control::Sort => self.handles.sort.clone(),
             Control::Grid => self.handles.grid.clone(),
-            Control::Summary => self.handles.summary.clone(),
             Control::Delete => self.handles.delete.clone(),
             Control::Cancel => self.handles.cancel.clone(),
             Control::Primary => self.handles.primary.clone(),
@@ -1058,25 +1025,21 @@ impl EditorView {
 
     fn render_tile(
         &self,
-        visible_index: usize,
+        entry: Entry,
+        visible_index: Option<usize>,
+        id_prefix: &str,
         focused: bool,
         ring: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.config.palette;
         let motion = !self.config.reduced_motion;
-        let Some(entry) = self
-            .model
-            .as_ref()
-            .and_then(|model| model.visible_entry(visible_index))
-        else {
-            return div().flex_1().min_w_0().into_any_element();
-        };
         let selectable = entry.selectable();
         let selected = entry.selected;
         let key = entry.key.clone();
         let icon = self.icons.get(&key).cloned();
-        let group = SharedString::from(format!("tile-{key}"));
+        let tile_id = format!("{id_prefix}-{key}");
+        let group = SharedString::from(tile_id.clone());
         let icon_element = {
             let base = div()
                 .relative()
@@ -1102,7 +1065,7 @@ impl EditorView {
             (0x0000_0000, palette.hover, 0x0000_0000)
         };
         let mut tile = div()
-            .id(SharedString::from(format!("tile-{key}")))
+            .id(SharedString::from(tile_id))
             .group(group)
             .relative()
             .flex_1()
@@ -1147,10 +1110,25 @@ impl EditorView {
             );
         }
         if selectable {
+            let toggle_key = key.clone();
             tile = tile
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgba(hover_bg)))
-                .on_mouse_down(
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(visible_index) = visible_index {
+                        this.toggle_visible(visible_index, cx);
+                    } else {
+                        let Some(model) = this.model.as_mut() else {
+                            return;
+                        };
+                        if model.toggle_key(&toggle_key).is_some() {
+                            this.error = None;
+                            cx.notify();
+                        }
+                    }
+                }));
+            if let Some(visible_index) = visible_index {
+                tile = tile.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         if let Some(model) = this.model.as_mut() {
@@ -1158,10 +1136,8 @@ impl EditorView {
                         }
                         this.handles.grid.focus(window, cx);
                     }),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_visible(visible_index, cx);
-                }));
+                );
+            }
         }
         if selected {
             let badge = div()
@@ -1174,7 +1150,15 @@ impl EditorView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(glyph(GLYPH_CHECK, 11.0, palette.check_fg).font_weight(FontWeight::BOLD));
+                .child(glyph(
+                    if visible_index.is_none() {
+                        GLYPH_CLOSE
+                    } else {
+                        GLYPH_CHECK
+                    },
+                    11.0,
+                    palette.check_fg,
+                ));
             tile = tile.child(if motion {
                 badge
                     .with_animation(
@@ -1206,46 +1190,107 @@ impl EditorView {
         let ring = grid_focused && window.shows_focus_visible();
         let body: AnyElement = match self.model.as_ref() {
             None => self.render_loading(columns),
-            Some(model) if model.visible().is_empty() => div()
-                .w_full()
-                .pt(px(35.0))
-                .text_center()
-                .text_color(rgba(palette.muted))
-                .child(loc::t("AppGroupEditorNoResults"))
-                .into_any_element(),
             Some(model) => {
-                let count = model.visible().len();
-                let focus = if grid_focused {
-                    model.focus_index()
+                let member_entries: Vec<_> = model
+                    .selected_keys()
+                    .iter()
+                    .filter_map(|key| model.entries().iter().find(|entry| &entry.key == key))
+                    .cloned()
+                    .collect();
+                let member_count = member_entries.len();
+                let member_heading = if member_count == 0 {
+                    loc::t("AppGroupEditorNoneSelected")
+                } else if member_count == 1 {
+                    loc::t("AppGroupEditorOneSelected")
                 } else {
-                    None
+                    loc::t_fmt("AppGroupEditorSelectedCount", &[&member_count.to_string()])
                 };
-                let rows = count.div_ceil(columns);
-                let mut row_elements = Vec::with_capacity(rows);
-                for row in 0..rows {
-                    let mut tiles = Vec::with_capacity(columns);
-                    for column in 0..columns {
-                        let index = row * columns + column;
-                        tiles.push(if index < count {
-                            self.render_tile(index, focus == Some(index), ring, cx)
-                        } else {
-                            div().flex_1().min_w_0().into_any_element()
-                        });
-                    }
-                    row_elements.push(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap(px(layout::TILE_GAP))
-                            .children(tiles)
-                            .into_any_element(),
-                    );
-                }
+                let member_tiles = self.render_tile_rows(
+                    member_entries
+                        .into_iter()
+                        .map(|entry| (entry, None))
+                        .collect(),
+                    columns,
+                    "member-tile",
+                    None,
+                    false,
+                    cx,
+                );
+                let focus = grid_focused.then(|| model.focus_index()).flatten();
+                let catalog_entries = model
+                    .visible()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(visible_index, _)| {
+                        model
+                            .visible_entry(visible_index)
+                            .cloned()
+                            .map(|entry| (entry, Some(visible_index)))
+                    })
+                    .collect();
+                let catalog_tiles = self.render_tile_rows(
+                    catalog_entries,
+                    columns,
+                    "catalog-tile",
+                    focus,
+                    ring,
+                    cx,
+                );
+                let catalog_body: AnyElement = if catalog_tiles.is_empty() {
+                    div()
+                        .w_full()
+                        .pt(px(24.0))
+                        .pb(px(18.0))
+                        .text_center()
+                        .text_color(rgba(palette.muted))
+                        .child(loc::t("AppGroupEditorNoResults"))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(layout::TILE_GAP))
+                        .children(catalog_tiles)
+                        .into_any_element()
+                };
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(layout::TILE_GAP))
-                    .children(row_elements)
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .id("group-members-section")
+                            .debug_selector(|| "app-group-members".to_owned())
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .px(px(4.0))
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgba(palette.text))
+                                    .child(member_heading),
+                            )
+                            .children(member_tiles),
+                    )
+                    .child(
+                        div()
+                            .id("installed-apps-section")
+                            .debug_selector(|| "app-group-installed-apps".to_owned())
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .px(px(4.0))
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgba(palette.text))
+                                    .child(loc::t("AppGroupEditorAppsLabel")),
+                            )
+                            .child(catalog_body),
+                    )
                     .into_any_element()
             }
         };
@@ -1286,6 +1331,45 @@ impl EditorView {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_tile_rows(
+        &self,
+        entries: Vec<(Entry, Option<usize>)>,
+        columns: usize,
+        id_prefix: &str,
+        focused_index: Option<usize>,
+        ring: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        entries
+            .chunks(columns)
+            .map(|row| {
+                let tiles = (0..columns).map(|column| {
+                    row.get(column).map_or_else(
+                        || div().flex_1().min_w_0().into_any_element(),
+                        |(entry, visible_index)| {
+                            let focused =
+                                visible_index.is_some_and(|index| Some(index) == focused_index);
+                            self.render_tile(
+                                entry.clone(),
+                                *visible_index,
+                                id_prefix,
+                                focused,
+                                ring && focused,
+                                cx,
+                            )
+                        },
+                    )
+                });
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(layout::TILE_GAP))
+                    .children(tiles)
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn render_loading(&self, columns: usize) -> AnyElement {
@@ -1351,65 +1435,26 @@ impl EditorView {
     fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.config.palette;
         let selected = self.model.as_ref().map_or(0, EditorModel::selected_count);
-        let filtered = self.model.as_ref().is_some_and(EditorModel::selected_only);
-        let total = self.model.as_ref().map_or(0, |model| model.entries().len());
-        let summary_text = if filtered {
-            loc::t_fmt("AppGroupEditorShowAll", &[&total.to_string()])
-        } else {
-            match self.model.as_ref().map(EditorModel::selection_summary) {
-                Some(SelectionSummary::One) => loc::t("AppGroupEditorOneSelected"),
-                Some(SelectionSummary::Many(count)) => {
-                    loc::t_fmt("AppGroupEditorSelectedCount", &[&count.to_string()])
-                }
-                Some(SelectionSummary::None) | None => loc::t("AppGroupEditorNoneSelected"),
+        let summary_text = match self.model.as_ref().map(EditorModel::selection_summary) {
+            Some(SelectionSummary::One) => loc::t("AppGroupEditorOneSelected"),
+            Some(SelectionSummary::Many(count)) => {
+                loc::t_fmt("AppGroupEditorSelectedCount", &[&count.to_string()])
             }
+            Some(SelectionSummary::None) | None => loc::t("AppGroupEditorNoneSelected"),
         };
-        let summary_enabled = selected > 0;
-        let summary_tip = if filtered {
-            loc::t("AppGroupEditorShowAll").replace(" ({0})", "")
-        } else {
-            loc::t("AppGroupEditorShowSelectedOnly")
-        };
-        let summary = self
-            .button_shell(
-                "summary",
-                &self.handles.summary,
-                summary_enabled,
-                10.0,
-                window,
-                cx,
-                Self::toggle_selected_only,
-            )
-            .gap(px(8.0))
+        let summary = div()
             .text_size(px(13.2))
-            .font_weight(FontWeight::MEDIUM)
-            .when(summary_enabled, |summary| {
-                summary
-                    .p(px(6.0))
-                    .text_color(rgba(palette.accent))
-                    .when(filtered, |summary| {
-                        summary.bg(rgba(palette.summary_pressed))
-                    })
-                    .hover(move |style| style.bg(rgba(palette.hover)))
-                    .tooltip(tooltip(summary_tip, palette))
+            .text_color(rgba(if selected > 0 {
+                palette.accent
+            } else {
+                palette.muted
+            }))
+            .font_weight(if selected > 0 {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
             })
-            .when(!summary_enabled, |summary| {
-                summary
-                    .text_color(rgba(palette.muted))
-                    .font_weight(FontWeight::NORMAL)
-            })
-            .child(summary_text)
-            .when(summary_enabled, |summary| {
-                summary.child(glyph(
-                    if filtered {
-                        GLYPH_CHEVRON_UP
-                    } else {
-                        GLYPH_CHEVRON_DOWN
-                    },
-                    12.0,
-                    palette.accent,
-                ))
-            });
+            .child(summary_text);
         let can_submit = self.can_submit();
         let primary_label = if self.is_edit() {
             loc::t("Save")
@@ -1676,11 +1721,6 @@ impl Render for EditorView {
             .text_size(px(14.0))
             .line_height(px(19.6))
             .text_color(rgba(palette.text))
-            .bg(rgba(if short {
-                palette.scrim_short
-            } else {
-                palette.scrim
-            }))
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_focus(true, window, cx);
             }))

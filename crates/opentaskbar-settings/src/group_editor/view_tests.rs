@@ -356,23 +356,55 @@ fn edit_mode_removes_a_member_and_saves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn summary_filter_and_sort_toggle_update_the_grid(cx: &mut TestAppContext) {
+fn group_members_stay_visible_above_the_installed_app_catalog(cx: &mut TestAppContext) {
     let settings = settings_with_media();
     let path = temp_settings("filter", &settings);
     let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
 
     cx.simulate_keystrokes("tab tab tab space right space");
-    cx.update(|window, app| view.update(app, |view, cx| view.toggle_selected_only(window, cx)));
-    let visible = read(cx, &view, |view| {
-        view.model.as_ref().unwrap().visible().len()
-    });
-    assert_eq!(visible, 2);
-    cx.update(|window, app| view.update(app, |view, cx| view.toggle_selected_only(window, cx)));
-    let visible = read(cx, &view, |view| {
-        view.model.as_ref().unwrap().visible().len()
-    });
-    assert_eq!(visible, 4);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("app-group-members").is_some());
+    assert!(cx.debug_bounds("app-group-installed-apps").is_some());
+    assert_eq!(
+        read(cx, &view, |view| view
+            .model
+            .as_ref()
+            .unwrap()
+            .visible()
+            .len()),
+        4
+    );
 
+    let browser_key = read(cx, &view, |view| {
+        view.model.as_ref().unwrap().selected_keys()[0].clone()
+    });
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            let model = view.model.as_mut().unwrap();
+            model.set_query("terminal");
+            model.toggle_key(&browser_key);
+            cx.notify();
+        });
+    });
+    assert_eq!(
+        read(cx, &view, |view| view
+            .model
+            .as_ref()
+            .unwrap()
+            .visible()
+            .len()),
+        1
+    );
+    assert_eq!(selected_names(cx, &view), vec!["Editor"]);
+    assert!(cx.debug_bounds("app-group-members").is_some());
+
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            let model = view.model.as_mut().unwrap();
+            model.set_query("");
+            cx.notify();
+        });
+    });
     cx.update(|_, app| view.update(app, EditorView::toggle_sort));
     let first = read(cx, &view, |view| {
         view.model

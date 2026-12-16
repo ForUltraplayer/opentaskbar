@@ -298,8 +298,15 @@ mod tests {
         let model = &catalog.model;
         assert_eq!(model.group_id(), Some("media"));
         assert_eq!(model.name(), "Media");
-        assert_eq!(names(model), vec!["Player", "Viewer"]);
+        assert_eq!(names(model), vec!["Player"]);
         assert!(model.entries().iter().all(|entry| entry.selected));
+        let selected_names: Vec<_> = model
+            .selected_keys()
+            .iter()
+            .filter_map(|key| model.entries().iter().find(|entry| &entry.key == key))
+            .map(|entry| entry.display_name.as_str())
+            .collect();
+        assert_eq!(selected_names, ["Player", "Viewer"]);
         assert!(
             model
                 .entries()

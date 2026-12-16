@@ -134,7 +134,7 @@ pub struct EditorModel {
     entries: Vec<Entry>,
     /// Position of each entry key in `entries`.
     entry_positions: HashMap<String, usize>,
-    /// Indices into `entries` in display order, after filter and sort.
+    /// Indices into installed-app entries in display order, after filter and sort.
     visible: Vec<usize>,
     /// `Some(id)` when editing that group.
     group_id: Option<String>,
@@ -350,13 +350,20 @@ impl EditorModel {
     /// is on turns the filter off (prototype behaviour).
     pub fn toggle_visible(&mut self, visible_index: usize) -> Option<bool> {
         let entry_index = *self.visible.get(visible_index)?;
+        let key = self.entries[entry_index].key.clone();
+        self.toggle_key(&key)
+    }
+
+    /// Toggles an entry by its stable key, including selected entries hidden
+    /// from the installed-app grid by the current search.
+    pub fn toggle_key(&mut self, key: &str) -> Option<bool> {
+        let entry_index = *self.entry_positions.get(key)?;
         if self.entries[entry_index].owner_group_name.is_some() {
             return None;
         }
-        let key = self.entries[entry_index].key.clone();
         if self.entries[entry_index].selected {
             self.entries[entry_index].selected = false;
-            self.selection_order.retain(|selected| selected != &key);
+            self.selection_order.retain(|selected| selected != key);
             if self.selected_only {
                 if self.selection_order.is_empty() {
                     self.set_selected_only(false);
@@ -367,7 +374,7 @@ impl EditorModel {
             Some(false)
         } else {
             self.entries[entry_index].selected = true;
-            self.selection_order.push(key);
+            self.selection_order.push(key.to_owned());
             Some(true)
         }
     }
@@ -473,7 +480,8 @@ impl EditorModel {
             .iter()
             .enumerate()
             .filter(|(_, entry)| {
-                (!self.selected_only || entry.selected)
+                entry.kind == EntryKind::Installed
+                    && (!self.selected_only || entry.selected)
                     && self
                         .query_tokens
                         .iter()
