@@ -25,7 +25,7 @@ opentaskbar-shell = { path = "../opentaskbar-shell" }
 opentaskbar-ui = { path = "../opentaskbar-ui", features = ["gpui"] }
 opentaskbar-widgets = { path = "../opentaskbar-widgets" }
 opentaskbar-widgets-ui = { path = "../opentaskbar-widgets-ui" }
-plainui = { git = "https://github.com/alztrk/plainui", rev = "05870cb82436ff9a46b77284553f7656b66445d1", default-features = false }
+plainui = { git = "https://github.com/alztrk/plainui", rev = "e800a248a17769e70108564282b63c3f35890bc1", default-features = false }
 raw-window-handle.workspace = true
 serde_json.workspace = true
 zip.workspace = true

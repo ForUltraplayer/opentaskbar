@@ -1090,7 +1090,7 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/alztrk/plainui?rev=05870cb82436ff9a46b77284553f7656b66445d1#05870cb82436ff9a46b77284553f7656b66445d1"
+source = "git+https://github.com/alztrk/plainui?rev=e800a248a17769e70108564282b63c3f35890bc1#e800a248a17769e70108564282b63c3f35890bc1"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -1213,7 +1213,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/alztrk/plainui?rev=05870cb82436ff9a46b77284553f7656b66445d1#05870cb82436ff9a46b77284553f7656b66445d1"
+source = "git+https://github.com/alztrk/plainui?rev=e800a248a17769e70108564282b63c3f35890bc1#e800a248a17769e70108564282b63c3f35890bc1"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -1250,7 +1250,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/alztrk/plainui?rev=05870cb82436ff9a46b77284553f7656b66445d1#05870cb82436ff9a46b77284553f7656b66445d1"
+source = "git+https://github.com/alztrk/plainui?rev=e800a248a17769e70108564282b63c3f35890bc1#e800a248a17769e70108564282b63c3f35890bc1"
 dependencies = [
  "anyhow",
  "etagere",
@@ -2363,7 +2363,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plainui"
 version = "1.1.0"
-source = "git+https://github.com/alztrk/plainui?rev=05870cb82436ff9a46b77284553f7656b66445d1#05870cb82436ff9a46b77284553f7656b66445d1"
+source = "git+https://github.com/alztrk/plainui?rev=e800a248a17769e70108564282b63c3f35890bc1#e800a248a17769e70108564282b63c3f35890bc1"
 dependencies = [
  "gpui",
  "image",
