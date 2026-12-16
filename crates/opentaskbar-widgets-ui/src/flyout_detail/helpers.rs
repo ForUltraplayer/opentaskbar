@@ -220,22 +220,6 @@ impl WidgetRuntime {
             }
         }
     }
-
-    pub(crate) fn battery_flyout_spec(
-        settings: &DockSettings,
-        is_dark: bool,
-    ) -> Option<FlyoutSpec> {
-        let battery = sample_battery();
-        let motion = battery.charging
-            && !opentaskbar_platform::win32_helpers::forced_colors_enabled()
-            && resolve_motion_policy(
-                settings.animations_enabled,
-                settings.focus_mode,
-                opentaskbar_platform::win32_helpers::client_area_animations_enabled(),
-            )
-            .allows_motion();
-        Self::build_battery_spec(&battery, motion, is_dark)
-    }
 }
 
 #[cfg(test)]

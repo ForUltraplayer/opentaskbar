@@ -898,100 +898,6 @@ fn stopped_stopwatch_centiseconds_do_not_drift() {
 }
 
 #[test]
-fn battery_cell_tracks_charge_power_source_motion_and_saver() {
-    use opentaskbar_ui::atmosphere::SurfaceAtmosphere;
-    use opentaskbar_ui::flyout::{
-        LIVE_FAST_TICK_MS, LIVE_TICK_MS, layout_flyout, live_tick_ms_for_spec,
-    };
-
-    let mut sample = telemetry::BatteryInfo {
-        has_battery: true,
-        percent: 99,
-        on_ac: true,
-        charging: false,
-        saver_enabled: Some(false),
-        life_secs: Some(4500),
-    };
-    let build = |reading: &telemetry::BatteryInfo, motion| {
-        WidgetRuntime::build_battery_spec(reading, motion, true)
-            .expect("battery spec when battery is present")
-    };
-    let check_hero = |spec: &FlyoutSpec, percent, status: String| {
-        assert!(matches!(&spec.blocks[..], [
-            FlyoutBlock::Hero { value, caption: Some(caption), large: true, .. },
-            FlyoutBlock::Spacer(_),
-            FlyoutBlock::GlyphActionRow { id: 1, .. }
-        ] if value == &format_percent(percent) && caption == &status));
-    };
-
-    let plugged = build(&sample, true);
-    check_hero(&plugged, 99, loc::t("BatteryOnAcPower"));
-    assert_eq!(live_tick_ms_for_spec(&plugged), Some(LIVE_TICK_MS));
-    assert!(
-        matches!(plugged.blocks.last(), Some(FlyoutBlock::GlyphActionRow { badge: Some(text), .. }) if text == &loc::t("QuickOff"))
-    );
-    for dpi in [1.0, 1.25, 2.0] {
-        let (_, _, targets) = layout_flyout(&plugged, (plugged.width_dips * dpi) as i32, dpi);
-        assert_eq!(targets.len(), 1);
-    }
-
-    sample.charging = true;
-    let charging = build(&sample, true);
-    check_hero(&charging, 99, loc::t("Charging"));
-    assert_eq!(
-        charging.atmosphere,
-        Some(SurfaceAtmosphere::Battery {
-            percent: 99,
-            charging: true,
-            flowing: true
-        })
-    );
-    assert_eq!(live_tick_ms_for_spec(&charging), Some(LIVE_FAST_TICK_MS));
-    let still = build(&sample, false);
-    assert_eq!(
-        still.atmosphere,
-        Some(SurfaceAtmosphere::Battery {
-            percent: 99,
-            charging: true,
-            flowing: false
-        })
-    );
-    assert_eq!(live_tick_ms_for_spec(&still), Some(LIVE_TICK_MS));
-
-    sample.saver_enabled = Some(true);
-    let saver = build(&sample, true);
-    assert_eq!(saver.atmosphere, still.atmosphere);
-    assert!(
-        matches!(saver.blocks.last(), Some(FlyoutBlock::GlyphActionRow { badge: Some(text), .. }) if text == &loc::t("QuickOn"))
-    );
-    sample.saver_enabled = None;
-    let unknown = build(&sample, true);
-    assert!(matches!(
-        unknown.blocks.last(),
-        Some(FlyoutBlock::GlyphActionRow { badge: None, .. })
-    ));
-    sample.saver_enabled = Some(false);
-    sample.percent = 100;
-    let full = build(&sample, true);
-    check_hero(&full, 100, loc::t("BatteryFull"));
-    assert_eq!(live_tick_ms_for_spec(&full), Some(LIVE_TICK_MS));
-
-    sample.charging = false;
-    sample.on_ac = false;
-    sample.percent = 25;
-    check_hero(
-        &build(&sample, true),
-        25,
-        loc::t_fmt("BatteryDischargingTime", &[&awake::duration_label(75)]),
-    );
-    sample.life_secs = None;
-    sample.percent = 0;
-    check_hero(&build(&sample, true), 0, loc::t("WidgetDetailOnBattery"));
-    sample.has_battery = false;
-    assert!(WidgetRuntime::build_battery_spec(&sample, true, true).is_none());
-}
-
-#[test]
 fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
     use opentaskbar_ui::atmosphere::{SurfaceAtmosphere, TimerMood};
     use opentaskbar_ui::flyout::live_tick_ms_for_spec;
@@ -1119,7 +1025,8 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             "{id} should open its flyout on direct click"
         );
     }
-    assert!(widget_has_flyout("battery"));
+    // Battery is flyout-free: its chip click is handled in place.
+    assert!(!widget_has_flyout("battery"));
     assert_eq!(
         runtime.handle_direct_click_with_launcher(
             "battery",
@@ -1128,7 +1035,7 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             &mut settings,
             |uri| panic!("unexpected launch {uri}")
         ),
-        DirectClickOutcome::OpenFlyout
+        DirectClickOutcome::Handled
     );
     assert!(widget_has_flyout("storage"));
     assert_eq!(

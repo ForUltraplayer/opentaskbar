@@ -1406,66 +1406,6 @@ impl WidgetRuntime {
         }
     }
 
-    pub(crate) fn build_battery_spec(
-        battery: &telemetry::BatteryInfo,
-        motion: bool,
-        is_dark: bool,
-    ) -> Option<FlyoutSpec> {
-        if !battery.has_battery {
-            return None;
-        }
-        let mut spec = FlyoutSpec {
-            title: loc::t("WidgetBattery"),
-            subtitle: None,
-            atmosphere: None,
-            width_dips: 352.0,
-            blocks: Vec::with_capacity(3),
-        };
-
-        let percent = battery.percent.min(100);
-        let charging = battery.charging && percent < 100;
-        let scene = SurfaceAtmosphere::Battery {
-            percent: percent as u8,
-            charging,
-            flowing: charging && motion && battery.saver_enabled == Some(false),
-        };
-        let status = if charging {
-            loc::t("Charging")
-        } else if battery.on_ac || battery.charging {
-            loc::t(if percent == 100 {
-                "BatteryFull"
-            } else {
-                "BatteryOnAcPower"
-            })
-        } else if let Some(secs) = battery.life_secs.filter(|&s| s > 0) {
-            let time = awake::duration_label(u64::from(secs.div_ceil(60)));
-            loc::t_fmt("BatteryDischargingTime", &[&time])
-        } else {
-            loc::t("WidgetDetailOnBattery")
-        };
-        spec.atmosphere = Some(scene);
-        spec.blocks.push(FlyoutBlock::Hero {
-            value: format_percent(percent),
-            caption: Some(status),
-            centered: false,
-            large: true,
-            right_meta: None,
-        });
-        spec.blocks.push(FlyoutBlock::Spacer(14.0));
-        // The platform reports saver state. Its settings page owns the switch.
-        spec.blocks.push(FlyoutBlock::GlyphActionRow {
-            id: 1,
-            glyph: 0xE8BE,
-            glyph_color: scene.palette(is_dark).accent,
-            title: loc::t("BatterySaver"),
-            subtitle: None,
-            badge: battery
-                .saver_enabled
-                .map(|enabled| loc::t(if enabled { "QuickOn" } else { "QuickOff" })),
-        });
-        Some(spec)
-    }
-
     pub fn build_stopwatch_spec(&self) -> FlyoutSpec {
         let elapsed_total_cs =
             self.stopwatch_secs.saturating_mul(100) + u64::from(self.stopwatch_cs);

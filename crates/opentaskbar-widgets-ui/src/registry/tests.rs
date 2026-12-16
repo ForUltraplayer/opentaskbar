@@ -57,7 +57,7 @@ fn aliases_and_canonical_ids_resolve() {
 fn shell_helpers_keep_old_visibility_rules() {
     assert!(widget_has_flyout("clock"));
     assert!(widget_has_flyout("stacks"));
-    assert!(widget_has_flyout("battery"));
+    assert!(!widget_has_flyout("battery"));
     assert!(!widget_has_flyout("showdesktop"));
     assert!(widget_descriptor("stacks").is_some_and(|d| !d.catalog && d.dock_descriptor));
     assert!(widget_has_flyout("quicknotes"));

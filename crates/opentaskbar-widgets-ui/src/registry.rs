@@ -318,7 +318,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetBattery",
         "System & Hardware",
         96.0,
-        true,
+        false,
         false,
         HardwareNeed::Battery,
         ShrinkPriority::Normal,
@@ -1016,7 +1016,7 @@ pub fn widget_has_flyout(id: &str) -> bool {
 pub fn widget_opens_no_dock_popup(id: &str) -> bool {
     matches!(
         canonical_widget_id(id),
-        "worldclock" | "bluetoothbattery" | "markets"
+        "worldclock" | "bluetoothbattery" | "battery" | "markets"
     ) || canonical_widget_id(id).starts_with("aiusage_")
 }
 

@@ -41,7 +41,7 @@ You can trigger OpenTaskBar actions directly from any launcher, hotkey tool, or 
 | :--- | :--- | :--- | :--- |
 | Open Settings | `opentaskbar://open-settings` | `OpenTaskBar.exe --command open-settings` | Opens or focuses the Settings window. |
 | Open Settings Section | `opentaskbar://open-settings/<section>` | `OpenTaskBar.exe --command open-settings/widgets` | Opens Settings on a specific page (`dock`, `animations`, `widgets`, `island`, `displays`, `themes`, `ai-accounts`, `shortcuts`, `preferences`, `about`). |
-| Toggle Widget Flyout | `opentaskbar://toggle-flyout/<widget_id>` | `OpenTaskBar.exe --command toggle-flyout/weather` | Opens or closes a widget flyout (`weather`, `battery`, `audio`, `focus`, `quicksettings`, `netspeed`, `stats`, `clock`, `media`, `storage`, `prayer`, `stopwatch`, `countdown`, etc.). |
+| Toggle Widget Flyout | `opentaskbar://toggle-flyout/<widget_id>` | `OpenTaskBar.exe --command toggle-flyout/weather` | Opens or closes a widget flyout (`weather`, `audio`, `focus`, `quicksettings`, `netspeed`, `stats`, `clock`, `media`, `storage`, `prayer`, `stopwatch`, `countdown`, etc.). |
 | Toggle Dock | `opentaskbar://toggle-dock` | `OpenTaskBar.exe --command toggle-dock` | Toggles dock visibility between shown and hidden. |
 | Show Dock | `opentaskbar://show-dock` | `OpenTaskBar.exe --command show-dock` | Reveals the dock. |
 | Hide Dock | `opentaskbar://hide-dock` | `OpenTaskBar.exe --command hide-dock` | Hides the dock until shown again. |

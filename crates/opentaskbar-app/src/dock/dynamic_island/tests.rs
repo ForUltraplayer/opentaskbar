@@ -460,7 +460,6 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         "weather",
         "audio",
         "keyboard",
-        "battery",
         "storage",
         // Legacy PascalCase spellings resolve to the same widget.
         "SystemStats",
@@ -474,6 +473,8 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
     for id in [
         "screenshot",
         "worldclock",
+        "battery",
+        "Battery",
         "bluetoothbattery",
         "btbattery",
         "media",

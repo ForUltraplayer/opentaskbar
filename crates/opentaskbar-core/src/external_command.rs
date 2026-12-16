@@ -435,7 +435,6 @@ pub fn commands_catalog_json() -> String {
                 description: "Toggle a widget flyout open or closed.",
                 examples: vec![
                     "opentaskbar://toggle-flyout/weather",
-                    "opentaskbar://toggle-flyout/battery",
                     "opentaskbar://toggle-flyout/audio",
                     "opentaskbar://toggle-flyout/focus",
                     "opentaskbar://toggle-flyout/quicksettings",

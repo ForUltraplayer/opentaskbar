@@ -2436,8 +2436,7 @@ impl WidgetRuntime {
                 launch("ms-settings:bluetooth");
                 DirectClickOutcome::Handled
             }
-            "battery"
-            | "stopwatch"
+            "stopwatch"
             | "countdown"
             | "focus"
             | "clock"

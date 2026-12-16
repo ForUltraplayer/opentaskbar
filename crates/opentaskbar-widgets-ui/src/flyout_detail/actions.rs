@@ -90,20 +90,14 @@ impl BrightnessSession {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WidgetFlyoutRoute {
     OpenFlyout,
-    Skip,
     OpenSettings(&'static str),
     DirectScreenshot,
 }
 
 #[must_use]
-pub(crate) fn resolve_widget_flyout_route(
-    id: &str,
-    settings: &DockSettings,
-    has_battery: bool,
-) -> WidgetFlyoutRoute {
+pub(crate) fn resolve_widget_flyout_route(id: &str, settings: &DockSettings) -> WidgetFlyoutRoute {
     match canonical_widget_id(id) {
         "screenshot" => WidgetFlyoutRoute::DirectScreenshot,
-        "battery" if !has_battery => WidgetFlyoutRoute::Skip,
         "social_youtube"
             if telemetry::normalize_social_handle(&settings.youtube_channel_id).is_none() =>
         {
@@ -983,16 +977,7 @@ impl WidgetRuntime {
     ) -> bool {
         let background_id = id;
         let canonical = canonical_widget_id(id);
-        match resolve_widget_flyout_route(
-            canonical,
-            settings,
-            if canonical == "battery" {
-                sample_battery().has_battery
-            } else {
-                true
-            },
-        ) {
-            WidgetFlyoutRoute::Skip => return false,
+        match resolve_widget_flyout_route(canonical, settings) {
             WidgetFlyoutRoute::OpenSettings(widget_id) => {
                 self.open_settings_for_widget(widget_id);
                 return false;
@@ -3757,20 +3742,6 @@ impl WidgetRuntime {
                     _ => LiveOutcome::Update(build(self)),
                 });
             }
-            "battery" => {
-                let Some(init) = Self::battery_flyout_spec(settings, is_dark) else {
-                    return false;
-                };
-                show_live!("battery", init, |ev| match ev {
-                    LiveEvent::Click(1) => {
-                        self.handle_island_detail_action(id, "power_settings", settings);
-                        LiveOutcome::Close
-                    }
-                    LiveEvent::Update => Self::battery_flyout_spec(settings, is_dark)
-                        .map_or(LiveOutcome::Close, LiveOutcome::Update),
-                    _ => LiveOutcome::KeepOpen,
-                });
-            }
             // Exact `TimedWidgetPanel.xaml` Stopwatch (live Lap / Start / Pause / Reset)
             "stopwatch" => {
                 self.tick_timers(settings);
@@ -4745,49 +4716,30 @@ mod quick_bluetooth_tests {
 
         // 1. Screenshot always triggers direct capture, never a flyout.
         assert_eq!(
-            resolve_widget_flyout_route("screenshot", &settings, true),
+            resolve_widget_flyout_route("screenshot", &settings),
             WidgetFlyoutRoute::DirectScreenshot
         );
         assert!(!widget_has_flyout("screenshot"));
 
-        // 2. Battery skips the flyout when no battery is present, opens when present.
+        // Social & stream widgets open settings when unconfigured.
         assert_eq!(
-            resolve_widget_flyout_route("battery", &settings, false),
-            WidgetFlyoutRoute::Skip
-        );
-        assert_eq!(
-            resolve_widget_flyout_route("battery", &settings, true),
-            WidgetFlyoutRoute::OpenFlyout
-        );
-        let no_battery = telemetry::BatteryInfo {
-            has_battery: false,
-            percent: 0,
-            on_ac: true,
-            charging: false,
-            saver_enabled: None,
-            life_secs: None,
-        };
-        assert!(WidgetRuntime::build_battery_spec(&no_battery, false, true).is_none());
-
-        // 3-7. Social & stream widgets open settings when unconfigured.
-        assert_eq!(
-            resolve_widget_flyout_route("social_instagram", &settings, true),
+            resolve_widget_flyout_route("social_instagram", &settings),
             WidgetFlyoutRoute::OpenSettings("social_instagram")
         );
         assert_eq!(
-            resolve_widget_flyout_route("social_x", &settings, true),
+            resolve_widget_flyout_route("social_x", &settings),
             WidgetFlyoutRoute::OpenSettings("social_x")
         );
         assert_eq!(
-            resolve_widget_flyout_route("social_youtube", &settings, true),
+            resolve_widget_flyout_route("social_youtube", &settings),
             WidgetFlyoutRoute::OpenSettings("social_youtube")
         );
         assert_eq!(
-            resolve_widget_flyout_route("twitch", &settings, true),
+            resolve_widget_flyout_route("twitch", &settings),
             WidgetFlyoutRoute::OpenSettings("twitch")
         );
         assert_eq!(
-            resolve_widget_flyout_route("kick", &settings, true),
+            resolve_widget_flyout_route("kick", &settings),
             WidgetFlyoutRoute::OpenSettings("kick")
         );
 
@@ -4812,7 +4764,7 @@ mod quick_bluetooth_tests {
             "kick",
         ] {
             assert_eq!(
-                resolve_widget_flyout_route(id, &settings, true),
+                resolve_widget_flyout_route(id, &settings),
                 WidgetFlyoutRoute::OpenFlyout,
                 "configured {id} should open its flyout"
             );
