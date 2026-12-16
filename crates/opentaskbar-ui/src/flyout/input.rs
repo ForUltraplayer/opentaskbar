@@ -430,6 +430,10 @@ impl FlyoutState<'_> {
             for block in &next.blocks {
                 let next_value = match block {
                     FlyoutBlock::TextInput { id, value, .. }
+                    | FlyoutBlock::Gallery {
+                        item: GalleryItem::Converter { id, value, .. },
+                        ..
+                    }
                     | FlyoutBlock::TextArea { id, value, .. }
                     | FlyoutBlock::NotePaperEditor { id, value, .. }
                     | FlyoutBlock::InlineAddRow {
@@ -448,6 +452,10 @@ impl FlyoutState<'_> {
                     && let Some(previous) =
                         self.spec.blocks.iter_mut().find_map(|block| match block {
                             FlyoutBlock::TextInput { id, value, .. }
+                            | FlyoutBlock::Gallery {
+                                item: GalleryItem::Converter { id, value, .. },
+                                ..
+                            }
                             | FlyoutBlock::TextArea { id, value, .. }
                             | FlyoutBlock::NotePaperEditor { id, value, .. }
                             | FlyoutBlock::InlineAddRow {
@@ -627,7 +635,11 @@ impl FlyoutState<'_> {
             return;
         }
         let initial = self.spec.blocks.iter().find_map(|block| match block {
-            FlyoutBlock::TextInput { id: bid, value, .. } if *bid == id => Some(value.clone()),
+            FlyoutBlock::TextInput { id: bid, value, .. }
+            | FlyoutBlock::Gallery {
+                item: GalleryItem::Converter { id: bid, value, .. },
+                ..
+            } if *bid == id => Some(value.clone()),
             FlyoutBlock::TextArea { id: bid, value, .. } if *bid == id => Some(value.clone()),
             FlyoutBlock::NotePaperEditor { id: bid, value, .. } if *bid == id => {
                 Some(value.clone())
@@ -675,7 +687,11 @@ impl FlyoutState<'_> {
         let numeric = self.spec.blocks.iter().any(|block| {
             matches!(
                 block,
-                FlyoutBlock::TextInput { id: bid, numeric: true, .. } if *bid == id
+                FlyoutBlock::TextInput { id: bid, numeric: true, .. }
+                    | FlyoutBlock::Gallery {
+                        item: GalleryItem::Converter { id: bid, .. },
+                        ..
+                    } if *bid == id
             )
         });
         let max_chars = if is_number {
@@ -747,6 +763,10 @@ impl FlyoutState<'_> {
             | FlyoutBlock::NotePaperEditor { id: area_id, .. }
             | FlyoutBlock::InlineNumberInput { id: area_id, .. } => area_id == id,
             FlyoutBlock::InlineAddRow { input_id, .. } => input_id == id,
+            FlyoutBlock::Gallery {
+                item: GalleryItem::Converter { id: input_id, .. },
+                ..
+            } => input_id == id,
             _ => false,
         });
         if !emits_change {

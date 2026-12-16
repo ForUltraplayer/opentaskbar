@@ -209,6 +209,12 @@
     "ClockCalendarJoinMeeting": "Deelnemen"
   },
   "other": {
+    "StockPeriodShortYear": "1J",
+    "StockPeriodShortMonth": "1 mnd",
+    "StockPeriodShortWeek": "1 wk",
+    "StockPeriodShortDay": "1 d",
+    "PeriodDateWithWeekday": "{0} {1}",
+    "PeriodDaysValue": "{0} dagen",
     "AccountAnalytics": "Analyse",
     "AccountSocial": "Sociale media",
     "TodoRemainingCount": "{0} over",
@@ -739,6 +745,15 @@
     "TimedWidgetResume": "Hervatten"
   },
   "widgets": {
+    "AwakeOptionHours": "{0} uur",
+    "AwakeOptionMinutes": "{0} minuten",
+    "AwakeStop": "Stoppen",
+    "AwakeDuration": "Duur",
+    "DeveloperContributionMapTitle": "GitHub-activiteit",
+    "AnalyticsTrafficSources": "Verkeersbronnen",
+    "AnalyticsRange30d": "30 dagen",
+    "AnalyticsRange7d": "7 dagen",
+    "AnalyticsRange24h": "24 uur",
     "IslandDoNotDisturb": "Niet storen",
     "CalendarAddNote": "Notitie toevoegen",
     "CalendarMonthDayFormat": "{0} {1}",

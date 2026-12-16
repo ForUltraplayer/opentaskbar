@@ -238,13 +238,11 @@ pub fn format_stock_percent(value: f64) -> String {
         return "—".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
-    loc::t_fmt(
-        "Percent",
-        &[&format!("{sign}{}", format_number(value.abs(), 2, false))],
-    )
+    let percent = loc::t_fmt("Percent", &[&format_number(value.abs(), 2, false)]);
+    format!("{sign}{percent}")
 }
 
-fn format_number(value: f64, decimals: usize, group: bool) -> String {
+pub(crate) fn format_number(value: f64, decimals: usize, group: bool) -> String {
     let raw = format!("{value:.decimals$}");
     let (integer, fraction) = raw.split_once('.').unwrap_or((&raw, ""));
     let integer = if group {

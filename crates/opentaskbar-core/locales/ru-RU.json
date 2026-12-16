@@ -209,6 +209,12 @@
     "ClockCalendarJoinMeeting": "Войти"
   },
   "other": {
+    "StockPeriodShortYear": "1Г",
+    "StockPeriodShortMonth": "1М",
+    "StockPeriodShortWeek": "1Н",
+    "StockPeriodShortDay": "1Д",
+    "PeriodDateWithWeekday": "{0} {1}",
+    "PeriodDaysValue": "{0} дн.",
     "AccountAnalytics": "Аналитика",
     "AccountSocial": "Социальные сети",
     "TodoRemainingCount": "Осталось {0}",
@@ -739,6 +745,15 @@
     "TimedWidgetResume": "Продолжить"
   },
   "widgets": {
+    "AwakeOptionHours": "{0} ч",
+    "AwakeOptionMinutes": "{0} мин",
+    "AwakeStop": "Остановить",
+    "AwakeDuration": "Длительность",
+    "DeveloperContributionMapTitle": "Активность на GitHub",
+    "AnalyticsTrafficSources": "Источники трафика",
+    "AnalyticsRange30d": "30 дней",
+    "AnalyticsRange7d": "7 дней",
+    "AnalyticsRange24h": "24 часа",
     "IslandDoNotDisturb": "ÐÐµ Ð±ÐµÑÐ¿Ð¾ÐºÐ¾Ð¸ÑÑ",
     "CalendarAddNote": "Добавить заметку",
     "CalendarMonthDayFormat": "{0} {1}",

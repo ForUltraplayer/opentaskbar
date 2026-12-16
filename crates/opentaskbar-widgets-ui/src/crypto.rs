@@ -342,10 +342,8 @@ fn format_percent(value: f64) -> String {
         return "—".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
-    loc::t_fmt(
-        "Percent",
-        &[&format!("{sign}{}", format_decimal(value.abs(), 2))],
-    )
+    let percent = loc::t_fmt("Percent", &[&format_decimal(value.abs(), 2)]);
+    format!("{sign}{percent}")
 }
 
 fn format_decimal(value: f64, decimals: usize) -> String {

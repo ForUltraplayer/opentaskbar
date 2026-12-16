@@ -209,6 +209,12 @@
     "ClockCalendarJoinMeeting": "참가"
   },
   "other": {
+    "StockPeriodShortYear": "1년",
+    "StockPeriodShortMonth": "1개월",
+    "StockPeriodShortWeek": "1주",
+    "StockPeriodShortDay": "1일",
+    "PeriodDateWithWeekday": "{1} {0}",
+    "PeriodDaysValue": "{0}일",
     "AccountAnalytics": "분석",
     "AccountSocial": "소셜 미디어",
     "TodoRemainingCount": "{0}개 남음",
@@ -739,6 +745,15 @@
     "TimedWidgetResume": "계속"
   },
   "widgets": {
+    "AwakeOptionHours": "{0}시간",
+    "AwakeOptionMinutes": "{0}분",
+    "AwakeStop": "중지",
+    "AwakeDuration": "시간",
+    "DeveloperContributionMapTitle": "GitHub 활동",
+    "AnalyticsTrafficSources": "트래픽 소스",
+    "AnalyticsRange30d": "30일",
+    "AnalyticsRange7d": "7일",
+    "AnalyticsRange24h": "24시간",
     "IslandDoNotDisturb": "ë°©í´ ê¸ì§",
     "CalendarAddNote": "메모 추가",
     "CalendarMonthDayFormat": "{0} {1}",

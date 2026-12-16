@@ -105,12 +105,14 @@ pub fn dismiss_active_flyout() {
     }
 }
 
+mod gallery;
 mod input;
 mod layout;
 mod model;
 mod render;
 mod spec;
 
+pub use self::gallery::*;
 pub use self::input::*;
 pub use self::layout::*;
 pub(crate) use self::layout::{paragraph_height_px, text_area_height_px};

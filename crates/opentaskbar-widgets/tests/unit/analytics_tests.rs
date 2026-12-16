@@ -273,6 +273,20 @@ fn snapshot_activity_distinguishes_live_idle_and_empty_caches() {
     assert!(!analytics_snapshot_is_active(&AnalyticsSnapshot::default()));
 
     // Valid zero readings stay idle instead of being mistaken for missing data.
+    assert_eq!(
+        parse_traffic_sources(
+            r#"{"results":[{"source":"Direct","visitors":48},{"source":"","visitors":3},{"visitors":2}]}"#
+        ),
+        vec![("Direct".to_owned(), 48)]
+    );
+    assert_eq!(
+        parse_period_timeseries(r#"{"results":[{"date":"2026-12-09","visitors":296}]}"#),
+        vec![AnalyticsDailyPoint {
+            date: "12-09".to_owned(),
+            count: 296
+        }]
+    );
+    assert_eq!(parse_traffic_sources("not json"), Vec::new());
     let zero = AnalyticsSnapshot {
         primary_count: Some(0),
         daily: vec![AnalyticsDailyPoint {

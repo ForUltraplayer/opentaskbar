@@ -397,6 +397,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> F
             ratio,
             tone: BarTone::Level,
         },
+        FlyoutBlock::Spacer(8.0),
         FlyoutBlock::InlineAddRow {
             input_id: TASK_ADD_ID,
             placeholder: loc::t("TodoAddPlaceholder"),
@@ -422,6 +423,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> F
             }
         }
         if completed > 0 {
+            blocks.push(FlyoutBlock::Spacer(14.0));
             blocks.push(FlyoutBlock::DisclosureHeader {
                 id: TASK_TOGGLE_COMPLETED_ID,
                 label: loc::t_fmt("TodoCompletedCount", &[&completed.to_string()]),

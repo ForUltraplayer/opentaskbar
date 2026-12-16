@@ -209,6 +209,12 @@
     "ClockCalendarJoinMeeting": "参加"
   },
   "other": {
+    "StockPeriodShortYear": "1年",
+    "StockPeriodShortMonth": "1月",
+    "StockPeriodShortWeek": "1週",
+    "StockPeriodShortDay": "1日",
+    "PeriodDateWithWeekday": "{1}（{0}）",
+    "PeriodDaysValue": "{0}日",
     "AccountAnalytics": "アクセス解析",
     "AccountSocial": "ソーシャルメディア",
     "TodoRemainingCount": "残り {0}",
@@ -739,6 +745,15 @@
     "TimedWidgetResume": "再開"
   },
   "widgets": {
+    "AwakeOptionHours": "{0}時間",
+    "AwakeOptionMinutes": "{0}分",
+    "AwakeStop": "停止",
+    "AwakeDuration": "時間",
+    "DeveloperContributionMapTitle": "GitHub アクティビティ",
+    "AnalyticsTrafficSources": "トラフィックソース",
+    "AnalyticsRange30d": "30日間",
+    "AnalyticsRange7d": "7日間",
+    "AnalyticsRange24h": "24時間",
     "IslandDoNotDisturb": "å¿ç­ä¸å¯",
     "CalendarAddNote": "メモを追加",
     "CalendarMonthDayFormat": "{0} {1}",

@@ -240,58 +240,46 @@ impl WidgetRuntime {
         is_dark: bool,
         expanded_index: Option<usize>,
     ) -> FlyoutSpec {
+        use crate::flyout_detail::{gallery, gallery_spec};
+        use opentaskbar_ui::flyout::{GalleryItem, GallerySurface};
         // A per-account chip (`email:<n>`) opens on its own account; the plain
-        // `email` chip keeps the aggregate view unchanged.
+        // `email` chip lists every connected account.
         let specific = email_page_account_index(widget_id)
             .and_then(|_| email_account_for_page(display, widget_id));
-        let account_count = display.accounts.len();
-        let subtitle = if account_count == 0 {
-            loc::t(display.state_key)
-        } else if specific.is_some() && account_count > 1 {
-            specific.map_or_else(|| loc::t(display.state_key), |a| a.address.clone())
-        } else {
-            loc::t_fmt("EmailConnectedAccounts", &[&account_count.to_string()])
-        };
-        let mut blocks = vec![
-            FlyoutBlock::GalleryHeader {
-                glyph: 0xe715,
-                glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
-                title: loc::t("WidgetEmail"),
-                right_caption: Some(match specific {
-                    Some(account) if account_count > 1 => email_unread_text(account),
-                    _ => display.total_unread.map_or_else(
-                        || "—".to_owned(),
-                        |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
-                    ),
-                }),
-            },
-            // Keep the localized account summary on a full-width wrapped line so it
-            // never ellipsizes beside the unread count in the header.
-            FlyoutBlock::Note(subtitle),
-        ];
         let shown_accounts: Vec<&telemetry::EmailAccountSnapshot> =
-            match specific.filter(|_| account_count > 1) {
+            match specific.filter(|_| display.accounts.len() > 1) {
                 Some(account) => vec![account],
                 None => display.accounts.iter().collect(),
             };
+        let state_follows = display.accounts.is_empty() || display.stale;
+        let tail = if state_follows { 16.0 } else { 0.0 };
+        let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
+        spec.blocks.push(gallery(
+            GalleryItem::Head {
+                glyph: 0xe715,
+                tone: (0xa6, 0xcb, 0xff),
+                title: loc::t("EmailInboxFolder"),
+                right: None,
+                select: None,
+            },
+            if shown_accounts.is_empty() { tail } else { 8.0 },
+        ));
+        let count = shown_accounts.len();
         for (idx, account) in shown_accounts.iter().enumerate() {
-            let status_detail = format!(
-                "{} · {}",
-                account.provider.brand_name(),
-                loc::t(email_account_state_key(account.state))
-            );
-            let expanded = expanded_index == Some(idx);
-            blocks.push(FlyoutBlock::DisclosureRow {
-                id: EMAIL_ROW_ID_BASE + idx as u32,
-                title: account.provider.brand_name().to_owned(),
-                meta: Some(email_account_value(account)),
-                subtitle: account.address.clone(),
-                body: Some(format!("{}: {status_detail}", loc::t("EmailInboxDetails"))),
-                expanded,
-                avatar_initials: Some(email_avatar_initials(&account.address)),
-                avatar_rgb: Some(email_avatar_color(&account.address)),
-            });
+            let state = loc::t(email_account_state_key(account.state));
+            spec.blocks.push(gallery(
+                GalleryItem::Mail {
+                    id: EMAIL_ROW_ID_BASE + idx as u32,
+                    from: account.provider.brand_name().to_owned(),
+                    time: email_account_value(account),
+                    subject: account.address.clone(),
+                    body: Some(state),
+                    expanded: expanded_index == Some(idx),
+                },
+                if idx + 1 == count { tail } else { 8.0 },
+            ));
         }
+        let blocks = &mut spec.blocks;
         if display.accounts.is_empty() {
             let kind = match display.state_key {
                 "EmailClientIdMissing" | "EmailClientIdChanged" | "EmailNotConnected" => {
@@ -321,14 +309,8 @@ impl WidgetRuntime {
                 action_label: Some(loc::t("FlyoutRetry")),
             });
         }
-        let _ = settings;
-        FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 348.0,
-            blocks,
-        }
+        let _ = (settings, is_dark);
+        spec
     }
 }
 

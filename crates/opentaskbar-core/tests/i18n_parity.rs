@@ -618,7 +618,8 @@ const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
     ("pl-PL", 84),
     ("pt-BR", 102),
     ("ru-RU", 51),
-    ("tr-TR", 42),
+    // Includes the one-year chart range, which is "1Y" in Turkish as well.
+    ("tr-TR", 43),
     ("uk-UA", 53),
     ("zh-CN", 50),
     ("zh-TW", 45),

@@ -1652,6 +1652,12 @@ pub enum FlyoutBlock {
         avatar_rgb: Option<Rgb>,
     },
 
+    /// One element of a redesigned gallery panel, followed by `gap` DIPs of spacing.
+    Gallery {
+        item: super::GalleryItem,
+        gap: f32,
+    },
+
     // ---- Redesign surface blocks ----
     /// Compact section strip: tinted icon well, title, optional right text/action.
     HeaderBar {

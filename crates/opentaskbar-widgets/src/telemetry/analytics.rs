@@ -188,6 +188,8 @@ pub struct AnalyticsSnapshot {
     pub trend_pct: Option<f64>,
     pub secondary_trend_pct: Option<f64>,
     pub daily: Vec<AnalyticsDailyPoint>,
+    /// Top traffic sources for the selected flyout period, largest first.
+    pub sources: Vec<(String, u64)>,
     pub loading: bool,
     pub error: Option<AnalyticsError>,
     pub last_fetched: Option<Instant>,
@@ -213,6 +215,29 @@ pub struct AnalyticsCache {
     /// every known generation) so a disable->enable cycle can never reuse the
     /// generation an already-finished-but-not-yet-landed worker captured.
     pub generations: HashMap<&'static str, u64>,
+    /// Period-scoped snapshots for the open flyout, kept apart from the chip's snapshot.
+    pub periods: HashMap<(&'static str, AnalyticsPeriod), AnalyticsSnapshot>,
+}
+
+/// Range selectable in the analytics flyout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AnalyticsPeriod {
+    Day,
+    #[default]
+    Week,
+    Month,
+}
+
+impl AnalyticsPeriod {
+    pub const ALL: [Self; 3] = [Self::Day, Self::Week, Self::Month];
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Day => "AnalyticsRange24h",
+            Self::Week => "AnalyticsRange7d",
+            Self::Month => "AnalyticsRange30d",
+        }
+    }
 }
 
 impl AnalyticsCache {
@@ -254,6 +279,8 @@ impl AnalyticsCache {
         }
         self.providers.clear();
         self.providers.shrink_to_fit();
+        self.periods.clear();
+        self.periods.shrink_to_fit();
     }
 }
 
@@ -680,6 +707,218 @@ pub fn analytics_endpoint(provider_id: &str, site_id: &str) -> Option<AnalyticsE
         )),
         _ => None,
     }
+}
+
+/// Builds the `(host, path, parser)` endpoint for one flyout period.
+pub fn analytics_period_endpoint(
+    provider_id: &str,
+    site_id: &str,
+    period: AnalyticsPeriod,
+) -> Option<AnalyticsEndpoint> {
+    let interval = match period {
+        AnalyticsPeriod::Day => "24h",
+        AnalyticsPeriod::Week => "7d",
+        AnalyticsPeriod::Month => "30d",
+    };
+    match canonical_analytics_provider_id(provider_id)? {
+        "dev_plausible" => {
+            let query = site_stats_period_query(site_id, period)?;
+            Some((
+                "plausible.io",
+                format!(
+                    "/api/v1/stats/aggregate?{query}&compare=previous_period&metrics=visitors,pageviews"
+                ),
+                parse_plausible_aggregate,
+            ))
+        }
+        "dev_datafast" => Some((
+            "datafa.st",
+            format!("/api/v1/analytics/overview?period={interval}"),
+            parse_datafast_overview,
+        )),
+        "dev_dub" => Some((
+            "api.dub.co",
+            format!("/analytics?interval={interval}&groupBy=timeseries"),
+            parse_dub_timeseries,
+        )),
+        _ => None,
+    }
+}
+
+fn site_stats_period_query(site_id: &str, period: AnalyticsPeriod) -> Option<String> {
+    let normalized = DockSettings::normalize_plausible_site_id(site_id);
+    if normalized.is_empty() {
+        return None;
+    }
+    let range = match period {
+        AnalyticsPeriod::Day => "day",
+        AnalyticsPeriod::Week => "7d",
+        AnalyticsPeriod::Month => "30d",
+    };
+    Some(format!(
+        "site_id={}&period={range}",
+        percent_encode_query_value(&normalized)
+    ))
+}
+
+fn plausible_results(body: &str) -> Vec<Value> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|root| root.get("results").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+/// Parses the visitor time series behind the flyout bar chart. Malformed bodies yield no bars.
+pub fn parse_period_timeseries(body: &str) -> Vec<AnalyticsDailyPoint> {
+    parse_daily_array(&plausible_results(body), &["visitors"])
+}
+
+/// Parses a `visit:source` breakdown into `(source, visitors)` rows. Malformed rows are skipped.
+pub fn parse_traffic_sources(body: &str) -> Vec<(String, u64)> {
+    plausible_results(body)
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("source")?.as_str()?.trim();
+            let count = item.get("visitors").and_then(value_as_u64)?;
+            (!name.is_empty()).then(|| (name.to_owned(), count))
+        })
+        .collect()
+}
+
+fn fetch_analytics_period(
+    id: &'static str,
+    period: AnalyticsPeriod,
+    settings: &DockSettings,
+) -> Result<(AnalyticsParsed, Vec<(String, u64)>), AnalyticsError> {
+    let meta = analytics_provider_meta(id).ok_or(AnalyticsError::InvalidResponse)?;
+    let api_key = read_dpapi_secret(meta.secret_key).ok_or(AnalyticsError::Unauthorized)?;
+    let site_id = plausible_site_id(settings);
+    let (host, path, parser) =
+        analytics_period_endpoint(id, &site_id, period).ok_or(AnalyticsError::InvalidResponse)?;
+    let bearer = format!("Bearer {api_key}");
+    let headers = [
+        ("Authorization", bearer.as_str()),
+        ("Accept", "application/json"),
+    ];
+    let Some((status, body, retry_after)) = winhttp_json("GET", host, &path, &headers, None) else {
+        return Err(AnalyticsError::Network);
+    };
+    let mut parsed = classify_http_response(status, retry_after, &body, parser)?;
+    let mut sources = Vec::new();
+    if id == "dev_plausible"
+        && let Some(query) = site_stats_period_query(&site_id, period)
+    {
+        let get = |path: String| {
+            winhttp_json("GET", host, &path, &headers, None)
+                .filter(|(status, _, _)| *status == 200)
+                .map(|(_, body, _)| body)
+        };
+        if let Some(body) = get(format!("/api/v1/stats/timeseries?{query}&metrics=visitors")) {
+            parsed.daily = parse_period_timeseries(&body);
+        }
+        if let Some(body) = get(format!(
+            "/api/v1/stats/breakdown?{query}&property=visit:source&metrics=visitors&limit=3"
+        )) {
+            sources = parse_traffic_sources(&body);
+        }
+    }
+    Ok((parsed, sources))
+}
+
+/// Schedules a non-blocking fetch of one flyout period. Nothing is requested while the
+/// cached period is fresh, already loading, backing off, or the provider is unconfigured.
+pub fn refresh_analytics_period_with<F>(
+    cache: &Arc<Mutex<AnalyticsCache>>,
+    provider_id: &str,
+    period: AnalyticsPeriod,
+    settings: &DockSettings,
+    force: bool,
+    on_complete: F,
+) -> bool
+where
+    F: FnOnce() + Send + 'static,
+{
+    let Some(meta) = analytics_provider_meta(provider_id) else {
+        return false;
+    };
+    let id = meta.id;
+    if !analytics_is_configured(id, settings) {
+        return false;
+    }
+    let key = (id, period);
+    let fingerprint = config_fingerprint(id, settings);
+    let now = Instant::now();
+    {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(snap) = guard.periods.get(&key)
+            && snap.config_fingerprint == fingerprint
+        {
+            let backing_off = snap.next_retry_at.is_some_and(|at| now < at);
+            let fresh = snap
+                .last_fetched
+                .is_some_and(|at| now.saturating_duration_since(at) < ANALYTICS_POLL_INTERVAL);
+            if snap.loading || (!force && (backing_off || fresh)) {
+                return false;
+            }
+        }
+        let entry = guard.periods.entry(key).or_default();
+        if entry.config_fingerprint != fingerprint {
+            *entry = AnalyticsSnapshot::default();
+            entry.config_fingerprint.clone_from(&fingerprint);
+        }
+        entry.loading = true;
+        drop(guard);
+    }
+    let shared = Arc::clone(cache);
+    let settings = settings.clone();
+    let spawned = std::thread::Builder::new()
+        .name(format!("otb-analytics-range-{id}"))
+        .spawn(move || {
+            let result = fetch_analytics_period(id, period, &settings);
+            let finished = Instant::now();
+            {
+                let mut guard = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = guard.periods.get_mut(&key)
+                    && entry.config_fingerprint == fingerprint
+                {
+                    entry.loading = false;
+                    match result {
+                        Ok((parsed, sources)) => {
+                            entry.primary_count = Some(parsed.primary_count);
+                            entry.secondary_count = parsed.secondary_count;
+                            entry.trend_pct = parsed.trend_pct;
+                            entry.secondary_trend_pct = parsed.secondary_trend_pct;
+                            entry.daily = parsed.daily;
+                            entry.sources = sources;
+                            entry.error = None;
+                            entry.last_fetched = Some(finished);
+                            entry.next_retry_at = None;
+                        }
+                        Err(err) => {
+                            entry.error = Some(err);
+                            entry.next_retry_at = Some(finished + analytics_retry_delay(err));
+                        }
+                    }
+                }
+            }
+            on_complete();
+        });
+    if spawned.is_err() {
+        if let Some(entry) = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .periods
+            .get_mut(&key)
+        {
+            entry.loading = false;
+        }
+        return false;
+    }
+    true
 }
 
 /// Cheap, decrypt-free identity stamp of the stored DPAPI secret file:

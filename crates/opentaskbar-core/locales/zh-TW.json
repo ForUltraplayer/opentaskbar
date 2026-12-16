@@ -209,6 +209,12 @@
     "ClockCalendarJoinMeeting": "加入"
   },
   "other": {
+    "StockPeriodShortYear": "1年",
+    "StockPeriodShortMonth": "1月",
+    "StockPeriodShortWeek": "1週",
+    "StockPeriodShortDay": "1日",
+    "PeriodDateWithWeekday": "{1} {0}",
+    "PeriodDaysValue": "{0}天",
     "AccountAnalytics": "數據分析",
     "AccountSocial": "社群媒體",
     "TodoRemainingCount": "剩餘 {0}",
@@ -739,6 +745,15 @@
     "TimedWidgetResume": "繼續"
   },
   "widgets": {
+    "AwakeOptionHours": "{0} 小時",
+    "AwakeOptionMinutes": "{0} 分鐘",
+    "AwakeStop": "停止",
+    "AwakeDuration": "時長",
+    "DeveloperContributionMapTitle": "GitHub 動態",
+    "AnalyticsTrafficSources": "流量來源",
+    "AnalyticsRange30d": "30 天",
+    "AnalyticsRange7d": "7 天",
+    "AnalyticsRange24h": "24 小時",
     "IslandDoNotDisturb": "è«å¿ææ¾",
     "CalendarAddNote": "新增備註",
     "CalendarMonthDayFormat": "{1}{0}日",

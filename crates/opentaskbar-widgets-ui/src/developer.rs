@@ -686,7 +686,11 @@ pub(crate) fn flyout_with_state(
     if let Some(data) = data.as_deref() {
         build_flyout_blocks(data, state, &mut blocks);
     }
+    let gallery_panel = matches!(blocks.first(), Some(FlyoutBlock::Gallery { .. }));
     if data.is_none() || error.is_some() {
+        if gallery_panel && let Some(FlyoutBlock::Gallery { gap, .. }) = blocks.last_mut() {
+            *gap = 16.0;
+        }
         let kind = match error {
             None => opentaskbar_ui::flyout::FlyoutStateKind::Loading,
             Some(Error::Unconfigured) => opentaskbar_ui::flyout::FlyoutStateKind::Unconfigured,
@@ -700,6 +704,15 @@ pub(crate) fn flyout_with_state(
             action_id: None,
             action_label: None,
         });
+    }
+    if gallery_panel {
+        return FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 360.0,
+            blocks,
+        };
     }
     FlyoutSpec {
         atmosphere: Some(atmosphere(widget, data.as_deref())),
@@ -887,30 +900,48 @@ pub(crate) fn build_flyout_blocks(
             }
         }
         Data::GitHubActivity {
-            year, flyout_cells, ..
+            flyout_cells,
+            flyout_total,
+            ..
         } => {
-            // Match the owner's #githubactivity gallery panel: flat header + 7-row heatmap
-            // + weeks/contributions summary footer, without boxed metric cards above it.
-            blocks.push(FlyoutBlock::GalleryHeader {
-                glyph: 0xE943,
-                glyph_color: (0x39, 0xd3, 0x53),
-                title: loc::t("WidgetGitHubActivity"),
-                right_caption: None,
-            });
-            let cols = (flyout_cells.len() / 7).clamp(1, 20) as u8;
-            blocks.push(FlyoutBlock::HeatmapGrid {
-                label: String::new(),
-                palette: opentaskbar_design::HeatmapPalette::GitHubGreen,
-                rows: 7,
-                cols,
-                cells: flyout_cells.clone(),
-                less_label: loc::t("DeveloperHeatmapLess"),
-                more_label: loc::t("DeveloperHeatmapMore"),
-            });
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t_fmt("DeveloperLastWeeksCount", &[&cols.to_string()]),
-                value: loc::t_fmt("DeveloperContributionsTotal", &[&year.to_string()]),
-            });
+            use opentaskbar_ui::flyout::{GalleryInk, GalleryItem, GallerySurface, GalleryText};
+            let gallery = crate::flyout_detail::gallery;
+            blocks.push(gallery(GalleryItem::Surface(GallerySurface::Neutral), 0.0));
+            blocks.push(gallery(
+                GalleryItem::Head {
+                    glyph: 0xE943,
+                    tone: (0xa6, 0xcb, 0xff),
+                    title: loc::t("DeveloperContributionMapTitle"),
+                    right: None,
+                    select: None,
+                },
+                16.0,
+            ));
+            blocks.push(gallery(
+                GalleryItem::Heat {
+                    levels: flyout_cells.clone(),
+                },
+                16.0,
+            ));
+            let weeks = (flyout_cells.len() / 7).clamp(1, 20).to_string();
+            blocks.push(gallery(
+                GalleryItem::Spread {
+                    left: GalleryText::new(
+                        loc::t_fmt("DeveloperLastWeeksCount", &[&weeks]),
+                        14.0,
+                        false,
+                        GalleryInk::Sub,
+                    ),
+                    right: Some(GalleryText::new(
+                        loc::t_fmt("DeveloperContributionsTotal", &[&flyout_total.to_string()]),
+                        14.0,
+                        true,
+                        GalleryInk::Text,
+                    )),
+                    height: 20.3,
+                },
+                0.0,
+            ));
         }
         Data::LeetCode {
             solved,
@@ -974,7 +1005,7 @@ pub(crate) fn build_flyout_blocks(
                 palette: opentaskbar_design::HeatmapPalette::LeetCodeAmber,
                 rows: 7,
                 cols: 16,
-                cells: flyout_cells.clone(),
+                cells: flyout_cells[flyout_cells.len().saturating_sub(16 * 7)..].to_vec(),
                 less_label: loc::t("DeveloperHeatmapLess"),
                 more_label: loc::t("DeveloperHeatmapMore"),
             });
@@ -1808,6 +1839,7 @@ mod tests {
             streak: 14,
             dock_cells: [1; HEATMAP_DOCK_DAYS],
             flyout_cells: vec![u8::from(today > 0); HEATMAP_FLYOUT_DAYS],
+            flyout_total: today,
             island_cells: vec![u8::from(today > 0); HEATMAP_ISLAND_DAYS],
             island_start_day: 20_000,
         }
@@ -2145,16 +2177,19 @@ mod tests {
             streak: 14,
             dock_cells: [1; HEATMAP_DOCK_DAYS],
             flyout_cells: vec![2; HEATMAP_FLYOUT_DAYS],
+            flyout_total: 280,
             island_cells: vec![2; HEATMAP_ISLAND_DAYS],
             island_start_day: 20_000,
         };
         let mut gh_blocks = Vec::new();
         build_flyout_blocks(&gh, DeveloperFlyoutState::default(), &mut gh_blocks);
-        assert!(
-            gh_blocks
-                .iter()
-                .any(|b| matches!(b, FlyoutBlock::GalleryHeader { glyph: 0xE943, .. }))
-        );
+        assert!(gh_blocks.iter().any(|b| matches!(
+            b,
+            FlyoutBlock::Gallery {
+                item: opentaskbar_ui::flyout::GalleryItem::Head { glyph: 0xE943, .. },
+                ..
+            }
+        )));
         assert!(
             !gh_blocks
                 .iter()
@@ -2162,12 +2197,10 @@ mod tests {
         );
         assert!(gh_blocks.iter().any(|b| matches!(
             b,
-            FlyoutBlock::HeatmapGrid {
-                palette: opentaskbar_design::HeatmapPalette::GitHubGreen,
-                rows: 7,
-                cols: 16,
+            FlyoutBlock::Gallery {
+                item: opentaskbar_ui::flyout::GalleryItem::Heat { levels },
                 ..
-            }
+            } if levels.len() == 20 * 7
         )));
 
         let lc = Data::LeetCode {

@@ -24,7 +24,6 @@ pub struct CurrencyDisplay {
 /// Action IDs for the interactive Currency flyout converter.
 pub const CURRENCY_ACTION_REFRESH: u32 = 1;
 pub const CURRENCY_INPUT_AMOUNT: u32 = 20;
-pub const CURRENCY_ACTION_SWAP: u32 = 21;
 
 /// Formats the live bidirectional conversion result (`amount` in `base -> quote`,
 /// or `quote -> base` when `swapped` is true). Returns `"—"` if the rate or input
@@ -33,8 +32,6 @@ pub const CURRENCY_ACTION_SWAP: u32 = 21;
 pub fn format_converted_currency(
     amount_text: &str,
     rate_value: Option<f64>,
-    swapped: bool,
-    base: &str,
     quote: &str,
 ) -> String {
     let Some(rate) = rate_value.filter(|r| r.is_finite() && *r > 0.0) else {
@@ -44,24 +41,18 @@ pub fn format_converted_currency(
     let Ok(amount) = normalized.parse::<f64>() else {
         return "—".to_owned();
     };
-    if !amount.is_finite() || amount < 0.0 {
+    let converted = amount * rate;
+    if !amount.is_finite() || amount < 0.0 || !converted.is_finite() {
         return "—".to_owned();
     }
-    let converted = if swapped {
-        amount / rate
-    } else {
-        amount * rate
-    };
-    if !converted.is_finite() {
-        return "—".to_owned();
+    if converted >= 1.0 {
+        return crate::stock_market::format_price_with_currency(converted, Some(quote));
     }
-    let target = if swapped { base } else { quote };
-    let decimals = if converted >= 1.0 { 2 } else { 4 };
-    let num = format_decimal(converted, decimals, 2);
-    if target.is_empty() {
+    let num = format_decimal(converted, 4, 2);
+    if quote.is_empty() {
         num
     } else {
-        format!("{num} {target}")
+        format!("{num} {quote}")
     }
 }
 
@@ -232,10 +223,8 @@ fn format_rate(value: f64) -> String {
 
 fn format_percent(value: f64) -> String {
     let sign = if value >= 0.0 { "+" } else { "−" };
-    loc::t_fmt(
-        "Percent",
-        &[&format!("{sign}{}", format_decimal(value.abs(), 2, 2))],
-    )
+    let percent = loc::t_fmt("Percent", &[&format_decimal(value.abs(), 2, 2)]);
+    format!("{sign}{percent}")
 }
 
 pub(super) fn format_decimal(value: f64, max_decimals: usize, min_decimals: usize) -> String {

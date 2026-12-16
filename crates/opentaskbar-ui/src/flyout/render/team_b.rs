@@ -27,7 +27,69 @@ struct GradientSpec {
     stops: &'static [(f32, Rgb)],
 }
 
+fn gallery_dark_gradient(surface: GallerySurface) -> GradientSpec {
+    let (angle_deg, stops): (f32, &'static [(f32, Rgb)]) = match surface {
+        GallerySurface::Neutral => (
+            180.0,
+            &[(0.0, (0x1d, 0x21, 0x27)), (1.0, (0x1d, 0x21, 0x27))],
+        ),
+        GallerySurface::Weather => (
+            162.0,
+            &[
+                (0.0, (0x47, 0x65, 0x81)),
+                (0.38, (0x2c, 0x42, 0x57)),
+                (0.78, (0x1d, 0x2a, 0x39)),
+                (1.0, (0x1d, 0x2a, 0x39)),
+            ],
+        ),
+        GallerySurface::Crypto => (
+            155.0,
+            &[
+                (0.0, (0x32, 0x28, 0x1e)),
+                (0.5, (0x1e, 0x20, 0x25)),
+                (1.0, (0x1e, 0x20, 0x25)),
+            ],
+        ),
+        GallerySurface::Currency => (
+            155.0,
+            &[
+                (0.0, (0x19, 0x36, 0x2e)),
+                (0.58, (0x19, 0x24, 0x27)),
+                (1.0, (0x19, 0x24, 0x27)),
+            ],
+        ),
+        GallerySurface::Stock => (
+            180.0,
+            &[(0.0, (0x1b, 0x23, 0x2a)), (1.0, (0x1b, 0x23, 0x2a))],
+        ),
+        GallerySurface::Analytics => (
+            158.0,
+            &[
+                (0.0, (0x20, 0x34, 0x3b)),
+                (0.58, (0x1a, 0x22, 0x28)),
+                (1.0, (0x1a, 0x22, 0x28)),
+            ],
+        ),
+        GallerySurface::Awake => (
+            155.0,
+            &[
+                (0.0, (0x30, 0x29, 0x20)),
+                (0.55, (0x21, 0x23, 0x28)),
+                (1.0, (0x21, 0x23, 0x28)),
+            ],
+        ),
+    };
+    GradientSpec { angle_deg, stops }
+}
+
 fn team_b_dark_gradient(spec: &FlyoutSpec) -> GradientSpec {
+    if let Some(FlyoutBlock::Gallery {
+        item: GalleryItem::Surface(surface),
+        ..
+    }) = spec.blocks.first()
+    {
+        return gallery_dark_gradient(*surface);
+    }
     match spec.atmosphere {
         Some(SurfaceAtmosphere::Clock(_)) => GradientSpec {
             angle_deg: 160.0,
@@ -344,11 +406,11 @@ impl<'a> TeamBPaintCtx<'a> {
         (v * self.dpi).round() as i32
     }
 
-    fn is_hot(&self, id: u32) -> bool {
+    pub(crate) fn is_hot(&self, id: u32) -> bool {
         self.hovered_id == Some(id) || self.focused_id == Some(id)
     }
 
-    fn accent_color(&self, rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
+    pub(crate) fn accent_color(&self, rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
         if let Some(ink) = self.system_ink {
             return d2d_rgba(ink, alpha);
         }
@@ -365,7 +427,7 @@ impl<'a> TeamBPaintCtx<'a> {
         }
     }
 
-    fn on_accent_fg(&self) -> D2D1_COLOR_F {
+    pub(crate) fn on_accent_fg(&self) -> D2D1_COLOR_F {
         if self.is_dark {
             d2d_rgba(TB_DARK_ON_ACCENT, 1.0)
         } else {
@@ -438,10 +500,10 @@ pub(crate) fn paint_team_b_button_bar(
     y: &mut i32,
     buttons: &[FlyoutButton],
 ) {
-    let h = ctx.s(BUTTON_BAR_HEIGHT_DIPS);
+    let h = ctx.s(TEAM_B_BUTTON_BAR_HEIGHT_DIPS);
     let hf = h as f32;
     let yf = *y as f32;
-    let gap = ctx.s(10.0);
+    let gap = ctx.s(TEAM_B_BUTTON_BAR_GAP_DIPS);
     let bw = button_bar_button_width(buttons, ctx.content_w, gap, ctx.dpi);
     let bwf = bw as f32;
     let pad_x = ctx.sf(10.0).min((bwf - ctx.sf(8.0)).max(0.0) * 0.5);
@@ -613,7 +675,7 @@ pub(crate) fn paint_team_b_calendar_grid(
         ctx.text_fg,
         true,
     );
-    *y += nav_h + ctx.s(10.0);
+    *y += nav_h + ctx.s(16.0);
 
     match view {
         CalendarView::Days => {
@@ -622,14 +684,14 @@ pub(crate) fn paint_team_b_calendar_grid(
             let grid = telemetry::CalendarGridInfo::new(year, month, first);
             let rows = calendar_days_rows(year, month);
             let cell_w = ctx.content_w / 7;
-            let wd_h = ctx.s(24.0);
+            let wd_h = ctx.s(32.0);
             for (col, dow) in order.iter().enumerate() {
                 let l = (ctx.pad + col as i32 * cell_w) as f32;
                 let r = l + cell_w as f32;
                 let lbl = weekday_short_label(*dow);
                 d2d.draw_text(
                     &lbl,
-                    d2d_rect(l, *y as f32, r, (*y + wd_h) as f32),
+                    d2d_rect(l, *y as f32, r, (*y + ctx.s(28.0)) as f32),
                     ctx.sf(12.6),
                     DWRITE_FONT_WEIGHT_NORMAL,
                     TextAlign::Center,
@@ -639,11 +701,8 @@ pub(crate) fn paint_team_b_calendar_grid(
             }
             *y += wd_h;
 
-            let cell_h = ctx.s(36.0);
-            let circle_d = ctx
-                .sf(34.0)
-                .min(cell_w as f32 - ctx.sf(2.0))
-                .min(cell_h as f32 - ctx.sf(2.0));
+            let cell_h = ctx.s(40.0);
+            let circle_d = ctx.sf(36.0).min(cell_w as f32 - ctx.sf(2.0));
             let circle_r = circle_d * 0.5;
             let sel_bg = ctx.accent_color(TB_BLUE, 1.0);
             let sel_ink = if ctx.is_dark {
@@ -665,7 +724,7 @@ pub(crate) fn paint_team_b_calendar_grid(
                 let is_hov = ctx.is_hot(id);
 
                 let cx = (ctx.pad + col * cell_w) as f32 + cell_w as f32 * 0.5;
-                let cy_px = (*y + row * cell_h) as f32 + cell_h as f32 * 0.5;
+                let cy_px = (*y + row * cell_h) as f32 + ctx.sf(18.0);
 
                 if is_sel {
                     d2d.fill_circle(cx, cy_px, circle_r, sel_bg);
@@ -710,10 +769,10 @@ pub(crate) fn paint_team_b_calendar_grid(
                     d2d.fill_circle(cx, dot_y, dot_r, fg);
                 }
             }
-            *y += rows * cell_h + ctx.s(14.0);
+            *y += rows * cell_h - ctx.s(4.0) + ctx.s(10.0);
         }
         CalendarView::Months | CalendarView::Years => {
-            let total_h = ctx.s(24.0) + 5 * ctx.s(36.0);
+            let total_h = ctx.s(32.0) + 5 * ctx.s(40.0) - ctx.s(4.0);
             let tile_w = ctx.content_w / 4;
             let tile_h = total_h / 3;
             for idx in 0..12i32 {
@@ -766,7 +825,7 @@ pub(crate) fn paint_team_b_calendar_grid(
                     true,
                 );
             }
-            *y += total_h + ctx.s(14.0);
+            *y += total_h + ctx.s(10.0);
         }
     }
 }
@@ -784,6 +843,10 @@ pub(crate) fn paint_team_b_block(
     let right_f = pad_f + content_wf;
 
     match block {
+        FlyoutBlock::Gallery { item, gap } => {
+            super::gallery::paint_gallery_item(d2d, ctx, y, item, *gap);
+            true
+        }
         FlyoutBlock::HeaderBar {
             glyph,
             glyph_color,
@@ -1521,13 +1584,13 @@ pub(crate) fn paint_team_b_block(
             delete_id,
         } => {
             let h = day_entry_row_height_px(text, meta.is_some(), ctx.dpi, ctx.content_w);
-            let content_h = (h - ctx.s(10.0)).max(ctx.s(24.0)) as f32;
+            let content_h = (h - ctx.s(14.0)).max(ctx.s(24.0)) as f32;
             let bar_w = ctx.sf(2.0);
             d2d.fill_rect(
                 pad_f,
-                yf + ctx.sf(2.0),
+                yf,
                 pad_f + bar_w,
-                yf + content_h - ctx.sf(2.0),
+                yf + content_h,
                 ctx.accent_color(*accent, 1.0),
             );
             let del_sz = ctx.sf(34.0);
@@ -1559,7 +1622,7 @@ pub(crate) fn paint_team_b_block(
             };
             d2d.draw_wrapped_text(
                 text,
-                d2d_rect(text_l, yf + ctx.sf(2.0), text_r, text_bot),
+                d2d_rect(text_l, yf + ctx.sf(7.0), text_r, text_bot),
                 ctx.sf(13.5),
                 DWRITE_FONT_WEIGHT_NORMAL,
                 TextAlign::Left,
@@ -1589,7 +1652,7 @@ pub(crate) fn paint_team_b_block(
             button_glyph,
             accent,
         } => {
-            let h = ctx.sf(36.0);
+            let h = ctx.sf(38.0);
             let btn_w = if button_label.is_empty() {
                 ctx.sf(40.0)
             } else {
@@ -1673,7 +1736,7 @@ pub(crate) fn paint_team_b_block(
                     false,
                 );
             }
-            *y += ctx.s(36.0) + ctx.s(12.0);
+            *y += ctx.s(38.0) + ctx.s(19.0);
             true
         }
 
@@ -1936,12 +1999,12 @@ pub(crate) fn paint_team_b_block(
                 ctx.sub_fg,
                 false,
             );
-            *y += h + ctx.s(16.0);
+            *y += h + ctx.s(10.0);
             true
         }
 
         FlyoutBlock::PrayerGrid { items, accent } => {
-            let row_h = ctx.s(38.0);
+            let row_h = ctx.s(45.0);
             let row_hf = row_h as f32;
             let col_gap = ctx.sf(20.0);
             let col_w = (content_wf - col_gap) * 0.5;

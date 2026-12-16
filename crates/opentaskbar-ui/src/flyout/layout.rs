@@ -603,6 +603,10 @@ pub fn audio_slider_track_bounds(pad: i32, content_w: i32, mute_sz: i32, dpi: f3
 /// Height of a `ButtonBar` row (DIPs), excluding its bottom gap.
 pub const BUTTON_BAR_HEIGHT_DIPS: f32 = 31.0;
 
+/// Height and column gap (DIPs) of a `ButtonBar` inside a Team B panel.
+pub const TEAM_B_BUTTON_BAR_HEIGHT_DIPS: f32 = 38.0;
+pub const TEAM_B_BUTTON_BAR_GAP_DIPS: f32 = 10.0;
+
 /// Effective height of a `ButtonBar` row (DIPs) excluding its bottom gap.
 /// Single full-width buttons match the taller interactive touch/click targets of
 /// the panel spec (40 DIP for outlined icon actions, 36 DIP for primary actions),
@@ -903,7 +907,14 @@ pub fn image_strip_tile_rects(index: usize, pad: i32, top: i32, dpi: f32) -> (RE
 pub fn is_team_b_panel(spec: &FlyoutSpec) -> bool {
     matches!(
         spec.blocks.first(),
-        Some(FlyoutBlock::HeaderBar { .. } | FlyoutBlock::ClockHero { .. })
+        Some(
+            FlyoutBlock::HeaderBar { .. }
+                | FlyoutBlock::ClockHero { .. }
+                | FlyoutBlock::Gallery {
+                    item: super::GalleryItem::Surface(_),
+                    ..
+                }
+        )
     )
 }
 
@@ -1207,7 +1218,7 @@ pub fn calendar_grid_height_px(year: i32, month: u32, view: CalendarView, dpi: f
         CalendarView::Days => calendar_days_rows(year, month),
         CalendarView::Months | CalendarView::Years => 5,
     };
-    s(34.0) + s(10.0) + s(24.0) + rows * s(36.0) + s(14.0)
+    s(34.0) + s(16.0) + s(32.0) + rows * s(40.0) - s(4.0) + s(10.0)
 }
 
 /// Height of [`FlyoutBlock::HeaderBar`].
@@ -1298,9 +1309,9 @@ pub fn lap_table_height_px(row_count: usize, has_summary: bool, dpi: f32) -> i32
 pub fn day_entry_row_height_px(text: &str, has_meta: bool, dpi: f32, content_w: i32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     let text_w = (content_w - s(14.0) - s(36.0)).max(1);
-    let lines = wrapped_text_rows_for(text, dpi, text_w, 13.5, 0.0).max(1) as f32;
-    let body = (lines * 20.0).max(32.0);
-    (body * dpi).round() as i32 + if has_meta { s(16.0) } else { 0 } + s(10.0)
+    let lines = wrapped_text_rows_for(text, dpi, text_w, 10.6, 0.0).max(1) as f32;
+    let body = (lines * 20.0 + 14.0).max(34.0);
+    (body * dpi).round() as i32 + if has_meta { s(16.0) } else { 0 } + s(14.0)
 }
 
 /// Height of a [`FlyoutBlock::TaskRow`]: wrapped text over the row controls.
@@ -1318,13 +1329,16 @@ pub fn task_row_height_px(text: &str, dpi: f32, content_w: i32) -> i32 {
 pub fn prayer_grid_height_px(item_count: usize, dpi: f32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     let rows = item_count.div_ceil(2) as i32;
-    rows * s(38.0)
+    rows * s(45.0)
 }
 
 #[must_use]
 pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     match block {
+        FlyoutBlock::Gallery { item, gap } => {
+            super::gallery::item_height_px(item, dpi, content_w) + s(*gap)
+        }
         FlyoutBlock::Hero { caption, large, .. } => {
             let val_h = if *large { s(46.0) } else { s(34.0) };
             val_h + if caption.is_some() { s(22.0) } else { s(6.0) }
@@ -1515,11 +1529,11 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::DayEntryRow { text, meta, .. } => {
             day_entry_row_height_px(text, meta.is_some(), dpi, content_w)
         }
-        FlyoutBlock::InlineAddRow { .. } => s(36.0) + s(12.0),
+        FlyoutBlock::InlineAddRow { .. } => s(38.0) + s(19.0),
         FlyoutBlock::NoteListRow { .. } => s(44.0),
         FlyoutBlock::TaskRow { text, .. } => task_row_height_px(text, dpi, content_w),
         FlyoutBlock::DisclosureHeader { .. } => s(36.0) + s(4.0),
-        FlyoutBlock::PrayerHero { .. } => s(66.0) + s(16.0),
+        FlyoutBlock::PrayerHero { .. } => s(66.0) + s(10.0),
         FlyoutBlock::PrayerGrid { items, .. } => prayer_grid_height_px(items.len(), dpi),
         FlyoutBlock::PeriodVisual(visual) => period_visual_height_px(visual, dpi, content_w),
         FlyoutBlock::PeriodFooter { .. } => s(54.0),
@@ -1735,7 +1749,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ] {
                     targets.push(HitTarget::click(id, rect_i32(bl, y, br, y + nav_h)));
                 }
-                y += nav_h + s(10.0);
+                y += nav_h + s(16.0);
                 match view {
                     CalendarView::Days => {
                         let grid = telemetry::CalendarGridInfo::new(
@@ -1745,9 +1759,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                         );
                         let rows = calendar_days_rows(*year, *month);
                         // Weekday labels row
-                        y += s(24.0);
+                        y += s(32.0);
                         let cell_w = content_w / 7;
-                        let cell_h = s(36.0);
+                        let cell_h = s(40.0);
                         for cell in 0..(rows * 7) {
                             let (_, in_month) = grid.cell_date(*year, *month, cell);
                             if !in_month {
@@ -1757,18 +1771,13 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                             let cy = y + (cell / 7) * cell_h;
                             targets.push(HitTarget::click(
                                 day_id_base + cell as u32,
-                                rect_i32(
-                                    cx + s(2.0),
-                                    cy + s(1.0),
-                                    cx + cell_w - s(2.0),
-                                    cy + cell_h - s(1.0),
-                                ),
+                                rect_i32(cx + s(2.0), cy, cx + cell_w - s(2.0), cy + s(36.0)),
                             ));
                         }
-                        y += rows * cell_h + s(14.0);
+                        y += rows * cell_h - s(4.0) + s(10.0);
                     }
                     CalendarView::Months | CalendarView::Years => {
-                        let total_h = s(24.0) + 5 * s(36.0);
+                        let total_h = s(32.0) + 5 * s(40.0) - s(4.0);
                         let tile_w = content_w / 4;
                         let tile_h = total_h / 3;
                         for idx in 0..12i32 {
@@ -2129,8 +2138,14 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += s(QUOTE_ROW_HEIGHT_DIPS);
             }
             FlyoutBlock::ButtonBar(buttons) => {
-                let h = s(button_bar_height_dips(buttons));
-                let gap = s(6.0);
+                let (h, gap) = if is_team_b_panel(spec) {
+                    (
+                        s(TEAM_B_BUTTON_BAR_HEIGHT_DIPS),
+                        s(TEAM_B_BUTTON_BAR_GAP_DIPS),
+                    )
+                } else {
+                    (s(button_bar_height_dips(buttons)), s(6.0))
+                };
                 let bw = button_bar_button_width(buttons, content_w, gap, dpi);
                 for (i, FlyoutButton { id, disabled, .. }) in buttons.iter().enumerate() {
                     if *disabled {
@@ -2429,6 +2444,10 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 }
                 y += total_h;
             }
+            FlyoutBlock::Gallery { item, gap } => {
+                super::gallery::push_item_targets(item, pad, y, content_w, dpi, &mut targets);
+                y += super::gallery::item_height_px(item, dpi, content_w) + s(*gap);
+            }
             FlyoutBlock::HourlyStrip(items) => y += hourly_strip_height_px(items, dpi),
             FlyoutBlock::GalleryHeader { .. } => y += s(32.0),
             FlyoutBlock::WeatherSummary { .. } => y += s(187.0),
@@ -2502,7 +2521,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 let h = day_entry_row_height_px(text, meta.is_some(), dpi, content_w);
                 let sz = s(34.0);
                 let right = pad + content_w;
-                let top = y + ((h - s(10.0)) - sz).max(0) / 2;
+                let top = y + ((h - s(14.0)) - sz).max(0) / 2;
                 targets.push(HitTarget::click(
                     *delete_id,
                     rect_i32(right - sz, top, right, top + sz),
@@ -2523,11 +2542,11 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 let gap = s(10.0);
                 let right = pad + content_w;
                 let btn_left = right - btn_w;
-                let btn = rect_i32(btn_left, y, right, y + s(36.0));
-                let input = rect_i32(pad, y, (btn_left - gap).max(pad), y + s(36.0));
+                let btn = rect_i32(btn_left, y, right, y + s(38.0));
+                let input = rect_i32(pad, y, (btn_left - gap).max(pad), y + s(38.0));
                 targets.push(HitTarget::text(*input_id, input));
                 targets.push(HitTarget::click(*button_id, btn));
-                y += s(36.0) + s(12.0);
+                y += s(38.0) + s(19.0);
             }
             FlyoutBlock::NoteListRow { id, pin_id, .. } => {
                 let h = s(44.0);
@@ -2570,7 +2589,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ));
                 y += h + s(4.0);
             }
-            FlyoutBlock::PrayerHero { .. } => y += s(66.0) + s(16.0),
+            FlyoutBlock::PrayerHero { .. } => y += s(66.0) + s(10.0),
             FlyoutBlock::PrayerGrid { items, .. } => y += prayer_grid_height_px(items.len(), dpi),
             FlyoutBlock::PeriodVisual(visual) => {
                 y += period_visual_height_px(visual, dpi, content_w);
@@ -2582,7 +2601,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
     // to keep the footer padding equal to the header/side padding.
     match spec.blocks.last() {
         Some(FlyoutBlock::ButtonBar(_)) => y -= s(6.0),
-        Some(FlyoutBlock::InlineAddRow { .. }) => y -= s(12.0),
+        Some(FlyoutBlock::InlineAddRow { .. }) => y -= s(19.0),
         Some(FlyoutBlock::NotePaperEditor { .. }) => y -= s(16.0),
         _ => {}
     }

@@ -209,6 +209,12 @@
     "ClockCalendarJoinMeeting": "Join"
   },
   "other": {
+    "StockPeriodShortYear": "1Y",
+    "StockPeriodShortMonth": "1M",
+    "StockPeriodShortWeek": "1W",
+    "StockPeriodShortDay": "1D",
+    "PeriodDateWithWeekday": "{0}, {1}",
+    "PeriodDaysValue": "{0} days",
     "AccountAnalytics": "Analytics",
     "AccountSocial": "Social media",
     "TodoRemainingCount": "{0} left",
@@ -739,6 +745,15 @@
     "TimedWidgetResume": "Resume"
   },
   "widgets": {
+    "AwakeOptionHours": "{0} hours",
+    "AwakeOptionMinutes": "{0} minutes",
+    "AwakeStop": "Stop",
+    "AwakeDuration": "Duration",
+    "DeveloperContributionMapTitle": "GitHub activity",
+    "AnalyticsTrafficSources": "Traffic sources",
+    "AnalyticsRange30d": "30 days",
+    "AnalyticsRange7d": "7 days",
+    "AnalyticsRange24h": "24 hours",
     "IslandDoNotDisturb": "Do not disturb",
     "CalendarAddNote": "Add note",
     "CalendarMonthDayFormat": "{0} {1}",

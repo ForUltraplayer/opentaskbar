@@ -5,6 +5,7 @@ use crate::*;
 mod actions;
 mod helpers;
 mod spec;
+pub(crate) use spec::{gallery, gallery_spec};
 mod team_a_panels;
 
 pub use self::actions::*;

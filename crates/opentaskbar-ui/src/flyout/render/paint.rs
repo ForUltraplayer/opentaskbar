@@ -331,7 +331,7 @@ impl FlyoutState<'_> {
             let hf_win = h as f32;
             let content_w = (w - pad - right_pad).max(s(120.0));
             let content_wf = content_w as f32;
-            let team_b_ctx = super::team_b::TeamBPaintCtx::new(
+            let mut team_b_ctx = super::team_b::TeamBPaintCtx::new(
                 dpi,
                 is_dark,
                 pad,
@@ -342,6 +342,18 @@ impl FlyoutState<'_> {
                 system_ink,
                 &pal,
             );
+            if is_dark
+                && system_ink.is_none()
+                && matches!(
+                    spec.blocks.first(),
+                    Some(FlyoutBlock::Gallery {
+                        item: GalleryItem::Surface(GallerySurface::Weather),
+                        ..
+                    })
+                )
+            {
+                team_b_ctx.sub_fg = d2d_rgba((0xd0, 0xdc, 0xe8), 1.0);
+            }
             if let Some(glass) = spatial_glass {
                 glass.sync_rect(0.0, 0.0, wf, hf_win, sf(14.0).round(), dpi, 0.0, 0.0);
             }

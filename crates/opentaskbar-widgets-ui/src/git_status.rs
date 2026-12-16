@@ -186,55 +186,77 @@ impl WidgetRuntime {
     pub fn git_status_spec(
         &self,
         display: &GitStatusDisplay,
-        settings: &DockSettings,
-        is_dark: bool,
+        _settings: &DockSettings,
+        _is_dark: bool,
     ) -> FlyoutSpec {
-        let pal = opentaskbar_design::palette(is_dark);
+        use crate::flyout_detail::{gallery, gallery_spec};
+        use opentaskbar_ui::flyout::{GalleryInk, GalleryItem, GallerySurface, GalleryText};
         let status_summary = match display.changed_files {
             Some(0) => loc::t("GitStatusClean"),
             Some(count) => loc::t_fmt("GitStatusChangedFiles", &[&count.to_string()]),
             None => loc::t(display.state_key),
         };
-        let header_color = match display.changed_files {
-            Some(0) => pal.success,
-            Some(_) => pal.warning,
-            None => pal.widget_accent,
+        let status_ink = match display.changed_files {
+            Some(0) => GalleryInk::Tint((0x74, 0xe2, 0xc4)),
+            Some(_) => GalleryInk::Tint((0xff, 0xd1, 0x8a)),
+            None => GalleryInk::Sub,
         };
-        let mut blocks = vec![FlyoutBlock::GalleryHeader {
+        let mut items = vec![GalleryItem::Head {
             glyph: 0xe943,
-            glyph_color: header_color,
+            tone: (0xa6, 0xcb, 0xff),
             title: display
                 .repository_name
                 .clone()
                 .unwrap_or_else(|| loc::t("WidgetGitStatus")),
-            right_caption: None,
+            right: None,
+            select: None,
         }];
         if let Some(branch) = &display.branch {
-            blocks.push(FlyoutBlock::Hero {
-                value: branch.clone(),
-                right_meta: Some(status_summary),
-                caption: None,
-                large: false,
-                centered: false,
+            items.push(GalleryItem::Spread {
+                left: GalleryText::new(branch.clone(), 21.0, true, GalleryInk::Text),
+                right: Some(GalleryText::new(status_summary, 14.0, true, status_ink)),
+                height: 30.4,
             });
         } else {
-            blocks.push(FlyoutBlock::Note(status_summary));
+            items.push(GalleryItem::Message(status_summary));
         }
         if let (Some(ahead), Some(behind)) = (display.ahead, display.behind) {
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("GitStatusAheadBehind"),
-                value: format!("{ahead} / {behind}"),
+            items.push(GalleryItem::Spread {
+                left: GalleryText::new(
+                    loc::t("GitStatusAheadBehind"),
+                    14.0,
+                    false,
+                    GalleryInk::Sub,
+                ),
+                right: Some(GalleryText::new(
+                    format!("{ahead} / {behind}"),
+                    14.0,
+                    true,
+                    GalleryInk::Text,
+                )),
+                height: 20.3,
             });
         }
         if let Some(commit_sha) = &display.last_commit_sha {
-            blocks.push(FlyoutBlock::Callout {
-                accent: pal.widget_blue,
-                title: commit_sha.clone(),
-                body: display.last_commit_subject.clone().unwrap_or_default(),
+            items.push(GalleryItem::Commit {
+                sha: commit_sha.clone(),
+                subject: display.last_commit_subject.clone().unwrap_or_default(),
             });
         } else if let Some(subject) = &display.last_commit_subject {
-            blocks.push(FlyoutBlock::Note(subject.clone()));
+            items.push(GalleryItem::Message(subject.clone()));
         }
+        let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
+        let state_follows = display.changed_files.is_none() || display.stale;
+        let last = items.len() - 1;
+        for (index, item) in items.into_iter().enumerate() {
+            let gap = if index == last && !state_follows {
+                0.0
+            } else {
+                16.0
+            };
+            spec.blocks.push(gallery(item, gap));
+        }
+        let blocks = &mut spec.blocks;
         if display.changed_files.is_none() {
             let kind = match display.state_key {
                 "GitStatusChooseRepository" => flyout::FlyoutStateKind::Unconfigured,
@@ -258,13 +280,6 @@ impl WidgetRuntime {
                 action_label: Some(loc::t("FlyoutRetry")),
             });
         }
-        let _ = settings;
-        FlyoutSpec {
-            atmosphere: None,
-            title: String::new(),
-            subtitle: None,
-            width_dips: 344.0,
-            blocks,
-        }
+        spec
     }
 }

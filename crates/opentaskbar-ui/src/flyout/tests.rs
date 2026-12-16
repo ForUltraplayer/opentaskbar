@@ -334,6 +334,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
     assert_eq!(FLYOUT_CLASS_NAME, "OpenTaskBarFlyout");
     let code = concat!(
         include_str!("input.rs"),
+        include_str!("gallery.rs"),
         include_str!("layout.rs"),
         include_str!("model.rs"),
         include_str!("render.rs"),
@@ -341,6 +342,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
         include_str!("render/helpers.rs"),
         include_str!("render/methods.rs"),
         include_str!("render/paint.rs"),
+        include_str!("render/gallery.rs"),
         include_str!("render/team_b.rs"),
         include_str!("spec.rs"),
         include_str!("../flyout.rs"),

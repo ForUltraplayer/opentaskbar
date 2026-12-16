@@ -91,7 +91,7 @@ pub fn valid_developer_secret(key: &str) -> bool {
 }
 
 pub const HEATMAP_DOCK_DAYS: usize = 30;
-pub const HEATMAP_FLYOUT_DAYS: usize = 112; // 7 rows x 16 cols
+pub const HEATMAP_FLYOUT_DAYS: usize = 140; // 7 rows x 20 cols
 /// Days behind the expanded island card: 28 weeks fill its full inner width.
 pub const HEATMAP_ISLAND_DAYS: usize = 196; // 7 rows x 28 cols
 
@@ -135,8 +135,10 @@ pub enum DeveloperData {
         streak: u64,
         /// 30 recent days (oldest to newest), intensity level 0..=4 for the 3x10 dock grid.
         dock_cells: [u8; HEATMAP_DOCK_DAYS],
-        /// 112 recent days (oldest to newest, 7 rows x 16 cols), intensity level 0..=4.
+        /// 140 recent days (oldest to newest, 7 rows x 20 cols), intensity level 0..=4.
         flyout_cells: Vec<u8>,
+        /// Contributions summed over the days shown in `flyout_cells`.
+        flyout_total: u64,
         /// 196 recent days (oldest to newest, 7 rows x 28 cols) for the expanded island card.
         island_cells: Vec<u8>,
         /// Days since the Unix epoch of `island_cells[0]`.
@@ -831,6 +833,7 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         streak,
         dock_cells,
         flyout_cells,
+        flyout_total: sum_last(HEATMAP_FLYOUT_DAYS as i64),
         island_cells,
         island_start_day,
     })
