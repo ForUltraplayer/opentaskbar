@@ -64,7 +64,6 @@ fn dark_palette_is_the_prototype() {
     assert_eq!(dark.accent, 0x98c5_ffff);
     assert_eq!(dark.field, 0x1517_1bff);
     assert_eq!(dark.selected_bg, 0x2b3c_52ff);
-    assert_eq!(dark.scrim, 0x1014_1b26);
     assert_ne!(Palette::for_dark(false), dark);
 }
 

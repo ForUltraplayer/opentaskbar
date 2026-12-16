@@ -28,8 +28,7 @@ pub(crate) const GRID_PADDING_Y: f32 = 8.0;
 /// Everything in the dialog except the grid: header, identity row, tools
 /// row, grid margin and padding, and footer.
 pub(crate) const DIALOG_CHROME_HEIGHT: f32 = 74.0 + 75.0 + 70.0 + 14.0 + GRID_PADDING_Y + 72.0;
-/// Work areas shorter than this use the prototype's compact layout: a
-/// stronger scrim and no dock reserve.
+/// Work areas shorter than this use the compact layout and omit the dock reserve.
 pub(crate) const SHORT_AREA_HEIGHT: f32 = 640.0;
 /// Outer edge of the dock-icon preview tile.
 pub(crate) const PREVIEW_TILE: f32 = 48.0;
@@ -117,7 +116,6 @@ pub(crate) struct Palette {
     pub selected_bg: u32,
     pub selected_hover: u32,
     pub check_fg: u32,
-    pub summary_pressed: u32,
     pub danger: u32,
     pub error: u32,
     pub disabled_bg: u32,
@@ -127,8 +125,6 @@ pub(crate) struct Palette {
     pub tile_bottom: u32,
     pub tool_bg: u32,
     pub action_bg: u32,
-    pub scrim: u32,
-    pub scrim_short: u32,
     pub shadow_far: u32,
     pub shadow_near: u32,
     pub scrollbar: u32,
@@ -151,7 +147,6 @@ impl Palette {
         selected_bg: 0x2b3c_52ff,
         selected_hover: 0x364d_68ff,
         check_fg: 0x1220_33ff,
-        summary_pressed: 0x3246_5fff,
         danger: 0xffaa_a2ff,
         error: 0xffb9_aeff,
         disabled_bg: 0x393d_44ff,
@@ -161,8 +156,6 @@ impl Palette {
         tile_bottom: 0xffff_ff10,
         tool_bg: 0xffff_ff08,
         action_bg: 0xffff_ff09,
-        scrim: 0x1014_1b26,
-        scrim_short: 0x1014_1bbf,
         shadow_far: 0x0000_0066,
         shadow_near: 0x0000_0033,
         scrollbar: 0x6266_6dff,
@@ -185,7 +178,6 @@ impl Palette {
         selected_bg: 0xdce9_fbff,
         selected_hover: 0xcadf_f9ff,
         check_fg: 0xffff_ffff,
-        summary_pressed: 0xd5e4_f7ff,
         danger: 0xb423_18ff,
         error: 0xb423_18ff,
         disabled_bg: 0xe1e3_e7ff,
@@ -195,8 +187,6 @@ impl Palette {
         tile_bottom: 0xeef0_f3ff,
         tool_bg: 0x0000_0005,
         action_bg: 0x0000_0005,
-        scrim: 0x1014_1b26,
-        scrim_short: 0x1014_1b99,
         shadow_far: 0x0000_0040,
         shadow_near: 0x0000_0026,
         scrollbar: 0x8a90_99ff,
