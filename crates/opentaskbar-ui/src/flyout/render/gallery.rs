@@ -9,7 +9,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use super::charts::draw_area_curve;
-use super::team_b::{TB_BLUE, TB_MINT, TeamBPaintCtx};
+use super::team_b::TeamBPaintCtx;
 use crate::flyout::gallery::*;
 use crate::flyout::*;
 
@@ -246,7 +246,7 @@ impl Pen<'_, '_> {
             let row_bottom = row_top + OPTION_HEIGHT * k;
             if self.ctx.is_hot(*id) || *selected {
                 let fill = if *selected {
-                    self.ctx.accent_color(TB_BLUE, 0.18)
+                    d2d_rgba(self.ctx.palette.selected_fill, 0.55)
                 } else {
                     self.ctx.btn_hover_bg
                 };
@@ -421,7 +421,7 @@ impl Pen<'_, '_> {
         let input_right = left + converter_input_width(right - left, k);
         let editing = self.ctx.editing.filter(|(edit_id, _)| *edit_id == id);
         let border = if editing.is_some() || self.ctx.focused_id == Some(id) {
-            self.ctx.accent_color(TB_BLUE, 0.7)
+            d2d_rgba(self.ctx.blue, 0.7)
         } else {
             self.ctx.line_col
         };
@@ -501,9 +501,9 @@ impl Pen<'_, '_> {
             let h = (share * (BARS_PLOT_HEIGHT - 1.0) * k).max(4.0 * k);
             let x = left + index as f32 * (bar_w + gap);
             let color = if hot {
-                self.ctx.accent_color(TB_MINT, 1.0)
+                d2d_rgba(self.ctx.mint, 1.0)
             } else {
-                self.ctx.accent_color((0x66, 0xce, 0xbd), 0.44)
+                d2d_rgba(self.ctx.palette.widget_accent, 0.44)
             };
             let base = plot_bottom - k;
             let r = (4.0 * k).min(bar_w * 0.5).min(h * 0.5);
@@ -579,7 +579,7 @@ impl Pen<'_, '_> {
                     fill_right,
                     row_bottom,
                     5.0 * k,
-                    self.ctx.accent_color(TB_MINT, 0.08),
+                    d2d_rgba(self.ctx.mint, 0.08),
                 );
             }
             let value_left = self.trailing(
@@ -697,7 +697,7 @@ impl Pen<'_, '_> {
         if checked {
             let fill = self
                 .ctx
-                .accent_color(TB_BLUE, if self.ctx.is_hot(id) { 0.88 } else { 1.0 });
+                .accent_color(self.ctx.blue, if self.ctx.is_hot(id) { 0.88 } else { 1.0 });
             self.d2d
                 .fill_rrect(rect.0, rect.1, rect.2, rect.3, 2.5 * k, fill);
             let color = self.ctx.on_accent_fg();
@@ -708,12 +708,7 @@ impl Pen<'_, '_> {
             } else {
                 self.ctx.well_bg
             };
-            self.boxed(
-                rect,
-                2.5,
-                fill,
-                self.ctx.accent_color((0x8b, 0x94, 0xa0), 1.0),
-            );
+            self.boxed(rect, 2.5, fill, d2d_rgba(self.ctx.palette.border_rgb, 1.0));
         }
         self.text(
             label,
@@ -730,15 +725,10 @@ impl Pen<'_, '_> {
         let (left, right) = (self.left, self.right);
         let bottom = top + BUTTON_HEIGHT * k;
         let (fill, border, ink) = if pressed {
-            let fill = if self.ctx.is_dark {
-                d2d_rgba((0x34, 0x47, 0x60), 1.0)
-            } else {
-                self.ctx.accent_color(TB_BLUE, 0.16)
-            };
             (
-                fill,
-                self.ctx.accent_color((0x82, 0xb4, 0xff), 0.46),
-                GalleryInk::Tint(TB_BLUE),
+                d2d_rgba(self.ctx.palette.selected_fill, 1.0),
+                d2d_rgba(self.ctx.palette.selected_stroke, 0.46),
+                GalleryInk::Tint(self.ctx.palette.selected_fg),
             )
         } else if self.ctx.is_hot(id) {
             (self.ctx.btn_hover_bg, self.ctx.line_col, GalleryInk::Text)
@@ -839,7 +829,7 @@ impl Pen<'_, '_> {
                 top + index as f32 * 46.0 * k,
                 top + (index + 1) as f32 * 46.0 * k,
             );
-            let color = self.ctx.accent_color((0xd7, 0xea, 0xff), 1.0);
+            let color = d2d_rgba(self.ctx.blue, 1.0);
             self.glyph(*glyph, (left, line.0, left + 22.0 * k, line.1), 22.0, color);
             let range_left = self.trailing(range, right, line, 14.0, SEMI, GalleryInk::Text);
             self.text(
@@ -978,7 +968,7 @@ pub(crate) fn paint_gallery_item(
         GalleryItem::Shares { title, rows } => p.shares(top, title, rows),
         GalleryItem::Heat { levels } => p.heat(top, levels),
         GalleryItem::Commit { sha, subject } => {
-            let bar = ctx.accent_color((0x78, 0x87, 0x9a), 1.0);
+            let bar = d2d_rgba(ctx.palette.border_rgb, 1.0);
             p.d2d
                 .fill_rrect(left, top, left + 2.0 * k, top + height, 0.0, bar);
             let text_left = left + COMMIT_INSET * k;
@@ -988,7 +978,7 @@ pub(crate) fn paint_gallery_item(
                 14.0,
                 SEMI,
                 TextAlign::Left,
-                GalleryInk::Tint(TB_BLUE),
+                GalleryInk::Tint(ctx.blue),
             );
             p.wrapped(subject, (text_left, top + 23.3 * k, right, top + height));
         }

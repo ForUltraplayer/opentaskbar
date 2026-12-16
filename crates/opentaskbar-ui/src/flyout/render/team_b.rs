@@ -13,182 +13,26 @@ use windows_numerics::Vector2;
 
 use crate::atmosphere::{DayArcPhase, FocusMood, SurfaceAtmosphere};
 use crate::flyout::*;
+use opentaskbar_widgets::media_ambient::AmbientPalette;
 
-pub(crate) const TB_TEXT_DARK: Rgb = (0xf6, 0xf7, 0xfa);
-pub(crate) const TB_SUB_DARK: Rgb = (0xb7, 0xc0, 0xcc);
-pub(crate) const TB_WELL_DARK: Rgb = (0x19, 0x1c, 0x21);
-pub(crate) const TB_BLUE: Rgb = (0xa6, 0xcb, 0xff);
-pub(crate) const TB_MINT: Rgb = (0x74, 0xe2, 0xc4);
-pub(crate) const TB_AMBER: Rgb = (0xff, 0xd1, 0x8a);
-pub(crate) const TB_DARK_ON_ACCENT: Rgb = (0x11, 0x22, 0x38);
-
-struct GradientSpec {
-    angle_deg: f32,
-    stops: &'static [(f32, Rgb)],
-}
-
-fn gallery_dark_gradient(surface: GallerySurface) -> GradientSpec {
-    let (angle_deg, stops): (f32, &'static [(f32, Rgb)]) = match surface {
-        GallerySurface::Neutral => (
-            180.0,
-            &[(0.0, (0x1d, 0x21, 0x27)), (1.0, (0x1d, 0x21, 0x27))],
-        ),
-        GallerySurface::Weather => (
-            162.0,
-            &[
-                (0.0, (0x47, 0x65, 0x81)),
-                (0.38, (0x2c, 0x42, 0x57)),
-                (0.78, (0x1d, 0x2a, 0x39)),
-                (1.0, (0x1d, 0x2a, 0x39)),
-            ],
-        ),
-        GallerySurface::Crypto => (
-            155.0,
-            &[
-                (0.0, (0x32, 0x28, 0x1e)),
-                (0.5, (0x1e, 0x20, 0x25)),
-                (1.0, (0x1e, 0x20, 0x25)),
-            ],
-        ),
-        GallerySurface::Currency => (
-            155.0,
-            &[
-                (0.0, (0x19, 0x36, 0x2e)),
-                (0.58, (0x19, 0x24, 0x27)),
-                (1.0, (0x19, 0x24, 0x27)),
-            ],
-        ),
-        GallerySurface::Stock => (
-            180.0,
-            &[(0.0, (0x1b, 0x23, 0x2a)), (1.0, (0x1b, 0x23, 0x2a))],
-        ),
-        GallerySurface::Analytics => (
-            158.0,
-            &[
-                (0.0, (0x20, 0x34, 0x3b)),
-                (0.58, (0x1a, 0x22, 0x28)),
-                (1.0, (0x1a, 0x22, 0x28)),
-            ],
-        ),
-        GallerySurface::Awake => (
-            155.0,
-            &[
-                (0.0, (0x30, 0x29, 0x20)),
-                (0.55, (0x21, 0x23, 0x28)),
-                (1.0, (0x21, 0x23, 0x28)),
-            ],
-        ),
-    };
-    GradientSpec { angle_deg, stops }
-}
-
-fn team_b_dark_gradient(spec: &FlyoutSpec) -> GradientSpec {
-    if let Some(FlyoutBlock::Gallery {
-        item: GalleryItem::Surface(surface),
-        ..
-    }) = spec.blocks.first()
-    {
-        return gallery_dark_gradient(*surface);
+/// Gradient stops for the Team B panel surface: the exempt scene washes keep
+/// their `AmbientPalette` sky, everything else derives from the palette.
+fn team_b_surface_stops(
+    spec: &FlyoutSpec,
+    scene: Option<(SurfaceAtmosphere, AmbientPalette)>,
+    pal: &opentaskbar_design::Palette,
+) -> [(f32, Rgb); 3] {
+    let _ = spec;
+    if let Some((_, sky)) = scene {
+        return [
+            (0.0, sky.colors[0]),
+            (0.52, sky.colors[1]),
+            (1.0, sky.colors[2]),
+        ];
     }
-    match spec.atmosphere {
-        Some(SurfaceAtmosphere::Clock(_)) => GradientSpec {
-            angle_deg: 160.0,
-            stops: &[
-                (0.0, (0x20, 0x2e, 0x41)),
-                (0.48, (0x1c, 0x20, 0x27)),
-                (1.0, (0x1c, 0x20, 0x27)),
-            ],
-        },
-        Some(SurfaceAtmosphere::Focus(FocusMood::Break)) => GradientSpec {
-            angle_deg: 165.0,
-            stops: &[
-                (0.0, (0x20, 0x3b, 0x35)),
-                (0.65, (0x20, 0x28, 0x27)),
-                (1.0, (0x20, 0x28, 0x27)),
-            ],
-        },
-        Some(SurfaceAtmosphere::Focus(_)) => GradientSpec {
-            angle_deg: 165.0,
-            stops: &[
-                (0.0, (0x3d, 0x29, 0x28)),
-                (0.65, (0x25, 0x21, 0x21)),
-                (1.0, (0x25, 0x21, 0x21)),
-            ],
-        },
-        Some(SurfaceAtmosphere::Countdown(_)) => GradientSpec {
-            angle_deg: 180.0,
-            stops: &[(0.0, (0x1d, 0x21, 0x27)), (1.0, (0x1d, 0x21, 0x27))],
-        },
-        Some(SurfaceAtmosphere::Stopwatch(_)) => GradientSpec {
-            angle_deg: 160.0,
-            stops: &[
-                (0.0, (0x24, 0x34, 0x46)),
-                (0.64, (0x1b, 0x20, 0x29)),
-                (1.0, (0x1b, 0x20, 0x29)),
-            ],
-        },
-        Some(SurfaceAtmosphere::QuickNotes) => GradientSpec {
-            angle_deg: 145.0,
-            stops: &[(0.0, (0x37, 0x31, 0x26)), (1.0, (0x26, 0x24, 0x1f))],
-        },
-        Some(SurfaceAtmosphere::Todo) => GradientSpec {
-            angle_deg: 160.0,
-            stops: &[
-                (0.0, (0x20, 0x37, 0x2f)),
-                (0.60, (0x1b, 0x24, 0x22)),
-                (1.0, (0x1b, 0x24, 0x22)),
-            ],
-        },
-        Some(SurfaceAtmosphere::DayProgress(DayArcPhase::Night)) => GradientSpec {
-            angle_deg: 165.0,
-            stops: &[(0.0, (0x29, 0x2b, 0x4b)), (1.0, (0x1c, 0x21, 0x30))],
-        },
-        Some(SurfaceAtmosphere::DayProgress(_)) => GradientSpec {
-            angle_deg: 165.0,
-            stops: &[
-                (0.0, (0x20, 0x3a, 0x55)),
-                (0.52, (0x22, 0x2e, 0x41)),
-                (1.0, (0x1e, 0x24, 0x2e)),
-            ],
-        },
-        Some(SurfaceAtmosphere::WeekProgress) => GradientSpec {
-            angle_deg: 150.0,
-            stops: &[
-                (0.0, (0x20, 0x37, 0x33)),
-                (0.72, (0x1c, 0x25, 0x29)),
-                (1.0, (0x1c, 0x25, 0x29)),
-            ],
-        },
-        Some(SurfaceAtmosphere::MonthProgress) => GradientSpec {
-            angle_deg: 150.0,
-            stops: &[
-                (0.0, (0x36, 0x2e, 0x25)),
-                (0.68, (0x24, 0x24, 0x24)),
-                (1.0, (0x24, 0x24, 0x24)),
-            ],
-        },
-        Some(SurfaceAtmosphere::YearProgress) => GradientSpec {
-            angle_deg: 155.0,
-            stops: &[
-                (0.0, (0x30, 0x29, 0x41)),
-                (0.70, (0x22, 0x23, 0x2c)),
-                (1.0, (0x22, 0x23, 0x2c)),
-            ],
-        },
-        Some(SurfaceAtmosphere::Prayer(_)) => GradientSpec {
-            angle_deg: 165.0,
-            stops: &[
-                (0.0, (0x50, 0x39, 0x23)),
-                (0.39, (0x2c, 0x29, 0x29)),
-                (0.68, (0x20, 0x21, 0x27)),
-                (1.0, (0x20, 0x21, 0x27)),
-            ],
-        },
-        _ => GradientSpec {
-            angle_deg: 180.0,
-            stops: &[(0.0, (0x1d, 0x21, 0x27)), (1.0, (0x1d, 0x21, 0x27))],
-        },
-    }
+    // Stock panels: a quiet vertical lift from the popup surface to the
+    // elevated tile colour, so theme packs and accent overrides carry through.
+    [(0.0, pal.surface), (0.52, pal.surface), (1.0, pal.elevated)]
 }
 
 fn team_b_surface_alpha(glass_mode: bool, glass_tint_alpha: f32) -> f32 {
@@ -199,31 +43,21 @@ fn team_b_surface_alpha(glass_mode: bool, glass_tint_alpha: f32) -> f32 {
     }
 }
 
-fn lerp_channel(a: u8, b: u8, t: f32) -> u8 {
-    (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
-}
-
-fn light_tint(rgb: Rgb) -> Rgb {
-    let paper = (248u8, 249u8, 252u8);
-    (
-        lerp_channel(rgb.0, paper.0, 0.88),
-        lerp_channel(rgb.1, paper.1, 0.88),
-        lerp_channel(rgb.2, paper.2, 0.88),
-    )
-}
-
-/// Paints the full-card angled linear gradient background for redesigned Team B panels.
+/// Paints the full-card surface for redesigned Team B panels: the exempt scene
+/// washes keep their `AmbientPalette` sky, every other panel lifts from the
+/// themed popup surface to the elevated tile colour.
 pub(crate) fn paint_team_b_surface(
     d2d: &DcD2d,
     wf: f32,
     hf: f32,
     radius: f32,
     spec: &FlyoutSpec,
-    is_dark: bool,
     border: BorderStyle,
     use_spatial_glass: bool,
     system_colors: Option<(Rgb, Rgb)>,
     true_black: bool,
+    pal: &opentaskbar_design::Palette,
+    scene: Option<(SurfaceAtmosphere, AmbientPalette)>,
 ) {
     if let Some((_, base)) = system_colors {
         let bg = d2d_rgba(base, 1.0);
@@ -246,45 +80,27 @@ pub(crate) fn paint_team_b_surface(
         return;
     }
 
-    let grad = team_b_dark_gradient(spec);
+    let stops = team_b_surface_stops(spec, scene, pal);
     let alpha = team_b_surface_alpha(border.glass_mode, border.glass_tint_alpha);
-    let d2d_stops: Vec<D2D1_GRADIENT_STOP> = grad
-        .stops
+    let d2d_stops: Vec<D2D1_GRADIENT_STOP> = stops
         .iter()
-        .map(|&(pos, rgb)| {
-            let c = if is_dark { rgb } else { light_tint(rgb) };
-            D2D1_GRADIENT_STOP {
-                position: pos,
-                color: d2d_rgba(c, alpha),
-            }
+        .map(|&(position, rgb)| D2D1_GRADIENT_STOP {
+            position,
+            color: d2d_rgba(rgb, alpha),
         })
         .collect();
 
-    // W3C CSS linear-gradient angle convention: 0deg = up, 90deg = right, 180deg = down.
-    let rad = grad.angle_deg.to_radians();
-    let dx = rad.sin();
-    let dy = -rad.cos();
-    let half_len = 0.5 * (wf * dx.abs() + hf * dy.abs());
-    let cx = wf * 0.5;
-    let cy = hf * 0.5;
+    // Vertical gradient: the panel reads as a lit surface above a settled base.
     let start = Vector2 {
-        X: cx - dx * half_len,
-        Y: cy - dy * half_len,
+        X: wf * 0.5,
+        Y: 0.0,
     };
-    let end = Vector2 {
-        X: cx + dx * half_len,
-        Y: cy + dy * half_len,
-    };
+    let end = Vector2 { X: wf * 0.5, Y: hf };
 
     if use_spatial_glass {
         d2d.clear(d2d_rgba((0, 0, 0), 0.0));
     } else {
-        let fallback = if is_dark {
-            grad.stops.last().map_or((0x1d, 0x21, 0x27), |&(_, c)| c)
-        } else {
-            light_tint(grad.stops.last().map_or((0x1d, 0x21, 0x27), |&(_, c)| c))
-        };
-        d2d.clear(d2d_rgba(fallback, alpha));
+        d2d.clear(d2d_rgba(stops[2].1, alpha));
     }
 
     unsafe {
@@ -335,6 +151,13 @@ pub(crate) struct TeamBPaintCtx<'a> {
     pub(crate) btn_hover_bg: D2D1_COLOR_F,
     pub(crate) card_r: f32,
     pub(crate) pill_r: f32,
+    /// Palette accents shared by every Team B block, so no private colour ramp
+    /// survives beside the theme tokens.
+    pub(crate) blue: Rgb,
+    pub(crate) mint: Rgb,
+    pub(crate) amber: Rgb,
+    /// Resolved palette, so on-accent foregrounds and hairlines stay themed.
+    pub(crate) palette: opentaskbar_design::Palette,
 }
 
 impl<'a> TeamBPaintCtx<'a> {
@@ -350,16 +173,8 @@ impl<'a> TeamBPaintCtx<'a> {
         pal: &opentaskbar_design::Palette,
     ) -> Self {
         let sf = |v: f32| v * dpi;
-        let text_rgb = system_ink.unwrap_or(if is_dark {
-            TB_TEXT_DARK
-        } else {
-            pal.text_primary
-        });
-        let sub_rgb = system_ink.unwrap_or(if is_dark {
-            TB_SUB_DARK
-        } else {
-            pal.text_secondary
-        });
+        let text_rgb = system_ink.unwrap_or(pal.text_primary);
+        let sub_rgb = system_ink.unwrap_or(pal.text_secondary);
         Self {
             dpi,
             is_dark,
@@ -373,28 +188,16 @@ impl<'a> TeamBPaintCtx<'a> {
             system_ink,
             text_fg: d2d_rgba(text_rgb, 1.0),
             sub_fg: d2d_rgba(sub_rgb, 1.0),
-            line_col: if is_dark {
-                d2d_rgba((0xff, 0xff, 0xff), 0.09)
-            } else {
-                d2d_rgba((0x00, 0x00, 0x00), 0.10)
-            },
-            well_bg: if is_dark {
-                d2d_rgba(TB_WELL_DARK, 1.0)
-            } else {
-                d2d_rgba((0x00, 0x00, 0x00), 0.05)
-            },
-            btn_bg: if is_dark {
-                d2d_rgba((0xff, 0xff, 0xff), 0.032)
-            } else {
-                d2d_rgba((0x00, 0x00, 0x00), 0.04)
-            },
-            btn_hover_bg: if is_dark {
-                d2d_rgba((0xff, 0xff, 0xff), 0.08)
-            } else {
-                d2d_rgba((0x00, 0x00, 0x00), 0.08)
-            },
+            line_col: d2d_rgba(pal.sep_rgb, 1.0),
+            well_bg: d2d_rgba(pal.canvas, 1.0),
+            btn_bg: d2d_rgba(pal.elevated, 1.0),
+            btn_hover_bg: d2d_rgba(pal.hover, 1.0),
             card_r: sf(10.0),
             pill_r: sf(8.0),
+            blue: pal.widget_blue,
+            mint: pal.success,
+            amber: pal.warning,
+            palette: *pal,
         }
     }
 
@@ -412,26 +215,18 @@ impl<'a> TeamBPaintCtx<'a> {
         self.hovered_id == Some(id) || self.focused_id == Some(id)
     }
 
+    /// Accent colour for a block. Callers pass palette colours, so this only
+    /// applies the forced-colour ink override and never re-tints by polarity.
     pub(crate) fn accent_color(&self, rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
         if let Some(ink) = self.system_ink {
             return d2d_rgba(ink, alpha);
         }
-        if self.is_dark {
-            d2d_rgba(rgb, alpha)
-        } else {
-            // Deepen pastel dark-mode accents slightly on light paper so contrast stays AA.
-            let dark = (
-                (f32::from(rgb.0) * 0.52).round() as u8,
-                (f32::from(rgb.1) * 0.52).round() as u8,
-                (f32::from(rgb.2) * 0.52).round() as u8,
-            );
-            d2d_rgba(dark, alpha)
-        }
+        d2d_rgba(rgb, alpha)
     }
 
     pub(crate) fn on_accent_fg(&self) -> D2D1_COLOR_F {
         if self.is_dark {
-            d2d_rgba(TB_DARK_ON_ACCENT, 1.0)
+            d2d_rgba(self.palette.canvas, 1.0)
         } else {
             d2d_rgba((0xff, 0xff, 0xff), 1.0)
         }
@@ -516,7 +311,7 @@ pub(crate) fn paint_team_b_button_bar(
         let alpha_mul = if button.disabled { 0.55 } else { 1.0 };
 
         let (fill, bd, fg, weight) = if button.primary {
-            let base_rgb = button.accent_override.unwrap_or(TB_BLUE);
+            let base_rgb = button.accent_override.unwrap_or(ctx.blue);
             let fill_rgb = if hovered && ctx.is_dark {
                 (
                     (f32::from(base_rgb.0) * 1.06).min(255.0) as u8,
@@ -706,7 +501,7 @@ pub(crate) fn paint_team_b_calendar_grid(
             let cell_h = ctx.s(40.0);
             let circle_d = ctx.sf(36.0).min(cell_w as f32 - ctx.sf(2.0));
             let circle_r = circle_d * 0.5;
-            let sel_bg = ctx.accent_color(TB_BLUE, 1.0);
+            let sel_bg = ctx.accent_color(ctx.blue, 1.0);
             let sel_ink = if ctx.is_dark {
                 d2d_rgba((0x11, 0x1d, 0x2a), 1.0)
             } else {
@@ -737,7 +532,7 @@ pub(crate) fn paint_team_b_calendar_grid(
                         cx,
                         cy_px,
                         circle_r - ctx.sf(0.75),
-                        ctx.accent_color(TB_BLUE, 0.55),
+                        ctx.accent_color(ctx.blue, 0.55),
                         ctx.sf(1.2),
                     );
                 }
@@ -800,7 +595,7 @@ pub(crate) fn paint_team_b_calendar_grid(
                 };
 
                 if is_current {
-                    d2d.fill_rrect(l, t, r, b, ctx.card_r, ctx.accent_color(TB_BLUE, 1.0));
+                    d2d.fill_rrect(l, t, r, b, ctx.card_r, ctx.accent_color(ctx.blue, 1.0));
                 } else if ctx.is_hot(id) {
                     d2d.fill_rrect(l, t, r, b, ctx.card_r, ctx.btn_hover_bg);
                 } else {
@@ -1142,7 +937,7 @@ pub(crate) fn paint_team_b_block(
                     inner_r + ctx.sf(4.0),
                     body_bot + ctx.sf(2.0),
                     ctx.sf(4.0),
-                    ctx.accent_color(TB_BLUE, 0.85),
+                    ctx.accent_color(ctx.blue, 0.85),
                     ctx.sf(1.5),
                 );
             }
@@ -1442,7 +1237,7 @@ pub(crate) fn paint_team_b_block(
                 .filter(|(eid, _)| *eid == *id)
                 .map(|(_, buf)| buf.as_str());
             let bd = if active_buf.is_some() {
-                ctx.accent_color(TB_BLUE, 1.0)
+                ctx.accent_color(ctx.blue, 1.0)
             } else {
                 D2D1_COLOR_F {
                     a: ctx.line_col.a * alpha_mul,
@@ -1530,7 +1325,7 @@ pub(crate) fn paint_team_b_block(
             let mut cy = yf + hdr_h;
             for (idx_s, split_s, total_s, is_best) in rows.iter().take(6) {
                 let fg = if *is_best {
-                    ctx.accent_color(TB_MINT, 1.0)
+                    ctx.accent_color(ctx.mint, 1.0)
                 } else {
                     ctx.text_fg
                 };
@@ -1669,7 +1464,7 @@ pub(crate) fn paint_team_b_block(
                 .filter(|(eid, _)| *eid == *input_id)
                 .map(|(_, buf)| buf.as_str());
             let input_bd = if active_buf.is_some() {
-                ctx.accent_color(TB_BLUE, 1.0)
+                ctx.accent_color(ctx.blue, 1.0)
             } else {
                 ctx.line_col
             };
@@ -1698,7 +1493,7 @@ pub(crate) fn paint_team_b_block(
                 false,
             );
 
-            let accent_rgb = accent.unwrap_or(TB_BLUE);
+            let accent_rgb = accent.unwrap_or(ctx.blue);
             let btn_hot = ctx.is_hot(*button_id);
             let fill_rgb = if btn_hot && ctx.is_dark {
                 (
@@ -1762,7 +1557,7 @@ pub(crate) fn paint_team_b_block(
                     pad_f + pin_sz,
                     pin_t + pin_sz,
                     ctx.pill_r,
-                    ctx.accent_color(TB_AMBER, 0.09),
+                    ctx.accent_color(ctx.amber, 0.09),
                 );
             } else if ctx.is_hot(*pin_id) {
                 d2d.fill_rrect(
@@ -1779,7 +1574,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f, pin_t, pad_f + pin_sz, pin_t + pin_sz),
                 ctx.sf(15.0),
                 if *pinned {
-                    ctx.accent_color(TB_AMBER, 1.0)
+                    ctx.accent_color(ctx.amber, 1.0)
                 } else {
                     ctx.sub_fg
                 },
@@ -1803,7 +1598,7 @@ pub(crate) fn paint_team_b_block(
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 TextAlign::Left,
                 if *active {
-                    ctx.accent_color(TB_AMBER, 1.0)
+                    ctx.accent_color(ctx.amber, 1.0)
                 } else {
                     ctx.text_fg
                 },
@@ -1834,7 +1629,7 @@ pub(crate) fn paint_team_b_block(
                     pad_f + box_sz,
                     box_t + box_sz,
                     box_r,
-                    ctx.accent_color(TB_MINT, 1.0),
+                    ctx.accent_color(ctx.mint, 1.0),
                 );
                 d2d.draw_glyph(
                     '\u{E73E}',
@@ -1844,7 +1639,7 @@ pub(crate) fn paint_team_b_block(
                 );
             } else {
                 let bd = if row_hot {
-                    ctx.accent_color(TB_MINT, 0.85)
+                    ctx.accent_color(ctx.mint, 0.85)
                 } else if ctx.is_dark {
                     d2d_rgba((0xff, 0xff, 0xff), 0.34)
                 } else {
