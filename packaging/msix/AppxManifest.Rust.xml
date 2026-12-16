@@ -10,7 +10,7 @@
   IgnorableNamespaces="uap uap3 uap6 rescap desktop">
 
   <Identity
-    Name="Alicanztrk.OpenTaskbar.Rust"
+    Name="Alicanztrk.OpenTaskbar"
     Publisher="CN=EC415AE9-D8C2-4B79-8301-6B26DC5D8D0C"
     Version="0.3.6.0"
     ProcessorArchitecture="x64" />

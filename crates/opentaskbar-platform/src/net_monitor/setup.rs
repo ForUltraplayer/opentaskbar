@@ -52,8 +52,13 @@ const HELPER_BACKUP_FILE_NAME: &str = ".OpenTaskbar-NetMonitor.exe.bak";
 const OWNER_BACKUP_FILE_NAME: &str = ".owner.txt.bak";
 /// Upper bound on recorded owner paths (bounded file, bounded memory).
 const MAX_OWNER_ENTRIES: usize = 8;
-/// Package family prefix (manifest `Identity Name` + `_` + publisher hash).
-const PACKAGE_FAMILY_PREFIX: &str = "Alicanztrk.OpenTaskbar.Rust_";
+/// Package family prefixes of the identities that can own this helper: the
+/// Store package (`Identity Name` + `_` + publisher hash) and the independent
+/// sparse package (its own `Identity Name`, deliberately unchanged).
+const PACKAGE_FAMILY_PREFIXES: &[&str] = &[
+    "Alicanztrk.OpenTaskbar_",
+    "Alicanztrk.OpenTaskbar.Sparse_",
+];
 /// How long installing waits for a running helper to release its file.
 const HELPER_EXIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -428,7 +433,11 @@ fn package_registration_present() -> bool {
         let Ok(family) = id.FamilyName() else {
             return true;
         };
-        if family.to_string().starts_with(PACKAGE_FAMILY_PREFIX) {
+        let family = family.to_string();
+        if PACKAGE_FAMILY_PREFIXES
+            .iter()
+            .any(|prefix| family.starts_with(prefix))
+        {
             return true;
         }
         if iterator.MoveNext().is_err() {
