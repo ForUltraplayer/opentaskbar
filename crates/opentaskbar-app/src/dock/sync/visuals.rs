@@ -999,22 +999,22 @@ impl DockState {
         &mut self,
         dragged_idx: usize,
         target_idx: usize,
-    ) -> bool {
+    ) -> Option<String> {
         if dragged_idx == target_idx {
-            return false;
+            return None;
         }
         let (Some(dragged), Some(target)) = (
             self.slots.get(dragged_idx).cloned(),
             self.slots.get(target_idx).cloned(),
         ) else {
-            return false;
+            return None;
         };
         if dragged.launch_path.trim().is_empty()
             || target.launch_path.trim().is_empty()
             || dragged.is_exiting()
             || target.is_exiting()
         {
-            return false;
+            return None;
         }
         let dragged_path = dragged.launch_path.clone();
         let target_path = target.launch_path.clone();
@@ -1062,8 +1062,27 @@ impl DockState {
                     executable_paths: vec![target_path, dragged_path],
                 });
         }
-        self.save_and_reload_settings();
-        true
+        let group_id = self
+            .settings
+            .app_groups
+            .iter()
+            .find(|group| {
+                group.executable_paths.iter().any(|path| {
+                    group_member_matches_slot(path, &dragged, &self.pins, &self.running_windows)
+                }) && group.executable_paths.iter().any(|path| {
+                    group_member_matches_slot(path, &target, &self.pins, &self.running_windows)
+                })
+            })
+            .map(|group| group.id.clone())?;
+        if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+            opentaskbar_core::log::error(format!("Could not save app group: {error}"));
+            return None;
+        }
+        self.reload_settings_live();
+        if self.reload_msg != 0 {
+            unsafe { PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0) };
+        }
+        Some(group_id)
     }
 
     /// Keeps a group's persisted member order in sync when a drag reorders two
@@ -1154,7 +1173,9 @@ impl DockState {
             if let Some(target_idx) = drag.merge_target {
                 self.drag = None;
                 self.cancel_content_order_drag();
-                self.merge_slots_into_app_group(drag.idx, target_idx);
+                if let Some(group_id) = self.merge_slots_into_app_group(drag.idx, target_idx) {
+                    self.open_app_group_editor(Some(group_id), Vec::new());
+                }
                 return true;
             }
             // A short pass through a merge zone is still an ordinary reorder.

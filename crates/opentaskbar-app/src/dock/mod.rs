@@ -188,7 +188,7 @@ const MAG_HEADROOM: f32 = 26.0;
 const CLOSE_DURATION: Duration = Duration::from_millis(240);
 const DRAG_THRESHOLD_PX: f32 = 6.0;
 const DRAG_MERGE_HOLD_MS: u32 = 220;
-const MERGE_TARGET_SCALE: f32 = 1.16;
+const MERGE_TARGET_SCALE: f32 = 1.22;
 /// Sentinel badge count rendered as a compact unread red dot (e.g. `• Discord`, `● Slack`).
 const UNREAD_DOT_BADGE: u32 = u32::MAX;
 /// Max inactive folder snapshots retained alongside active stack pins.
