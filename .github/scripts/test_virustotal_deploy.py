@@ -297,6 +297,89 @@ class UploadRoutingAndPrecheckTests(unittest.TestCase):
             self.assertEqual(report.stats["harmless"], 4)
             self.assertEqual(len(transport.calls), 1)
 
+
+    def test_known_hash_without_engine_stats_is_rescanned_not_called_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            asset = Path(tmp) / "OpenTaskbar-x64.exe"
+            asset.write_bytes(b"known-but-unanalysed")
+            sha = hashlib.sha256(b"known-but-unanalysed").hexdigest()
+            analyse_calls = {"n": 0}
+
+            def handler(method, url, _headers, _body, _timeout):
+                if method == "GET" and url == f"{vt.API_BASE}/files/{sha}":
+                    return _json_resp(
+                        200,
+                        {
+                            "data": {
+                                "id": sha,
+                                "attributes": {
+                                    "last_analysis_stats": {
+                                        "malicious": 0,
+                                        "suspicious": 0,
+                                        "undetected": 0,
+                                        "harmless": 0,
+                                    }
+                                },
+                            }
+                        },
+                    )
+                if method == "POST" and url == f"{vt.API_BASE}/files/{sha}/analyse":
+                    analyse_calls["n"] += 1
+                    return _json_resp(200, {"data": {"id": "analysis-1"}})
+                if method == "GET" and url == f"{vt.API_BASE}/analyses/analysis-1":
+                    return _json_resp(
+                        200,
+                        {
+                            "data": {
+                                "id": "analysis-1",
+                                "attributes": {
+                                    "status": "completed",
+                                    "stats": {
+                                        "malicious": 0,
+                                        "suspicious": 0,
+                                        "undetected": 61,
+                                        "harmless": 0,
+                                    },
+                                },
+                            }
+                        },
+                    )
+                raise AssertionError(f"unexpected call {method} {url}")
+
+            transport = RecordingTransport(handler)
+            clock = FakeClock()
+            client = vt.VirusTotalClient(
+                "vt-key-unanalysed",
+                min_interval_seconds=0,
+                transport=transport,
+                clock=clock.monotonic,
+                sleeper=clock.sleep,
+            )
+
+            report = vt.deploy_asset(
+                client, asset, force_rescan=False, wait_for_analysis=True, poll_interval=0.0
+            )
+            self.assertEqual(analyse_calls["n"], 1)
+            self.assertEqual(report.action, "rescan_requested")
+            self.assertEqual(report.status, "completed")
+            self.assertEqual(report.stats["undetected"], 61)
+            self.assertIn("0/61 malicious", vt.format_detection_stats(report))
+
+    def test_zero_stats_are_never_formatted_as_clean(self) -> None:
+        report = vt.AssetReport(
+            filename="OpenTaskbar-x64.exe",
+            size_bytes=1,
+            sha256="c" * 64,
+            checksum_status="verified",
+            expected_sha256="c" * 64,
+            action="reused",
+            status="completed",
+            stats={"malicious": 0, "suspicious": 0, "undetected": 0, "harmless": 0},
+        )
+        self.assertEqual(vt.format_detection_stats(report), "No analysis")
+        self.assertEqual(vt.format_status_label(report), "Not analysed")
+        self.assertNotIn("Clean", vt.format_status_label(report))
+
     def test_force_rescan_triggers_analyse_and_polls_until_completed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             asset = Path(tmp) / "OpenTaskbar-x64.exe"

@@ -372,6 +372,20 @@ def verify_checksum(
     return ("mismatch", expected_norm)
 
 
+SCORED_STATS_KEYS = ("malicious", "suspicious", "undetected", "harmless")
+
+
+def _scored_total(stats: Mapping[str, int]) -> int:
+    """Engines that returned a verdict.
+
+    VirusTotal returns a file object with zeroed (or empty) analysis stats when
+    the hash is known but no completed analysis exists for it. Reporting that as
+    "0/0 malicious" would present "never analysed" as "clean", so callers must
+    check this before trusting `last_analysis_stats`.
+    """
+    return sum(stats.get(key, 0) for key in SCORED_STATS_KEYS)
+
+
 def _normalize_stats(raw_stats: Any) -> dict[str, int]:
     if not isinstance(raw_stats, dict):
         return {}
@@ -686,10 +700,15 @@ def deploy_asset(
         if existing is not None:
             if not force_rescan:
                 attrs = existing.get("data", {}).get("attributes", {})
-                report.action = "reused"
-                report.status = "completed"
-                report.stats = _normalize_stats(attrs.get("last_analysis_stats"))
-                return report
+                stats = _normalize_stats(attrs.get("last_analysis_stats"))
+                if _scored_total(stats) > 0:
+                    report.action = "reused"
+                    report.status = "completed"
+                    report.stats = stats
+                    return report
+                # The hash is known but VirusTotal has no engine verdicts for it
+                # (never analysed, or the record predates the analysis cache).
+                # Ask for an analysis instead of labelling 0/0 as "Clean".
             analysis_id = client.request_rescan(sha256)
             report.action = "rescan_requested"
             report.analysis_id = analysis_id
@@ -765,10 +784,10 @@ def format_detection_stats(report: AssetReport) -> str:
         return "N/A"
     malicious = report.stats.get("malicious", 0)
     suspicious = report.stats.get("suspicious", 0)
-    undetected = report.stats.get("undetected", 0)
-    harmless = report.stats.get("harmless", 0)
-    scored_total = malicious + suspicious + undetected + harmless
-    total = scored_total if scored_total > 0 else sum(report.stats.values())
+    scored_total = _scored_total(report.stats)
+    if scored_total <= 0:
+        return "No analysis"
+    total = scored_total
     if suspicious > 0:
         return f"{malicious}/{total} malicious, {suspicious} suspicious"
     return f"{malicious}/{total} malicious"
@@ -785,6 +804,8 @@ def format_status_label(report: AssetReport) -> str:
     if report.status in ("queued", "in-progress"):
         return "In progress"
     if report.status == "completed":
+        if _scored_total(report.stats) <= 0:
+            return "Not analysed"
         malicious = report.stats.get("malicious", 0)
         suspicious = report.stats.get("suspicious", 0)
         if malicious > 0:
