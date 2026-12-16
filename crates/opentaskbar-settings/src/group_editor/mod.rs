@@ -12,6 +12,7 @@ mod persist;
 mod view;
 
 pub use view::run_app_group_editor;
+pub(crate) use view::shadow_hsla;
 
 #[cfg(test)]
 mod layout_tests;

@@ -10,17 +10,24 @@ const SV_FIELD_COLS: usize = 24;
 const SV_FIELD_ROWS: usize = 12;
 const SV_FIELD_W: f32 = 312.0;
 const SV_FIELD_H: f32 = 144.0;
+/// Width of the colour bars inside the picker card.
+const BAR_W: f32 = 312.0;
+
 /// Height of the hue and opacity pills; the input slider's hit area matches it.
 const BRUSH_TRACK_H: f32 = 14.0;
+#[cfg(test)]
 pub(crate) const BRUSH_HUE_MAX: f32 = 359.0;
+#[cfg(test)]
 pub(crate) const BRUSH_ALPHA_MAX: f32 = 255.0;
 
 /// Hue in degrees for a hue-slider value (one-degree steps).
+#[cfg(test)]
 pub(crate) fn brush_hue_from_slider(value: f32) -> f64 {
     f64::from(value.round().clamp(0.0, BRUSH_HUE_MAX))
 }
 
 /// 8-bit alpha for an opacity-slider value.
+#[cfg(test)]
 pub(crate) fn brush_alpha_from_slider(value: f32) -> u8 {
     value.round().clamp(0.0, BRUSH_ALPHA_MAX) as u8
 }
@@ -69,6 +76,79 @@ pub(crate) fn brush_track_slider(
         Some(label) => slider.accessible_label(label),
         None => slider,
     }
+}
+
+/// Linear ramp between two colours for the picker bars.
+fn ramp_between(
+    from: opentaskbar_design::tokens::Rgba,
+    to: opentaskbar_design::tokens::Rgba,
+    f: f32,
+) -> opentaskbar_design::tokens::Rgba {
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * f).round() as u8;
+    opentaskbar_design::tokens::Rgba::new(
+        mix(from.r, to.r),
+        mix(from.g, to.g),
+        mix(from.b, to.b),
+        mix(from.a, to.a),
+    )
+}
+
+/// One colour bar: ramp, thumb and an invisible PlainUI slider that drags and
+/// keys the component. Styled with the settings theme so the card matches the
+/// rest of the app.
+#[allow(clippy::too_many_arguments)]
+fn color_bar(
+    id: &'static str,
+    slider_id: &'static str,
+    t: &UiTheme,
+    frac: f32,
+    thumb: opentaskbar_design::tokens::Rgba,
+    steps: usize,
+    ramp: impl Fn(f32) -> opentaskbar_design::tokens::Rgba + 'static,
+    component: BrushComponent,
+    focus: gpui::FocusHandle,
+    entity: gpui::WeakEntity<SettingsView>,
+) -> gpui::AnyElement {
+    let mut bar = div()
+        .id(id)
+        .relative()
+        .w(px(BAR_W))
+        .h(px(14.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(rgba(t.border))
+        .overflow_hidden()
+        .flex();
+    for i in 0..steps {
+        let f = i as f32 / (steps.max(2) - 1) as f32;
+        bar = bar.child(div().flex_1().h_full().bg(rgba(ramp(f).to_gpui())));
+    }
+    let thumb_x = (frac * BAR_W - 7.0).clamp(0.0, BAR_W - 14.0);
+    bar = bar.child(
+        div()
+            .absolute()
+            .left(px(thumb_x))
+            .top(px(0.0))
+            .w(px(14.0))
+            .h(px(14.0))
+            .rounded(px(7.0))
+            .border_2()
+            .border_color(rgba(0xFFFF_FFFF))
+            .bg(rgba(thumb.to_gpui())),
+    );
+    bar.child(div().absolute().inset_0().child(brush_track_slider(
+        slider_id,
+        100.0,
+        frac * 100.0,
+        focus,
+        None,
+        move |value, _, app| {
+            let _ = entity.update(app, |this, cx| {
+                this.set_brush_component(component, value / 100.0, cx);
+            });
+        },
+    )))
+    .into_any_element()
 }
 
 impl SettingsView {
@@ -182,113 +262,110 @@ impl SettingsView {
                     .bg(rgba(active_color.to_gpui())),
             );
 
-        // Rainbow Hue spectrum bar (36 steps) with circular Figma thumb.
-        const BAR_W: f32 = 312.0;
-        const HUE_STEPS: usize = 36;
-        let mut hue_bar = div()
-            .id("figma-hue-bar")
-            .relative()
-            .w(px(BAR_W))
-            .h(px(14.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(rgba(t.border))
-            .overflow_hidden()
-            .flex();
-        for i in 0..HUE_STEPS {
-            let hue = (i as f64 * 359.0) / (HUE_STEPS - 1) as f64;
-            let seg_color = Hsv::new(hue, 1.0, 1.0).to_rgba(255).to_gpui();
-            hue_bar = hue_bar.child(div().flex_1().h_full().bg(rgba(seg_color)));
-        }
-        let hue_thumb_x = ((active_hsv.h / 359.0) * f64::from(BAR_W) - 7.0)
-            .clamp(0.0, f64::from(BAR_W) - 14.0) as f32;
-        hue_bar = hue_bar.child(
-            div()
-                .absolute()
-                .left(px(hue_thumb_x))
-                .top(px(0.0))
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded(px(7.0))
-                .border_2()
-                .border_color(rgba(0xFFFF_FFFF))
-                .bg(rgba(
-                    Hsv::new(active_hsv.h, 1.0, 1.0).to_rgba(255).to_gpui(),
-                )),
+        // Hue / Saturation / Brightness / Alpha ramps share one builder.
+        const RAMP_STEPS: usize = 36;
+        let hue = active_hsv.h;
+        let (sat, val) = (active_hsv.s, active_hsv.v);
+        let gray_end = Hsv::new(hue, 0.0, val).to_rgba(255);
+        let sat_end = Hsv::new(hue, 1.0, val).to_rgba(255);
+        let black_end = Hsv::new(hue, sat, 0.0).to_rgba(255);
+        let bright_end = Hsv::new(hue, sat, 1.0).to_rgba(255);
+        let alpha_end = opentaskbar_design::tokens::Rgba::new(
+            active_color.r,
+            active_color.g,
+            active_color.b,
+            255,
         );
-        // Pointer and keyboard input come from a PlainUI `Slider` laid over the
-        // hand-painted spectrum: it keeps tracking a drag outside the bar
-        // (pointer capture) and steps one degree per arrow key.
-        let entity = cx.entity().downgrade();
-        hue_bar = hue_bar.child(div().absolute().inset_0().child(brush_track_slider(
-            "figma-hue-slider",
-            BRUSH_HUE_MAX,
-            active_hsv.h as f32,
-            self.switch_focus_handle(&gpui::ElementId::from("figma-hue-slider"), cx),
-            None,
-            move |value, _, app| {
-                let _ = entity.update(app, |this, cx| {
-                    let cur = this.brush_active_hsv();
-                    this.set_brush_hsv(Hsv::new(brush_hue_from_slider(value), cur.s, cur.v), cx);
-                });
-            },
-        )));
+        let alpha_start = opentaskbar_design::tokens::Rgba::new(
+            active_color.r,
+            active_color.g,
+            active_color.b,
+            0,
+        );
+        let bars = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(color_bar(
+                "figma-hue-bar",
+                "figma-hue-slider",
+                t,
+                (hue / 359.0) as f32,
+                Hsv::new(hue, 1.0, 1.0).to_rgba(255),
+                RAMP_STEPS,
+                move |f| Hsv::new(f64::from(f) * 359.0, 1.0, 1.0).to_rgba(255),
+                BrushComponent::Hue,
+                self.switch_focus_handle(&gpui::ElementId::from("figma-hue-slider"), cx),
+                cx.entity().downgrade(),
+            ))
+            .child(color_bar(
+                "figma-sat-bar",
+                "figma-sat-slider",
+                t,
+                sat as f32,
+                active_color,
+                RAMP_STEPS,
+                move |f| ramp_between(gray_end, sat_end, f),
+                BrushComponent::Saturation,
+                self.switch_focus_handle(&gpui::ElementId::from("figma-sat-slider"), cx),
+                cx.entity().downgrade(),
+            ))
+            .child(color_bar(
+                "figma-val-bar",
+                "figma-val-slider",
+                t,
+                val as f32,
+                active_color,
+                RAMP_STEPS,
+                move |f| ramp_between(black_end, bright_end, f),
+                BrushComponent::Value,
+                self.switch_focus_handle(&gpui::ElementId::from("figma-val-slider"), cx),
+                cx.entity().downgrade(),
+            ))
+            .child(color_bar(
+                "figma-alpha-bar",
+                "figma-alpha-slider",
+                t,
+                f32::from(self.brush_alpha) / 255.0,
+                active_color,
+                RAMP_STEPS,
+                move |f| ramp_between(alpha_start, alpha_end, f),
+                BrushComponent::Alpha,
+                self.switch_focus_handle(&gpui::ElementId::from("figma-alpha-slider"), cx),
+                cx.entity().downgrade(),
+            ));
 
-        // Opacity gradient bar (24 steps) with circular thumb.
-        const ALPHA_STEPS: usize = 24;
-        let mut alpha_bar = div()
-            .id("figma-alpha-bar")
-            .relative()
-            .w(px(BAR_W))
-            .h(px(14.0))
-            .rounded(px(7.0))
-            .border_1()
-            .border_color(rgba(t.border))
-            .bg(rgba(t.surface_muted))
-            .overflow_hidden()
-            .flex();
-        for i in 0..ALPHA_STEPS {
-            let alpha = ((i as f32 / (ALPHA_STEPS - 1) as f32) * 255.0).round() as u8;
-            let seg_color = opentaskbar_design::tokens::Rgba::new(
-                active_color.r,
-                active_color.g,
-                active_color.b,
-                alpha,
+        // Match the popup menus: their surface token at the configured menu
+        // opacity, the menu border settings and a soft elevation shadow, so the
+        // card reads as the same glass material instead of a solid panel.
+        let is_dark = self.is_dark();
+        let pal = opentaskbar_design::active_palette(is_dark);
+        let menu_base =
+            crate::pages::themes::resolved_theme_token_rgba("MenuMaterial", pal.surface);
+        let menu_fill = match self.settings.menu_background {
+            SurfaceBackground::None => 0x0000_0000,
+            SurfaceBackground::TrueBlack => 0x0000_00ff,
+            SurfaceBackground::Solid => {
+                TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 255).to_gpui()
+            }
+            SurfaceBackground::Glass | SurfaceBackground::Unknown => TokenRgba::new(
+                menu_base.r,
+                menu_base.g,
+                menu_base.b,
+                ((self.settings.menu_opacity.clamp(0.25, 1.0)) * 255.0).round() as u8,
             )
-            .to_gpui();
-            alpha_bar = alpha_bar.child(div().flex_1().h_full().bg(rgba(seg_color)));
-        }
-        let alpha_thumb_x =
-            ((f32::from(self.brush_alpha) / 255.0) * BAR_W - 7.0).clamp(0.0, BAR_W - 14.0);
-        alpha_bar = alpha_bar.child(
-            div()
-                .absolute()
-                .left(px(alpha_thumb_x))
-                .top(px(0.0))
-                .w(px(14.0))
-                .h(px(14.0))
-                .rounded(px(7.0))
-                .border_2()
-                .border_color(rgba(0xFFFF_FFFF))
-                .bg(rgba(active_color.to_gpui())),
-        );
-        let entity = cx.entity().downgrade();
-        alpha_bar = alpha_bar.child(div().absolute().inset_0().child(brush_track_slider(
-            "figma-alpha-slider",
-            BRUSH_ALPHA_MAX,
-            f32::from(self.brush_alpha),
-            self.switch_focus_handle(&gpui::ElementId::from("figma-alpha-slider"), cx),
-            Some(loc::t("SurfaceOpacity").into()),
-            move |value, _, app| {
-                let _ = entity.update(app, |this, cx| {
-                    let alpha = brush_alpha_from_slider(value);
-                    if this.brush_alpha != alpha {
-                        this.set_brush_alpha(alpha, cx);
-                    }
-                });
-            },
-        )));
-
+            .to_gpui(),
+        };
+        let menu_border = self
+            .settings
+            .menu_border_color
+            .as_deref()
+            .and_then(parse_hex_color)
+            .unwrap_or_else(|| {
+                TokenRgba::new(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 255).to_gpui()
+            });
+        let menu_border_w = self.settings.menu_border_thickness.clamp(0.0, 3.0) as f32;
         let mut modal = div()
             .id("figma-brush-modal")
             .relative()
@@ -301,15 +378,38 @@ impl SettingsView {
             .flex_col()
             .gap(px(12.0))
             .rounded(px(14.0))
-            .bg(rgba(t.popover_bg))
-            .border_1()
-            .border_color(rgba(t.border))
+            .bg(rgba(menu_fill))
+            .when(menu_border_w > 0.0, |el| {
+                el.border(px(menu_border_w)).border_color(rgba(menu_border))
+            })
+            .shadow(vec![gpui::BoxShadow {
+                color: crate::group_editor::shadow_hsla(if is_dark {
+                    0x0000_0073
+                } else {
+                    0x0000_0033
+                }),
+                blur_radius: px(28.0),
+                spread_radius: px(0.0),
+                offset: gpui::point(px(0.0), px(10.0)),
+                inset: false,
+            }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             });
 
         // Header
-        modal = modal.track_focus(&self.brush_picker_focus).tab_group();
+        modal = modal
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .h(px(1.0))
+                    .bg(rgba(TokenRgba::new(255, 255, 255, 26).to_gpui())),
+            )
+            .track_focus(&self.brush_picker_focus)
+            .tab_group();
         let hover_bg = t.surface_hover;
         modal = modal.child(
             div()
@@ -364,13 +464,6 @@ impl SettingsView {
                     }
                 }))
                 .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.brush_drag_origin = None;
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.brush_drag_origin = None;
@@ -583,15 +676,7 @@ impl SettingsView {
         }
 
         // 2D SV Field + Hue + Opacity
-        modal = modal.child(sv_field).child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(hue_bar)
-                .child(alpha_bar),
-        );
+        modal = modal.child(sv_field).child(bars);
 
         // Editable HEX box + Opacity % readout
         let hex_focus = self.brush_hex_focus.clone();
@@ -686,6 +771,39 @@ impl SettingsView {
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t_fmt("Percent", &[&alpha_pct.to_string()])),
                 ),
+        );
+
+        // Numeric channel readout (R/G/B and H/S/V plus alpha).
+        let channel_rgb = active_color;
+        let channel_hsv = active_hsv;
+        let channel_text = |text: String, t: &UiTheme| {
+            div()
+                .text_size(px(fonts::scaled_size(11.0)))
+                .text_color(rgba(t.text_secondary))
+                .child(text)
+        };
+        modal = modal.child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(channel_text(
+                    format!(
+                        "R {}  G {}  B {}",
+                        channel_rgb.r, channel_rgb.g, channel_rgb.b
+                    ),
+                    t,
+                ))
+                .child(channel_text(
+                    format!(
+                        "H {:.0}°  S {:.0}%  V {:.0}%",
+                        channel_hsv.h,
+                        channel_hsv.s * 100.0,
+                        channel_hsv.v * 100.0
+                    ),
+                    t,
+                )),
         );
 
         // Quick swatches row
@@ -807,6 +925,37 @@ impl SettingsView {
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.close_brush_picker(window, cx);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if let Some((last_x, last_y)) = this.brush_drag_origin {
+                        if !ev.dragging() {
+                            this.brush_drag_origin = None;
+                            cx.notify();
+                            return;
+                        }
+                        let x = f32::from(ev.position.x);
+                        let y = f32::from(ev.position.y);
+                        if x != last_x || y != last_y {
+                            this.brush_modal_offset.0 += x - last_x;
+                            this.brush_modal_offset.1 += y - last_y;
+                            this.brush_drag_origin = Some((x, y));
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.brush_drag_origin = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.brush_drag_origin = None;
+                        cx.notify();
                     }),
                 )
                 .child(modal)

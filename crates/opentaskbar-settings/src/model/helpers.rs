@@ -1230,6 +1230,15 @@ pub struct DisabledHintState<'a> {
     pub(crate) active_hint: Option<&'a str>,
 }
 
+/// One channel of the brush colour driven by a picker bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushComponent {
+    Hue,
+    Saturation,
+    Value,
+    Alpha,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BrushMode {
     Solid,

@@ -365,6 +365,33 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Sets one component of the active brush colour from a bar fraction.
+    pub(crate) fn set_brush_component(
+        &mut self,
+        component: BrushComponent,
+        fraction: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let f = fraction.clamp(0.0, 1.0);
+        match component {
+            BrushComponent::Hue => {
+                let cur = self.brush_active_hsv();
+                self.set_brush_hsv(Hsv::new(f64::from(f) * 359.0, cur.s, cur.v), cx);
+            }
+            BrushComponent::Saturation => {
+                let cur = self.brush_active_hsv();
+                self.set_brush_hsv(Hsv::new(cur.h, f64::from(f), cur.v), cx);
+            }
+            BrushComponent::Value => {
+                let cur = self.brush_active_hsv();
+                self.set_brush_hsv(Hsv::new(cur.h, cur.s, f64::from(f)), cx);
+            }
+            BrushComponent::Alpha => {
+                self.set_brush_alpha((f * 255.0).round() as u8, cx);
+            }
+        }
+    }
+
     pub(crate) fn set_brush_alpha(&mut self, alpha: u8, cx: &mut Context<Self>) {
         self.brush_alpha = alpha;
         self.brush_hex = self.brush_hsv.to_rgba(alpha).hex();

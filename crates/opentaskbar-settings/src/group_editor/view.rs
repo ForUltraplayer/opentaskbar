@@ -189,7 +189,7 @@ fn input_theme(palette: &Palette, is_dark: bool) -> plainui::theme::Theme {
     theme
 }
 
-fn hsla(color: u32) -> gpui::Hsla {
+pub(crate) fn hsla(color: u32) -> gpui::Hsla {
     rgba(color).into()
 }
 
@@ -2076,6 +2076,11 @@ mod win32 {
 #[cfg(test)]
 #[path = "view_tests.rs"]
 mod view_tests;
+
+/// Elevation shadow colour from a packed `0xRRGGBBAA` value.
+pub(crate) fn shadow_hsla(color: u32) -> gpui::Hsla {
+    hsla(color)
+}
 
 #[cfg(test)]
 mod tests {
