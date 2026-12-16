@@ -256,6 +256,18 @@ pub(crate) fn secondary_button_override(t: &UiTheme) -> ButtonStyleOverride {
     }
 }
 
+/// Slider theme for settings rows. PlainUI paints the trough with
+/// `SemanticColor::Muted`, which our palette maps to the card surface, so the
+/// track disappears inside cards. Use the border tone so the trough reads.
+pub(crate) fn slider_theme(t: &UiTheme) -> plainui::theme::Theme {
+    let mut theme = plainui::theme::global_theme().unwrap_or_default();
+    theme.colors.set(
+        plainui::semantic::SemanticColor::Muted,
+        rgba_u32_to_hsla(t.border),
+    );
+    theme
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;

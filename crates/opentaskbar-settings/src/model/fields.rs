@@ -310,6 +310,7 @@ impl SettingsView {
         );
         let slider = plainui::components::Slider::new(id, 0.0, max, clamped * max)
             .step(1.0)
+            .theme(crate::plainui_theme::slider_theme(t))
             .focus_handle(focus)
             .on_change(move |value, win, app| {
                 let index = value.round().clamp(0.0, max) as usize;
@@ -322,7 +323,7 @@ impl SettingsView {
             .gap(px(10.0))
             .flex_shrink_0()
             // 132 DIP track, as the retired hand-rolled track drew.
-            .child(div().w(px(132.0)).child(slider))
+            .child(div().w(px(132.0)).h(px(20.0)).child(slider))
             .child(
                 div()
                     .w(px(144.0))

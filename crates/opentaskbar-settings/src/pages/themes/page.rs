@@ -49,6 +49,7 @@ fn theme_paint(bg: u32, hover_bg: u32, fg: u32, border: u32) -> ButtonStyleOverr
 
 /// Material preset card. A PlainUI button rather than a chip: chips take no
 /// click handler or focus and clamp their icon slot below the 20 px swatch.
+#[cfg(test)]
 pub(crate) fn theme_preset_card(
     t: &UiTheme,
     preset_id: &str,
@@ -439,37 +440,6 @@ impl SettingsView {
         // SECTION 2: Material Presets & Glass Optics
         // ---------------------------------------------------------------------
         if show_glass {
-            let presets: [(&str, &str, u32); 8] = [
-                ("liquid_glass", "ThemePresetLiquidGlass", 0x3b4d_6bff),
-                ("frosted_acrylic", "ThemePresetFrostedAcrylic", 0x525c_6eff),
-                ("dark_mica", "ThemePresetDarkMica", 0x262a_34ff),
-                ("oled_black", "ThemePresetOledBlack", 0x0000_00ff),
-                ("solid_flat", "ThemePresetSolidFlat", 0x2326_2eff),
-                ("minimal", "ThemePresetMinimal", 0x1a1d_24ff),
-                ("vibrant", "ThemePresetVibrant", 0x2d5e_7eff),
-                ("high_contrast", "ThemePresetHighContrast", 0x0c0d_10ff),
-            ];
-            let preset_cols = if available_width >= 660.0 { 4 } else { 2 };
-            let preset_gap = 9.0;
-            let mut preset_grid = div().w_full().flex().flex_col().gap(px(preset_gap));
-            for chunk in presets.chunks(preset_cols) {
-                let mut row = div().w_full().flex().gap(px(preset_gap));
-                for &(preset_id, label_key, swatch_col) in chunk {
-                    let pid: &'static str = preset_id;
-                    row = row.child(theme_preset_card(
-                        t,
-                        preset_id,
-                        loc::t(label_key),
-                        swatch_col,
-                        cx.listener(move |this, _, win, cx| {
-                            this.snapshot_theme_for_undo();
-                            this.apply_theme_preset(pid, win, cx);
-                        }),
-                    ));
-                }
-                preset_grid = preset_grid.child(row);
-            }
-
             // Accent swatch row
             let mono_hex = if is_dark { "#FFE4E4E7" } else { "#FF27272A" };
             let accents: [(&str, &str); 10] = [
@@ -718,22 +688,6 @@ impl SettingsView {
                 ]);
             }
 
-            out.push(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(14.5)))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgba(t.text_primary))
-                            .child(loc::t("ThemeMaterialPresets")),
-                    )
-                    .child(preset_grid)
-                    .into_any_element(),
-            );
             out.push(setting_section(loc::t("SectionTheme"), glass_rows));
         }
 
