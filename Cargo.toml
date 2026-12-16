@@ -50,9 +50,9 @@ windows-sys = "0.61"
 unicode-normalization = "0.1.25"
 
 [patch.crates-io]
-gpui = { git = "https://github.com/alztrk/plainui", rev = "33bd15b8220af98486a7833a1954678a04270a44" }
-gpui_renderer_d3d11 = { git = "https://github.com/alztrk/plainui", rev = "33bd15b8220af98486a7833a1954678a04270a44" }
-gpui_platform_windows = { git = "https://github.com/alztrk/plainui", rev = "33bd15b8220af98486a7833a1954678a04270a44" }
+gpui = { git = "https://github.com/alztrk/plainui", rev = "05870cb82436ff9a46b77284553f7656b66445d1" }
+gpui_renderer_d3d11 = { git = "https://github.com/alztrk/plainui", rev = "05870cb82436ff9a46b77284553f7656b66445d1" }
+gpui_platform_windows = { git = "https://github.com/alztrk/plainui", rev = "05870cb82436ff9a46b77284553f7656b66445d1" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
