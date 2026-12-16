@@ -278,3 +278,37 @@ fn helpers_are_bounded() {
     assert!(seen_ids.contains(&499));
     assert!(!seen_ids.contains(&0));
 }
+
+#[test]
+fn suspend_keeps_the_worker_and_its_baseline() {
+    let (tx, _rx) = sync_channel::<()>(1);
+    let shared = Arc::new(MsixWorkerShared {
+        in_flight: AtomicBool::new(false),
+        fallback_to_shell: AtomicBool::new(false),
+        pending: Mutex::new(VecDeque::new()),
+    });
+    let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
+    mirror.worker = Some(MsixWorker {
+        tx,
+        shared: Arc::clone(&shared),
+    });
+    mirror.last_msix_poll = Some(Instant::now());
+    mirror.recent.push_back(IslandNotification {
+        prayer_reminder: false,
+        id: 7,
+        app_name: "App".to_owned(),
+        title: "Old".to_owned(),
+        body: String::new(),
+        timestamp_unix: 0,
+        target_hwnd: 0,
+    });
+
+    mirror.suspend();
+
+    // The seen IDs live in the worker thread: the same worker must survive, or the first poll
+    // after resuming would seed itself with the toasts that arrived meanwhile.
+    let worker = mirror.worker.as_ref().expect("worker survives a suspend");
+    assert!(Arc::ptr_eq(&worker.shared, &shared));
+    assert!(mirror.recent().is_empty());
+    assert!(mirror.last_msix_poll.is_none(), "resume polls at once");
+}

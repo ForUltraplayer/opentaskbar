@@ -7,6 +7,7 @@
 //! runs before the widget is enabled; the runtime state is owned by `widgets::model`.
 
 use crate::telemetry::*;
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 
 /// One of the six daily prayer timetable boundaries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
@@ -1218,7 +1219,7 @@ pub fn request_prayer_refresh_with<F>(
     let on_notify = Arc::new(on_notify);
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-prayer".to_owned())
-        .spawn({
+        .spawn_inherited({
             let state = Arc::clone(state);
             let on_notify = Arc::clone(&on_notify);
             move || {

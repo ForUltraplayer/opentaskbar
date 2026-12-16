@@ -1240,6 +1240,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.is_suspended() {
                 return 0;
             }
+            state.arm_widgets_timer();
             // Expired minimize snapshots hold full-window GPU textures; free them
             // once their TTL passes instead of keeping them until the next capture.
             state.evict_expired_genie_snapshots(Instant::now());
@@ -1257,16 +1258,21 @@ unsafe extern "system" fn dock_wnd_proc(
             // A widgets tick repaints chips on the UI thread; while an
             // animation (scroll/magnification) is running, defer it to the
             // next tick instead of dropping frames mid-gesture. While the
-            // dock is fully auto-hidden the heavy telemetry refresh is
-            // throttled to every tenth tick (~20 s): nothing on screen can
+            // dock is fully auto-hidden the timer slows down and the heavy
+            // telemetry refresh runs every 20 s: nothing on screen can
             // change, and the reveal path refreshes immediately anyway.
             // Cheap alert checks above still run every tick.
             let fully_hidden = state.target_hidden && state.hide_motion.value >= 0.98;
             let skip_heavy = if fully_hidden {
-                state.hidden_widget_ticks = state.hidden_widget_ticks.wrapping_add(1);
-                state.hidden_widget_ticks % 10 != 0
+                let now = Instant::now();
+                let last = *state.hidden_refresh_at.get_or_insert(now);
+                let due = crate::dock::visual::hidden_refresh_due(last, now);
+                if due {
+                    state.hidden_refresh_at = Some(now);
+                }
+                !due
             } else {
-                state.hidden_widget_ticks = 0;
+                state.hidden_refresh_at = None;
                 false
             };
             if !state.is_animating() && !skip_heavy && (state.refresh_widgets() || alerts_changed) {

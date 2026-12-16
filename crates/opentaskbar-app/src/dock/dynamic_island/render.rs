@@ -149,6 +149,8 @@ impl DynamicIslandWindow {
             wave_color: None,
             wave_rect: None,
             modal_paused: false,
+            suspended: false,
+            visibility_interval_ms: VISIBILITY_INTERVAL_MS,
             overlay_deadline: None,
             paused_overlay_ms: None,
             chrome_node,
@@ -250,7 +252,7 @@ impl DynamicIslandWindow {
         let ptr = (&mut *boxed as *mut Self) as isize;
         unsafe {
             set_window_long_ptr(hwnd, GWLP_USERDATA, ptr);
-            SetTimer(hwnd, TIMER_VISIBILITY, 400, None);
+            SetTimer(hwnd, TIMER_VISIBILITY, VISIBILITY_INTERVAL_MS, None);
         }
         // The island lives on the dock UI thread: let the dock's `WH_MOUSE_LL`
         // hook route wheel notches here as well.
@@ -368,18 +370,25 @@ impl DynamicIslandWindow {
         self.slide_offset_px = -(self.current_page as f32) * self.viewport_width_px();
         self.position_window();
         self.render_all();
-        let vis_interval_ms = if settings.dynamic_island_auto_hide
+        self.visibility_interval_ms = if settings.dynamic_island_auto_hide
             || settings.dynamic_island_follow_mouse()
             || self.idle_mode == DynamicIslandIdleMode::Closed
             || (self.idle_mode == DynamicIslandIdleMode::Minimal
                 && self.closed_display == DynamicIslandClosedDisplay::Hidden)
         {
-            120
+            VISIBILITY_FAST_INTERVAL_MS
         } else {
-            400
+            VISIBILITY_INTERVAL_MS
         };
-        unsafe {
-            SetTimer(self.hwnd as HWND, TIMER_VISIBILITY, vis_interval_ms, None);
+        if !self.suspended {
+            unsafe {
+                SetTimer(
+                    self.hwnd as HWND,
+                    TIMER_VISIBILITY,
+                    self.visibility_interval_ms,
+                    None,
+                );
+            }
         }
         self.refresh_visibility();
     }
@@ -1366,6 +1375,7 @@ impl DynamicIslandWindow {
     pub(crate) fn update_atmosphere_timer(&mut self, active_scene: bool) {
         let wanted = active_scene
             && self.is_visible
+            && !self.suspended
             && !self.flyout_open
             && !is_modal_flyout_active()
             && effective_animations_enabled(

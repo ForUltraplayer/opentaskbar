@@ -93,6 +93,10 @@ impl DockState {
     /// its monitor): the first visible frame gets fresh widget content and the
     /// animation timer resumes, instead of waiting for the 2 s widget tick.
     pub(crate) fn resume_widgets_if_unparked(&mut self) {
+        if self.widgets_timer_slow && self.widget_anim_gate_open() {
+            self.arm_widgets_timer();
+            self.sync_clock_second_timer();
+        }
         if !self.widget_anim_parked
             || !self.widget_anim_gate_open()
             || self.any_drag_active()
@@ -103,6 +107,23 @@ impl DockState {
         self.widget_anim_parked = false;
         let _ = self.refresh_widgets();
         self.sync_widget_anim_timer();
+    }
+
+    /// (Re-)arms `TIMER_WIDGETS` for the current visibility. Visible deadlines are absolute,
+    /// so re-arming on a posted data-ready tick does not move them.
+    pub(crate) fn arm_widgets_timer(&mut self) {
+        let on_screen = self.widget_anim_gate_open();
+        let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        // SAFETY: GetLocalTime fills the SYSTEMTIME on the stack.
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
+        let delay = widgets_timer_delay_ms(
+            on_screen,
+            u32::from(now.wSecond),
+            u32::from(now.wMilliseconds),
+        );
+        // SAFETY: re-arming (replacing) a timer of this window.
+        unsafe { SetTimer(self.hwnd as HWND, TIMER_WIDGETS, delay, None) };
+        self.widgets_timer_slow = !on_screen;
     }
 
     pub(crate) fn spawn_vsync_thread(&self) {
@@ -230,6 +251,7 @@ impl DockState {
             .any(|slot| slot.close_started.is_some() || slot.open_started.is_some());
         let want = desired_window_close_timer_ms(
             self.is_suspended(),
+            self.target_hidden && self.hide_motion.value >= 0.98,
             has_live_windows,
             has_active_transition,
             self.window_close_fast_until,
@@ -303,6 +325,9 @@ impl DockState {
         self.window_close_timer_ms = None;
         self.window_close_fast_until = None;
         self.stop_window_creation_follow_up();
+        if let Some(island) = &mut self.dynamic_island {
+            island.set_suspended(true);
+        }
     }
 
     pub(crate) fn resume_from_suspension(&mut self) {
@@ -310,9 +335,11 @@ impl DockState {
         // rebuild the Genie renderer so it does not stay half-dead.
         super::genie::reset_renderer(&self.settings);
         unsafe {
-            let hwnd = self.hwnd as HWND;
-            SetTimer(hwnd, TIMER_POLL, 800, None);
-            SetTimer(hwnd, TIMER_WIDGETS, 2000, None);
+            SetTimer(self.hwnd as HWND, TIMER_POLL, 800, None);
+        }
+        self.arm_widgets_timer();
+        if let Some(island) = &mut self.dynamic_island {
+            island.set_suspended(false);
         }
         self.overlap_dirty = true;
         self.invalidate_native_visibility();
@@ -2289,4 +2316,32 @@ impl DockState {
 #[must_use]
 pub(crate) const fn clock_second_delay_ms(ms_into_second: u32) -> u32 {
     1000 - (ms_into_second % 1000) + 30
+}
+
+/// `TIMER_WIDGETS` period while nothing of the dock is on screen; only alerts and the
+/// throttled hidden refresh ride on it.
+pub(crate) const WIDGETS_HIDDEN_PERIOD_MS: u32 = 10_000;
+/// Spacing of full telemetry refreshes while the dock is completely hidden.
+pub(crate) const WIDGETS_HIDDEN_REFRESH: Duration = Duration::from_secs(20);
+
+/// Delay until the next `TIMER_WIDGETS` tick. Visible ticks land on even wall-clock
+/// seconds with the same offset as the seconds clock, so both timers share one wake-up.
+#[must_use]
+pub(crate) const fn widgets_timer_delay_ms(on_screen: bool, second: u32, ms: u32) -> u32 {
+    if !on_screen {
+        return WIDGETS_HIDDEN_PERIOD_MS;
+    }
+    let to_next_second = clock_second_delay_ms(ms);
+    if second.is_multiple_of(2) {
+        to_next_second + 1000
+    } else {
+        to_next_second
+    }
+}
+
+/// Whether a completely hidden dock owes a full telemetry refresh. The half-second of
+/// slack keeps timer jitter from pushing a due refresh out by another whole period.
+#[must_use]
+pub(crate) fn hidden_refresh_due(last: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last) + Duration::from_millis(500) >= WIDGETS_HIDDEN_REFRESH
 }

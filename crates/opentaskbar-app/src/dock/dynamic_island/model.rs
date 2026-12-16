@@ -13,6 +13,8 @@ pub struct DynamicIslandManager {
     /// Island that owns the shared services (HUD / notifications / privacy) and
     /// shows the transient overlays: the primary monitor's island, else the first one.
     pub(crate) owner_key: Option<String>,
+    /// Session locked or display off; also applies to islands created meanwhile.
+    pub(crate) suspended: bool,
 }
 
 /// Resolves the user's chosen main display using the same rules as the dock.
@@ -58,6 +60,19 @@ impl DynamicIslandManager {
             reload_msg,
             runtime,
             owner_key: None,
+            suspended: false,
+        }
+    }
+
+    /// Stops or restarts every island with the dock's session-lock / display-off state.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        self.suspended = suspended;
+        for win in self.windows.values_mut() {
+            if suspended {
+                win.suspend();
+            } else {
+                win.resume();
+            }
         }
     }
 
@@ -161,6 +176,9 @@ impl DynamicIslandManager {
         let preferred_owner =
             main_dock_monitor(monitors, settings).map(|m| m.settings_id().to_ascii_lowercase());
         self.assign_owner(preferred_owner.as_deref());
+        if self.suspended {
+            self.set_suspended(true);
+        }
     }
 
     /// Keeps exactly one island holding the shared services (moved, not duplicated).
@@ -369,6 +387,10 @@ pub struct DynamicIslandWindow {
     pub(crate) wave_color: Option<Rgb>,
     pub(crate) wave_rect: Option<DipRect>,
     pub(crate) modal_paused: bool,
+    /// Session locked or display off: no island timer runs until the dock resumes it.
+    pub(crate) suspended: bool,
+    /// Cadence of `TIMER_VISIBILITY` for the applied settings.
+    pub(crate) visibility_interval_ms: u32,
     pub(crate) overlay_deadline: Option<Instant>,
     pub(crate) paused_overlay_ms: Option<u32>,
     pub(crate) chrome_node: VisualNode,

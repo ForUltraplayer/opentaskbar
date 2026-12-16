@@ -3,6 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
 use crate::telemetry::*;
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const SPARKLINE_CAPACITY: usize = 60;
@@ -17,7 +18,7 @@ pub const HTTP_TIMEOUTS_AI: (i32, i32, i32, i32) = (15_000, 15_000, 15_000, 15_0
 pub fn spawn_named(name: String, work: Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name(name)
-        .spawn(work)
+        .spawn_inherited(work)
         .map(|_| ())
 }
 
@@ -127,7 +128,7 @@ pub(crate) fn ensure_catalog_worker<S, V, F, A>(
 {
     let _ = std::thread::Builder::new()
         .name(thread_name.to_owned())
-        .spawn(move || {
+        .spawn_inherited(move || {
             let applied = fetch().is_some_and(|value| apply(lock, value));
             if !applied {
                 let mut guard = lock

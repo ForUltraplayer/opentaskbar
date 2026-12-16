@@ -23,6 +23,7 @@ pub mod clipboard;
 pub mod clipboard_history;
 pub mod com;
 pub mod command_bridge;
+pub mod connectivity;
 pub mod core_audio;
 pub mod country_city;
 pub mod cursor_auth;

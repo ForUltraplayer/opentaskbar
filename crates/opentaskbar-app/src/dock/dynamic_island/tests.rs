@@ -384,6 +384,50 @@ fn position_window_is_the_single_placement_source() {
     );
 }
 
+/// The island needs a live window and compositor, so the suspend contract is pinned on the
+/// source: whatever a message armed while suspended is settled before timers come back.
+#[test]
+fn suspended_island_arms_no_timers_and_settles_before_resuming() {
+    fn body<'a>(src: &'a str, signature: &str) -> &'a str {
+        let rest = &src[src.find(signature).expect(signature)..];
+        &rest[..rest.find("\n    }").expect("function end")]
+    }
+    let helpers = include_str!("input/helpers.rs");
+    let actions = include_str!("input/actions.rs");
+    let render = include_str!("render.rs");
+
+    let resume = body(helpers, "fn resume(&mut self)");
+    let settle_at = resume.find("self.settle_timed_state();");
+    let rearm_at = resume.find("self.resume_modal_timers();");
+    assert!(settle_at.is_some() && settle_at < rearm_at);
+    assert!(
+        resume.contains("self.paused_overlay_ms = self.active_overlay.is_some().then_some(1);")
+    );
+
+    let settle = body(helpers, "fn settle_timed_state(&mut self)");
+    for reset in [
+        "self.fast_tick = false;",
+        "self.waveform_timer = false;",
+        "self.atmosphere_timer = false;",
+        "self.slide_anim.take()",
+        "self.entrance = None;",
+        "clear_detail(&mut self.detail_transition)",
+        "self.morph_anim.take()",
+        "self.step_transition();",
+    ] {
+        assert!(settle.contains(reset), "{reset}");
+    }
+    assert!(body(helpers, "fn pause_modal_timers(&mut self)").contains("settle_timed_state();"));
+
+    let fast = body(helpers, "fn update_fast_tick(&mut self)");
+    assert!(fast.find("if self.suspended").unwrap() < fast.find("SetTimer").unwrap());
+    assert!(body(helpers, "fn start_entrance(&mut self)").contains("!self.suspended"));
+    assert!(body(actions, "fn update_waveform_timer(&mut self)").contains("!self.suspended"));
+    assert!(body(render, "fn update_atmosphere_timer(&mut self").contains("!self.suspended"));
+    let transition = body(actions, "fn arm_transition_timer(&mut self)");
+    assert!(transition.find("self.suspended").unwrap() < transition.find("SetTimer").unwrap());
+}
+
 #[test]
 fn island_flyouts_and_menus_open_below_the_island() {
     let src = concat!(

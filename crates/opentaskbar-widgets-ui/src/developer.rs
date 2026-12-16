@@ -1,4 +1,5 @@
 //! Developer widget polling and presentation shared by all dock monitors.
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -97,6 +98,8 @@ struct Feed {
     generation: u64,
     busy: bool,
     next_poll: Option<Instant>,
+    /// The next fetch was asked for by the user, so it is not a background poll.
+    user_requested: bool,
     cooldown: Option<Instant>,
     cached: HashMap<Widget, Reading>,
 }
@@ -201,13 +204,17 @@ pub fn poll(settings: &DockSettings, reloaded: bool) {
             continue;
         }
         feed.busy = true;
+        let user_requested = std::mem::take(&mut feed.user_requested);
+        let _scope = opentaskbar_platform::connectivity::background_scope(
+            !user_requested && opentaskbar_platform::connectivity::is_background(),
+        );
         let generation = feed.generation;
         let widgets = feed.widgets.clone();
         let account = feed.account.clone();
         let repositories = feed.repositories.clone();
         if std::thread::Builder::new()
             .name("developer-widgets".to_owned())
-            .spawn(move || refresh(group, generation, &widgets, &account, &repositories))
+            .spawn_inherited(move || refresh(group, generation, &widgets, &account, &repositories))
             .is_err()
         {
             feed.busy = false;
@@ -225,6 +232,7 @@ pub fn request_refresh(widget: Widget) {
     let Ok(mut feeds) = FEEDS.lock() else { return };
     if let Some(feed) = feeds.get_mut(&widget.group()) {
         feed.next_poll = None;
+        feed.user_requested = true;
     }
 }
 

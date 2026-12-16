@@ -4,6 +4,7 @@
 //! and are never written to `settings.json` or diagnostic logs. No outbound request is sent
 //! until the corresponding widget is enabled AND configured.
 
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -875,7 +876,7 @@ where
     let settings = settings.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("otb-analytics-range-{id}"))
-        .spawn(move || {
+        .spawn_inherited(move || {
             let result = fetch_analytics_period(id, period, &settings);
             let finished = Instant::now();
             {
@@ -1146,7 +1147,7 @@ where
     let settings_clone = settings.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("otb-analytics-{id}"))
-        .spawn(move || {
+        .spawn_inherited(move || {
             let mut flight = AnalyticsFlightGuard {
                 cache: Arc::clone(&cache_clone),
                 id,

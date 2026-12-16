@@ -4344,40 +4344,117 @@ fn native_dock_visibility_and_corner_policies_cover_all_lifecycle_modes() {
 #[test]
 fn window_close_timer_backs_off_to_250ms_when_idle_and_runs_50ms_during_transitions() {
     let now = Instant::now();
+    let want = |suspended, live, transition, fast_until| {
+        desired_window_close_timer_ms(suspended, false, live, transition, fast_until, now)
+    };
     assert_eq!(
-        desired_window_close_timer_ms(true, true, true, Some(now + WINDOW_CLOSE_FAST_HOLD), now),
+        want(true, true, true, Some(now + WINDOW_CLOSE_FAST_HOLD)),
         None
     );
+    assert_eq!(want(false, false, false, None), None);
+    assert_eq!(want(false, true, false, None), Some(WINDOW_CLOSE_IDLE_MS));
+    assert_eq!(want(false, true, true, None), Some(WINDOW_CLOSE_FAST_MS));
+    assert_eq!(want(false, false, true, None), Some(WINDOW_CLOSE_FAST_MS));
     assert_eq!(
-        desired_window_close_timer_ms(false, false, false, None, now),
+        want(false, true, false, Some(now + Duration::from_millis(100))),
+        Some(WINDOW_CLOSE_FAST_MS)
+    );
+    assert_eq!(
+        want(false, true, false, Some(now)),
+        Some(WINDOW_CLOSE_IDLE_MS)
+    );
+}
+
+#[test]
+fn window_close_timer_stops_while_the_dock_is_fully_hidden() {
+    let now = Instant::now();
+    assert_eq!(
+        desired_window_close_timer_ms(false, true, true, false, None, now),
         None
     );
+    // A transition that is still running finishes first.
     assert_eq!(
-        desired_window_close_timer_ms(false, true, false, None, now),
-        Some(WINDOW_CLOSE_IDLE_MS)
-    );
-    assert_eq!(
-        desired_window_close_timer_ms(false, true, true, None, now),
+        desired_window_close_timer_ms(false, true, true, true, None, now),
         Some(WINDOW_CLOSE_FAST_MS)
     );
-    assert_eq!(
-        desired_window_close_timer_ms(false, false, true, None, now),
-        Some(WINDOW_CLOSE_FAST_MS)
+}
+
+#[test]
+fn visible_widget_ticks_land_on_even_seconds_with_the_clock() {
+    use super::visual::{clock_second_delay_ms, widgets_timer_delay_ms};
+    for second in 0..60 {
+        for ms in [0, 30, 499, 999] {
+            let delay = widgets_timer_delay_ms(true, second, ms);
+            let fires_at = second * 1000 + ms + delay;
+            assert_eq!(fires_at % 2000, 30, "from {second}s {ms}ms");
+            assert!((31..=2030).contains(&delay));
+            if second % 2 == 1 {
+                assert_eq!(delay, clock_second_delay_ms(ms));
+            }
+        }
+    }
+    assert_eq!(widgets_timer_delay_ms(false, 7, 512), 10_000);
+}
+
+#[test]
+fn hidden_docks_keep_a_twenty_second_refresh() {
+    use super::visual::hidden_refresh_due;
+    let start = Instant::now();
+    assert!(!hidden_refresh_due(start, start + Duration::from_secs(10)));
+    assert!(hidden_refresh_due(
+        start,
+        start + Duration::from_millis(19_600)
+    ));
+    assert!(hidden_refresh_due(start, start + Duration::from_secs(30)));
+}
+
+/// Distinct UI-thread wake-ups in one minute for a set of periodic timers
+/// `(first deadline ms, period ms)`. Timers due in the same millisecond share one wake-up.
+fn wakeups_per_minute(timers: &[(u32, u32)]) -> usize {
+    let mut due = std::collections::BTreeSet::new();
+    for &(first, period) in timers {
+        let mut at = first;
+        while at < 60_000 {
+            due.insert(at);
+            at += period;
+        }
+    }
+    due.len()
+}
+
+#[test]
+fn idle_minute_wakeup_budget() {
+    use super::dynamic_island::VISIBILITY_INTERVAL_MS;
+    use super::visual::{clock_second_delay_ms, widgets_timer_delay_ms};
+    // Arbitrary arming offsets, as timers armed at startup have no common phase.
+    let poll = (137, 800);
+    let island = (271, VISIBILITY_INTERVAL_MS);
+    let clock = (clock_second_delay_ms(0) - 1000, 1000);
+    let widgets = (
+        widgets_timer_delay_ms(true, 1, 0) - 1000,
+        widgets_timer_delay_ms(true, 0, 30),
     );
-    assert_eq!(
-        desired_window_close_timer_ms(
-            false,
-            true,
-            false,
-            Some(now + Duration::from_millis(100)),
-            now,
-        ),
-        Some(WINDOW_CLOSE_FAST_MS)
-    );
-    assert_eq!(
-        desired_window_close_timer_ms(false, true, false, Some(now), now),
-        Some(WINDOW_CLOSE_IDLE_MS)
-    );
+    let close_ms = |fully_hidden| {
+        desired_window_close_timer_ms(false, fully_hidden, true, false, None, Instant::now())
+    };
+
+    // Before: the same timers with a free-running 2 s widget timer and the close timer
+    // armed whether or not the dock is on screen; the island ignored suspension.
+    let free_widgets = (613, 2000);
+    let close = (401, WINDOW_CLOSE_IDLE_MS);
+    let before_clock_only = wakeups_per_minute(&[(911, 1000), free_widgets]);
+    let after_clock_only = wakeups_per_minute(&[clock, widgets]);
+    let before_hidden = wakeups_per_minute(&[poll, free_widgets, close, island]);
+    let hidden_close = close_ms(true).map(|period| (401, period));
+    let mut hidden = vec![poll, (613, widgets_timer_delay_ms(false, 0, 0)), island];
+    hidden.extend(hidden_close);
+    let after_hidden = wakeups_per_minute(&hidden);
+
+    assert_eq!(close_ms(false), Some(WINDOW_CLOSE_IDLE_MS));
+    println!("seconds clock + widget timer: {before_clock_only} -> {after_clock_only}");
+    println!("dock fully hidden, apps open: {before_hidden} -> {after_hidden}");
+    assert_eq!((before_clock_only, after_clock_only), (90, 60));
+    assert!(after_hidden * 2 < before_hidden);
 }
 
 #[test]

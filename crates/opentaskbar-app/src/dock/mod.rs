@@ -424,8 +424,10 @@ unsafe extern "system" {
 
 /// Chooses the `TIMER_WINDOW_CLOSE` cadence: off when suspended or no live windows,
 /// 50 ms during close/open transitions (and briefly afterwards), 250 ms in steady state.
+#[allow(clippy::fn_params_excessive_bools)] // independent facts about one dock
 pub(crate) fn desired_window_close_timer_ms(
     suspended: bool,
+    fully_hidden: bool,
     has_live_windows: bool,
     has_active_transition: bool,
     fast_until: Option<Instant>,
@@ -436,6 +438,9 @@ pub(crate) fn desired_window_close_timer_ms(
     }
     if has_active_transition || fast_until.is_some_and(|deadline| now < deadline) {
         Some(WINDOW_CLOSE_FAST_MS)
+    } else if fully_hidden {
+        // No close animation can be seen; `TIMER_POLL` still prunes closed windows.
+        None
     } else {
         Some(WINDOW_CLOSE_IDLE_MS)
     }

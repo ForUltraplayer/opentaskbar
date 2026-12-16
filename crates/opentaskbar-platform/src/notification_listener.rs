@@ -354,6 +354,13 @@ impl NotificationMirror {
         self.cooldowns = VecDeque::new();
     }
 
+    /// Session lock / display off. The idle worker and its seen toast IDs stay, so the first
+    /// poll after resuming reports what arrived meanwhile instead of taking it as baseline.
+    pub fn suspend(&mut self) {
+        self.recent = VecDeque::new();
+        self.last_msix_poll = None;
+    }
+
     fn release_listener(&mut self) {
         if self.worker.is_some() || self.last_msix_poll.is_some() || !self.recent.is_empty() {
             let mode = self.mode;

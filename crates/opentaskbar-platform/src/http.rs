@@ -302,6 +302,9 @@ impl Drop for RequestHandles {
 /// Opens a session, connection and request for `method` on `host`/`path`
 /// with `cfg`'s proxy, timeouts and headers.
 fn open_request(cfg: &HttpCfg, host: &str, path: &str, method: &str) -> Option<RequestHandles> {
+    if super::connectivity::blocks(host) {
+        return None;
+    }
     let agent = wide(&cfg.agent);
     let host_w = wide(host);
     let path_w = wide(path);

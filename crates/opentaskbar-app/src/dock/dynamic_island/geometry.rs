@@ -99,6 +99,11 @@ pub const WM_APP_ISLAND_WHEEL_ROUTE: u32 =
     windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x20;
 
 pub const TIMER_VISIBILITY: usize = 1;
+/// `TIMER_VISIBILITY` cadence of an island that only rests on screen.
+pub const VISIBILITY_INTERVAL_MS: u32 = 400;
+/// `TIMER_VISIBILITY` cadence while the island has to notice the pointer (auto-hide,
+/// follow-mouse, resting hidden).
+pub const VISIBILITY_FAST_INTERVAL_MS: u32 = 120;
 /// 1 s tick, armed only while the visible page is time-sensitive (seconds clock,
 /// running stopwatch/countdown/focus) or the detail card is expanded. Everything
 /// else follows the dock's own 2 s widget tick through `DynamicIslandManager::tick`.
@@ -131,6 +136,9 @@ pub const NOTIFICATION_OVERLAY_SIZE: (f32, f32) = (380.0, 66.0);
 pub const EDGE_REVEAL_DIPS: f32 = 6.0;
 /// The owner island polls HUD / notifications / privacy at most this often.
 pub const SERVICES_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Privacy indicator dots are currently not drawn on the capsule, so the consent-store
+/// scan behind them stays off as well.
+pub(crate) const PRIVACY_DOTS_ON_CAPSULE: bool = false;
 /// How long a Clipboard History row reads as copied after a click.
 pub const COPIED_FLASH: Duration = Duration::from_millis(1500);
 /// Auto-hide close delay once the pointer leaves the island (matches dock `AUTOHIDE_DELAY_MS`).

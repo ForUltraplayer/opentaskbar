@@ -388,7 +388,12 @@ pub struct WidgetRuntime {
     pub weather_extra: Arc<Mutex<WeatherExtraCaches>>,
     pub weather_extra_retry: std::collections::HashMap<String, Instant>,
     pub weather_last_city: String,
+    /// Consecutive attempts for the primary city that started without a usable reading.
     pub weather_fail_count: u32,
+    /// The same counter per extra city.
+    pub(crate) weather_extra_fails: std::collections::HashMap<String, u32>,
+    /// Last connectivity observed while a weather retry was backing off.
+    pub(crate) weather_reachability: Option<u8>,
     pub weather_retry_at: Option<Instant>,
     pub currency: Arc<Mutex<telemetry::CurrencyCache>>,
     /// Caches of the additional currency pairs (`currency:<BASE>-<QUOTE>` dock chips).
@@ -832,6 +837,8 @@ impl WidgetRuntime {
             weather_extra_retry: std::collections::HashMap::new(),
             weather_last_city: String::new(),
             weather_fail_count: 0,
+            weather_extra_fails: std::collections::HashMap::new(),
+            weather_reachability: None,
             weather_retry_at: None,
             currency: Arc::new(Mutex::new(telemetry::CurrencyCache::default())),
             currency_pairs: Arc::new(Mutex::new(telemetry::CurrencyPairCaches::default())),

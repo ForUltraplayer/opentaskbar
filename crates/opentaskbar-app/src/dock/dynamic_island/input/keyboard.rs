@@ -418,6 +418,13 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_TIMER => {
+            if state.suspended {
+                // Events delivered while suspended may arm a timer; none of them may tick.
+                unsafe {
+                    KillTimer(hwnd, wparam);
+                }
+                return 0;
+            }
             if is_modal_flyout_active() || state.flyout_open {
                 state.pause_modal_timers();
                 return 0;

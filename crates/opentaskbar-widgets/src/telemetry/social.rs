@@ -8,6 +8,7 @@
 //! (`social_youtube_api_key`) and are never logged or persisted to `settings.json`.
 //! Zero network traffic runs until the widget is enabled and configured.
 
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -704,7 +705,7 @@ pub fn refresh_youtube_with_notify(
     let notify_cb = on_complete.take();
     let spawned = std::thread::Builder::new()
         .name("otb-social-youtube".to_owned())
-        .spawn(move || {
+        .spawn_inherited(move || {
             let result = match read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) {
                 Some(key) => fetch_youtube_stats(&target, &key),
                 None => Err(SocialError::ApiKeyRequired),
@@ -1043,7 +1044,7 @@ pub fn refresh_social_follower(
     let thread_name = format!("otb-{}", platform.widget_id());
     let spawned = std::thread::Builder::new()
         .name(thread_name)
-        .spawn(move || {
+        .spawn_inherited(move || {
             let result = match platform {
                 SocialFollowerPlatform::Twitch => fetch_social_twitch_followers(&target),
                 SocialFollowerPlatform::Kick => fetch_social_kick_followers(&target),

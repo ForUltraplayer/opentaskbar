@@ -45,6 +45,9 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn update_fast_tick(&mut self) {
+        if self.suspended {
+            return;
+        }
         self.update_waveform_timer();
         let wanted = self.needs_fast_tick();
         if wanted == self.fast_tick {
@@ -255,6 +258,7 @@ impl DynamicIslandWindow {
     pub(crate) fn start_entrance(&mut self) {
         self.entrance_center = 0.5 * self.capsule_width() * self.dpi();
         let animate = self.is_visible
+            && !self.suspended
             && effective_animations_enabled(
                 self.settings.animations_enabled,
                 self.settings.focus_mode,
@@ -390,6 +394,12 @@ impl DynamicIslandWindow {
                 .as_millis()
                 .clamp(1, u32::MAX as u128) as u32
         });
+        self.settle_timed_state();
+    }
+
+    /// Stops the timer-driven work and brings it to its resting state: no timer flag claims
+    /// a live timer and no animation is left half applied.
+    fn settle_timed_state(&mut self) {
         for id in [
             TIMER_WIDGETS,
             TIMER_ANIM,
@@ -420,8 +430,50 @@ impl DynamicIslandWindow {
         }
         self.step_transition();
     }
+    /// Session locked or display off: stops every island timer and the services that ride
+    /// the visibility tick. Their baselines are dropped so resuming re-seeds silently.
+    pub(crate) fn suspend(&mut self) {
+        if self.suspended {
+            return;
+        }
+        self.pause_modal_timers();
+        self.suspended = true;
+        unsafe {
+            KillTimer(self.hwnd as HWND, TIMER_VISIBILITY);
+        }
+        if let Some(services) = self.services.as_mut() {
+            services.hud.reset();
+            services.notifications.suspend();
+            services.last_poll = None;
+        }
+    }
+
+    /// Re-arms the island and refreshes it at once.
+    pub(crate) fn resume(&mut self) {
+        if !self.suspended {
+            return;
+        }
+        self.suspended = false;
+        // Messages handled while suspended may have armed timers that the guard then
+        // killed, leaving their flags set or an animation on its first frame.
+        self.settle_timed_state();
+        // An overlay from before or during the suspension is stale: expire it at once.
+        self.overlay_deadline = None;
+        self.paused_overlay_ms = self.active_overlay.is_some().then_some(1);
+        unsafe {
+            SetTimer(
+                self.hwnd as HWND,
+                TIMER_VISIBILITY,
+                self.visibility_interval_ms,
+                None,
+            );
+        }
+        self.modal_paused = true;
+        self.resume_modal_timers();
+    }
+
     pub(crate) fn resume_modal_timers(&mut self) {
-        if !self.modal_paused {
+        if !self.modal_paused || self.suspended {
             return;
         }
         self.modal_paused = false;

@@ -1,3 +1,4 @@
+use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -197,7 +198,7 @@ pub fn refresh_github_activity_user(
     });
     if std::thread::Builder::new()
         .name("opentaskbar-github-activity-user".to_owned())
-        .spawn(work)
+        .spawn_inherited(work)
         .is_err()
         && let Ok(mut guard) = cache.lock()
         && guard.generation == generation

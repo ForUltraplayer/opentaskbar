@@ -362,7 +362,7 @@ impl DynamicIslandWindow {
     /// Owner island only: N9 privacy, N1 HUD and O5 Action Center polls on the existing
     /// visibility tick (rate-limited, each gated by its setting).
     pub(crate) fn poll_services(&mut self) {
-        if self.services.is_none() || is_modal_flyout_active() {
+        if self.services.is_none() || self.suspended || is_modal_flyout_active() {
             return;
         }
         let now = Instant::now();
@@ -382,7 +382,7 @@ impl DynamicIslandWindow {
         // N9: zero registry access while disabled.
         let bits = services
             .privacy
-            .poll(self.settings.privacy_indicators_enabled())
+            .poll(PRIVACY_DOTS_ON_CAPSULE && self.settings.privacy_indicators_enabled())
             .bitmask();
         PRIVACY_BITS.with(|cell| cell.set(bits));
 
@@ -415,9 +415,12 @@ impl DynamicIslandWindow {
         }
     }
 
-    /// Privacy indicator dots are disabled on the Dynamic Island capsule.
     pub(crate) fn sync_privacy_dots(&mut self) {
-        let bits = 0;
+        let bits = if PRIVACY_DOTS_ON_CAPSULE {
+            PRIVACY_BITS.with(std::cell::Cell::get)
+        } else {
+            0
+        };
         if bits == self.privacy_dots {
             return;
         }
@@ -528,6 +531,7 @@ impl DynamicIslandWindow {
     /// a media session is playing.
     pub(crate) fn update_waveform_timer(&mut self) {
         let wanted = self.is_visible
+            && !self.suspended
             && !self.flyout_open
             && !is_modal_flyout_active()
             && effective_animations_enabled(
@@ -935,14 +939,16 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn arm_transition_timer(&mut self) {
-        if unsafe {
-            SetTimer(
-                self.hwnd as HWND,
-                TIMER_TRANSITION,
-                self.anim_interval_ms(),
-                None,
-            )
-        } == 0
+        // A suspended island has no timer to finish a transition: settle it at once.
+        if self.suspended
+            || unsafe {
+                SetTimer(
+                    self.hwnd as HWND,
+                    TIMER_TRANSITION,
+                    self.anim_interval_ms(),
+                    None,
+                )
+            } == 0
         {
             self.morph_anim = None;
             self.entrance = None;
