@@ -61,7 +61,13 @@ impl SettingsView {
 
         let mut modal = div()
             .id("figma-brush-modal")
-            .w(px(348.0))
+            .relative()
+            .left(px(self.brush_modal_offset.0))
+            .top(px(self.brush_modal_offset.1))
+            // PlainUI's picker lays its label column + bars out at ~360 DIP;
+            // the card must fit that plus padding or the header buttons and
+            // the alpha thumb clip at the edge.
+            .w(px(424.0))
             .max_w_full()
             .p(px(18.0))
             .flex()
@@ -108,6 +114,41 @@ impl SettingsView {
                             this.close_brush_picker(window, cx);
                         }))
                         .child(icon_glyph("\u{E8BB}", 11.0, t.text_secondary)),
+                )
+                .cursor_move()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                        this.brush_drag_origin =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if let Some((last_x, last_y)) = this.brush_drag_origin {
+                        let x = f32::from(ev.position.x);
+                        let y = f32::from(ev.position.y);
+                        if x != last_x || y != last_y {
+                            this.brush_modal_offset.0 += x - last_x;
+                            this.brush_modal_offset.1 += y - last_y;
+                            this.brush_drag_origin = Some((x, y));
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.brush_drag_origin = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.brush_drag_origin = None;
+                        cx.notify();
+                    }),
                 ),
         );
 

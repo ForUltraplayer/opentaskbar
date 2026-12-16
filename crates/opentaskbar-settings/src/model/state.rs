@@ -485,6 +485,9 @@ impl SettingsView {
             token_name: "AccentBrush".to_owned(),
             token_apply_status: loc::t("TokenApplyHint"),
             brush_picker_open: false,
+            brush_snapshot: None,
+            brush_modal_offset: (0.0, 0.0),
+            brush_drag_origin: None,
             brush_picker_target: BrushPickerTarget::ThemeToken,
             brush_hex_focus: cx.focus_handle(),
             widget_panel_focus: cx.focus_handle(),
@@ -1547,7 +1550,18 @@ impl SettingsView {
 
     pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.brush_picker_open {
+            // Close cancels: put the brush back the way it was when the card
+            // opened, so the live PlainUI picker never leaks a half-made edit.
+            if let Some((hsv, alpha, stops, selected)) = self.brush_snapshot.take() {
+                self.brush_hsv = hsv;
+                self.brush_alpha = alpha;
+                self.brush_stops = stops;
+                self.brush_selected_stop = selected;
+                self.brush_hex = hsv.to_rgba(alpha).hex();
+            }
             self.brush_picker_open = false;
+            self.brush_modal_offset = (0.0, 0.0);
+            self.brush_drag_origin = None;
             self.restore_overlay_focus(window, cx);
             cx.notify();
         }

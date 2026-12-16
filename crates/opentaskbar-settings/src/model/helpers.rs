@@ -1187,6 +1187,12 @@ pub struct SettingsView {
     pub token_apply_status: String,
     // Shared Figma-style color & gradient brush picker modal state.
     pub brush_picker_open: bool,
+    /// Brush state captured when the picker opened; Close restores it.
+    pub brush_snapshot: Option<(Hsv, u8, Vec<opentaskbar_design::tokens::Rgba>, usize)>,
+    /// Drag offset of the movable picker card, in DIPs.
+    pub brush_modal_offset: (f32, f32),
+    /// Last pointer position while dragging the card header.
+    pub brush_drag_origin: Option<(f32, f32)>,
     pub brush_picker_target: BrushPickerTarget,
     pub brush_hex_focus: FocusHandle,
     pub widget_panel_focus: FocusHandle,
