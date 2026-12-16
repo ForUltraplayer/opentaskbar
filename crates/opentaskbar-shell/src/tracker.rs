@@ -62,7 +62,7 @@ enum VirtualDesktopCache {
 }
 
 thread_local! {
-    /// `IVirtualDesktopManager` is apartment-bound, so it is cached per dock UI thread.
+    /// The desktop manager is apartment-bound, so each calling thread has its own proxy.
     static VIRTUAL_DESKTOP_MANAGER: std::cell::RefCell<VirtualDesktopCache> =
         const { std::cell::RefCell::new(VirtualDesktopCache::Uninitialized) };
 }
@@ -88,6 +88,11 @@ pub(crate) fn has_cached_virtual_desktop_manager() -> bool {
 /// True when `hwnd` belongs to the active virtual desktop. Reader-friendly fallback:
 /// if the COM manager is unavailable (older Windows / no COM), keep the window visible.
 pub fn is_on_current_desktop(hwnd: usize) -> bool {
+    current_desktop_membership(hwnd).unwrap_or(true)
+}
+
+/// Keep a failed desktop query distinct from a confirmed current desktop.
+fn current_desktop_membership(hwnd: usize) -> Option<bool> {
     // Clone the COM interface out of the `RefCell` before making the out-of-proc STA
     // RPC call, which can pump inbound messages and re-enter this thread.
     let manager = VIRTUAL_DESKTOP_MANAGER.with(|cell| {
@@ -110,12 +115,11 @@ pub fn is_on_current_desktop(hwnd: usize) -> bool {
             VirtualDesktopCache::Uninitialized | VirtualDesktopCache::Unavailable => None,
         }
     });
-    let Some(manager) = manager else {
-        return true;
-    };
+    let manager = manager?;
     // SAFETY: `hwnd` is a live top-level window handle from EnumWindows.
     unsafe { manager.IsWindowOnCurrentVirtualDesktop(WinHwnd(hwnd as *mut core::ffi::c_void)) }
-        .map_or(true, windows::core::BOOL::as_bool)
+        .ok()
+        .map(windows::core::BOOL::as_bool)
 }
 
 #[derive(Clone, Debug)]
@@ -426,6 +430,8 @@ struct EnumerationApartment(bool);
 
 impl Drop for EnumerationApartment {
     fn drop(&mut self) {
+        // The enumeration worker may have queried a shell-cloaked Settings frame.
+        release_thread_resources();
         if self.0 {
             // SAFETY: balances this thread's successful CoInitializeEx, including S_FALSE.
             unsafe { CoUninitialize() };
@@ -559,6 +565,28 @@ fn is_shell_noise(exe_path: &str) -> bool {
         || lower.ends_with(r"\lockapp.exe")
 }
 
+const SETTINGS_AUMID: &str =
+    "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+/// The shell also cloaks Settings frames kept in the background on the active
+/// desktop. Preserve minimized windows and the cross-desktop cloak exception.
+fn is_background_settings_frame(
+    cloak: u32,
+    aumid: &str,
+    exe_path: &str,
+    minimized: impl FnOnce() -> bool,
+    on_current_desktop: impl FnOnce() -> Option<bool>,
+) -> bool {
+    cloak == crate::window_rules::CLOAKED_SHELL
+        && (aumid.eq_ignore_ascii_case(SETTINGS_AUMID)
+            || (aumid.is_empty()
+                && std::path::Path::new(exe_path)
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("SystemSettings.exe"))))
+        && !minimized()
+        && on_current_desktop() == Some(true)
+}
+
 struct EnumCtx<'a> {
     self_pid: u32,
     has_com: bool,
@@ -577,7 +605,8 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         // One authoritative shell-eligibility check: WS_EX owner/tool/noactivate
         // rules, ITaskbarList_Deleted, hidden DWM cloak (with the shell-cloak
         // exception) and hidden immersive frames.
-        if !crate::window_rules::has_taskbar_button_for_hwnd(hwnd as usize, cloak_state(hwnd)) {
+        let cloak = cloak_state(hwnd);
+        if !crate::window_rules::has_taskbar_button_for_hwnd(hwnd as usize, cloak) {
             return 1;
         }
         let title = window_title(hwnd);
@@ -617,6 +646,18 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let aumid = ctx
             .cache
             .resolve_window_aumid(hwnd as usize, pid, property_id, info.aumid);
+        if is_frame
+            && ctx.has_com
+            && is_background_settings_frame(
+                cloak,
+                &aumid,
+                &info.exe_path,
+                || IsIconic(hwnd) != 0,
+                || current_desktop_membership(hwnd as usize),
+            )
+        {
+            return 1;
+        }
         ctx.out.push(RunningWindow {
             hwnd: hwnd as usize,
             pid,
