@@ -367,16 +367,13 @@ pub fn play_break_chime() {
 }
 
 /// Builds the redesigned live Pomodoro flyout matching `#pomodoro` in the design gallery.
-pub fn build_focus_flyout(session: &FocusSession, _is_dark: bool) -> FlyoutSpec {
+pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
     let mode = session.mode_index();
     let is_break = mode != 0;
     let target = session.sessions_target.clamp(1, 8);
     let done = (session.sessions_completed % target) as usize;
-    let focus_accent = if is_break {
-        (0x74, 0xe2, 0xc4)
-    } else {
-        (0xff, 0xb0, 0x98)
-    };
+    let tones = crate::flyout_detail::gallery_tones(is_dark);
+    let focus_accent = if is_break { tones.mint } else { tones.red };
     let caption = match mode {
         0 => loc::t_fmt(
             "FocusRoundProgress",
@@ -411,7 +408,7 @@ pub fn build_focus_flyout(session: &FocusSession, _is_dark: bool) -> FlyoutSpec 
     let mut blocks = vec![
         FlyoutBlock::HeaderBar {
             glyph: 0xE823,
-            glyph_color: (0xff, 0xd1, 0x8a),
+            glyph_color: tones.amber,
             title: loc::t("WidgetFocus"),
             right_text: None,
             right_text_color: None,

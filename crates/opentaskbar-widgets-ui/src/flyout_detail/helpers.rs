@@ -43,6 +43,7 @@ impl WidgetRuntime {
                 widget,
                 settings,
                 developer::DeveloperFlyoutState::default(),
+                is_dark,
             );
         }
         if let Some(spec) = custom_widgets::flyout(id) {
@@ -69,11 +70,11 @@ impl WidgetRuntime {
             }
             "stopwatch" => {
                 self.tick_timers(settings);
-                self.build_stopwatch_spec()
+                self.build_stopwatch_spec(is_dark)
             }
             "countdown" => {
                 self.tick_timers(settings);
-                self.build_countdown_spec()
+                self.build_countdown_spec(is_dark)
             }
             _ => FlyoutSpec {
                 atmosphere: None,

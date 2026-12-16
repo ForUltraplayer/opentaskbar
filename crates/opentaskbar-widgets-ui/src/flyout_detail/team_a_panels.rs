@@ -12,7 +12,6 @@ use opentaskbar_ui::flyout::{
     FlyoutBlock, FlyoutButton, FlyoutIcon, FlyoutSpec, LiveEvent, LiveOutcome, LiveUpdateHandle,
     MetricTab, ProcessTableRow, ProcessTableSort, TrafficColumn,
 };
-
 /// Shared logical width (DIP) matching the 3-column HTML design gallery card width.
 pub const TEAM_A_FLYOUT_WIDTH_DIPS: f32 = 380.0;
 
@@ -37,29 +36,9 @@ pub const STORAGE_CHECK_BASE: u32 = 200;
 
 /// Semantic tones aligned to the gallery CSS variables in dark mode and
 /// WCAG-AA palette tokens in light mode.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct GalleryTones {
-    pub blue: Rgb,
-    pub mint: Rgb,
-    pub amber: Rgb,
-}
-
-pub(crate) fn gallery_tones(is_dark: bool) -> GalleryTones {
-    if is_dark {
-        GalleryTones {
-            blue: (0xa6, 0xcb, 0xff),
-            mint: (0x74, 0xe2, 0xc4),
-            amber: (0xff, 0xd1, 0x8a),
-        }
-    } else {
-        let pal = opentaskbar_design::palette(false);
-        GalleryTones {
-            blue: pal.widget_blue,
-            mint: pal.success,
-            amber: pal.warning,
-        }
-    }
-}
+/// Gallery tones come from the shared palette resolver so theme packs, editor
+/// overrides and the Windows accent reach every panel.
+pub(crate) use super::spec::{GalleryTones, gallery_tones};
 
 /// Active source tab in the System Indicators flyout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

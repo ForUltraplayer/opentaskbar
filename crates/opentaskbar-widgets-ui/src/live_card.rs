@@ -142,13 +142,17 @@ fn mix(color: Rgb, veil: Rgb, amount: f32) -> Rgb {
     )
 }
 
-fn live_colors(platform: LivePlatform, active: bool) -> ([Rgb; 3], (Rgb, Rgb)) {
+fn live_colors(platform: LivePlatform, active: bool, dark: bool) -> ([Rgb; 3], (Rgb, Rgb)) {
     // (base, glow_a, glow_b) seeds, then (light accent, dark accent).
     match (active, platform) {
-        (false, _) => (
-            [(0x64, 0x74, 0x8b), (0x47, 0x55, 0x69), (0x94, 0xa3, 0xb8)],
-            ((0x3a, 0x45, 0x58), (0xcb, 0xd5, 0xe1)),
-        ),
+        // Idle cards read as the themed surface, not a fixed slate.
+        (false, _) => {
+            let pal = opentaskbar_design::active_palette(dark);
+            (
+                [pal.elevated, pal.surface, pal.text_secondary],
+                (pal.text_secondary, pal.text_primary),
+            )
+        }
         (true, LivePlatform::Twitch) => (
             [(0x91, 0x46, 0xff), (0x64, 0x41, 0xa5), (0xbf, 0x94, 0xff)],
             ((0x5b, 0x2b, 0xb5), (0xc9, 0xb0, 0xff)),
@@ -166,7 +170,7 @@ fn live_colors(platform: LivePlatform, active: bool) -> ([Rgb; 3], (Rgb, Rgb)) {
 
 /// Use brand stops only until a valid thumbnail is available.
 pub fn live_brand_palette(platform: LivePlatform) -> AmbientPalette {
-    let (colors, _) = live_colors(platform, true);
+    let (colors, _) = live_colors(platform, true, true);
     AmbientPalette {
         colors,
         accent: colors[0],
@@ -176,32 +180,50 @@ pub fn live_brand_palette(platform: LivePlatform) -> AmbientPalette {
 
 /// Foreground veil over arbitrary artwork, including the viewer badge and muted text.
 pub fn live_scrim(dark: bool) -> (Rgb, f32) {
+    let pal = opentaskbar_design::active_palette(dark);
     if dark {
-        ((0x09, 0x0b, 0x18), 0.70)
+        (pal.canvas, 0.70)
     } else {
-        ((255, 255, 255), 0.76)
+        (pal.surface, 0.76)
     }
 }
 
 /// Brand wash for an active card, quiet slate for offline / idle / setup cards.
 pub fn live_wash(platform: LivePlatform, active: bool, dark: bool) -> LiveWash {
-    let (seeds, accents) = live_colors(platform, active);
-    let (veil, base_amount, glow_amount, ink, muted, accent) = if dark {
+    let (seeds, accents) = live_colors(platform, active, dark);
+    let pal = opentaskbar_design::active_palette(dark);
+    // Brand washes are content colours, so the muted ink must stay a faded
+    // primary rather than the palette's secondary (which under-contrasts there).
+    // Brand washes keep their own scrim so the platform hue and its AA ink stay
+    // calibrated; the idle/setup wash is derived from the palette.
+    let muted_ink = mix(pal.text_secondary, pal.text_primary, 0.1);
+    let muted_light = mix(pal.text_secondary, pal.text_primary, 0.6);
+    let (veil, base_amount, glow_amount, ink, muted, accent) = if !active {
+        let veil = if dark { pal.canvas } else { pal.surface };
+        (
+            veil,
+            if dark { 0.32 } else { 0.20 },
+            if dark { 0.38 } else { 0.30 },
+            pal.text_primary,
+            if dark { muted_ink } else { pal.text_secondary },
+            if dark { accents.1 } else { accents.0 },
+        )
+    } else if dark {
         (
             (0x09, 0x0b, 0x18),
             0.32,
             0.38,
-            (0xff, 0xff, 0xff),
-            (0xe6, 0xe8, 0xef),
+            pal.text_primary,
+            muted_ink,
             accents.1,
         )
     } else {
         (
-            (0xff, 0xff, 0xff),
+            (255, 255, 255),
             0.20,
             0.30,
-            (0x17, 0x18, 0x20),
-            (0x3f, 0x43, 0x50),
+            pal.text_primary,
+            muted_light,
             accents.0,
         )
     };

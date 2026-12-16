@@ -198,7 +198,7 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
         })
     };
 
-    let off = build_awake_flyout(&base, false);
+    let off = build_awake_flyout(&base, false, true);
     assert_eq!(selected(&off), vec![60]);
     assert!(!toggle_pressed(&off));
 
@@ -208,7 +208,7 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
         preset_minutes: Some(15),
         ..base
     };
-    let spec = build_awake_flyout(&timed, false);
+    let spec = build_awake_flyout(&timed, false, true);
     assert_eq!(selected(&spec), vec![15]);
     assert!(toggle_pressed(&spec));
 
@@ -217,7 +217,7 @@ fn flyout_highlights_the_running_preset_and_offers_extend_only_when_timed() {
         preset_minutes: Some(0),
         ..base
     };
-    let spec = build_awake_flyout(&forever, true);
+    let spec = build_awake_flyout(&forever, true, true);
     assert_eq!(selected(&spec), vec![0]);
     assert!(toggle_pressed(&spec));
 }

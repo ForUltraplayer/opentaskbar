@@ -186,23 +186,24 @@ impl WidgetRuntime {
         &self,
         display: &GitStatusDisplay,
         _settings: &DockSettings,
-        _is_dark: bool,
+        is_dark: bool,
     ) -> FlyoutSpec {
         use crate::flyout_detail::{gallery, gallery_spec};
         use opentaskbar_ui::flyout::{GalleryInk, GalleryItem, GallerySurface, GalleryText};
+        let tones = crate::flyout_detail::gallery_tones(is_dark);
         let status_summary = match display.changed_files {
             Some(0) => loc::t("GitStatusClean"),
             Some(count) => loc::t_fmt("GitStatusChangedFiles", &[&count.to_string()]),
             None => loc::t(display.state_key),
         };
         let status_ink = match display.changed_files {
-            Some(0) => GalleryInk::Tint((0x74, 0xe2, 0xc4)),
-            Some(_) => GalleryInk::Tint((0xff, 0xd1, 0x8a)),
+            Some(0) => GalleryInk::Tint(tones.mint),
+            Some(_) => GalleryInk::Tint(tones.amber),
             None => GalleryInk::Sub,
         };
         let mut items = vec![GalleryItem::Head {
             glyph: 0xe943,
-            tone: (0xa6, 0xcb, 0xff),
+            tone: tones.blue,
             title: display
                 .repository_name
                 .clone()

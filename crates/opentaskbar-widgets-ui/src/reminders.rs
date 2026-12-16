@@ -699,8 +699,9 @@ impl ReminderPanel {
         day: LocalDate,
         book: &ReminderBook,
         settings: &super::DockSettings,
-        _is_dark: bool,
+        is_dark: bool,
     ) -> Vec<FlyoutBlock> {
+        let tones = crate::flyout_detail::gallery_tones(is_dark);
         let use_24_hour = settings.clock_24_hour;
         let day_entries: Vec<&Reminder> = book.on_day(day).take(MAX_ROWS as usize).collect();
         let mut blocks = vec![
@@ -715,7 +716,7 @@ impl ReminderPanel {
             let meta = (entry.kind == EntryKind::Reminder)
                 .then(|| time_of_day_text(entry.at.minute, use_24_hour));
             blocks.push(FlyoutBlock::DayEntryRow {
-                accent: (0xff, 0xd1, 0x8a),
+                accent: tones.amber,
                 text: entry.text.clone(),
                 meta,
                 delete_id: ROW_DELETE_BASE + index as u32,
@@ -729,7 +730,7 @@ impl ReminderPanel {
                 button_id: QUICK_NOTE_ADD_ID,
                 button_label: loc::t("CalendarAddAction"),
                 button_glyph: None,
-                accent: Some((0xa6, 0xcb, 0xff)),
+                accent: Some(tones.blue),
             }),
             Mode::CreatingNote { text } => {
                 blocks.push(FlyoutBlock::TextInput {

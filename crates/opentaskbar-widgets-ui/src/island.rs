@@ -308,37 +308,13 @@ pub const fn weather_icon_glyph(kind: WeatherKind) -> u16 {
 /// Semantic accent color for weather glyphs (warm amber sun, cool sky rain, frost snow,
 /// slate cloud, amber storm) adapted for Dark and Light contrast.
 pub fn weather_icon_color(kind: WeatherKind, is_dark: bool) -> Rgb {
-    let pal = opentaskbar_design::palette(is_dark);
+    let pal = opentaskbar_design::active_palette(is_dark);
     match kind {
-        WeatherKind::Storm => pal.warning,
-        WeatherKind::Clear => {
-            if is_dark {
-                (0xf5, 0xb9, 0x52)
-            } else {
-                (0xd9, 0x77, 0x06)
-            }
-        }
-        WeatherKind::Rain => {
-            if is_dark {
-                (0x60, 0xa5, 0xfa)
-            } else {
-                (0x25, 0x63, 0xeb)
-            }
-        }
-        WeatherKind::Snow => {
-            if is_dark {
-                (0x93, 0xc5, 0xfd)
-            } else {
-                (0x02, 0x84, 0xc7)
-            }
-        }
-        WeatherKind::Cloudy => {
-            if is_dark {
-                (0x94, 0xa3, 0xb8)
-            } else {
-                (0x47, 0x55, 0x69)
-            }
-        }
+        // Warm sun and storm share the warning accent; precipitation reads as
+        // the themed sky blue and clouds as secondary ink.
+        WeatherKind::Storm | WeatherKind::Clear => pal.warning,
+        WeatherKind::Rain | WeatherKind::Snow => pal.widget_blue,
+        WeatherKind::Cloudy => pal.text_secondary,
     }
 }
 

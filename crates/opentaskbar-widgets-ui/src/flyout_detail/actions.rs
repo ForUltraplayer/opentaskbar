@@ -593,16 +593,11 @@ impl WidgetRuntime {
         let password_target = state.wifi_password_target.clone();
         let expanded_wifi = state.expanded_wifi.clone();
         let expanded_bt = state.expanded_bluetooth.clone();
+        let pal = opentaskbar_design::active_palette(is_dark);
         let tone_rgb = if wifi_focus {
-            if is_dark {
-                (0x74, 0xe2, 0xc4)
-            } else {
-                (0x0f, 0x76, 0x6e)
-            }
-        } else if is_dark {
-            (0xa6, 0xcb, 0xff)
+            pal.success
         } else {
-            (0x1d, 0x66, 0xd7)
+            pal.widget_blue
         };
         let mut blocks = vec![FlyoutBlock::RadioHeader {
             back_id: show_back.then_some(10),
@@ -840,15 +835,16 @@ impl WidgetRuntime {
     pub(crate) fn keyboard_flyout_spec(
         &self,
         layouts: &[(isize, String, String)],
-        _is_dark: bool,
+        is_dark: bool,
     ) -> FlyoutSpec {
         use opentaskbar_ui::flyout::{GalleryItem, GallerySurface};
         let gallery = crate::flyout_detail::gallery;
+        let tones = crate::flyout_detail::gallery_tones(is_dark);
         let mut spec = crate::flyout_detail::gallery_spec(GallerySurface::Neutral, 360.0);
         spec.blocks.push(gallery(
             GalleryItem::Head {
                 glyph: 0xe765,
-                tone: (0xa6, 0xcb, 0xff),
+                tone: tones.blue,
                 title: loc::t("WidgetKeyboardLayout"),
                 right: None,
                 select: None,
@@ -1048,7 +1044,7 @@ impl WidgetRuntime {
 
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
             let mut state = crate::developer::DeveloperFlyoutState::default();
-            let init = crate::developer::flyout_with_state(widget, settings, state);
+            let init = crate::developer::flyout_with_state(widget, settings, state, is_dark);
             show_live!(id, init, |ev| match ev {
                 LiveEvent::Click(action_id) => {
                     match crate::developer::handle_flyout_click(
@@ -1061,17 +1057,17 @@ impl WidgetRuntime {
                         crate::developer::DeveloperClickOutcome::RefreshFeed => {
                             crate::developer::request_refresh(widget);
                             LiveOutcome::Update(crate::developer::flyout_with_state(
-                                widget, settings, state,
+                                widget, settings, state, is_dark,
                             ))
                         }
                         crate::developer::DeveloperClickOutcome::Refresh
                         | crate::developer::DeveloperClickOutcome::None => LiveOutcome::Update(
-                            crate::developer::flyout_with_state(widget, settings, state),
+                            crate::developer::flyout_with_state(widget, settings, state, is_dark),
                         ),
                     }
                 }
                 _ => LiveOutcome::Update(crate::developer::flyout_with_state(
-                    widget, settings, state,
+                    widget, settings, state, is_dark,
                 )),
             });
             return false;
@@ -1112,16 +1108,26 @@ impl WidgetRuntime {
             flyout::set_next_live_update_handle(Some(handle));
             let mut view = AnalyticsFlyoutView::default();
             self.refresh_analytics_period(analytics.id, view.period, settings, false);
-            let init = self.build_analytics_spec_for(analytics.id, settings, view);
+            let init = self.build_analytics_spec_for(analytics.id, settings, view, is_dark);
             show_live!(analytics.id, init, |ev| match ev {
                 LiveEvent::Click(1) => {
                     self.refresh_analytics_provider(analytics.id, settings, true);
                     self.refresh_analytics_period(analytics.id, view.period, settings, true);
-                    LiveOutcome::Update(self.build_analytics_spec_for(analytics.id, settings, view))
+                    LiveOutcome::Update(self.build_analytics_spec_for(
+                        analytics.id,
+                        settings,
+                        view,
+                        is_dark,
+                    ))
                 }
                 LiveEvent::Click(action_id) if view.click(action_id) => {
                     self.refresh_analytics_period(analytics.id, view.period, settings, false);
-                    LiveOutcome::Update(self.build_analytics_spec_for(analytics.id, settings, view))
+                    LiveOutcome::Update(self.build_analytics_spec_for(
+                        analytics.id,
+                        settings,
+                        view,
+                        is_dark,
+                    ))
                 }
                 LiveEvent::Click(2) => {
                     let url = telemetry::analytics_dashboard_url(analytics.id, settings);
@@ -1134,8 +1140,12 @@ impl WidgetRuntime {
                     self.open_settings_for_widget(analytics.id);
                     LiveOutcome::Close
                 }
-                _ =>
-                    LiveOutcome::Update(self.build_analytics_spec_for(analytics.id, settings, view)),
+                _ => LiveOutcome::Update(self.build_analytics_spec_for(
+                    analytics.id,
+                    settings,
+                    view,
+                    is_dark
+                )),
             });
             if let Ok(mut slot) = self.analytics_live_update.lock() {
                 *slot = None;
@@ -2566,7 +2576,7 @@ impl WidgetRuntime {
                     *slot = Some(handle.clone());
                 }
                 flyout::set_next_live_update_handle(Some(handle));
-                let init = self.prayer_flyout_for(background_id, settings);
+                let init = self.prayer_flyout_for(background_id, settings, is_dark);
                 show_live!("prayer", init, |ev| match ev {
                     LiveEvent::Click(2) => {
                         self.open_settings_for_widget("prayer");
@@ -2574,9 +2584,17 @@ impl WidgetRuntime {
                     }
                     LiveEvent::Click(1) => {
                         self.request_prayer_manual_refresh_for(background_id, settings);
-                        LiveOutcome::Update(self.prayer_flyout_for(background_id, settings))
+                        LiveOutcome::Update(self.prayer_flyout_for(
+                            background_id,
+                            settings,
+                            is_dark,
+                        ))
                     }
-                    _ => LiveOutcome::Update(self.prayer_flyout_for(background_id, settings)),
+                    _ => LiveOutcome::Update(self.prayer_flyout_for(
+                        background_id,
+                        settings,
+                        is_dark
+                    )),
                 });
                 if let Ok(mut slot) = self.prayer_live_update.lock() {
                     *slot = None;
@@ -2851,7 +2869,7 @@ impl WidgetRuntime {
                 let update = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(update.clone()));
                 load_mixer_icons(update);
-                let init = self.build_audio_mixer_spec();
+                let init = self.build_audio_mixer_spec(is_dark);
                 let audio_options = options.with_wheel_any_slider(0.05).with_background_events();
                 flyout::show_flyout_live_with_options(
                     "audio",
@@ -2863,9 +2881,9 @@ impl WidgetRuntime {
                     border,
                     audio_options,
                     |ev| match ev {
-                        LiveEvent::Update => {
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
-                        }
+                        LiveEvent::Update => LiveOutcome::Update(
+                            self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                        ),
                         LiveEvent::Background => {
                             self.background_refresh(background_id, settings, is_dark, refresh_all);
                             LiveOutcome::Unchanged
@@ -2873,24 +2891,34 @@ impl WidgetRuntime {
                         LiveEvent::Click(1) => {
                             toggle_audio_mute();
                             (self.audio_vol, self.audio_muted) = get_audio_state();
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Slider { id: 2, ratio } => {
                             set_audio_volume((ratio * 100.0).round() as u32);
                             (self.audio_vol, self.audio_muted) = get_audio_state();
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::SliderEnd { id: 2 } => {
                             play_volume_feedback();
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Click(3) => {
                             telemetry::toggle_mic_mute();
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Slider { id: 4, ratio } => {
                             telemetry::set_mic_volume((ratio * 100.0).round() as u32);
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Wheel { id, step, delta } => {
                             if id == 2 {
@@ -2925,7 +2953,9 @@ impl WidgetRuntime {
                                     set_app_vol(idx, next);
                                 }
                             }
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Click(id @ (6 | 7)) => {
                             let input = id == 7;
@@ -2934,7 +2964,9 @@ impl WidgetRuntime {
                             } else {
                                 Some(input)
                             };
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Click(5) => {
                             pins::launch("ms-settings:sound".to_owned());
@@ -2943,11 +2975,15 @@ impl WidgetRuntime {
                         // Per-app mixers from diagnostics (ids 100..199).
                         LiveEvent::Click(id) if (100..200).contains(&id) && id % 2 == 0 => {
                             toggle_app_mute(((id - 100) / 2) as usize);
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
                             set_app_vol(((id - 101) / 2) as usize, ratio);
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         LiveEvent::SliderEnd { id } if id == 4 || is_app_slider(id, 101..200) => {
                             LiveOutcome::KeepOpen
@@ -2963,7 +2999,9 @@ impl WidgetRuntime {
                                 opentaskbar_platform::core_audio::set_default_device(device_id);
                             }
                             picker = None;
-                            LiveOutcome::Update(self.build_audio_mixer_spec_with_picker(picker))
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, picker),
+                            )
                         }
                         _ => LiveOutcome::Close,
                     },
@@ -3592,9 +3630,9 @@ impl WidgetRuntime {
                 }
             }
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
-                let init = Self::build_period_progress_spec(id);
+                let init = Self::build_period_progress_spec(id, is_dark);
                 show_live!(id, init, |_ev| LiveOutcome::Update(
-                    Self::build_period_progress_spec(id)
+                    Self::build_period_progress_spec(id, is_dark)
                 ));
             }
             // `FocusWidget.BuildFocusFlyout` — Break phase + session number + pulse.
@@ -3606,6 +3644,7 @@ impl WidgetRuntime {
                     awake::build_awake_flyout(
                         &runtime.awake.snapshot(settings, Instant::now()),
                         menu_open,
+                        is_dark,
                     )
                 };
                 let init = build(self, settings, menu_open);
@@ -3740,12 +3779,12 @@ impl WidgetRuntime {
             // Exact `TimedWidgetPanel.xaml` Stopwatch (live Lap / Start / Pause / Reset)
             "stopwatch" => {
                 self.tick_timers(settings);
-                let init = self.build_stopwatch_spec();
+                let init = self.build_stopwatch_spec(is_dark);
                 show_live!("stopwatch", init, |ev| match ev {
                     LiveEvent::Click(1) => {
                         self.tick_timers(settings);
                         self.stopwatch_running = !self.stopwatch_running;
-                        LiveOutcome::Update(self.build_stopwatch_spec())
+                        LiveOutcome::Update(self.build_stopwatch_spec(is_dark))
                     }
                     LiveEvent::Click(2) => {
                         self.tick_timers(settings);
@@ -3759,7 +3798,7 @@ impl WidgetRuntime {
                             self.stopwatch_debt_secs = 0.0;
                             self.stopwatch_laps.clear();
                         }
-                        LiveOutcome::Update(self.build_stopwatch_spec())
+                        LiveOutcome::Update(self.build_stopwatch_spec(is_dark))
                     }
                     LiveEvent::Click(3) => {
                         self.tick_timers(settings);
@@ -3775,7 +3814,7 @@ impl WidgetRuntime {
                                     .push((self.stopwatch_secs, self.stopwatch_cs));
                             }
                         }
-                        LiveOutcome::Update(self.build_stopwatch_spec())
+                        LiveOutcome::Update(self.build_stopwatch_spec(is_dark))
                     }
                     LiveEvent::Update => {
                         self.tick_timers(settings);
@@ -3787,7 +3826,7 @@ impl WidgetRuntime {
             // Exact `TimedWidgetPanel.xaml` Countdown (live 5/10/15/30 presets + Start/Pause/Reset)
             "countdown" => {
                 self.tick_timers(settings);
-                let init = self.build_countdown_spec();
+                let init = self.build_countdown_spec(is_dark);
                 show_live!("countdown", init, |ev| match ev {
                     LiveEvent::Click(1) => {
                         self.tick_timers(settings);
@@ -3796,7 +3835,7 @@ impl WidgetRuntime {
                         {
                             self.countdown_running = !self.countdown_running;
                         }
-                        LiveOutcome::Update(self.build_countdown_spec())
+                        LiveOutcome::Update(self.build_countdown_spec(is_dark))
                     }
                     LiveEvent::Click(2) => {
                         self.tick_timers(settings);
@@ -3804,7 +3843,7 @@ impl WidgetRuntime {
                         self.countdown_remaining_secs = self.countdown_total_secs;
                         self.countdown_duration_draft = None;
                         self.countdown_duration_invalid = false;
-                        LiveOutcome::Update(self.build_countdown_spec())
+                        LiveOutcome::Update(self.build_countdown_spec(is_dark))
                     }
                     LiveEvent::Click(mins @ (5 | 10 | 15 | 30)) => {
                         self.tick_timers(settings);
@@ -3813,7 +3852,7 @@ impl WidgetRuntime {
                         self.countdown_running = false;
                         self.countdown_duration_draft = None;
                         self.countdown_duration_invalid = false;
-                        LiveOutcome::Update(self.build_countdown_spec())
+                        LiveOutcome::Update(self.build_countdown_spec(is_dark))
                     }
                     // Custom duration with 1-1440 minute validation.
                     LiveEvent::TextChange { id: 50, text }
@@ -3832,7 +3871,7 @@ impl WidgetRuntime {
                                 self.countdown_duration_invalid = true;
                             }
                         }
-                        LiveOutcome::Update(self.build_countdown_spec())
+                        LiveOutcome::Update(self.build_countdown_spec(is_dark))
                     }
                     LiveEvent::Update => {
                         self.tick_timers(settings);
@@ -4073,11 +4112,7 @@ impl WidgetRuntime {
                 );
                 let build_qs_home = |runtime: &Self, qs_settings: &DockSettings| {
                     let mic_muted = telemetry::get_mic_state().is_some_and(|(_, muted)| muted);
-                    let blue = if is_dark {
-                        (0xa6, 0xcb, 0xff)
-                    } else {
-                        opentaskbar_design::active_palette(false).widget_blue
-                    };
+                    let blue = opentaskbar_design::active_palette(is_dark).widget_blue;
                     let snap = runtime.brightness.snapshot();
                     let primary_mon = snap
                         .monitors
@@ -4223,7 +4258,9 @@ impl WidgetRuntime {
                             NetworkPickerFocus::Bluetooth,
                             true,
                         ),
-                        QsView::Audio => runtime.build_audio_mixer_spec_with_picker(picker),
+                        QsView::Audio => {
+                            runtime.build_audio_mixer_spec_with_picker(is_dark, picker)
+                        }
                     };
                 flyout::show_flyout_live_with_options(
                     "quicksettings",
@@ -4529,31 +4566,31 @@ impl WidgetRuntime {
                         (QsView::Audio, LiveEvent::Click(1)) => {
                             toggle_audio_mute();
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::Slider { id: 2, ratio }) => {
                             set_audio_volume((ratio * 100.0).round() as u32);
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::SliderEnd { id: 2 }) => {
                             play_volume_feedback();
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::Click(3)) => {
                             telemetry::toggle_mic_mute();
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::Slider { id: 4, ratio }) => {
                             telemetry::set_mic_volume((ratio * 100.0).round() as u32);
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::Click(id @ (6 | 7))) => {
@@ -4564,7 +4601,7 @@ impl WidgetRuntime {
                                 Some(input)
                             };
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::Click(id))
@@ -4572,7 +4609,7 @@ impl WidgetRuntime {
                         {
                             toggle_app_mute(((id - 100) / 2) as usize);
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::Slider { id, ratio })
@@ -4580,7 +4617,7 @@ impl WidgetRuntime {
                         {
                             set_app_vol(((id - 101) / 2) as usize, ratio);
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         (QsView::Audio, LiveEvent::SliderEnd { id })
@@ -4599,7 +4636,7 @@ impl WidgetRuntime {
                             }
                             audio_picker = None;
                             LiveOutcome::Update(
-                                self.build_audio_mixer_spec_with_picker(audio_picker),
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
                         }
                         _ => LiveOutcome::Close,

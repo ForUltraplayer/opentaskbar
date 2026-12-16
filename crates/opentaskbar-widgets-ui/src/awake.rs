@@ -350,14 +350,7 @@ pub fn status_badge(snapshot: &AwakeSnapshot) -> String {
 
 /// Mood accent used for the flyout icon well; AA-legible on both themes.
 pub fn mood_accent(mood: CaffeineMood, is_dark: bool) -> Rgb {
-    match (mood, is_dark) {
-        (CaffeineMood::Off, true) => (0xa5, 0xb4, 0xcb),
-        (CaffeineMood::Off, false) => (0x47, 0x55, 0x69),
-        (CaffeineMood::ActiveTimed, true) => (0xfb, 0xbf, 0x24),
-        (CaffeineMood::ActiveTimed, false) => (0x92, 0x40, 0x0e),
-        (CaffeineMood::ActiveIndefinite, true) => opentaskbar_design::DARK.danger,
-        (CaffeineMood::ActiveIndefinite, false) => opentaskbar_design::LIGHT.danger,
-    }
+    chip_icon_color(mood, is_dark)
 }
 
 /// Display and system telemetry tiles: `(label, value)` pairs.
@@ -391,7 +384,7 @@ pub fn status_tiles(snapshot: &AwakeSnapshot) -> Vec<(String, String)> {
     ]
 }
 
-pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool) -> FlyoutSpec {
+pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bool) -> FlyoutSpec {
     use crate::flyout_detail::{gallery, gallery_spec};
     use opentaskbar_ui::flyout::{GalleryItem, GallerySelect, GallerySurface};
     let active = snapshot.mood.is_active();
@@ -418,7 +411,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool) -> FlyoutSp
     spec.blocks.push(gallery(
         GalleryItem::Head {
             glyph: 0xe7e8,
-            tone: (0xa6, 0xcb, 0xff),
+            tone: crate::flyout_detail::gallery_tones(is_dark).blue,
             title: loc::t("WidgetAwake"),
             right: None,
             select: None,

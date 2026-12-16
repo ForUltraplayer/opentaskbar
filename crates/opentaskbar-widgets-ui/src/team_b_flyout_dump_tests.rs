@@ -119,7 +119,7 @@ fn build_fixture_prayer_spec() -> FlyoutSpec {
     if let Ok(mut guard) = runtime.prayer.lock() {
         guard.cache = Some(cache);
     }
-    runtime.prayer_flyout_for("prayer", &settings)
+    runtime.prayer_flyout_for("prayer", &settings, true)
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn team_b_countdown_validation_and_finish_state() {
         countdown_running: false,
         ..Default::default()
     };
-    let finished = runtime.build_countdown_spec();
+    let finished = runtime.build_countdown_spec(true);
     let start_disabled = finished.blocks.iter().find_map(|b| match b {
         FlyoutBlock::ButtonBar(btns) => btns.first().map(|btn| btn.disabled),
         _ => None,
@@ -213,7 +213,7 @@ fn team_b_countdown_validation_and_finish_state() {
     runtime.countdown_remaining_secs = 15 * 60;
     runtime.countdown_duration_invalid = true;
     runtime.countdown_duration_draft = Some("9999".to_owned());
-    let invalid = runtime.build_countdown_spec();
+    let invalid = runtime.build_countdown_spec(true);
     let invalid_disabled = invalid.blocks.iter().find_map(|b| match b {
         FlyoutBlock::ButtonBar(btns) => btns.first().map(|btn| btn.disabled),
         _ => None,
@@ -248,20 +248,20 @@ fn team_b_all_11_panels_render_native_bgra_offscreen() {
         countdown_remaining_secs: 15 * 60,
         ..Default::default()
     };
-    let countdown_spec = runtime.build_countdown_spec();
+    let countdown_spec = runtime.build_countdown_spec(true);
     runtime.stopwatch_secs = 18;
     runtime.stopwatch_cs = 45;
     runtime.stopwatch_laps = vec![(8, 20), (18, 45)];
-    let stopwatch_spec = runtime.build_stopwatch_spec();
+    let stopwatch_spec = runtime.build_stopwatch_spec(true);
 
     let day_spec =
-        WidgetRuntime::build_period_progress_spec_at("dayprogress", 2026, 12, 15, 14, 30);
+        WidgetRuntime::build_period_progress_spec_at("dayprogress", 2026, 12, 15, 14, 30, true);
     let week_spec =
-        WidgetRuntime::build_period_progress_spec_at("weekprogress", 2026, 12, 15, 14, 30);
+        WidgetRuntime::build_period_progress_spec_at("weekprogress", 2026, 12, 15, 14, 30, true);
     let month_spec =
-        WidgetRuntime::build_period_progress_spec_at("monthprogress", 2026, 12, 15, 14, 30);
+        WidgetRuntime::build_period_progress_spec_at("monthprogress", 2026, 12, 15, 14, 30, true);
     let year_spec =
-        WidgetRuntime::build_period_progress_spec_at("yearprogress", 2026, 12, 15, 14, 30);
+        WidgetRuntime::build_period_progress_spec_at("yearprogress", 2026, 12, 15, 14, 30, true);
     let prayer_spec = build_fixture_prayer_spec();
 
     let dir = isolated_temp_dir("render");
@@ -528,6 +528,7 @@ fn dump_service_panels(dir: &std::path::Path) {
         },
         crate::developer::DeveloperFlyoutState::default(),
         &mut heat_blocks,
+        crate::flyout_detail::gallery_tones(true),
     );
     let heat = FlyoutSpec {
         atmosphere: None,
@@ -566,7 +567,7 @@ fn dump_service_panels(dir: &std::path::Path) {
     save_spec_png(
         dir,
         "awake.png",
-        &crate::awake::build_awake_flyout(&awake, false),
+        &crate::awake::build_awake_flyout(&awake, false, true),
         true,
     );
 
@@ -658,7 +659,7 @@ fn dump_gallery_parity_pngs() {
     save_spec_png(
         &out_dir,
         "countdown.png",
-        &runtime.build_countdown_spec(),
+        &runtime.build_countdown_spec(true),
         true,
     );
 
@@ -670,7 +671,7 @@ fn dump_gallery_parity_pngs() {
     save_spec_png(
         &out_dir,
         "stopwatch.png",
-        &runtime.build_stopwatch_spec(),
+        &runtime.build_stopwatch_spec(true),
         true,
     );
 
@@ -738,31 +739,31 @@ fn dump_gallery_parity_pngs() {
     save_spec_png(
         &out_dir,
         "dayprogress.png",
-        &WidgetRuntime::build_period_progress_spec_at("dayprogress", 2026, 12, 15, 14, 30),
+        &WidgetRuntime::build_period_progress_spec_at("dayprogress", 2026, 12, 15, 14, 30, true),
         true,
     );
     save_spec_png(
         &out_dir,
         "dayprogress-night.png",
-        &WidgetRuntime::build_period_progress_spec_at("dayprogress", 2026, 12, 15, 22, 15),
+        &WidgetRuntime::build_period_progress_spec_at("dayprogress", 2026, 12, 15, 22, 15, true),
         true,
     );
     save_spec_png(
         &out_dir,
         "weekprogress.png",
-        &WidgetRuntime::build_period_progress_spec_at("weekprogress", 2026, 12, 15, 14, 30),
+        &WidgetRuntime::build_period_progress_spec_at("weekprogress", 2026, 12, 15, 14, 30, true),
         true,
     );
     save_spec_png(
         &out_dir,
         "monthprogress.png",
-        &WidgetRuntime::build_period_progress_spec_at("monthprogress", 2026, 12, 15, 14, 30),
+        &WidgetRuntime::build_period_progress_spec_at("monthprogress", 2026, 12, 15, 14, 30, true),
         true,
     );
     save_spec_png(
         &out_dir,
         "yearprogress.png",
-        &WidgetRuntime::build_period_progress_spec_at("yearprogress", 2026, 12, 15, 14, 30),
+        &WidgetRuntime::build_period_progress_spec_at("yearprogress", 2026, 12, 15, 14, 30, true),
         true,
     );
 

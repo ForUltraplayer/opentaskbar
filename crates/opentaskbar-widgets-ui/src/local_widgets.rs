@@ -269,14 +269,14 @@ pub struct FileDropAddSummary {
 pub fn quick_notes_spec(
     store: &LocalWidgetStore,
     view: &QuickNotesView,
-    _is_dark: bool,
+    is_dark: bool,
 ) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetQuickNotes", NOTE_RETRY_ID);
     }
     let data = store.data();
     let notes = data.map(ordered_notes).unwrap_or_default();
-    let amber = (0xff, 0xd1, 0x8a);
+    let amber = crate::flyout_detail::gallery_tones(is_dark).amber;
     let selected_idx = view
         .selected_id
         .and_then(|id| notes.iter().position(|note| note.id == id));
@@ -367,7 +367,7 @@ pub fn quick_notes_spec(
     }
 }
 
-pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> FlyoutSpec {
+pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetTodo", TASK_RETRY_ID);
     }
@@ -379,7 +379,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, _is_dark: bool) -> F
     } else {
         completed as f32 / total as f32
     };
-    let mint = (0x74, 0xe2, 0xc4);
+    let mint = crate::flyout_detail::gallery_tones(is_dark).mint;
 
     let mut blocks = vec![
         FlyoutBlock::HeaderBar {
@@ -461,11 +461,7 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
     }
     let data = store.data();
     let entries = data.map(ordered_file_drop_entries).unwrap_or_default();
-    let blue = if is_dark {
-        (0xa6, 0xcb, 0xff)
-    } else {
-        opentaskbar_design::active_palette(false).widget_blue
-    };
+    let blue = opentaskbar_design::active_palette(is_dark).widget_blue;
     let mut blocks = vec![
         FlyoutBlock::PanelHeader {
             glyph: 0xE8B7,
@@ -775,11 +771,7 @@ pub fn clipboard_history_spec(
         view.clear_cache();
         return failed_store_spec("WidgetClipboard", CLIPBOARD_RETRY_ID);
     }
-    let blue = if is_dark {
-        (0xa6, 0xcb, 0xff)
-    } else {
-        opentaskbar_design::active_palette(false).widget_blue
-    };
+    let blue = opentaskbar_design::active_palette(is_dark).widget_blue;
     let entries = store
         .data()
         .map(ordered_clipboard_entries)

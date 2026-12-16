@@ -252,11 +252,12 @@ impl WidgetRuntime {
             };
         let state_follows = display.accounts.is_empty() || display.stale;
         let tail = if state_follows { 16.0 } else { 0.0 };
+        let tones = crate::flyout_detail::gallery_tones(is_dark);
         let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
         spec.blocks.push(gallery(
             GalleryItem::Head {
                 glyph: 0xe715,
-                tone: (0xa6, 0xcb, 0xff),
+                tone: tones.blue,
                 title: loc::t("EmailInboxFolder"),
                 right: None,
                 select: None,
@@ -308,7 +309,7 @@ impl WidgetRuntime {
                 action_label: Some(loc::t("FlyoutRetry")),
             });
         }
-        let _ = (settings, is_dark);
+        let _ = settings;
         spec
     }
 }

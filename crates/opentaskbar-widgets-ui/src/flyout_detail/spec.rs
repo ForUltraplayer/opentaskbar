@@ -68,19 +68,40 @@ fn analytics_date_label(raw: &str) -> String {
     }
 }
 
-const GALLERY_MINT: (u8, u8, u8) = (0x74, 0xe2, 0xc4);
-const GALLERY_RED: (u8, u8, u8) = (0xff, 0xac, 0xa5);
-const GALLERY_BLUE: (u8, u8, u8) = (0xa6, 0xcb, 0xff);
+/// Symbolic accent tones every flyout builder shares, resolved from the active
+/// palette so theme packs, editor overrides and the Windows accent reach them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GalleryTones {
+    pub blue: Rgb,
+    pub mint: Rgb,
+    pub amber: Rgb,
+    pub red: Rgb,
+}
 
-fn trend_ink(has_change: bool, positive: bool) -> GalleryInk {
-    match (has_change, positive) {
-        (false, _) => GalleryInk::Sub,
-        (true, true) => GalleryInk::Tint(GALLERY_MINT),
-        (true, false) => GalleryInk::Tint(GALLERY_RED),
+pub(crate) fn gallery_tones(is_dark: bool) -> GalleryTones {
+    let pal = opentaskbar_design::active_palette(is_dark);
+    GalleryTones {
+        blue: pal.widget_blue,
+        mint: pal.success,
+        amber: pal.warning,
+        red: pal.danger_fg,
     }
 }
 
-fn quote_line(value: Option<&String>, change: Option<&String>, positive: bool) -> GalleryItem {
+fn trend_ink(tones: GalleryTones, has_change: bool, positive: bool) -> GalleryInk {
+    match (has_change, positive) {
+        (false, _) => GalleryInk::Sub,
+        (true, true) => GalleryInk::Tint(tones.mint),
+        (true, false) => GalleryInk::Tint(tones.red),
+    }
+}
+
+fn quote_line(
+    tones: GalleryTones,
+    value: Option<&String>,
+    change: Option<&String>,
+    positive: bool,
+) -> GalleryItem {
     GalleryItem::Spread {
         left: GalleryText::new(
             value.cloned().unwrap_or_else(|| "—".to_owned()),
@@ -88,18 +109,23 @@ fn quote_line(value: Option<&String>, change: Option<&String>, positive: bool) -
             true,
             GalleryInk::Text,
         ),
-        right: change
-            .as_ref()
-            .map(|text| GalleryText::new(text.to_owned(), 14.0, true, trend_ink(true, positive))),
+        right: change.as_ref().map(|text| {
+            GalleryText::new(
+                text.to_owned(),
+                14.0,
+                true,
+                trend_ink(tones, true, positive),
+            )
+        }),
         height: 35.0,
     }
 }
 
-fn chart_color(has_change: bool, positive: bool) -> (u8, u8, u8) {
+fn chart_color(tones: GalleryTones, has_change: bool, positive: bool) -> (u8, u8, u8) {
     if has_change && !positive {
-        GALLERY_RED
+        tones.red
     } else {
-        GALLERY_MINT
+        tones.mint
     }
 }
 
@@ -241,17 +267,18 @@ impl WidgetRuntime {
 
     pub fn stock_market_spec_with_mode(
         display: &StockMarketDisplay,
-        _is_dark: bool,
+        is_dark: bool,
         show_candles: bool,
     ) -> FlyoutSpec {
         use opentaskbar_core::settings::StockMarketPeriod;
+        let tones = gallery_tones(is_dark);
         let mut spec = gallery_spec(GallerySurface::Neutral, 380.0);
         let has_change = display.change.is_some();
         spec.blocks.push(gallery(
             GalleryItem::Market {
                 badge: Some(GalleryBadge::Glyph {
                     glyph: 0xe9d2,
-                    tone: chart_color(has_change, display.change_positive),
+                    tone: chart_color(tones, has_change, display.change_positive),
                 }),
                 title: display.symbol.clone(),
                 title_size: 14.0,
@@ -295,7 +322,7 @@ impl WidgetRuntime {
                         change.clone(),
                         14.0,
                         true,
-                        trend_ink(true, display.change_positive),
+                        trend_ink(tones, true, display.change_positive),
                     )
                 }),
                 height: 20.3,
@@ -329,7 +356,7 @@ impl WidgetRuntime {
             spec.blocks.push(gallery(
                 GalleryItem::Area {
                     values: candles.iter().map(|(_, _, _, close)| *close).collect(),
-                    color: chart_color(has_change, display.change_positive),
+                    color: chart_color(tones, has_change, display.change_positive),
                 },
                 chart_gap,
             ));
@@ -374,9 +401,10 @@ impl WidgetRuntime {
 
     pub fn crypto_spec_with_period(
         display: &CryptoDisplay,
-        _is_dark: bool,
+        is_dark: bool,
         _period_hours: u32,
     ) -> FlyoutSpec {
+        let tones = gallery_tones(is_dark);
         let mut spec = gallery_spec(GallerySurface::Neutral, 344.0);
         let badge = match display.symbol.as_str() {
             "BTC" => GalleryBadge::Coin {
@@ -414,6 +442,7 @@ impl WidgetRuntime {
         ));
         spec.blocks.push(gallery(
             quote_line(
+                tones,
                 display.price.as_ref(),
                 display.change.as_ref(),
                 display.change_positive,
@@ -431,6 +460,7 @@ impl WidgetRuntime {
                     symbol: asset.symbol.clone(),
                     price: asset.price.clone().unwrap_or_else(|| "—".to_owned()),
                     change_ink: trend_ink(
+                        tones,
                         !change.is_empty(),
                         !change.starts_with(['-', '\u{2212}']) && !change.contains('\u{2212}'),
                     ),
@@ -441,7 +471,7 @@ impl WidgetRuntime {
         spec.blocks.push(gallery(
             GalleryItem::Area {
                 values: samples(&display.history),
-                color: chart_color(display.change.is_some(), display.change_positive),
+                color: chart_color(tones, display.change.is_some(), display.change_positive),
             },
             if quotes.is_empty() && !state_follows {
                 0.0
@@ -491,9 +521,10 @@ impl WidgetRuntime {
 
     pub fn currency_spec_with_converter(
         display: &CurrencyDisplay,
-        _is_dark: bool,
+        is_dark: bool,
         amount_text: &str,
     ) -> FlyoutSpec {
+        let tones = gallery_tones(is_dark);
         let mut spec = gallery_spec(GallerySurface::Neutral, 356.0);
         spec.blocks.push(gallery(
             GalleryItem::Spread {
@@ -508,6 +539,7 @@ impl WidgetRuntime {
         ));
         spec.blocks.push(gallery(
             quote_line(
+                tones,
                 display.rate.as_ref(),
                 display.change.as_ref(),
                 display.change_positive,
@@ -517,7 +549,7 @@ impl WidgetRuntime {
         spec.blocks.push(gallery(
             GalleryItem::Area {
                 values: samples(&display.history),
-                color: chart_color(display.change.is_some(), display.change_positive),
+                color: chart_color(tones, display.change.is_some(), display.change_positive),
             },
             16.0,
         ));
@@ -575,7 +607,7 @@ impl WidgetRuntime {
     pub fn weather_spec(
         snap: &telemetry::WeatherCache,
         settings: &DockSettings,
-        _is_dark: bool,
+        is_dark: bool,
     ) -> FlyoutSpec {
         let dash_or = |s: &str| {
             if s.is_empty() {
@@ -614,6 +646,7 @@ impl WidgetRuntime {
             )
         });
         let mut spec = gallery_spec(GallerySurface::Weather, 328.0);
+        let tones = gallery_tones(is_dark);
         spec.atmosphere = atmosphere;
         let (location, caption) = if city.is_empty() {
             (loc::t("WidgetWeather"), None)
@@ -623,7 +656,7 @@ impl WidgetRuntime {
         spec.blocks.push(gallery(
             GalleryItem::Head {
                 glyph: 0xe81d,
-                tone: GALLERY_BLUE,
+                tone: tones.blue,
                 title: location,
                 right: caption,
                 select: None,
@@ -733,8 +766,13 @@ impl WidgetRuntime {
         spec
     }
 
-    pub(crate) fn prayer_flyout_for(&self, id: &str, settings: &DockSettings) -> FlyoutSpec {
-        let amber = (0xff, 0xd1, 0x8a);
+    pub(crate) fn prayer_flyout_for(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        let amber = gallery_tones(is_dark).amber;
         let mut blocks = vec![FlyoutBlock::HeaderBar {
             glyph: 0xE708,
             glyph_color: amber,
@@ -1266,11 +1304,16 @@ impl WidgetRuntime {
         }
     }
 
-    pub fn build_audio_mixer_spec(&self) -> FlyoutSpec {
-        self.build_audio_mixer_spec_with_picker(None)
+    pub fn build_audio_mixer_spec(&self, is_dark: bool) -> FlyoutSpec {
+        self.build_audio_mixer_spec_with_picker(is_dark, None)
     }
 
-    pub fn build_audio_mixer_spec_with_picker(&self, picker: Option<bool>) -> FlyoutSpec {
+    pub fn build_audio_mixer_spec_with_picker(
+        &self,
+        is_dark: bool,
+        picker: Option<bool>,
+    ) -> FlyoutSpec {
+        let tones = gallery_tones(is_dark);
         let (out_vol, out_muted) = get_audio_state();
         let out_name =
             telemetry::default_audio_device_name(false).unwrap_or_else(|| loc::t("Speakers"));
@@ -1282,7 +1325,7 @@ impl WidgetRuntime {
         let mut blocks = vec![
             FlyoutBlock::PanelHeader {
                 glyph: 0xE767,
-                glyph_color: (0xa6, 0xcb, 0xff),
+                glyph_color: tones.blue,
                 title: loc::t("AudioMixerTitle"),
                 subtitle: None,
                 action_id: None,
@@ -1398,11 +1441,11 @@ impl WidgetRuntime {
         }
     }
 
-    pub fn build_stopwatch_spec(&self) -> FlyoutSpec {
+    pub fn build_stopwatch_spec(&self, is_dark: bool) -> FlyoutSpec {
         let elapsed_total_cs =
             self.stopwatch_secs.saturating_mul(100) + u64::from(self.stopwatch_cs);
         let has_elapsed = elapsed_total_cs > 0;
-        let blue = (0xa6, 0xcb, 0xff);
+        let blue = gallery_tones(is_dark).blue;
         let decimal = locale_decimal_sep();
         let whole = format_mm_secs(self.stopwatch_secs);
         let fraction = format!("{decimal}{:02}", self.stopwatch_cs);
@@ -1504,14 +1547,14 @@ impl WidgetRuntime {
         }
     }
 
-    pub fn build_countdown_spec(&self) -> FlyoutSpec {
+    pub fn build_countdown_spec(&self, is_dark: bool) -> FlyoutSpec {
         let ratio = if self.countdown_total_secs > 0 {
             (self.countdown_remaining_secs as f32 / self.countdown_total_secs as f32)
                 .clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let blue = (0xa6, 0xcb, 0xff);
+        let blue = gallery_tones(is_dark).blue;
         let mins = (self.countdown_total_secs / 60).max(1);
         let finished = self.countdown_remaining_secs == 0 && !self.countdown_running;
         let paused = !self.countdown_running
@@ -1584,7 +1627,7 @@ impl WidgetRuntime {
 
     /// Period progress flyout for `dayprogress`, `weekprogress`, `monthprogress`,
     /// or `yearprogress`, matching the four distinct designs in the gallery.
-    pub fn build_period_progress_spec(canonical_id: &str) -> FlyoutSpec {
+    pub fn build_period_progress_spec(canonical_id: &str, is_dark: bool) -> FlyoutSpec {
         let info = telemetry::local_clock_info();
         Self::build_period_progress_spec_at(
             canonical_id,
@@ -1593,6 +1636,7 @@ impl WidgetRuntime {
             info.day,
             info.hour,
             info.minute,
+            is_dark,
         )
     }
 
@@ -1604,8 +1648,10 @@ impl WidgetRuntime {
         day: u32,
         hour: u32,
         minute: u32,
+        is_dark: bool,
     ) -> FlyoutSpec {
         let lang = loc::language();
+        let tones = gallery_tones(is_dark);
         let elapsed_mins = hour * 60 + minute;
         let day_ratio = (elapsed_mins as f32 / 1440.0).clamp(0.0, 1.0);
         let fmt_days = |n: u32| loc::t_fmt("PeriodDaysValue", &[&n.to_string()]);
@@ -1620,7 +1666,7 @@ impl WidgetRuntime {
 
         match canonical_id {
             "weekprogress" => {
-                let mint = (0x74, 0xe2, 0xc4);
+                let mint = tones.mint;
                 let today_num =
                     opentaskbar_core::days_from_civil(year.into(), month.into(), day.into());
                 let monday_num = today_num - i64::from(mon_idx);
@@ -1671,7 +1717,7 @@ impl WidgetRuntime {
                 }
             }
             "monthprogress" => {
-                let amber = (0xff, 0xd1, 0x8a);
+                let amber = tones.amber;
                 let last = telemetry::days_in_month(year, month);
                 let leading_blanks = ((telemetry::weekday_of(year, month, 1) + 6) % 7) as u8;
                 let mut weekdays_left = 0u32;
@@ -1718,7 +1764,7 @@ impl WidgetRuntime {
                 }
             }
             "yearprogress" => {
-                let violet = (0xd3, 0xb8, 0xff);
+                let violet = tones.blue;
                 let jan1 = opentaskbar_core::days_from_civil(year.into(), 1, 1);
                 let next_jan1 = opentaskbar_core::days_from_civil((year + 1).into(), 1, 1);
                 let today_num =
@@ -1760,7 +1806,7 @@ impl WidgetRuntime {
                 }
             }
             _ => {
-                let amber = (0xff, 0xd1, 0x8a);
+                let amber = tones.amber;
                 let is_night = !(6..20).contains(&hour);
                 let rem_mins = 1440u32.saturating_sub(elapsed_mins);
                 let fmt_hm = |m: u32| format_period_hm(lang, m / 60, m % 60);
@@ -1817,9 +1863,9 @@ impl WidgetRuntime {
         &self,
         id: &str,
         settings: &DockSettings,
-        _is_dark: bool,
+        is_dark: bool,
     ) -> FlyoutSpec {
-        self.build_analytics_spec_for(id, settings, AnalyticsFlyoutView::default())
+        self.build_analytics_spec_for(id, settings, AnalyticsFlyoutView::default(), is_dark)
     }
 
     pub(crate) fn build_analytics_spec_for(
@@ -1827,7 +1873,9 @@ impl WidgetRuntime {
         id: &str,
         settings: &DockSettings,
         view: AnalyticsFlyoutView,
+        is_dark: bool,
     ) -> FlyoutSpec {
+        let tones = gallery_tones(is_dark);
         let Some(meta) = telemetry::analytics_provider_meta(id) else {
             return Self::analytics_unavailable_spec(id);
         };
@@ -1868,7 +1916,7 @@ impl WidgetRuntime {
         spec.blocks.push(gallery(
             GalleryItem::Head {
                 glyph: 0xe9d2,
-                tone: GALLERY_MINT,
+                tone: tones.mint,
                 title: loc::t(meta.primary_metric_key),
                 right: None,
                 select: Some(select),
@@ -1880,7 +1928,7 @@ impl WidgetRuntime {
                 let sign = if pct < 0.0 { "\u{2212}" } else { "+" };
                 let number = crate::stock_market::format_number(pct.abs(), 1, false);
                 let text = format!("{sign}{}", loc::t_fmt("Percent", &[&number]));
-                GalleryText::new(text, 14.0, true, trend_ink(true, pct >= 0.0))
+                GalleryText::new(text, 14.0, true, trend_ink(tones, true, pct >= 0.0))
             });
             let has_bars = !snap.daily.is_empty();
             let has_sources = !snap.sources.is_empty();

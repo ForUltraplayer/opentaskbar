@@ -634,11 +634,13 @@ pub(crate) fn flyout_with_state(
     widget: Widget,
     settings: &DockSettings,
     state: DeveloperFlyoutState,
+    is_dark: bool,
 ) -> FlyoutSpec {
     let (data, error) = snapshot(widget, settings);
     let mut blocks = Vec::new();
+    let tones = crate::flyout_detail::gallery_tones(is_dark);
     if let Some(data) = data.as_deref() {
-        build_flyout_blocks(data, state, &mut blocks);
+        build_flyout_blocks(data, state, &mut blocks, tones);
     }
     let gallery_panel = matches!(blocks.first(), Some(FlyoutBlock::Gallery { .. }));
     if data.is_none() || error.is_some() {
@@ -681,6 +683,7 @@ pub(crate) fn build_flyout_blocks(
     data: &Data,
     state: DeveloperFlyoutState,
     blocks: &mut Vec<FlyoutBlock>,
+    tones: crate::flyout_detail::GalleryTones,
 ) {
     match data {
         Data::GitHubNotifications {
@@ -864,7 +867,7 @@ pub(crate) fn build_flyout_blocks(
             blocks.push(gallery(
                 GalleryItem::Head {
                     glyph: 0xE943,
-                    tone: (0xa6, 0xcb, 0xff),
+                    tone: tones.blue,
                     title: loc::t("DeveloperContributionMapTitle"),
                     right: None,
                     select: None,
@@ -1854,7 +1857,8 @@ mod tests {
         let settings = DockSettings::default();
         for widget in Widget::ALL {
             assert_eq!(
-                flyout_with_state(widget, &settings, DeveloperFlyoutState::default()).atmosphere,
+                flyout_with_state(widget, &settings, DeveloperFlyoutState::default(), true)
+                    .atmosphere,
                 None,
                 "{widget:?}"
             );
@@ -1871,7 +1875,12 @@ mod tests {
             issues: Vec::new(),
         };
         let mut blocks = Vec::new();
-        build_flyout_blocks(&linear, DeveloperFlyoutState::default(), &mut blocks);
+        build_flyout_blocks(
+            &linear,
+            DeveloperFlyoutState::default(),
+            &mut blocks,
+            crate::flyout_detail::gallery_tones(true),
+        );
         assert!(blocks.iter().any(|b| matches!(
             b,
             FlyoutBlock::HeroHeader { glyph: 0xE9D9, right_value: Some(right), .. } if right == "5/12"
@@ -1895,7 +1904,12 @@ mod tests {
             domains: Some(2),
         };
         let mut blocks = Vec::new();
-        build_flyout_blocks(&resend, DeveloperFlyoutState::default(), &mut blocks);
+        build_flyout_blocks(
+            &resend,
+            DeveloperFlyoutState::default(),
+            &mut blocks,
+            crate::flyout_detail::gallery_tones(true),
+        );
         assert!(blocks.iter().any(|b| matches!(
             b,
             FlyoutBlock::HeroHeader { glyph: 0xE715, right_value: Some(right), .. } if right == "98%"
@@ -1918,7 +1932,12 @@ mod tests {
             region: Some("eu-central-1".to_owned()),
         };
         let mut blocks = Vec::new();
-        build_flyout_blocks(&supabase, DeveloperFlyoutState::default(), &mut blocks);
+        build_flyout_blocks(
+            &supabase,
+            DeveloperFlyoutState::default(),
+            &mut blocks,
+            crate::flyout_detail::gallery_tones(true),
+        );
         assert!(blocks.iter().any(|b| matches!(
             b,
             FlyoutBlock::HeroHeader { glyph: 0xE81E, right_value: Some(right), .. } if right == "42K"
@@ -1952,7 +1971,12 @@ mod tests {
             }],
         };
         let mut blocks = Vec::new();
-        build_flyout_blocks(&data, DeveloperFlyoutState::default(), &mut blocks);
+        build_flyout_blocks(
+            &data,
+            DeveloperFlyoutState::default(),
+            &mut blocks,
+            crate::flyout_detail::gallery_tones(true),
+        );
         assert!(
             blocks
                 .iter()
@@ -1997,6 +2021,7 @@ mod tests {
                 star_period: StarPeriod::Week,
             },
             &mut blocks,
+            crate::flyout_detail::gallery_tones(true),
         );
         assert!(
             blocks
@@ -2034,7 +2059,12 @@ mod tests {
             island_start_day: 20_000,
         };
         let mut gh_blocks = Vec::new();
-        build_flyout_blocks(&gh, DeveloperFlyoutState::default(), &mut gh_blocks);
+        build_flyout_blocks(
+            &gh,
+            DeveloperFlyoutState::default(),
+            &mut gh_blocks,
+            crate::flyout_detail::gallery_tones(true),
+        );
         assert!(gh_blocks.iter().any(|b| matches!(
             b,
             FlyoutBlock::Gallery {
@@ -2068,7 +2098,12 @@ mod tests {
             flyout_cells: vec![3; HEATMAP_FLYOUT_DAYS],
         };
         let mut lc_blocks = Vec::new();
-        build_flyout_blocks(&lc, DeveloperFlyoutState::default(), &mut lc_blocks);
+        build_flyout_blocks(
+            &lc,
+            DeveloperFlyoutState::default(),
+            &mut lc_blocks,
+            crate::flyout_detail::gallery_tones(true),
+        );
         assert!(
             lc_blocks
                 .iter()

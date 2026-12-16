@@ -919,7 +919,7 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
     let mut runtime = WidgetRuntime::default();
 
     // Ready: Start is the tinted primary, Lap and Reset disabled, no laps, no live tick.
-    let idle = runtime.build_stopwatch_spec();
+    let idle = runtime.build_stopwatch_spec(true);
     assert_eq!(idle.atmosphere, None);
     assert!(idle.blocks.iter().any(|b| matches!(
         b,
@@ -946,7 +946,7 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
     runtime.stopwatch_secs = 75;
     runtime.stopwatch_cs = 9;
     runtime.stopwatch_laps = vec![(30, 10), (61, 50)];
-    let running = runtime.build_stopwatch_spec();
+    let running = runtime.build_stopwatch_spec(true);
     assert_eq!(running.atmosphere, None);
     assert!(running.blocks.iter().any(|block| matches!(
         block,
@@ -976,7 +976,7 @@ fn stopwatch_flyout_spec_tracks_state_buttons_and_laps() {
 
     // Paused: elapsed time is kept, primary button reads Resume, and the live tick stops.
     runtime.stopwatch_running = false;
-    let paused = runtime.build_stopwatch_spec();
+    let paused = runtime.build_stopwatch_spec(true);
     assert_eq!(paused.atmosphere, None);
     assert_eq!(buttons(&paused)[0], (1, loc::t("TimedWidgetResume"), true));
     assert_eq!(live_tick_ms_for_spec(&paused), None);
@@ -1855,7 +1855,9 @@ fn clock_and_weather_atmospheres_reach_chips_and_flyout_specs() {
         Some(SurfaceAtmosphere::Clock(_))
     ));
     assert_eq!(
-        runtime.prayer_flyout_for("prayer", &settings).atmosphere,
+        runtime
+            .prayer_flyout_for("prayer", &settings, true)
+            .atmosphere,
         runtime
             .prayer_period(&settings)
             .map(SurfaceAtmosphere::Prayer)
@@ -2650,7 +2652,9 @@ fn configured_prayer_flyout_and_chip_share_the_active_period() {
         telemetry::PrayerPeriod::Isha,
     ));
     assert_eq!(
-        runtime.prayer_flyout_for("prayer", &settings).atmosphere,
+        runtime
+            .prayer_flyout_for("prayer", &settings, true)
+            .atmosphere,
         expected
     );
     assert_eq!(
@@ -4109,7 +4113,7 @@ fn period_progress_widgets_render_chips_flyouts_and_island_cards() {
         assert!(matches!(chip, WidgetChipSpec::DayProgress { .. }), "{id}");
         let tip = runtime.build_hover_tooltip(id, None, &settings);
         assert!(!tip.is_empty(), "{id}");
-        let flyout = WidgetRuntime::build_period_progress_spec(id);
+        let flyout = WidgetRuntime::build_period_progress_spec(id, true);
         assert!(!flyout.blocks.is_empty(), "{id}");
         assert!(
             matches!(
@@ -4205,7 +4209,7 @@ fn period_progress_flyout_uses_compact_sky_layout() {
         "monthprogress",
         "yearprogress",
     ] {
-        let spec = WidgetRuntime::build_period_progress_spec(id);
+        let spec = WidgetRuntime::build_period_progress_spec(id, true);
         assert!((spec.width_dips - 360.0).abs() < f32::EPSILON, "{id}");
         assert!(
             matches!(
@@ -4859,7 +4863,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         keep_display: true,
         default_minutes: 60,
     };
-    let awake_spec = awake::build_awake_flyout(&awake_snap, true);
+    let awake_spec = awake::build_awake_flyout(&awake_snap, true, true);
     save_spec("05-awake", &awake_spec, true);
 
     // 6. Keyboard
@@ -4933,6 +4937,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         &gh_data,
         developer::DeveloperFlyoutState::default(),
         &mut gh_blocks,
+        crate::flyout_detail::gallery_tones(true),
     );
     let gh_heatmap_spec = opentaskbar_ui::flyout::FlyoutSpec {
         atmosphere: None,
@@ -5246,3 +5251,63 @@ fn gallery_items(
 }
 
 use opentaskbar_ui::flyout::{GalleryItem, GallerySurface};
+
+#[test]
+fn gallery_tones_follow_the_active_palette() {
+    for is_dark in [true, false] {
+        let pal = opentaskbar_design::active_palette(is_dark);
+        let tones = crate::flyout_detail::gallery_tones(is_dark);
+        assert_eq!(tones.blue, pal.widget_blue, "dark={is_dark}");
+        assert_eq!(tones.mint, pal.success, "dark={is_dark}");
+        assert_eq!(tones.amber, pal.warning, "dark={is_dark}");
+        assert_eq!(tones.red, pal.danger_fg, "dark={is_dark}");
+    }
+}
+
+#[test]
+fn only_the_exempt_flyouts_keep_a_surface_atmosphere() {
+    let mut runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let store = crate::local_widgets::LocalWidgetStore::default();
+    let quiet = [
+        runtime.build_stopwatch_spec(true),
+        runtime.build_countdown_spec(true),
+        crate::local_widgets::todo_spec(&store, &crate::local_widgets::TodoView::default(), true),
+        crate::local_widgets::quick_notes_spec(
+            &store,
+            &crate::local_widgets::QuickNotesView::default(),
+            true,
+        ),
+        crate::local_widgets::file_drop_spec(
+            &store,
+            &crate::local_widgets::FileDropView::default(),
+            true,
+        ),
+    ];
+    for spec in quiet {
+        assert_eq!(spec.atmosphere, None);
+    }
+    // The exempt progress and calendar flyouts keep their scene washes.
+    for id in [
+        "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
+    ] {
+        assert!(
+            WidgetRuntime::build_period_progress_spec(id, true)
+                .atmosphere
+                .is_some(),
+            "{id}"
+        );
+    }
+    let calendar = runtime.calendar_spec(
+        (2026, 12),
+        Some((2026, 12, 15)),
+        opentaskbar_ui::flyout::CalendarView::Days,
+        &mut crate::reminders::ReminderPanel::default(),
+        &settings,
+        true,
+    );
+    assert!(calendar.atmosphere.is_some());
+}
