@@ -399,9 +399,13 @@ pub fn run() {
     {
         // Establish the elevated trust boundary once, before any custom
         // widget can be scanned or launched. First call wins process-wide.
-        widgets::custom_widgets::set_user_content_trusted(
-            !opentaskbar_platform::win32_helpers::is_process_elevated(),
-        );
+        // Only a confirmed non-elevated token is trusted; `Unknown` fails
+        // closed for both user content and the watchdog location.
+        let elevation = opentaskbar_platform::win32_helpers::process_elevation();
+        let confirmed_not_elevated =
+            elevation == opentaskbar_platform::win32_helpers::ProcessElevation::NotElevated;
+        widgets::custom_widgets::set_user_content_trusted(confirmed_not_elevated);
+        opentaskbar_shell::watchdog::set_elevated_install(!confirmed_not_elevated);
         match opentaskbar_core::external_command::parse_cli_action(&args) {
             opentaskbar_core::external_command::CliAction::ListCommands => {
                 platform::command_bridge::write_cli_stdout(

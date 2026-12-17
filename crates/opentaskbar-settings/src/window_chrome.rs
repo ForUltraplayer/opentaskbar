@@ -40,7 +40,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use opentaskbar_core::external_command::SettingsSection;
-use opentaskbar_platform::win32_helpers::{is_process_elevated, set_window_long_ptr, wide};
+use opentaskbar_platform::win32_helpers::{
+    ProcessElevation, process_elevation, set_window_long_ptr, wide,
+};
 
 pub(crate) fn is_remote_session() -> bool {
     // SAFETY: SM_REMOTESESSION is a read-only system metric with no pointer arguments.
@@ -560,8 +562,8 @@ pub fn install_nc_subclass(hwnd: HWND) {
         }
         // Only relax UIPI for `WM_COPYDATA` when Settings itself runs elevated so an unelevated
         // dock or launcher can still forward navigation deep links (re-validated against the
-        // built-in catalog on receipt).
-        if is_process_elevated() {
+        // built-in catalog on receipt). `Unknown` keeps the fail-safe: no relaxation.
+        if process_elevation() == ProcessElevation::Elevated {
             let _ =
                 ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());
         }

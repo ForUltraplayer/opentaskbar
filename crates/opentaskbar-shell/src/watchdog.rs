@@ -11,6 +11,23 @@
 //! watchdog restores Explorer's taskbar on its own. This module owns that pulse
 //! thread and stops it on a clean exit so no stale signal can ever keep a dead
 //! dock "alive".
+//!
+//! # Trusted watchdog location
+//!
+//! Non-elevated runs keep the user-local path (`%LOCALAPPDATA%`, with the
+//! byte-identical app-directory copy preferred). Elevated or unconfirmed runs
+//! materialize and spawn only from `%ProgramData%\OpenTaskbar\Watchdog`, whose
+//! `OpenTaskbar` parent and leaf are both given an explicit protected DACL:
+//! SYSTEM/Administrators full control, interactive users read-only. If that
+//! directory cannot be created or secured, the watchdog is not armed.
+//!
+//! In every case the spawned image is opened once, read-only, with a share mode
+//! that denies write/delete, and that handle is held until `CreateProcess`
+//! returns. Reparse points are rejected, the embedded PE bytes are verified
+//! through the same handle (non-Store builds), and the handle's resolved final
+//! path must match the intended path so junctioned parents are rejected. Store
+//! builds use the signed MSIX package directory as the trusted location with
+//! the same handle and final-path checks.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
@@ -22,7 +39,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -199,9 +216,21 @@ struct WatchdogImage {
 }
 
 /// Opens `path` as an immutable image handle and verifies it through that same
-/// handle. Reparse points are rejected, and `expected` (when provided) must
-/// match the file bytes exactly. `None` means the image cannot be trusted.
-fn open_verified_image(path: &Path, expected: Option<&[u8]>) -> Option<fs::File> {
+/// handle.
+///
+/// Guarantees:
+/// - reparse points are rejected (the handle refers to the directory entry);
+/// - `expected` (when provided) must match the file bytes exactly;
+/// - `expected_final` (when provided) must equal the handle's resolved final
+///   path, so a junctioned parent cannot redirect the image elsewhere.
+///
+/// The returned handle denies write/delete sharing. `None` means the image
+/// cannot be trusted.
+fn open_verified_image(
+    path: &Path,
+    expected: Option<&[u8]>,
+    expected_final: Option<&Path>,
+) -> Option<fs::File> {
     let file = fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -210,6 +239,11 @@ fn open_verified_image(path: &Path, expected: Option<&[u8]>) -> Option<fs::File>
         .ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    if let Some(expected_final) = expected_final
+        && !final_path_matches(&file, expected_final)
+    {
         return None;
     }
     if let Some(expected) = expected {
@@ -225,6 +259,49 @@ fn open_verified_image(path: &Path, expected: Option<&[u8]>) -> Option<fs::File>
     Some(file)
 }
 
+/// Compares the handle's resolved final path with the intended path.
+///
+/// `GetFinalPathNameByHandleW` returns a `\\?\`-prefixed DOS path. Both sides
+/// are normalized and compared case-insensitively, so a junction or symlink in
+/// any parent component is rejected even though the leaf is a regular file.
+fn final_path_matches(file: &fs::File, intended: &Path) -> bool {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut buffer = vec![0u16; 32_768];
+    // SAFETY: `buffer` is writable for its full length and `handle` is owned by
+    // `file` for the duration of the call. Flags 0 request a normalized DOS path.
+    let length =
+        unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, 0) };
+    if length == 0 || length as usize >= buffer.len() {
+        return false;
+    }
+    let resolved = OsString::from_wide(&buffer[..length as usize]);
+    let resolved = normalize_nt_path(Path::new(&resolved));
+    let intended = normalize_nt_path(intended);
+    let resolved = resolved.to_string_lossy();
+    let intended = intended.to_string_lossy();
+    resolved
+        .trim_end_matches(['\\', '/'])
+        .eq_ignore_ascii_case(intended.trim_end_matches(['\\', '/']))
+}
+
+/// Strips the `\\?\` / `\\?\UNC\` namespace prefixes so a final path can be
+/// compared with an ordinary absolute path.
+fn normalize_nt_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Byte-exact update check. A file with the right length but different bytes is
 /// stale/corrupt and must be rewritten (`SequenceEqual` parity).
 #[cfg(not(feature = "store"))]
@@ -238,7 +315,7 @@ fn needs_watchdog_refresh(existing: Option<&[u8]>, expected: &[u8]) -> bool {
 #[cfg(not(feature = "store"))]
 fn app_dir_watchdog_matches(path: &Path) -> bool {
     // Reuses the hardened open: byte-identical, regular file, not a reparse point.
-    open_verified_image(path, Some(WATCHDOG_BYTES)).is_some()
+    open_verified_image(path, Some(WATCHDOG_BYTES), None).is_some()
 }
 
 #[cfg(not(feature = "store"))]
@@ -255,6 +332,18 @@ fn app_dir_watchdog() -> Option<PathBuf> {
         .map(|dir| dir.join("OpenTaskbarWatchdog.exe"))
 }
 
+/// Whether the watchdog must live in an administrator-only directory.
+static ELEVATED_INSTALL: OnceLock<bool> = OnceLock::new();
+
+/// Configures the watchdog install-location policy. Call once at startup with
+/// `true` when the process is elevated **or when elevation cannot be
+/// confirmed**. The first call wins; later calls are no-ops. An unconfigured
+/// production process defaults to the fail-closed `true`, while unit tests
+/// default to `false` so they keep exercising the user-local path.
+pub fn set_elevated_install(elevated: bool) {
+    let _ = ELEVATED_INSTALL.set(elevated);
+}
+
 /// A unique, unpredictable temp name next to the destination so `create_new`
 /// can never follow a pre-existing symlink planted by another process.
 #[cfg(not(feature = "store"))]
@@ -264,11 +353,28 @@ fn unique_watchdog_temp(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(format!(".{name}.{token:016x}.tmp")))
 }
 
-/// Materializes the embedded PE with `create_new` + atomic replace. A kill
-/// mid-write leaves only an orphaned temp file, never a truncated watchdog.
+/// Reads the existing watchdog for the byte-exact refresh decision.
+///
+/// Bounded by construction: the opened handle's length must already equal the
+/// embedded PE length, and at most `len + 1` bytes are read so concurrent
+/// growth is detected without an unbounded allocation.
 #[cfg(not(feature = "store"))]
 fn refresh_watchdog_exe(path: &Path) {
     use std::io::Write;
+
+    fn existing_watchdog_bytes(path: &Path) -> Option<Vec<u8>> {
+        let file = fs::File::open(path).ok()?;
+        let length = file.metadata().ok()?.len();
+        if length != WATCHDOG_BYTES.len() as u64 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(WATCHDOG_BYTES.len());
+        (&file)
+            .take(WATCHDOG_BYTES.len() as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    }
 
     // Shadow with an owned path so the atomic-replace call keeps its exact
     // `fs::rename(&tmp, &path)` form.
@@ -278,7 +384,7 @@ fn refresh_watchdog_exe(path: &Path) {
     let existing = fs::symlink_metadata(&path)
         .ok()
         .filter(|meta| meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-        .and_then(|_| fs::read(&path).ok());
+        .and_then(|_| existing_watchdog_bytes(&path));
     if !needs_watchdog_refresh(existing.as_deref(), WATCHDOG_BYTES) {
         return;
     }
@@ -297,28 +403,147 @@ fn refresh_watchdog_exe(path: &Path) {
         let _ = fs::remove_file(&tmp);
         return;
     }
-    // `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (what std uses on Windows)
-    // replaces the destination atomically. If the destination is locked,
-    // fall back to remove + rename like the previous implementation.
+    // Only the atomic `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` replace is used:
+    // if it fails, the previous valid executable stays intact and the temp file
+    // is discarded. The old file is never deleted first.
     if fs::rename(&tmp, &path).is_err() {
-        if fs::remove_file(&path).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        } else {
-            let _ = fs::remove_file(&tmp);
-        }
+        let _ = fs::remove_file(&tmp);
     }
 }
 
 #[cfg(not(feature = "store"))]
 fn ensure_watchdog_exe() -> Option<WatchdogImage> {
-    let data_dir = opentaskbar_core::paths::shared_app_data_dir();
-    let data_path = opentaskbar_core::paths::watchdog_path();
-    let path = select_watchdog_path(app_dir_watchdog(), data_path);
-    if path == opentaskbar_core::paths::watchdog_path() {
-        let _ = fs::create_dir_all(&data_dir);
-        refresh_watchdog_exe(&path);
+    fn elevated_install() -> bool {
+        *ELEVATED_INSTALL.get_or_init(|| !cfg!(test))
     }
-    let handle = open_verified_image(&path, Some(WATCHDOG_BYTES))?;
+
+    /// `%ProgramData%\OpenTaskbar\Watchdog`, with both this directory and its
+    /// `OpenTaskbar` parent explicitly restricted to SYSTEM/Administrators.
+    fn trusted_watchdog_dir() -> Option<PathBuf> {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT,
+            SetNamedSecurityInfoW,
+        };
+        use windows_sys::Win32::Security::{
+            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+            PROTECTED_DACL_SECURITY_INFORMATION,
+        };
+
+        fn is_plain_directory(path: &Path) -> bool {
+            fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            })
+        }
+
+        /// Creates `dir` (if needed) and replaces its DACL with a protected one:
+        /// SYSTEM and Administrators full control, interactive users read-only.
+        ///
+        /// The DACL is set with SDDL through
+        /// `ConvertStringSecurityDescriptorToSecurityDescriptorW` and
+        /// `SetNamedSecurityInfoW`, so a directory planted earlier by a
+        /// medium-integrity process cannot keep write access. Reparse-point
+        /// directories are rejected before the DACL is applied.
+        fn secure_admin_directory(dir: &Path) -> bool {
+            if fs::create_dir_all(dir).is_err() || !is_plain_directory(dir) {
+                return false;
+            }
+            let mut wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+            // Protected DACL (P): no inherited ACEs. Object+container inherit
+            // (OICI) for children. SYSTEM/Administrators full control, users
+            // read-only.
+            let sddl =
+                opentaskbar_core::wide("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;BU)");
+            let mut descriptor: *mut c_void = std::ptr::null_mut();
+            let mut descriptor_length = 0u32;
+            // SAFETY: the SDDL is NUL-terminated, revision 1 is the documented
+            // value, and the out-parameters are valid stack slots.
+            let converted = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    1,
+                    &raw mut descriptor,
+                    &raw mut descriptor_length,
+                )
+            };
+            if converted == 0 || descriptor.is_null() {
+                return false;
+            }
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut present = 0;
+            let mut defaulted = 0;
+            // SAFETY: `descriptor` is a valid absolute security descriptor
+            // returned above; the DACL pointer stays valid until `LocalFree`.
+            let read = unsafe {
+                GetSecurityDescriptorDacl(
+                    descriptor,
+                    &raw mut present,
+                    &raw mut dacl,
+                    &raw mut defaulted,
+                )
+            };
+            // SAFETY: `wide` is NUL-terminated; SetNamedSecurityInfo copies the
+            // DACL into the object's security descriptor before returning.
+            let applied = read != 0
+                && present != 0
+                && unsafe {
+                    SetNamedSecurityInfoW(
+                        wide.as_mut_ptr(),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        dacl,
+                        std::ptr::null_mut(),
+                    ) == 0
+                };
+            // SAFETY: `descriptor` came from Convert... and is freed exactly once.
+            unsafe {
+                let _ = LocalFree(descriptor);
+            }
+            applied
+        }
+
+        let program_data = std::env::var_os("ProgramData")?;
+        let root = PathBuf::from(program_data).join(opentaskbar_core::paths::APP_DATA_FOLDER_NAME);
+        let dir = root.join("Watchdog");
+        // The parent needs the same protection: a user-writable parent could
+        // otherwise rename or delete the restricted child via FILE_DELETE_CHILD.
+        for candidate in [&root, &dir] {
+            if !secure_admin_directory(candidate) {
+                log::warn(format!(
+                    "Could not secure administrator-only watchdog directory {}; \
+                     watchdog launch is skipped.",
+                    candidate.display()
+                ));
+                return None;
+            }
+        }
+        Some(dir)
+    }
+
+    let elevated = elevated_install();
+    let path = if elevated {
+        // Elevated (or unconfirmed) runs never use the user-writable local
+        // path: both the directory and the image path are administrator-only.
+        let dir = trusted_watchdog_dir()?;
+        let path = dir.join(opentaskbar_core::paths::WATCHDOG_FILE_NAME);
+        refresh_watchdog_exe(&path);
+        path
+    } else {
+        let data_dir = opentaskbar_core::paths::shared_app_data_dir();
+        let data_path = opentaskbar_core::paths::watchdog_path();
+        let path = select_watchdog_path(app_dir_watchdog(), data_path);
+        if path == opentaskbar_core::paths::watchdog_path() {
+            let _ = fs::create_dir_all(&data_dir);
+            refresh_watchdog_exe(&path);
+        }
+        path
+    };
+    let expected_final = elevated.then_some(path.as_path());
+    let handle = open_verified_image(&path, Some(WATCHDOG_BYTES), expected_final)?;
     Some(WatchdogImage {
         path,
         _handle: handle,
@@ -350,9 +575,11 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         }
         return None;
     };
-    // No embedded PE to compare against in Store builds, but the handle still
-    // rejects reparse points and blocks replacement until the child exists.
-    let handle = open_verified_image(&path, None);
+    // The MSIX package directory is the trusted location. No embedded PE to
+    // compare against in Store builds, but the handle still rejects reparse
+    // points and junctioned parents (final-path match) and blocks replacement
+    // until the child exists.
+    let handle = open_verified_image(&path, None, Some(&path));
     if handle.is_none() {
         log::warn(format!(
             "Packaged OpenTaskbarWatchdog.exe at {} is not a trustworthy regular file; \

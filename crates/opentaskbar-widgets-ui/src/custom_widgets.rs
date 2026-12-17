@@ -33,6 +33,11 @@
 //! untrusted, manifests are not scanned, consent is ignored, sidecars are
 //! invalidated, and no sidecar is launched. Only the administrator-owned
 //! installation and the embedded/bundled code are trusted in that mode.
+//!
+//! In the elevated UI, custom widgets are simply absent from the widget list;
+//! Settings shows the generic unavailable status and does not offer the
+//! Approve action, because approval cannot take effect there. One warning line
+//! is written to the log explaining the refusal.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
@@ -364,10 +369,19 @@ static USER_CONTENT_TRUSTED: OnceLock<bool> = OnceLock::new();
 /// Records whether user-writable custom-widget content is trusted.
 ///
 /// The first call wins; later calls are no-ops so no widget path can widen
-/// trust after startup. Production callers pass
-/// `!is_process_elevated()`.
+/// trust after startup. Production callers pass `true` only for a confirmed
+/// [`ProcessElevation::NotElevated`] token.
 pub fn set_user_content_trusted(trusted: bool) {
     let _ = USER_CONTENT_TRUSTED.set(trusted);
+}
+
+/// True when user-writable custom-widget content may be used.
+///
+/// This is the UI-facing half of [`user_widgets_untrusted`]: Settings uses it
+/// to hide the Approve action and show an unavailable status instead of
+/// offering an approval that cannot take effect.
+pub fn user_content_trusted() -> bool {
+    !user_widgets_untrusted()
 }
 
 /// True when the elevated instance must refuse all user-writable custom-widget
@@ -377,11 +391,15 @@ pub fn set_user_content_trusted(trusted: bool) {
 /// user's medium-integrity processes, so trusting it would let those processes
 /// run code with the administrator token. When no caller configured trust,
 /// unit tests default to trusted (to exercise the sidecar machinery) and a
-/// production elevated process defaults to untrusted. The refusal is logged
-/// once per process to keep the 1 Hz widget tick quiet.
+/// production process defaults to untrusted unless the token is confirmed
+/// non-elevated. `Unknown` is never trusted. The refusal is logged once per
+/// process to keep the 1 Hz widget tick quiet.
 fn user_widgets_untrusted() -> bool {
-    let trusted = *USER_CONTENT_TRUSTED
-        .get_or_init(|| cfg!(test) || !opentaskbar_platform::win32_helpers::is_process_elevated());
+    let trusted = *USER_CONTENT_TRUSTED.get_or_init(|| {
+        cfg!(test)
+            || opentaskbar_platform::win32_helpers::process_elevation()
+                == opentaskbar_platform::win32_helpers::ProcessElevation::NotElevated
+    });
     if trusted {
         return false;
     }
