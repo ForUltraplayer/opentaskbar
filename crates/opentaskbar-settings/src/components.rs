@@ -107,8 +107,8 @@ pub struct UiTheme {
     pub border: u32,
     pub border_width: f32,
     pub separator: u32,
-    /// Focus rings, selections, carets and slider fills. Neutral grey, so
-    /// no theme can turn the window's lines coloured.
+    /// Focus rings, selections, carets and slider fills. Follows the active
+    /// theme's `StrokeFocus` token when a pack/editor theme is loaded.
     pub line_strong: u32,
     /// Keyboard focus indicator. Kept separate from `line_strong` so a theme
     /// or control border change cannot silently redefine accessibility affordances.
@@ -138,7 +138,14 @@ pub struct UiTheme {
     pub warning_soft: u32,
     pub warning_hover: u32,
     pub warning_fg: u32,
+    pub success: u32,
+    pub success_fg: u32,
     pub scrollbar_thumb: u32,
+}
+
+/// Dimming scrim for modal overlays, tinted by the active theme canvas.
+pub(crate) fn modal_scrim(t: &UiTheme, alpha: u8) -> u32 {
+    (t.canvas_bg & 0xffff_ff00) | u32::from(alpha)
 }
 
 impl UiTheme {
@@ -147,17 +154,12 @@ impl UiTheme {
     /// Accent foreground and interaction colors are derived from the live accent.
     pub fn new(is_dark: bool) -> Self {
         let p = opentaskbar_design::active_palette(is_dark);
-        let themed = opentaskbar_design::theme::has_active_theme_customization();
-        let mut t = Self::from_palette(&p, is_dark);
-        if themed {
-            t.border = gpui_rgba(p.border_rgb, 0xff);
-            t.separator = gpui_rgba(p.sep_rgb, 0xff);
-        }
-        t
+        Self::from_palette(&p, is_dark)
     }
 
     fn from_palette(p: &opentaskbar_design::Palette, is_dark: bool) -> Self {
-        let accent = opentaskbar_design::tokens::Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
+        use opentaskbar_design::tokens::Rgba;
+        let accent = Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
         let authored_fg = opentaskbar_design::active_accent_text();
         let accent_fg = accent.best_foreground(authored_fg, 4.5);
         // Move hover/pressed away from the foreground luminance so contrast stays >= 4.5:1.
@@ -190,6 +192,32 @@ impl UiTheme {
             .with_alpha(0x22)
             .composite_over(warning_surface)
             .best_foreground(None, 4.5);
+        let success = Rgba::from_rgb(p.success.0, p.success.1, p.success.2);
+        let success_fg = success.best_foreground(None, 4.5);
+        let surface = Rgba::from_rgb(p.surface.0, p.surface.1, p.surface.2);
+        let elevated = Rgba::from_rgb(p.elevated.0, p.elevated.1, p.elevated.2);
+        let focus_line = |candidate: Rgba| {
+            let legible = candidate.contrast_ratio(surface) >= 3.0
+                && candidate.contrast_ratio(elevated) >= 3.0;
+            if legible {
+                candidate.to_gpui()
+            } else if is_dark {
+                0xffff_ff73
+            } else {
+                0x7171_7aff
+            }
+        };
+        let neutral_focus = if is_dark { 0xffff_ff73 } else { 0x7171_7aff };
+        let focus = if opentaskbar_design::theme::has_active_theme_customization() {
+            opentaskbar_design::theme::resolve_custom_token("StrokeFocus")
+                .or_else(|| opentaskbar_design::theme::resolve_custom_token("WidgetSelectedStroke"))
+                .and_then(|token| opentaskbar_design::theme::token_rgba(&token))
+                .filter(|color| color.a > 0)
+                .map(focus_line)
+                .unwrap_or(neutral_focus)
+        } else {
+            neutral_focus
+        };
         Self {
             canvas_bg: gpui_rgba(p.canvas, 0xff),
             sidebar_bg: gpui_rgba(p.sidebar, 0xff),
@@ -197,21 +225,13 @@ impl UiTheme {
             surface_muted: gpui_rgba(p.elevated, 0xff),
             surface_hover: gpui_rgba(p.hover, 0xff),
             popover_bg: gpui_rgba(p.surface, 0xff),
-            border: if is_dark {
-                0xffffff16
-            } else {
-                gpui_rgba(p.border_rgb, 0xff)
-            },
+            border: gpui_rgba(p.border_rgb, 0xff),
             border_width: 1.0,
-            separator: if is_dark {
-                0xffffff10
-            } else {
-                gpui_rgba(p.sep_rgb, 0xff)
-            },
-            line_strong: if is_dark { 0xffffff73 } else { 0x71717aff },
-            // Same neutral focus line as `line_strong` at the reference palette, but
-            // named independently so slider/selection colours can evolve separately.
-            focus_indicator: if is_dark { 0xffffff73 } else { 0x71717aff },
+            separator: gpui_rgba(p.sep_rgb, 0xff),
+            line_strong: focus,
+            // Track the same token as `line_strong` so focus stays consistent with
+            // strong lines while remaining an independently named accessibility field.
+            focus_indicator: focus,
             focus_visible: true,
             text_primary: gpui_rgba(p.text_primary, 0xff),
             text_secondary: gpui_rgba(p.text_secondary, 0xff),
@@ -222,7 +242,7 @@ impl UiTheme {
             accent_fg: accent_fg.to_gpui(),
             switch_off: gpui_rgba(p.switch_off, 0xff),
             switch_on: gpui_rgba(p.accent, 0xff),
-            switch_thumb: 0xffffffff,
+            switch_thumb: gpui_rgba(p.text_primary, 0xff),
             destructive: gpui_rgba(p.danger, 0xff),
             destructive_soft: gpui_rgba(p.danger, 0x20),
             destructive_hover: gpui_rgba(p.danger, 0x38),
@@ -232,7 +252,9 @@ impl UiTheme {
             warning_soft: gpui_rgba(p.warning, 0x22),
             warning_hover: gpui_rgba(p.warning, 0x38),
             warning_fg: warning_fg.to_gpui(),
-            scrollbar_thumb: if is_dark { 0xffffff38 } else { 0x00000038 },
+            success: gpui_rgba(p.success, 0xff),
+            success_fg: success_fg.to_gpui(),
+            scrollbar_thumb: gpui_rgba(p.text_primary, 0x38),
         }
     }
 
@@ -272,21 +294,24 @@ impl UiTheme {
                 t.sidebar_bg = scale_alpha(t.sidebar_bg);
                 t
             }
-            // OLED care: the black canvas, sidebar and neutral text stay fixed; only the
-            // accent family follows the themed palette (inherited from `new`).
+            // OLED care: the canvas and sidebar stay black. An unthemed OLED
+            // surface keeps its fixed neutral text/borders; a theme pack or editor
+            // theme keeps its own surface/text tokens on top of the black canvas.
             SurfaceBackground::TrueBlack => {
                 let mut t = Self::new(true);
                 t.canvas_bg = scale_alpha(0x0000_00ff);
                 t.sidebar_bg = scale_alpha(0x0000_00ff);
-                t.surface = 0x0c0c_0eff;
-                t.surface_muted = 0x1414_18ff;
-                t.surface_hover = 0x1e1e_24ff;
-                t.popover_bg = 0x0a0a_0cff;
-                t.border = 0xffff_ff18;
-                t.separator = 0xffff_ff14;
-                t.text_primary = 0xf4f4_f5ff;
-                t.text_secondary = 0xa1a1_aaff;
-                t.switch_off = 0x2a2a_32ff;
+                if !opentaskbar_design::theme::has_active_theme_customization() {
+                    t.surface = 0x0c0c_0eff;
+                    t.surface_muted = 0x1414_18ff;
+                    t.surface_hover = 0x1e1e_24ff;
+                    t.popover_bg = 0x0a0a_0cff;
+                    t.border = 0xffff_ff18;
+                    t.separator = 0xffff_ff14;
+                    t.text_primary = 0xf4f4_f5ff;
+                    t.text_secondary = 0xa1a1_aaff;
+                    t.switch_off = 0x2a2a_32ff;
+                }
                 t
             }
             // `None` means "no blur / no glass", not "no surface": the dialog keeps a fully
@@ -332,7 +357,7 @@ impl UiTheme {
                     t.text_secondary = 0xe2e8_f0dc;
                     t.switch_off = 0xffff_ff36;
                 } else {
-                    let p = opentaskbar_design::LIGHT;
+                    let p = opentaskbar_design::active_palette(false);
                     t.canvas_bg = 0x0000_0000;
                     t.sidebar_bg = gpui_rgba(p.sidebar, 0x66);
                     t.surface = gpui_rgba(p.surface, 0xa8);

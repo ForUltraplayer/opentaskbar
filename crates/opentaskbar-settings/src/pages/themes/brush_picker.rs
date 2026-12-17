@@ -133,7 +133,7 @@ fn color_bar(
             .h(px(14.0))
             .rounded(px(7.0))
             .border_2()
-            .border_color(rgba(0xFFFF_FFFF))
+            .border_color(rgba(t.text_primary))
             .bg(rgba(thumb.to_gpui())),
     );
     bar.child(div().absolute().inset_0().child(brush_track_slider(
@@ -258,7 +258,7 @@ impl SettingsView {
                     .h(px(14.0))
                     .rounded(px(7.0))
                     .border_2()
-                    .border_color(rgba(0xFFFF_FFFF))
+                    .border_color(rgba(t.text_primary))
                     .bg(rgba(active_color.to_gpui())),
             );
 
@@ -406,7 +406,7 @@ impl SettingsView {
                     .left(px(12.0))
                     .right(px(12.0))
                     .h(px(1.0))
-                    .bg(rgba(TokenRgba::new(255, 255, 255, 26).to_gpui())),
+                    .bg(rgba(t.separator)),
             )
             .track_focus(&self.brush_picker_focus)
             .tab_group();
@@ -920,7 +920,7 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x7800_0000))
+                .bg(rgba(crate::components::modal_scrim(t, 0x78)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {

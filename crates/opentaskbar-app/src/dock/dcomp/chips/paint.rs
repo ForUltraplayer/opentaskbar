@@ -5167,13 +5167,13 @@ impl DcompEngine {
                         );
                     }
                     let pr_col = if *available {
-                        if is_dark { (0x3f, 0xb9, 0x50) } else { (0x1a, 0x7f, 0x37) }
+                        pal.success
                     } else {
                         pal.text_secondary
                     };
                     let issue_active = *available && !*issues_muted;
                     let issue_col = if issue_active {
-                        if is_dark { (0x58, 0xa6, 0xff) } else { (0x09, 0x69, 0xda) }
+                        pal.accent
                     } else {
                         pal.text_secondary
                     };

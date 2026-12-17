@@ -21,8 +21,14 @@ fn unrelated_accent_override_does_not_override_danger() {
         TokenValue::Solid(Rgba::from_rgb(180, 20, 30)),
     );
     apply_token_overrides(overrides);
-    assert_eq!(super::active_palette(true).danger, (180, 20, 30));
+    let custom = super::active_palette(true);
+    assert_eq!(custom.danger, (180, 20, 30));
+    assert_ne!(custom.danger_fg, super::DARK.danger_fg);
+    assert_ne!(custom.danger_hover_bg, super::DARK.danger_hover_bg);
     apply_token_overrides(TokenMap::new());
+    let restored = super::active_palette(true);
+    assert_eq!(restored.danger_fg, super::DARK.danger_fg);
+    assert_eq!(restored.danger_hover_bg, super::DARK.danger_hover_bg);
 }
 
 #[test]

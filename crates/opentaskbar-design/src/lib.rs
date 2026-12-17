@@ -275,6 +275,15 @@ pub fn active_palette(is_dark: bool) -> Palette {
     }
     if let Some(c) = custom_rgb(&["SurfaceDanger"]) {
         p.danger = c;
+        // Keep the derived danger text/hover tones coherent with the overridden base.
+        let danger = tokens::Rgba::from_rgb(c.0, c.1, c.2);
+        p.danger_fg = if is_dark {
+            let fg = danger.lighten(0.15);
+            (fg.r, fg.g, fg.b)
+        } else {
+            c
+        };
+        p.danger_hover_bg = blend_over(danger.with_alpha(0x2e), p.surface);
     }
     p
 }

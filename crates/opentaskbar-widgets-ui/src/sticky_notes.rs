@@ -546,7 +546,7 @@ impl NotesPanel {
     }
 
     pub fn spec(&self, book: &NoteBook, is_dark: bool) -> FlyoutSpec {
-        let pal = opentaskbar_design::palette(is_dark);
+        let pal = opentaskbar_design::active_palette(is_dark);
         let mut blocks = Vec::new();
         match self.view {
             View::List => {

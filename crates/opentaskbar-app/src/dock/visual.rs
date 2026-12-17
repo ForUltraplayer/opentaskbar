@@ -1805,7 +1805,9 @@ impl DockState {
         let dot_act_theme = indicator_rgb(&["IndicatorForegroundBrush", "AccentBrush"]);
         let pill_rgb = design::theme::token_rgba(&materials.fill)
             .map(|color| (color.r, color.g, color.b))
-            .unwrap_or_else(|| themed_rgb("DockMaterial", design::palette(is_dark).dock_pill));
+            .unwrap_or_else(|| {
+                themed_rgb("DockMaterial", design::active_palette(is_dark).dock_pill)
+            });
         let rgba = |rgb: design::Rgb, alpha: f32| (rgb.0, rgb.1, rgb.2, alpha);
         let (bd_rgb, hover_rgb, press_rgb, div_rgb, dot_act_rgb) = if is_dark {
             (
@@ -1824,7 +1826,7 @@ impl DockState {
                 (0x18, 0x18, 0x1b, 0.95),
             )
         };
-        let accent = themed_rgb("AccentBrush", design::palette(is_dark).accent);
+        let accent = themed_rgb("AccentBrush", design::active_palette(is_dark).accent);
         let dot_act_rgb = if self.settings.active_indicator_style == ActiveIndicatorStyle::Dot {
             dot_act_theme.or(dot_run_theme).unwrap_or(dot_act_rgb)
         } else {

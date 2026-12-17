@@ -686,7 +686,7 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x9900_0000))
+                .bg(rgba(crate::components::modal_scrim(t, 0x99)))
                 .child(modal)
                 .into_any_element(),
         )

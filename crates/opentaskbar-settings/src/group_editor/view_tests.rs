@@ -72,7 +72,7 @@ fn temp_settings(tag: &str, settings: &DockSettings) -> PathBuf {
 fn config(path: PathBuf, target: Option<EditTarget>, reduced_motion: bool) -> EditorConfig {
     EditorConfig {
         settings_path: path,
-        palette: Palette::DARK,
+        palette: Palette::for_dark(true),
         family: "Segoe UI".into(),
         reduced_motion,
         dock_reserve_px: 90.0,

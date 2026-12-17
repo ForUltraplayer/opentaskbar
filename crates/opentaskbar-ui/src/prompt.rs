@@ -60,6 +60,13 @@ fn colorref(c: Rgb) -> COLORREF {
     u32::from(c.0) | (u32::from(c.1) << 8) | (u32::from(c.2) << 16)
 }
 
+fn prompt_ok_foreground(pal: &opentaskbar_design::Palette) -> Rgb {
+    let accent =
+        opentaskbar_design::tokens::Rgba::from_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
+    let fg = accent.best_foreground(opentaskbar_design::active_accent_text(), 4.5);
+    (fg.r, fg.g, fg.b)
+}
+
 struct PromptState {
     edit_hwnd: HWND,
     is_dark: bool,
@@ -162,7 +169,7 @@ unsafe extern "system" fn prompt_wnd_proc(
                 pal.border_rgb
             };
             let fg_rgb = if is_ok {
-                (0xff, 0xff, 0xff)
+                prompt_ok_foreground(&pal)
             } else {
                 pal.text_primary
             };

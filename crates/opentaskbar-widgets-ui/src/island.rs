@@ -101,7 +101,7 @@ pub fn build_app_groups_flyout_spec(
     is_dark: bool,
     mut resolve_icon: impl FnMut(&str) -> Option<FlyoutIcon>,
 ) -> (FlyoutSpec, Vec<GroupFlyoutAction>) {
-    let pal = opentaskbar_design::palette(is_dark);
+    let pal = opentaskbar_design::active_palette(is_dark);
     let mut blocks = Vec::new();
     let mut actions = Vec::new();
 

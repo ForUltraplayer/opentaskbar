@@ -1,4 +1,4 @@
-use super::{PromptLayout, clamp_axis, confirm_answer, prompt_button_width};
+use super::{PromptLayout, clamp_axis, confirm_answer, prompt_button_width, prompt_ok_foreground};
 
 #[test]
 fn clamp_axis_never_panics_on_narrow_or_short_work_areas() {
@@ -66,4 +66,18 @@ fn prompt_inherits_only_the_owner_topmost_flag() {
     assert_eq!(prompt_ex_style(Some(0)), WS_EX_DLGMODALFRAME);
     assert_eq!(prompt_ex_style(Some(0x100)), WS_EX_DLGMODALFRAME);
     assert_eq!(prompt_ex_style(Some(0x100 | WS_EX_TOPMOST)), top);
+}
+
+#[test]
+fn ok_button_foreground_follows_the_active_accent_contrast() {
+    use opentaskbar_design::tokens::Rgba;
+
+    let pal = opentaskbar_design::Palette {
+        accent: (0x38, 0xbd, 0xf8),
+        ..opentaskbar_design::DARK
+    };
+    let fg = prompt_ok_foreground(&pal);
+    let accent = Rgba::from_rgb(pal.accent.0, pal.accent.1, pal.accent.2);
+    let foreground = Rgba::from_rgb(fg.0, fg.1, fg.2);
+    assert!(accent.contrast_ratio(foreground) >= 4.5);
 }

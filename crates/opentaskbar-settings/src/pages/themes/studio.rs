@@ -706,7 +706,7 @@ impl SettingsView {
                 .id("theme-studio-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(rgba(0x0809_0bc0))
+                .bg(rgba(crate::components::modal_scrim(t, 0xc0)))
                 .flex()
                 .items_center()
                 .justify_center()

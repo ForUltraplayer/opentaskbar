@@ -68,6 +68,14 @@ impl<'a> Ink<'a> {
         }
     }
 
+    /// Foreground that stays legible on the live accent fill.
+    pub(super) fn accent_foreground(&self) -> Rgb {
+        let accent =
+            design::tokens::Rgba::from_rgb(self.pal.accent.0, self.pal.accent.1, self.pal.accent.2);
+        let fg = accent.best_foreground(design::active_accent_text(), 4.5);
+        (fg.r, fg.g, fg.b)
+    }
+
     /// The scratch brush in `color`; it holds that color only until the next call.
     pub(super) unsafe fn brush(&self, color: Rgb, alpha: f32) -> &ID2D1SolidColorBrush {
         unsafe {

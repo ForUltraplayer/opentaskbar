@@ -131,69 +131,56 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
-    /// The prototype's dark palette, value for value.
-    pub(crate) const DARK: Palette = Palette {
-        text: 0xf5f6_faff,
-        muted: 0xb5ba_c5ff,
-        placeholder: 0xa2a7_b1ff,
-        accent: 0x98c5_ffff,
-        on_accent: 0x101c_2aff,
-        line: 0xffff_ff1c,
-        field: 0x1517_1bff,
-        surface: 0x2022_26ff,
-        footer: 0x191b_1fff,
-        hover: 0xffff_ff10,
-        dialog_border: 0xffff_ff26,
-        selected_bg: 0x2b3c_52ff,
-        selected_hover: 0x364d_68ff,
-        check_fg: 0x1220_33ff,
-        danger: 0xffaa_a2ff,
-        error: 0xffb9_aeff,
-        disabled_bg: 0x393d_44ff,
-        disabled_fg: 0xb4ba_c4ff,
-        tile_border: 0xffff_ff38,
-        tile_top: 0xffff_ff25,
-        tile_bottom: 0xffff_ff10,
-        tool_bg: 0xffff_ff08,
-        action_bg: 0xffff_ff09,
-        shadow_far: 0x0000_0066,
-        shadow_near: 0x0000_0033,
-        scrollbar: 0x6266_6dff,
-    };
-
-    /// Light counterpart with the same structure; every text/surface pair
-    /// keeps at least 4.5:1 contrast.
-    pub(crate) const LIGHT: Palette = Palette {
-        text: 0x1b1d_22ff,
-        muted: 0x5560_6eff,
-        placeholder: 0x6b72_80ff,
-        accent: 0x0f5f_c8ff,
-        on_accent: 0xffff_ffff,
-        line: 0x0000_001f,
-        field: 0xffff_ffff,
-        surface: 0xf7f8_faff,
-        footer: 0xeef0_f3ff,
-        hover: 0x0000_000d,
-        dialog_border: 0x0000_0026,
-        selected_bg: 0xdce9_fbff,
-        selected_hover: 0xcadf_f9ff,
-        check_fg: 0xffff_ffff,
-        danger: 0xb423_18ff,
-        error: 0xb423_18ff,
-        disabled_bg: 0xe1e3_e7ff,
-        disabled_fg: 0x5d64_70ff,
-        tile_border: 0x0000_0026,
-        tile_top: 0xffff_ffff,
-        tile_bottom: 0xeef0_f3ff,
-        tool_bg: 0x0000_0005,
-        action_bg: 0x0000_0005,
-        shadow_far: 0x0000_0040,
-        shadow_near: 0x0000_0026,
-        scrollbar: 0x8a90_99ff,
-    };
-
-    /// Palette for the given polarity.
+    /// Dialog colours derived from the live palette so theme packs, editor
+    /// overrides and the Windows accent reach the editor like every other
+    /// Settings surface.
     pub(crate) fn for_dark(is_dark: bool) -> Palette {
-        if is_dark { Self::DARK } else { Self::LIGHT }
+        use opentaskbar_design::tokens::Rgba;
+
+        let p = opentaskbar_design::active_palette(is_dark);
+        let packed = |c: opentaskbar_design::Rgb, a: u8| -> u32 {
+            (u32::from(c.0) << 24) | (u32::from(c.1) << 16) | (u32::from(c.2) << 8) | u32::from(a)
+        };
+        let overlay = |alpha: u8| packed(p.text_primary, alpha);
+
+        let accent = Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
+        let on_accent = accent.best_foreground(None, 4.5);
+        let selected = Rgba::from_rgb(p.selected_fill.0, p.selected_fill.1, p.selected_fill.2);
+        let selected_hover = selected.mix(
+            Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),
+            0.08,
+        );
+        Palette {
+            text: packed(p.text_primary, 0xff),
+            muted: packed(p.text_secondary, 0xff),
+            placeholder: packed(p.text_secondary, 0xff),
+            accent: packed(p.accent, 0xff),
+            on_accent: on_accent.to_gpui(),
+            line: packed(p.sep_rgb, 0xff),
+            field: packed(p.surface, 0xff),
+            surface: packed(p.elevated, 0xff),
+            footer: packed(p.surface, 0xff),
+            hover: packed(p.hover, 0xff),
+            dialog_border: packed(p.border_rgb, 0xff),
+            selected_bg: packed(p.selected_fill, 0xff),
+            selected_hover: selected_hover.to_gpui(),
+            check_fg: on_accent.to_gpui(),
+            danger: packed(p.danger_fg, 0xff),
+            error: packed(p.danger_fg, 0xff),
+            disabled_bg: if is_dark {
+                packed(p.elevated, 0xff)
+            } else {
+                packed(p.hover, 0xff)
+            },
+            disabled_fg: packed(p.text_secondary, 0xff),
+            tile_border: overlay(if is_dark { 0x38 } else { 0x26 }),
+            tile_top: overlay(if is_dark { 0x25 } else { 0x0d }),
+            tile_bottom: overlay(if is_dark { 0x10 } else { 0x05 }),
+            tool_bg: overlay(if is_dark { 0x08 } else { 0x05 }),
+            action_bg: overlay(if is_dark { 0x09 } else { 0x05 }),
+            shadow_far: 0x0000_0066,
+            shadow_near: 0x0000_0033,
+            scrollbar: packed(p.text_secondary, if is_dark { 0x99 } else { 0xbb }),
+        }
     }
 }

@@ -2069,7 +2069,7 @@ impl WidgetRuntime {
         let supported_count = snap.monitors.iter().filter(|m| m.is_supported()).count();
         let mut blocks = vec![FlyoutBlock::HeroHeader {
             glyph: 0xE706,
-            glyph_color: design::palette(is_dark).widget_accent,
+            glyph_color: design::active_palette(is_dark).widget_accent,
             title: loc::t("WidgetBrightness"),
             subtitle: match snap.monitors.as_slice() {
                 [] => None,
@@ -2181,7 +2181,7 @@ impl WidgetRuntime {
     /// setting is on): the busiest apps while the network monitor runs,
     /// otherwise what it is doing or a way to retry the setup.
     pub fn net_apps_blocks(&self, is_dark: bool) -> Vec<FlyoutBlock> {
-        let pal = opentaskbar_design::palette(is_dark);
+        let pal = opentaskbar_design::active_palette(is_dark);
         let monitor = &self.net_monitor;
         let status = monitor.status();
         let rows = monitor.rows(NET_APPS_LIMIT);

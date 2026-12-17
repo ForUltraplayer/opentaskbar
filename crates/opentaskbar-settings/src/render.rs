@@ -588,31 +588,12 @@ impl Render for SettingsView {
         let maximized = window.is_maximized();
         let needs_transparent_surface = self.sync_settings_glass(window);
         self.sync_ai_identity_cache_for_page(cx);
-        let mut t = UiTheme::for_settings_background(
+        let t = UiTheme::for_settings_background(
             is_dark,
             self.settings.settings_background,
             self.settings.settings_opacity,
         )
         .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
-        if dedicated_gallery
-            && is_dark
-            && !opentaskbar_design::theme::has_active_theme_customization()
-            && self.settings.settings_background != SurfaceBackground::TrueBlack
-        {
-            // Keep the window opacity and glass mode while matching the gallery's dark surfaces.
-            t.canvas_bg = 0x1213_1500 | (t.canvas_bg & 0xff);
-            t.sidebar_bg = 0x1718_1b00 | (t.sidebar_bg & 0xff);
-            t.surface = 0x1e20_24ff;
-            t.surface_muted = 0x191b_1fff;
-            t.surface_hover = 0x3437_3eff;
-            t.popover_bg = t.surface;
-            t.border = 0x2d30_36ff;
-            t.text_secondary = 0xa3a8_b2ff;
-            t.accent = 0x91b7_ffff;
-            t.accent_soft = 0x242e_41ff;
-            t.switch_on = t.accent;
-            t.switch_off = 0x484d_55ff;
-        }
         crate::plainui_theme::sync_global_theme(&t, is_dark);
         // Outer chrome: 8 DIP rounded surface on Windows 11 (matching DWMWCP_ROUND and the
         // SpatialGlassHost clip), square on Windows 10. Exactly one crisp border: the glass

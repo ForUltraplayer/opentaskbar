@@ -58,13 +58,42 @@ fn mosaic_matches_the_dock_group_tile() {
 }
 
 #[test]
-fn dark_palette_is_the_prototype() {
+fn dialog_palette_follows_the_active_palette() {
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(
+        opentaskbar_design::tokens::TokenMap::new(),
+    );
     let dark = Palette::for_dark(true);
-    assert_eq!(dark.surface, 0x2022_26ff);
-    assert_eq!(dark.accent, 0x98c5_ffff);
-    assert_eq!(dark.field, 0x1517_1bff);
-    assert_eq!(dark.selected_bg, 0x2b3c_52ff);
-    assert_ne!(Palette::for_dark(false), dark);
+    let light = Palette::for_dark(false);
+    let pack = |name: &str, rgb: (u8, u8, u8)| {
+        let mut map = opentaskbar_design::tokens::TokenMap::new();
+        map.insert(
+            name.to_owned(),
+            opentaskbar_design::tokens::TokenValue::Solid(
+                opentaskbar_design::tokens::Rgba::from_rgb(rgb.0, rgb.1, rgb.2),
+            ),
+        );
+        map
+    };
+    let mut themed = opentaskbar_design::tokens::TokenMap::new();
+    themed.extend(pack("AccentBrush", (0x12, 0x34, 0x56)));
+    themed.extend(pack("SettingsBackground", (0x20, 0x30, 0x40)));
+    themed.extend(pack("SurfacePopup", (0x10, 0x20, 0x30)));
+    themed.extend(pack("SettingsControl", (0x10, 0x20, 0x30)));
+    themed.extend(pack("TextPrimary", (0xee, 0xdd, 0xcc)));
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(&themed);
+    let themed_dark = Palette::for_dark(true);
+    assert_eq!(themed_dark.accent, 0x1234_56ff);
+    assert_ne!(themed_dark.accent, dark.accent);
+    assert_eq!(themed_dark.surface, 0x1020_30ff);
+    assert_eq!(themed_dark.text, 0xeedd_ccff);
+    assert_eq!(themed_dark.field, 0x1020_30ff);
+    assert_eq!(themed_dark.footer, 0x1020_30ff);
+    assert_ne!(themed_dark.text, 0);
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(
+        opentaskbar_design::tokens::TokenMap::new(),
+    );
+    assert_ne!(light, dark);
 }
 
 fn luminance(color: u32) -> f64 {
@@ -86,7 +115,8 @@ fn contrast(a: u32, b: u32) -> f64 {
 
 #[test]
 fn text_pairs_stay_readable_in_both_palettes() {
-    for palette in [Palette::DARK, Palette::LIGHT] {
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    for palette in [Palette::for_dark(true), Palette::for_dark(false)] {
         assert!(contrast(palette.text, palette.surface) >= 4.5);
         assert!(contrast(palette.muted, palette.surface) >= 4.5);
         assert!(contrast(palette.text, palette.field) >= 4.5);

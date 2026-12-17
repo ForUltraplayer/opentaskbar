@@ -28,7 +28,6 @@ use super::capture::{self, Capture, CapturedSnapshot, PaintOutcome};
 use super::layout::{Layout, Pose};
 
 const REFLECTION_SCALE_Y: f32 = 0.56;
-const CARD_FILL: (u8, u8, u8) = (29, 35, 48);
 /// Covers all 6 CoverFlow side cards in a single concurrent wave (1 buffer per snapshot).
 const MAX_CONCURRENT_SNAPSHOTS: usize = 6;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -214,6 +213,7 @@ fn draw_reflection_base(
     width: f32,
     height: f32,
     radius: f32,
+    fill: (u8, u8, u8),
 ) -> Result<IDCompositionSurface> {
     engine.draw_surface(
         width.ceil().max(2.0) as u32,
@@ -222,31 +222,11 @@ fn draw_reflection_base(
             let shape = rrect(1.0, 1.0, (w - 1.0).max(2.0), (h - 1.0).max(2.0), radius);
             // SAFETY: the brush is scoped to this draw call.
             unsafe {
-                let brush = capture::reflection_fade(dc, h, CARD_FILL)?;
+                let brush = capture::reflection_fade(dc, h, fill)?;
                 dc.FillRoundedRectangle(&raw const shape, &brush);
             }
             Ok(())
         },
-    )
-}
-
-fn panel(
-    engine: &DcompEngine,
-    width: f32,
-    height: f32,
-    radius: f32,
-    alpha: f32,
-    outline: f32,
-) -> Result<IDCompositionSurface> {
-    panel_colored(
-        engine,
-        width,
-        height,
-        radius,
-        CARD_FILL,
-        alpha,
-        (255, 255, 255),
-        outline,
     )
 }
 
@@ -751,6 +731,7 @@ pub(super) struct Scene {
     pub stack: Vec<(usize, Pose)>,
     pub layout: Layout,
     accent: (u8, u8, u8),
+    palette: design::Palette,
     stream: Option<Capture>,
     stream_failed_for: Option<usize>,
     snapshots: Vec<(usize, Capture, Instant)>,
@@ -771,21 +752,32 @@ impl Scene {
         height: f32,
         windows: &[RunningWindow],
         style: AltTabStyle,
+        is_dark: bool,
     ) -> Result<Self> {
         let engine = DcompEngine::new(hwnd)?;
         let dpi = crate::platform::win32::dpi_scale(hwnd);
         let l = Layout::new(style, width, height, dpi, windows.len());
-        let accent = design::active_palette(true).accent;
+        let palette = design::active_palette(is_dark);
+        let accent = palette.accent;
 
         let group = child(&engine, &engine.root, None)?;
 
         let card_radius = 14.0 * l.dpi;
         let (base, outline) = if style.uses_live_capture() {
-            let base = panel(&engine, l.width, l.height, card_radius, 1.0, 0.25)?;
+            let base = panel_colored(
+                &engine,
+                l.width,
+                l.height,
+                card_radius,
+                palette.elevated,
+                1.0,
+                palette.border_rgb,
+                0.25,
+            )?;
             let outline_rgb = if style == AltTabStyle::OverviewGrid {
                 accent
             } else {
-                (255, 255, 255)
+                palette.text_primary
             };
             let outline = panel_colored(
                 &engine,
@@ -813,6 +805,7 @@ impl Scene {
                 l.width,
                 l.height,
                 card_radius,
+                palette.elevated,
             )?)
         } else {
             None
@@ -836,12 +829,14 @@ impl Scene {
         if l.shows_bottom_strip() && !windows.is_empty() {
             let pad = 6.0 * l.dpi;
             let total = l.slot * windows.len() as f32;
-            let glass = panel(
+            let glass = panel_colored(
                 &engine,
                 total + pad * 2.0,
                 l.slot + pad * 2.0,
                 l.slot * 0.5 + pad,
+                palette.elevated,
                 0.82,
+                palette.text_primary,
                 0.25,
             )?;
             child(&engine, &engine.root, Some(&glass))?.set_transform(
@@ -885,7 +880,16 @@ impl Scene {
             let track_h = (6.0 * l.dpi).round().max(4.0);
             let track_x = ((l.screen_w - track_w) * 0.5).round();
             let track_y = (l.screen_h - 46.0 * l.dpi).round();
-            let track_surf = panel(&engine, track_w, track_h, track_h * 0.5, 0.86, 0.28)?;
+            let track_surf = panel_colored(
+                &engine,
+                track_w,
+                track_h,
+                track_h * 0.5,
+                palette.elevated,
+                0.86,
+                palette.text_primary,
+                0.28,
+            )?;
             child(&engine, &engine.root, Some(&track_surf))?
                 .set_transform(1.0, 1.0, track_x, track_y);
             let thumb_w = (track_w / windows.len().max(1) as f32)
@@ -898,7 +902,7 @@ impl Scene {
                 track_h * 0.5,
                 accent,
                 0.95,
-                (255, 255, 255),
+                palette.text_primary,
                 0.4,
             )?;
             let thumb = child(&engine, &engine.root, Some(&thumb_surf))?;
@@ -912,7 +916,16 @@ impl Scene {
         } else if style == AltTabStyle::IconStrip && !windows.is_empty() {
             let (pill_x, pill_y, pill_w, pill_h, slot, start_x, center_y) =
                 l.icon_strip_metrics(windows.len());
-            let glass = panel(&engine, pill_w, pill_h, pill_h * 0.5, 0.86, 0.28)?;
+            let glass = panel_colored(
+                &engine,
+                pill_w,
+                pill_h,
+                pill_h * 0.5,
+                palette.elevated,
+                0.86,
+                palette.text_primary,
+                0.28,
+            )?;
             child(&engine, &engine.root, Some(&glass))?.set_transform(1.0, 1.0, pill_x, pill_y);
             let active_surf =
                 panel_colored(&engine, slot, slot, slot * 0.30, accent, 0.56, accent, 0.92)?;
@@ -994,6 +1007,7 @@ impl Scene {
             stack: Vec::new(),
             layout: l,
             accent,
+            palette,
             stream: None,
             stream_failed_for: None,
             snapshots: Vec::new(),
@@ -1122,7 +1136,7 @@ impl Scene {
             true,
             max_w,
             height,
-            (255, 255, 255),
+            self.palette.text_primary,
             1.0,
             false,
         )?;
@@ -1138,7 +1152,16 @@ impl Scene {
         } else {
             (left - 16.0 * l.dpi, width + 32.0 * l.dpi)
         };
-        let pill = panel(&self.engine, pill_w, height, height * 0.5, 0.86, 0.24)?;
+        let pill = panel_colored(
+            &self.engine,
+            pill_w,
+            height,
+            height * 0.5,
+            self.palette.elevated,
+            0.86,
+            self.palette.text_primary,
+            0.24,
+        )?;
         self.title_pill.try_set_content(Some(&pill))?;
         self.title_pill.set_transform(
             1.0,
@@ -1191,7 +1214,7 @@ impl Scene {
             true,
             max_text_w,
             app_h,
-            (255, 255, 255),
+            self.palette.text_primary,
             0.96,
             true,
         )?;
@@ -1217,7 +1240,7 @@ impl Scene {
             false,
             max_text_w,
             title_h,
-            (205, 214, 228),
+            self.palette.text_secondary,
             0.88,
             true,
         )?;
@@ -1281,9 +1304,9 @@ impl Scene {
                 l.width - 2.0,
                 bar_h,
                 radius * 0.5,
-                (16, 20, 30),
+                self.palette.surface,
                 0.82,
-                (255, 255, 255),
+                self.palette.text_primary,
                 0.0,
             )?;
             let bar_node = child(engine, &root.visual, Some(&bar_bg))?;
@@ -1305,7 +1328,7 @@ impl Scene {
                 false,
                 text_w,
                 bar_h - 4.0 * l.dpi,
-                (235, 240, 248),
+                self.palette.text_primary,
                 0.95,
                 false,
             )?;
@@ -1833,6 +1856,7 @@ mod tests {
             180.0,
             &windows,
             AltTabStyle::CoverFlow,
+            true,
         )?;
         scene.focus(1, &window)?;
         scene.arrange(1, 0.5)?;

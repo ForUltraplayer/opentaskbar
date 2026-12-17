@@ -183,7 +183,7 @@ impl ShutdownTimer {
         use_24_hour: bool,
         is_dark: bool,
     ) -> Vec<FlyoutBlock> {
-        let pal = opentaskbar_design::palette(is_dark);
+        let pal = opentaskbar_design::active_palette(is_dark);
         let schedule = self.current(now);
         let subtitle = match schedule {
             Schedule::None => loc::t("QuickOff"),

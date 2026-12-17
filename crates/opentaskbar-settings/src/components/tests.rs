@@ -378,6 +378,18 @@ fn settings_theme_follows_applied_pack_tokens() {
         "SettingsBackground".to_owned(),
         TokenValue::Solid(Rgba::from_rgb(0x20, 0x30, 0x40)),
     );
+    pack.insert(
+        "SurfacePopup".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0x10, 0x20, 0x30)),
+    );
+    pack.insert(
+        "TextPrimary".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0xee, 0xdd, 0xcc)),
+    );
+    pack.insert(
+        "StrokeFocus".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0x00, 0xe5, 0xff)),
+    );
     apply_pack_tokens_to_palette(&pack);
     assert!(has_active_theme_customization());
 
@@ -389,13 +401,18 @@ fn settings_theme_follows_applied_pack_tokens() {
     assert_ne!(solid.accent, stock_solid.accent);
     assert_eq!(solid.canvas_bg, 0x2030_40ff);
     assert_ne!(solid.canvas_bg, stock_solid.canvas_bg);
+    assert_eq!(solid.text_primary, 0xeedd_ccff);
+    assert_eq!(solid.focus_indicator, 0x00e5_ffff);
+    assert_eq!(solid.line_strong, solid.focus_indicator);
     assert_eq!(glass.accent, 0x1234_56ff);
     assert_ne!(glass.accent, stock_glass.accent);
     assert_eq!(glass.canvas_bg, 0x0000_0000);
     assert_eq!(black.canvas_bg, 0x0000_00ff);
     assert_eq!(black.sidebar_bg, 0x0000_00ff);
-    assert_eq!(black.text_primary, 0xf4f4_f5ff);
+    assert_eq!(black.surface, 0x1020_30ff);
+    assert_eq!(black.text_primary, 0xeedd_ccff);
     assert_eq!(black.accent, 0x1234_56ff);
+    assert_eq!(black.focus_indicator, 0x00e5_ffff);
 
     apply_pack_tokens_to_palette(TokenMap::new());
     apply_token_overrides(TokenMap::new());
@@ -842,6 +859,15 @@ fn widget_card_tokens_match_the_gallery_layout() {
         assert!(spacing::LG < spacing::XL);
         assert!(spacing::XL < spacing::XXL);
     }
+}
+
+#[test]
+fn modal_scrim_tints_with_the_active_canvas_and_keeps_alpha() {
+    use super::{UiTheme, modal_scrim};
+    let theme = UiTheme::new(true);
+    let scrim = modal_scrim(&theme, 0x99);
+    assert_eq!(scrim, (theme.canvas_bg & 0xffff_ff00) | 0x99);
+    assert_eq!(scrim & 0xff, 0x99);
 }
 
 #[test]

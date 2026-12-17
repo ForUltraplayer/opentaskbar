@@ -687,7 +687,7 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x0000_0099))
+                .bg(rgba(crate::components::modal_scrim(t, 0x99)))
                 .when(dismiss_on_backdrop, |host| {
                     host.on_click(cx.listener(|this, _, window, cx| {
                         this.finish_widget_editor(false, window, cx);

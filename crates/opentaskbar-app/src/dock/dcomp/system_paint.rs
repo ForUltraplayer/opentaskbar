@@ -65,6 +65,7 @@ impl DcompEngine {
             let fg = pal.text_primary;
             let muted = pal.text_secondary;
             let accent = pal.widget_accent;
+            let accent_fg = ink.accent_foreground();
             let soft = if is_dark { 0.07 } else { 0.05 };
 
             let title = sys.title;
@@ -444,7 +445,7 @@ impl DcompEngine {
                                 0.92
                             };
                             ink.fill(rect, 12.0, accent, alpha)?;
-                            ink.text(&action.label, 13.0, true, 0, rect, (0xff, 0xff, 0xff), 0.98)?;
+                            ink.text(&action.label, 13.0, true, 0, rect, accent_fg, 0.98)?;
                         } else {
                             ink.button(rect, 12.0, false, hovered(i), pressed(i))?;
                             ink.outline(rect, 12.0, pal.border_rgb, 0.8)?;
@@ -770,6 +771,7 @@ unsafe fn paint_pill(
     let fg = pal.text_primary;
     let muted = pal.text_secondary;
     let accent = pal.widget_accent;
+    let accent_fg = ink.accent_foreground();
     let cy = height * 0.5;
     let full = |l: f32, r: f32| (l, 0.0, r, height);
     let mut x = PILL_PAD;
@@ -919,7 +921,7 @@ unsafe fn paint_pill(
                 let split = |main: Rect, more: Rect, on: bool, g: &str| -> Result<()> {
                     let whole = (main.0, main.1, more.2, more.3);
                     let (fill, alpha, ink_c) = if on {
-                        (accent, 1.0, (0xff, 0xff, 0xff))
+                        (accent, 1.0, accent_fg)
                     } else {
                         (ink.neutral(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
                     };
@@ -941,7 +943,7 @@ unsafe fn paint_pill(
                     (regions.do_not_disturb, false, glyph::DO_NOT_DISTURB),
                 ] {
                     let (fill, alpha, ink_c) = if on {
-                        (accent, 1.0, (0xff, 0xff, 0xff))
+                        (accent, 1.0, accent_fg)
                     } else {
                         (ink.neutral(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
                     };
@@ -967,7 +969,7 @@ unsafe fn paint_pill(
                 text,
                 focus,
             } => {
-                let color = if *focus { (0xd4, 0x54, 0x3b) } else { muted };
+                let color = if *focus { pal.danger } else { muted };
                 let text_w = ink.measure(text, 13.0, true) + 2.0;
                 let icon_space = if width >= text_w + 33.0 { 25.0 } else { 0.0 };
                 let start = ((width - text_w - icon_space) * 0.5)
@@ -1067,11 +1069,14 @@ unsafe fn paint_pill_slider(ink: &Ink<'_>, track: Rect, ratio: f32, g: &str) -> 
     };
     let radius = (track.3 - track.1) * 0.5;
     let pal = ink.pal;
-    let (fill, glyph_c) = if ink.is_dark {
-        ((0xed, 0xf0, 0xe9), (0x3a, 0x46, 0x3c))
+    let fill = if ink.is_dark {
+        pal.text_primary
     } else {
-        ((0xff, 0xff, 0xff), pal.text_secondary)
+        pal.surface
     };
+    let fill_rgba = opentaskbar_design::tokens::Rgba::from_rgb(fill.0, fill.1, fill.2);
+    let glyph_fg = fill_rgba.best_foreground(None, 4.5);
+    let glyph_c = (glyph_fg.r, glyph_fg.g, glyph_fg.b);
     unsafe {
         ink.fill(
             track,

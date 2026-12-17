@@ -101,21 +101,12 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
     } else {
         0x0000_0000
     };
+    let ink = rgba_u32_to_hsla(t.text_primary);
     let (overlay, hover, pressed, shadow) = if is_dark {
         (
             with_alpha(black, 0.60),
-            Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: 1.0,
-                a: 0.08,
-            },
-            Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: 1.0,
-                a: 0.16,
-            },
+            Hsla { a: 0.08, ..ink },
+            Hsla { a: 0.16, ..ink },
             Hsla {
                 h: 0.0,
                 s: 0.0,
@@ -126,18 +117,8 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
     } else {
         (
             with_alpha(black, 0.45),
-            Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: 0.0,
-                a: 0.06,
-            },
-            Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: 0.0,
-                a: 0.12,
-            },
+            Hsla { a: 0.06, ..ink },
+            Hsla { a: 0.12, ..ink },
             Hsla {
                 h: 0.0,
                 s: 0.0,
@@ -174,8 +155,8 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
         overlay,
         destructive: rgba_u32_to_hsla(t.destructive),
         destructive_foreground: rgba_u32_to_hsla(t.destructive_fg),
-        success: rgba_u32_to_hsla(t.accent),
-        success_foreground: rgba_u32_to_hsla(t.accent_fg),
+        success: rgba_u32_to_hsla(t.success),
+        success_foreground: rgba_u32_to_hsla(t.success_fg),
         warning: rgba_u32_to_hsla(t.warning),
         warning_foreground: rgba_u32_to_hsla(t.warning_fg),
         info: rgba_u32_to_hsla(t.accent),
@@ -322,6 +303,18 @@ mod tests {
         assert_eq!(dark.colors.focus_ring.a, 0.0);
         assert_eq!(dark.colors.overlay.a, 0.60);
         assert_eq!(light.colors.overlay.a, 0.45);
+        assert_eq!(dark.colors.success, rgba_u32_to_hsla(dark_ui.success));
+        assert_eq!(
+            dark.colors.success_foreground,
+            rgba_u32_to_hsla(dark_ui.success_fg)
+        );
+        assert_ne!(dark_ui.success, dark_ui.accent);
+        let ink = rgba_u32_to_hsla(dark_ui.text_primary);
+        assert_eq!(dark.colors.hover.h, ink.h);
+        assert_eq!(dark.colors.hover.s, ink.s);
+        assert_eq!(dark.colors.hover.l, ink.l);
+        assert_eq!(dark.colors.hover.a, 0.08);
+        assert_eq!(dark.colors.pressed.a, 0.16);
 
         let oled_ui = UiTheme::for_settings_background(true, SurfaceBackground::TrueBlack, 1.0)
             .with_focus_visible(true);

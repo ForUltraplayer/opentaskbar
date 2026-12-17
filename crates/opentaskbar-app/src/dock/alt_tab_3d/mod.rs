@@ -400,6 +400,7 @@ unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
 struct Session {
     hwnd: HWND,
     style: AltTabStyle,
+    is_dark: bool,
     windows: Vec<RunningWindow>,
     selected: usize,
     scene: Option<Scene>,
@@ -448,9 +449,12 @@ impl Session {
             return Ok(None);
         };
         let now = Instant::now();
+        let is_dark = opentaskbar_design::theme::ThemeManager::effective_theme()
+            == opentaskbar_core::settings::AppTheme::Dark;
         let session = Self {
             hwnd,
             style,
+            is_dark,
             windows,
             selected,
             scene: None,
@@ -507,6 +511,7 @@ impl Session {
                 height as f32,
                 &self.windows,
                 self.style,
+                self.is_dark,
             )?;
             scene.focus(self.selected, &self.windows[self.selected])?;
             scene.arrange(self.selected, 0.0)?;
@@ -677,6 +682,7 @@ impl Session {
                     height as f32,
                     &self.windows,
                     self.style,
+                    self.is_dark,
                 )?;
                 scene.focus(self.selected, &self.windows[self.selected])?;
                 scene.arrange(self.selected, 0.0)?;

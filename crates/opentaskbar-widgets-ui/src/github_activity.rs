@@ -277,7 +277,7 @@ impl WidgetRuntime {
     ) -> FlyoutSpec {
         let mut blocks = vec![FlyoutBlock::GalleryHeader {
             glyph: 0xe943,
-            glyph_color: opentaskbar_design::palette(is_dark).widget_accent,
+            glyph_color: opentaskbar_design::active_palette(is_dark).widget_accent,
             title: loc::t("WidgetGitHubActivity"),
             right_caption: display
                 .latest_workflow

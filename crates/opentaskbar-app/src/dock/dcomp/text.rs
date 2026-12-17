@@ -154,13 +154,14 @@ impl DcompEngine {
         let (w_dips, h_dips, label) = notification_badge_layout(count);
         let w_px = (w_dips * dpi).ceil().max(1.0) as u32;
         let h_px = (h_dips * dpi).ceil().max(1.0) as u32;
-        let rim_color = if is_dark {
-            color_rgba(0x14, 0x18, 0x20, 0.88)
-        } else {
-            color_rgba(0xff, 0xff, 0xff, 0.92)
-        };
+        let pal = design::active_palette(is_dark);
+        let rim_color = color_rgba(pal.canvas.0, pal.canvas.1, pal.canvas.2, 0.88);
+        let bg_rgb = pal.danger;
+        let fg_rgba =
+            design::tokens::Rgba::from_rgb(bg_rgb.0, bg_rgb.1, bg_rgb.2).best_foreground(None, 4.5);
         self.draw_surface(w_px, h_px, |dc, w, h| unsafe {
-            let bg = dc.CreateSolidColorBrush(&color_rgba(0xe8, 0x11, 0x23, 1.0), None)?;
+            let bg =
+                dc.CreateSolidColorBrush(&color_rgba(bg_rgb.0, bg_rgb.1, bg_rgb.2, 1.0), None)?;
             let rim = dc.CreateSolidColorBrush(&rim_color, None)?;
             let rim_w = (1.0 * dpi).max(1.0);
             let inset = rim_w * 0.5;
@@ -189,7 +190,10 @@ impl DcompEngine {
                     dc.FillRoundedRectangle(&pill, &bg);
                     dc.DrawRoundedRectangle(&pill, &rim, rim_w, None);
                     let fmt = self.cached_text_format(10.0 * dpi, true, 0)?;
-                    let fg = dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 1.0), None)?;
+                    let fg = dc.CreateSolidColorBrush(
+                        &color_rgba(fg_rgba.r, fg_rgba.g, fg_rgba.b, 1.0),
+                        None,
+                    )?;
                     let text: windows::core::HSTRING = HSTRING::from(text_label.as_ref());
                     dc.DrawText(
                         &text,
