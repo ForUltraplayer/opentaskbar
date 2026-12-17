@@ -689,7 +689,7 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: `wide` is NUL-terminated and the descriptor stays valid for
         // the duration of the call.
-        let created = unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) };
+        let created = unsafe { CreateDirectoryW(wide.as_ptr(), &raw const attributes) };
         // SAFETY: GetLastError only reads thread-local state.
         let error = unsafe { GetLastError() };
         // SAFETY: `descriptor` came from Convert... and is freed exactly once.
