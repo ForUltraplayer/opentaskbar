@@ -381,6 +381,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1182,6 +1183,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1258,18 +1260,18 @@ fn wm_close_path_restores_taskbar_and_quits() {
 }
 
 #[test]
-fn dock_run_releases_thread_com_and_d2d_caches_before_co_uninitialize() {
+fn dock_run_releases_thread_com_and_d2d_caches_before_ole_uninitialize() {
     // Regression guard for 0xC000000D in ntdll!TpReleaseTimer during LdrShutdownProcess:
     // dock::run must tear down every UI-thread COM/WinRT/D2D/WARP thread-local before
-    // CoUninitialize() and before main() invokes std::process::exit().
+    // OleUninitialize() and before main() invokes std::process::exit().
     let run_src = include_str!("run.rs");
     let drop_start = run_src
         .find("impl Drop for DockUiComGuard")
         .expect("dock::run must manage COM lifetime via DockUiComGuard");
     let drop_body = &run_src[drop_start..];
     let co_uninit = drop_body
-        .find("CoUninitialize()")
-        .expect("DockUiComGuard::drop must call CoUninitialize()");
+        .find("OleUninitialize()")
+        .expect("DockUiComGuard::drop must call OleUninitialize()");
     for required in [
         "design::d2d::release_thread_resources()",
         "widgets::media_ext::release_audio_meter_cache()",
@@ -1282,7 +1284,7 @@ fn dock_run_releases_thread_com_and_d2d_caches_before_co_uninitialize() {
             .unwrap_or_else(|| panic!("DockUiComGuard::drop must call {required}"));
         assert!(
             pos < co_uninit,
-            "{required} must run before CoUninitialize()"
+            "{required} must run before OleUninitialize()"
         );
     }
 }
@@ -1301,6 +1303,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1412,6 +1415,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1502,6 +1506,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1598,6 +1603,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1685,6 +1691,7 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -1785,6 +1792,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),
@@ -2102,6 +2110,7 @@ fn dock_production_sources() -> String {
         include_str!("drag_physics.rs"),
         include_str!("reflow.rs"),
         include_str!("edit_mode.rs"),
+        include_str!("external_drop.rs"),
         include_str!("edit_mode/chrome.rs"),
         include_str!("effects.rs"),
         include_str!("sync.rs"),

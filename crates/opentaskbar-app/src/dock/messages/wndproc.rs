@@ -685,6 +685,18 @@ unsafe extern "system" fn dock_wnd_proc(
             state.handle_drop_files(wparam);
             0
         }
+        external_drop::WM_APP_EXTERNAL_FILE_DROP => {
+            for dropped in external_drop::take_pending(hwnd as usize) {
+                state.handle_external_file_drop(
+                    dropped.files,
+                    POINT {
+                        x: dropped.screen_x,
+                        y: dropped.screen_y,
+                    },
+                );
+            }
+            0
+        }
         WM_APP_VSYNC => {
             state.handle_dock_vsync();
             0
@@ -1377,6 +1389,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_DESTROY => {
+            external_drop::unregister(hwnd as usize);
             state.cancel_genie(false);
             crate::ui::flyout::dismiss_active_flyout();
             sync_escape_hook_for_drag(hwnd as usize, false);
