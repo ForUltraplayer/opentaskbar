@@ -24,22 +24,24 @@
 //! New dedicated directories are created with `CreateDirectoryW` and a
 //! `SECURITY_ATTRIBUTES` descriptor from the SDDL policy (SYSTEM/Administrators
 //! full control, interactive users read-only). Existing directories are never
-//! re-permissioned or adopted. ProgramData and every dedicated component are
-//! verified through handles: non-reparse, owned by Administrators or SYSTEM,
-//! and with no non-administrator allow ACE granting dangerous rights (write,
-//! append, delete, delete-child, write-DAC or write-owner on dedicated
-//! components; the tamper-relevant subset on the shared ProgramData root, where
-//! Windows intentionally lets users create siblings). Those handles deny delete
-//! sharing and are held until `CreateProcess` returns. If any component fails
-//! verification, the watchdog is not armed (fail closed).
+//! re-permissioned or adopted. Every ancestor is walked root-to-leaf and
+//! verified through its own handle: non-reparse, final path equal to the
+//! intended path, ownership/DACL policy appropriate to the level, and no
+//! non-administrator allow ACE granting dangerous rights (write, append, delete,
+//! delete-child, write-DAC or write-owner on dedicated components; the
+//! tamper-relevant subset on shared OS ancestry, where Windows intentionally
+//! lets users create siblings). Those handles deny delete sharing and are held
+//! until `CreateProcess` returns. If any component fails verification, the
+//! watchdog is not armed (fail closed).
 //!
 //! In every case the spawned image is opened once, read-only, with a share mode
 //! that denies write/delete, and that handle is held until `CreateProcess`
 //! returns. Reparse points are rejected, the embedded PE bytes are verified
 //! through the same handle (non-Store builds), and the handle's resolved final
 //! path must match the intended path so junctioned parents are rejected. Store
-//! builds use the signed MSIX package directory as the trusted location, verify
-//! it through the same handle checks, and hold its directory handle too.
+//! builds anchor trust at the OS-reported MSIX package path (not at an assumed
+//! owner SID), walk and hold the full ancestry to the package directory, and
+//! then apply the same final image verification.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
@@ -335,23 +337,39 @@ const DEDICATED_DANGEROUS_RIGHTS: u32 = ANCESTRY_DANGEROUS_RIGHTS
     | 0x0000_0100; // FILE_WRITE_ATTRIBUTES
 
 /// How strictly a trusted directory's DACL is checked.
+// The variant set is build-dependent (`Dedicated` is portable-only,
+// `Package` is Store-only), so one is always unused in a given build.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 enum DaclScope {
     /// Shared OS ancestry: users may be allowed to create siblings by design,
     /// but must never be able to delete, rename or re-permission this entry.
-    /// Only the non-Store watchdog ancestry uses this scope today.
-    #[allow(dead_code)]
     Ancestry,
     /// A dedicated component we own: no non-administrator write at all.
     Dedicated,
+    /// An OS-identified package location: ownership is anchored by package
+    /// identity, but the DACL must still be restrictive.
+    Package,
 }
 
 impl DaclScope {
     fn dangerous_rights(self) -> u32 {
         match self {
-            Self::Ancestry => ANCESTRY_DANGEROUS_RIGHTS,
+            Self::Ancestry | Self::Package => ANCESTRY_DANGEROUS_RIGHTS,
             Self::Dedicated => DEDICATED_DANGEROUS_RIGHTS,
         }
+    }
+
+    /// Whether the owner must be an administrative principal. Package
+    /// locations are trusted by OS package identity, not by owner SID.
+    fn requires_admin_owner(self) -> bool {
+        !matches!(self, Self::Package)
+    }
+
+    /// TrustedInstaller owns most OS install roots; it is acceptable only for
+    /// OS-managed ancestry and package locations, never for our dedicated dirs.
+    fn allows_trusted_installer(self) -> bool {
+        matches!(self, Self::Ancestry | Self::Package)
     }
 }
 
@@ -369,9 +387,10 @@ fn open_directory_guard(path: &Path) -> Option<fs::File> {
         .ok()
 }
 
-/// Verifies one directory through its handle: non-reparse, owned by
-/// Administrators or SYSTEM, with a DACL that grants no dangerous rights to a
-/// non-administrator principal. Returns the held handle on success.
+/// Verifies one directory through its handle: non-reparse, resolved final path
+/// equal to the intended path, owned according to `scope`, with a DACL that
+/// grants no dangerous rights to a non-administrator principal. Returns the
+/// held handle on success.
 fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -383,6 +402,9 @@ fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
     let guard = open_directory_guard(path)?;
     let metadata = guard.metadata().ok()?;
     if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    if !final_path_matches(&guard, path) {
         return None;
     }
     let mut owner: PSID = std::ptr::null_mut();
@@ -405,7 +427,9 @@ fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
     if status != 0 {
         return None;
     }
-    let trusted = sid_is_admin_principal(owner) && dacl_is_restrictive(dacl, scope);
+    let owner_ok = !scope.requires_admin_owner()
+        || sid_is_admin_principal(owner, scope.allows_trusted_installer());
+    let trusted = owner_ok && dacl_is_restrictive(dacl, scope);
     // SAFETY: `descriptor` came from GetSecurityInfo and is freed exactly once.
     unsafe {
         let _ = LocalFree(descriptor);
@@ -413,8 +437,40 @@ fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
     trusted.then_some(guard)
 }
 
-/// True for BUILTIN\Administrators or NT AUTHORITY\SYSTEM.
-fn sid_is_admin_principal(sid: PSID) -> bool {
+/// Walks an absolute path root-to-leaf, verifying and holding every directory
+/// component through its own handle. The final component uses `leaf_scope`;
+/// all ancestors use the OS-ancestry policy. Reparse points and redirected
+/// final paths are rejected at every level before any write.
+fn verify_ancestor_chain(path: &Path, leaf_scope: DaclScope) -> Option<Vec<fs::File>> {
+    use std::path::Component;
+
+    if !path.is_absolute() {
+        return None;
+    }
+    let components: Vec<Component<'_>> = path.components().collect();
+    let mut current = PathBuf::new();
+    let mut guards = Vec::new();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        match component {
+            Component::Prefix(_) => continue,
+            Component::RootDir | Component::Normal(_) => {}
+            Component::CurDir | Component::ParentDir => return None,
+        }
+        let is_leaf = index + 1 == components.len();
+        let scope = if is_leaf {
+            leaf_scope
+        } else {
+            DaclScope::Ancestry
+        };
+        guards.push(verify_trusted_directory(&current, scope)?);
+    }
+    Some(guards)
+}
+
+/// True for BUILTIN\Administrators or NT AUTHORITY\SYSTEM, optionally also for
+/// NT SERVICE\TrustedInstaller (owner of most OS install roots).
+fn sid_is_admin_principal(sid: PSID, allow_trusted_installer: bool) -> bool {
     use windows_sys::Win32::Security::{
         CreateWellKnownSid, EqualSid, SECURITY_MAX_SID_SIZE, WinBuiltinAdministratorsSid,
         WinLocalSystemSid,
@@ -444,7 +500,30 @@ fn sid_is_admin_principal(sid: PSID) -> bool {
             return true;
         }
     }
-    false
+    allow_trusted_installer && sid_is_trusted_installer(sid)
+}
+
+/// Compares against NT SERVICE\TrustedInstaller (S-1-5-80-956008885-3418522649-
+/// 1831038044-1853292631-2271478464) without requiring a windows-sys constant.
+fn sid_is_trusted_installer(sid: PSID) -> bool {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::EqualSid;
+
+    let text =
+        opentaskbar_core::wide("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+    let mut trusted: PSID = std::ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated and `trusted` is a valid out-parameter.
+    if unsafe { ConvertStringSidToSidW(text.as_ptr(), &raw mut trusted) } == 0 {
+        return false;
+    }
+    // SAFETY: both SIDs are valid for the duration of the comparison.
+    let equal = unsafe { EqualSid(sid, trusted) } != 0;
+    // SAFETY: `trusted` came from ConvertStringSidToSidW and is freed once.
+    unsafe {
+        let _ = LocalFree(trusted);
+    }
+    equal
 }
 
 /// True when no non-administrator allow ACE grants a dangerous right. Deny,
@@ -459,9 +538,40 @@ fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+    const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
+    const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 10;
     const ACE_HEADER_SIZE: usize = 4;
     const ACE_MASK_OFFSET: usize = 4;
     const ACE_SID_OFFSET: usize = 8;
+
+    /// Expands generic access bits to their file-object mappings before the
+    /// dangerous-rights test, so `GENERIC_WRITE`/`GENERIC_ALL` cannot hide a
+    /// concrete write or delete right.
+    fn normalize_access_mask(mask: u32) -> u32 {
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const GENERIC_EXECUTE: u32 = 0x2000_0000;
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        const FILE_GENERIC_READ: u32 = 0x0012_0089;
+        const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+        const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
+        const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+
+        let mut normalized = mask;
+        if mask & GENERIC_READ != 0 {
+            normalized |= FILE_GENERIC_READ;
+        }
+        if mask & GENERIC_WRITE != 0 {
+            normalized |= FILE_GENERIC_WRITE;
+        }
+        if mask & GENERIC_EXECUTE != 0 {
+            normalized |= FILE_GENERIC_EXECUTE;
+        }
+        if mask & GENERIC_ALL != 0 {
+            normalized |= FILE_ALL_ACCESS;
+        }
+        normalized
+    }
 
     /// Copies a SID out of a bounded ACE slice after validating its length.
     fn bounded_sid(bytes: &[u8]) -> Option<[u8; SECURITY_MAX_SID_SIZE as usize]> {
@@ -507,30 +617,49 @@ fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
         if ace_flags & (INHERIT_ONLY_ACE as u8) != 0 {
             continue;
         }
-        if ace_type != ACCESS_ALLOWED_ACE_TYPE && ace_type != ACCESS_ALLOWED_OBJECT_ACE_TYPE {
-            continue;
+        match ace_type {
+            ACCESS_ALLOWED_ACE_TYPE => {}
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE => {
+                if ace.len() < ACE_SID_OFFSET {
+                    return false;
+                }
+                let mask = normalize_access_mask(u32::from_ne_bytes([
+                    ace[ACE_MASK_OFFSET],
+                    ace[ACE_MASK_OFFSET + 1],
+                    ace[ACE_MASK_OFFSET + 2],
+                    ace[ACE_MASK_OFFSET + 3],
+                ]));
+                if mask & dangerous != 0 {
+                    // Object ACE SID offset depends on optional GUIDs; fail
+                    // closed rather than risk missing a broad grant.
+                    return false;
+                }
+                continue;
+            }
+            ACCESS_ALLOWED_CALLBACK_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
+                // Callback allow ACEs are not evaluated here; fail closed.
+                return false;
+            }
+            // Deny/audit/alarm and system label/policy ACEs cannot widen access.
+            1..=4 | 6..=8 | 11..=16 | 0x11..=0x15 => continue,
+            _ => return false,
         }
         if ace.len() < ACE_SID_OFFSET {
             return false;
         }
-        let mask = u32::from_ne_bytes([
+        let mask = normalize_access_mask(u32::from_ne_bytes([
             ace[ACE_MASK_OFFSET],
             ace[ACE_MASK_OFFSET + 1],
             ace[ACE_MASK_OFFSET + 2],
             ace[ACE_MASK_OFFSET + 3],
-        ]);
+        ]));
         if mask & dangerous == 0 {
             continue;
-        }
-        if ace_type != ACCESS_ALLOWED_ACE_TYPE {
-            // Object ACE SID offset depends on optional GUIDs; fail closed
-            // rather than risk missing a broad grant.
-            return false;
         }
         let Some(mut sid) = bounded_sid(&ace[ACE_SID_OFFSET..]) else {
             return false;
         };
-        if !sid_is_admin_principal(sid.as_mut_ptr().cast()) {
+        if !sid_is_admin_principal(sid.as_mut_ptr().cast(), scope.allows_trusted_installer()) {
             return false;
         }
     }
@@ -734,9 +863,10 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         created != 0 || error == ERROR_ALREADY_EXISTS
     }
 
-    /// Builds `%ProgramData%\OpenTaskbar\Watchdog` and verifies every component
-    /// through held handles. Existing directories are never re-permissioned.
-    fn trusted_watchdog_dir() -> Option<(PathBuf, Vec<fs::File>)> {
+    /// Builds `%ProgramData%\OpenTaskbar\Watchdog\OpenTaskbarWatchdog.exe` and
+    /// verifies every component through held handles. Existing directories are
+    /// never re-permissioned.
+    fn trusted_program_data_watchdog() -> Option<(PathBuf, Vec<fs::File>)> {
         let program_data = program_data_dir()?;
         let root = program_data.join(opentaskbar_core::paths::APP_DATA_FOLDER_NAME);
         let dir = root.join("Watchdog");
@@ -770,30 +900,35 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
             };
             guards.push(guard);
         }
-        Some((dir, guards))
+        Some((
+            dir.join(opentaskbar_core::paths::WATCHDOG_FILE_NAME),
+            guards,
+        ))
     }
 
-    /// Prefers a verified administrator-owned installation directory when it
-    /// already holds a byte-identical watchdog; otherwise uses ProgramData.
+    /// Returns the executable path and held directory guards. Prefers a
+    /// verified administrator-owned installation copy; the ProgramData copy is
+    /// refreshed here after its ancestry and final paths have been verified.
     fn elevated_watchdog_location() -> Option<(PathBuf, Vec<fs::File>)> {
         if let Some(app) = app_dir_watchdog()
             && let Some(dir) = app.parent()
             && app_dir_watchdog_matches(&app)
-            && let Some(guard) = verify_trusted_directory(dir, DaclScope::Dedicated)
+            && let Some(guards) = verify_ancestor_chain(dir, DaclScope::Dedicated)
         {
-            return Some((app, vec![guard]));
+            return Some((app, guards));
         }
-        trusted_watchdog_dir()
+        let (path, guards) = trusted_program_data_watchdog()?;
+        // Only the ProgramData copy is ours to refresh; the installation copy
+        // is used as-is after byte verification.
+        refresh_watchdog_exe(&path);
+        Some((path, guards))
     }
 
     let elevated = elevated_install();
     let (path, directory_guards) = if elevated {
         // Elevated (or unconfirmed) runs never use the user-writable local
         // path: every trusted directory in the ancestry is verified and held.
-        let (dir, guards) = elevated_watchdog_location()?;
-        let path = dir.join(opentaskbar_core::paths::WATCHDOG_FILE_NAME);
-        refresh_watchdog_exe(&path);
-        (path, guards)
+        elevated_watchdog_location()?
     } else {
         let data_dir = opentaskbar_core::paths::shared_app_data_dir();
         let data_path = opentaskbar_core::paths::watchdog_path();
@@ -822,6 +957,58 @@ fn select_packaged_watchdog_path(app_dir_candidate: Option<PathBuf>) -> Option<P
 
 #[cfg(feature = "store")]
 fn ensure_watchdog_exe() -> Option<WatchdogImage> {
+    /// OS-reported package install root, used as the trust anchor instead of
+    /// assuming a particular owner SID for package files.
+    fn package_path() -> Option<PathBuf> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentPackagePath(length: *mut u32, path: *mut u16) -> i32;
+        }
+        const ERROR_SUCCESS: i32 = 0;
+        const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+        let mut length = 0u32;
+        // SAFETY: length query with a null output buffer; kernel32 writes the
+        // required length only and never dereferences the null pointer.
+        let probe = unsafe { GetCurrentPackagePath(&mut length, std::ptr::null_mut()) };
+        if (probe != ERROR_SUCCESS && probe != ERROR_INSUFFICIENT_BUFFER)
+            || length == 0
+            || length > 32_768
+        {
+            return None;
+        }
+        let mut buffer = vec![0u16; length as usize];
+        // SAFETY: `buffer` has exactly `length` code units as reported above.
+        if unsafe { GetCurrentPackagePath(&mut length, buffer.as_mut_ptr()) } != ERROR_SUCCESS {
+            return None;
+        }
+        let used = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(buffer.len());
+        Some(PathBuf::from(OsString::from_wide(&buffer[..used])))
+    }
+
+    /// True when `path` is `anchor` or a descendant of it, using Windows’
+    /// case-insensitive path semantics after `\\?\` normalization.
+    fn path_is_under(path: &Path, anchor: &Path) -> bool {
+        let path = normalize_nt_path(path)
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let anchor = normalize_nt_path(anchor);
+        let anchor = anchor
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
+        path == anchor
+            || path
+                .strip_prefix(&anchor)
+                .is_some_and(|rest| rest.starts_with('\\'))
+    }
+
     let candidate = app_dir_watchdog();
     let resolved = select_packaged_watchdog_path(candidate.clone());
     let Some(path) = resolved else {
@@ -838,15 +1025,31 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         }
         return None;
     };
-    // The MSIX package directory is the trusted location. Verify it through a
-    // held handle exactly like the portable ancestry, then pin the image.
+    let Some(package) = package_path() else {
+        log::warn(
+            "Could not resolve the MSIX package path from package identity; \
+             skipping watchdog launch in Store build.",
+        );
+        return None;
+    };
+    if !path_is_under(&path, &package) {
+        log::warn(format!(
+            "Packaged watchdog {} is outside the OS package path {}; \
+             skipping watchdog launch in Store build.",
+            path.display(),
+            package.display()
+        ));
+        return None;
+    }
     let Some(dir) = path.parent() else {
         log::warn("Could not resolve the MSIX package directory; skipping watchdog launch.");
         return None;
     };
-    let Some(directory_guard) = verify_trusted_directory(dir, DaclScope::Dedicated) else {
+    // Verify and hold every ancestor from the volume root to the package leaf.
+    // The package leaf is trusted by OS package identity, not by owner SID.
+    let Some(directory_guards) = verify_ancestor_chain(dir, DaclScope::Package) else {
         log::warn(format!(
-            "MSIX package directory {} failed trusted-directory verification; \
+            "MSIX package directory {} failed trusted-ancestry verification; \
              skipping watchdog launch in Store build.",
             dir.display()
         ));
@@ -866,7 +1069,7 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
     handle.map(|handle| WatchdogImage {
         path,
         _handle: handle,
-        _directory_guards: vec![directory_guard],
+        _directory_guards: directory_guards,
     })
 }
 
