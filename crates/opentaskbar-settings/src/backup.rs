@@ -90,17 +90,39 @@ pub fn zip_unstore(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
 /// Longest Windows file-name component, in UTF-16 code units.
 const MAX_ARCHIVE_COMPONENT_UTF16: usize = 255;
 
-/// DOS device names are reserved even with an extension (`CON.txt`).
+/// DOS device names are reserved even with an extension (`CON.txt`). Windows
+/// also reserves the superscript digits (`COM¹`, `LPT³`).
 fn is_reserved_windows_name(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or(component);
-    let upper = stem.trim_end_matches([' ', '.']).to_ascii_uppercase();
+    let upper = stem.trim_end_matches([' ', '.']).to_uppercase();
     if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
-    let bytes = upper.as_bytes();
-    bytes.len() == 4
-        && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
-        && matches!(bytes[3], b'1'..=b'9')
+    let prefix: String = upper.chars().take(3).collect();
+    let rest: Vec<char> = upper.chars().skip(3).collect();
+    (prefix == "COM" || prefix == "LPT")
+        && rest.len() == 1
+        && matches!(rest[0], '1'..='9' | '¹' | '²' | '³')
+}
+
+/// Case-insensitive Windows ordinal comparison of archive-relative names.
+fn compare_windows_names(a: &[u16], b: &[u16]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    use windows_sys::Win32::Globalization::{
+        CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
+    };
+    let (Ok(len_a), Ok(len_b)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+        return a.len().cmp(&b.len());
+    };
+    // SAFETY: both pointers reference `len` initialized UTF-16 code units for
+    // the duration of the call, and CompareStringOrdinal only reads them.
+    let result = unsafe { CompareStringOrdinal(a.as_ptr(), len_a, b.as_ptr(), len_b, 1) };
+    match result {
+        CSTR_LESS_THAN => Ordering::Less,
+        CSTR_EQUAL => Ordering::Equal,
+        CSTR_GREATER_THAN => Ordering::Greater,
+        _ => a.cmp(b),
+    }
 }
 
 /// Strict, unambiguous component policy for archive-relative paths. Windows
@@ -244,28 +266,36 @@ pub fn try_build_backup(settings: &DockSettings) -> Result<Vec<u8>, String> {
         serde_json::to_vec_pretty(&pins).map_err(|e| e.to_string())?,
     )?;
 
-    let mut theme_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(theme_folder()) {
-        for entry in entries {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if !entry.path().is_file() {
-                continue;
+    let theme_start = files.len();
+    match std::fs::read_dir(theme_folder()) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if !entry.path().is_file() {
+                    continue;
+                }
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| loc::t("BackupInvalidArchive"))?;
+                let rel = safe_backup_path(&format!("theme/{name}"))
+                    .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+                let remaining = MAX_BACKUP_ARCHIVE_BYTES.saturating_sub(total);
+                let limit = MAX_BACKUP_ENTRY_BYTES.min(remaining);
+                let file = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
+                let data = read_bounded(file, limit)?;
+                push_backup_entry(
+                    &mut files,
+                    &mut total,
+                    rel.to_string_lossy().into_owned(),
+                    data,
+                )?;
             }
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| loc::t("BackupInvalidArchive"))?;
-            let rel = safe_backup_path(&format!("theme/{name}"))
-                .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
-            let file = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
-            let data = read_bounded(file, MAX_BACKUP_ENTRY_BYTES)?;
-            theme_files.push((rel.to_string_lossy().into_owned(), data));
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.to_string()),
     }
-    theme_files.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, data) in theme_files {
-        push_backup_entry(&mut files, &mut total, name, data)?;
-    }
+    files[theme_start..].sort_by(|a, b| a.0.cmp(&b.0));
     let archive = write_stored_zip(&files)?;
     if archive.len() as u64 > MAX_BACKUP_ARCHIVE_BYTES {
         return Err(loc::t("BackupInvalidArchive"));
@@ -379,11 +409,31 @@ pub const THEME_STAGING_PREFIX: &str = ".staging-";
 /// Prefix of the temporary folder that holds originals while themes commit.
 pub const THEME_ROLLBACK_PREFIX: &str = ".rollback-";
 
+static NEXT_TEMP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn unique_dir(root: &std::path::Path, prefix: &str) -> std::path::PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    root.join(format!("{prefix}{}-{unique}", std::process::id()))
+    let sequence = NEXT_TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    root.join(format!(
+        "{prefix}{}-{unique}-{sequence}",
+        std::process::id()
+    ))
+}
+
+/// Creates a unique leaf directory under an existing root, retrying with a
+/// fresh name if another process raced us to the same path.
+fn create_unique_dir(root: &std::path::Path, prefix: &str) -> Result<std::path::PathBuf, String> {
+    for _ in 0..16 {
+        let path = unique_dir(root, prefix);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err(loc::t("BackupInvalidArchive"))
 }
 
 pub fn staging_dir(root: &std::path::Path) -> std::path::PathBuf {
@@ -399,16 +449,34 @@ pub fn theme_entries(
     entries: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<(std::path::PathBuf, &[u8])>, String> {
     let mut themes = Vec::new();
-    let mut seen = HashSet::new();
     for (name, data) in entries {
         let Some(rel) = name.strip_prefix("theme/") else {
             continue;
         };
         let path = safe_backup_path(rel).ok_or_else(|| loc::t("BackupInvalidArchive"))?;
-        if path.as_os_str().is_empty() || !seen.insert(path.to_string_lossy().to_lowercase()) {
+        if path.as_os_str().is_empty() {
             return Err(loc::t("BackupInvalidArchive"));
         }
         themes.push((path, data.as_slice()));
+    }
+    // Sort with the Windows ordinal comparator so the duplicate check uses the
+    // same case-insensitive identity as the filesystem.
+    let mut order: Vec<(Vec<u16>, usize)> = themes
+        .iter()
+        .enumerate()
+        .map(|(index, (path, _))| {
+            (
+                path.to_string_lossy().encode_utf16().collect::<Vec<_>>(),
+                index,
+            )
+        })
+        .collect();
+    order.sort_by(|a, b| compare_windows_names(&a.0, &b.0));
+    if order
+        .windows(2)
+        .any(|pair| compare_windows_names(&pair[0].0, &pair[1].0) == std::cmp::Ordering::Equal)
+    {
+        return Err(loc::t("BackupInvalidArchive"));
     }
     Ok(themes)
 }
@@ -423,13 +491,15 @@ pub fn theme_entries(
 pub struct PreparedBackupImport {
     settings: DockSettings,
     root: std::path::PathBuf,
-    staging: std::path::PathBuf,
+    staging: Option<std::path::PathBuf>,
     themes: Vec<std::path::PathBuf>,
 }
 
 impl Drop for PreparedBackupImport {
     fn drop(&mut self) {
-        remove_temp_dir(&self.staging, "theme staging");
+        if let Some(staging) = self.staging.take() {
+            remove_temp_dir(&staging, "theme staging");
+        }
     }
 }
 
@@ -472,7 +542,15 @@ impl ThemeCommit {
         remove_temp_dir(&self.staging, "theme staging");
     }
 
-    fn rollback(&mut self) {
+    /// Rolls the theme writes back and reports whether every original could be
+    /// restored. On error the rollback directory is kept for recovery.
+    pub fn rollback(mut self) -> Result<(), String> {
+        self.finalized = true;
+        self.rollback_inner()
+    }
+
+    fn rollback_inner(&mut self) -> Result<(), String> {
+        let mut restored = true;
         for target in self.written.iter().rev() {
             if let Err(err) = std::fs::remove_file(target)
                 && err.kind() != std::io::ErrorKind::NotFound
@@ -481,9 +559,9 @@ impl ThemeCommit {
                     "Theme rollback could not remove {}: {err}",
                     target.display()
                 ));
+                restored = false;
             }
         }
-        let mut restored = true;
         for (target, backup) in self.backups.iter().rev() {
             if let Some(parent) = target.parent()
                 && let Err(err) = std::fs::create_dir_all(parent)
@@ -504,7 +582,15 @@ impl ThemeCommit {
             }
         }
         if restored {
-            remove_temp_dir(&self.rollback, "theme rollback");
+            if let Err(err) = std::fs::remove_dir_all(&self.rollback)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                opentaskbar_core::log::error(format!(
+                    "Theme rollback could not remove {}: {err}",
+                    self.rollback.display()
+                ));
+                restored = false;
+            }
         } else {
             opentaskbar_core::log::error(format!(
                 "Theme import rollback was incomplete; original files were kept in {}",
@@ -512,13 +598,24 @@ impl ThemeCommit {
             ));
         }
         remove_temp_dir(&self.staging, "theme staging");
+        if restored {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: {}",
+                loc::t("BackupImportFailed"),
+                self.rollback.display()
+            ))
+        }
     }
 }
 
 impl Drop for ThemeCommit {
     fn drop(&mut self) {
         if !self.finalized {
-            self.rollback();
+            // Best-effort fallback; explicit callers use `rollback` and can
+            // surface an incomplete restore.
+            let _ = self.rollback_inner();
         }
     }
 }
@@ -531,16 +628,15 @@ impl PreparedBackupImport {
     /// Writes the staged themes into the live folder and returns an RAII guard
     /// that restores them on drop unless it is finalized.
     pub fn commit_themes_guarded(mut self) -> Result<ThemeCommit, String> {
-        let rollback = unique_dir(&self.root, THEME_ROLLBACK_PREFIX);
-        let staging = std::mem::take(&mut self.staging);
-        // The staging directory now belongs to the guard; keep this import's
-        // Drop from touching a recycled path later in this process.
-        self.staging = self.root.join("nonexistent-after-commit");
+        let rollback = create_unique_dir(&self.root, THEME_ROLLBACK_PREFIX)?;
+        let staging = self
+            .staging
+            .take()
+            .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
         let settings = self.settings.clone();
         let mut written: Vec<std::path::PathBuf> = Vec::new();
         let mut backups: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let committed = (|| -> Result<(), String> {
-            std::fs::create_dir_all(&rollback).map_err(|e| e.to_string())?;
             for rel in &self.themes {
                 let source = staging.join(rel);
                 let data = std::fs::read(&source).map_err(|e| e.to_string())?;
@@ -641,8 +737,7 @@ impl PreparedBackupImport {
         let themes = theme_entries(&entries)?;
 
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-        let staging = staging_dir(root);
-        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        let staging = create_unique_dir(root, THEME_STAGING_PREFIX)?;
 
         let staged = (|| -> Result<(), String> {
             for (rel, data) in &themes {
@@ -659,7 +754,7 @@ impl PreparedBackupImport {
         Ok(Self {
             settings: next,
             root: root.to_path_buf(),
-            staging,
+            staging: Some(staging),
             themes: themes.into_iter().map(|(rel, _)| rel).collect(),
         })
     }

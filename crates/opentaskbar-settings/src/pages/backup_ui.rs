@@ -150,14 +150,35 @@ impl SettingsView {
                                                             "BackupImported",
                                                             &[path.to_string_lossy().as_ref()],
                                                         );
-                                                    } else if let Some(err) = &this.save_error {
-                                                        this.backup_status = loc::t_fmt(
-                                                            "BackupImportFailed",
-                                                            &[err],
-                                                        );
+                                                    } else {
+                                                        let save_error =
+                                                            this.save_error.clone();
+                                                        match guard.rollback() {
+                                                            Ok(()) => {
+                                                                this.backup_status =
+                                                                    save_error.map_or_else(
+                                                                        || {
+                                                                            loc::t(
+                                                                                "BackupImportFailed",
+                                                                            )
+                                                                        },
+                                                                        |err| {
+                                                                            loc::t_fmt(
+                                                                                "BackupImportFailed",
+                                                                                &[&err],
+                                                                            )
+                                                                        },
+                                                                    );
+                                                            }
+                                                            Err(err) => {
+                                                                // Recovery files
+                                                                // remain on disk;
+                                                                // the message names
+                                                                // their location.
+                                                                this.backup_status = err;
+                                                            }
+                                                        }
                                                     }
-                                                    // On failure `guard` drops here
-                                                    // and restores the themes.
                                                 }
                                                 Err(err) => {
                                                     this.backup_status =
