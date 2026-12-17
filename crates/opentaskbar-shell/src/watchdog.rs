@@ -450,52 +450,87 @@ fn sid_is_admin_principal(sid: PSID) -> bool {
 /// True when no non-administrator allow ACE grants a dangerous right. Deny,
 /// audit and inherit-only ACEs are ignored: they cannot widen access to this
 /// object.
+///
+/// The ACL is walked as a bounded byte slice. ACE headers, masks and SIDs are
+/// validated against `AclSize` and copied into owned locals before use, so no
+/// reference is ever created to an unvalidated raw pointer.
 fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
-    use std::ffi::c_void;
-    use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, GetAce, INHERIT_ONLY_ACE, PSID,
-    };
+    use windows_sys::Win32::Security::{INHERIT_ONLY_ACE, SECURITY_MAX_SID_SIZE};
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+    const ACE_HEADER_SIZE: usize = 4;
+    const ACE_MASK_OFFSET: usize = 4;
+    const ACE_SID_OFFSET: usize = 8;
+
+    /// Copies a SID out of a bounded ACE slice after validating its length.
+    fn bounded_sid(bytes: &[u8]) -> Option<[u8; SECURITY_MAX_SID_SIZE as usize]> {
+        let sub_authorities = usize::from(*bytes.get(1)?);
+        let length = 8 + sub_authorities * 4;
+        if length > bytes.len() || length > SECURITY_MAX_SID_SIZE as usize {
+            return None;
+        }
+        let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+        sid[..length].copy_from_slice(&bytes[..length]);
+        Some(sid)
+    }
 
     if dacl.is_null() {
         // A null DACL grants everyone full control.
         return false;
     }
-    // SAFETY: `dacl` points to a valid ACL from GetSecurityInfo.
-    let ace_count = unsafe { (*dacl).AceCount };
+    // SAFETY: GetSecurityInfo returned a valid ACL; read_unaligned copies the
+    // fixed header without creating a reference to caller-supplied memory.
+    let header = unsafe { std::ptr::read_unaligned(dacl) };
+    let acl_size = usize::from(header.AclSize);
+    let ace_count = usize::from(header.AceCount);
+    if acl_size < size_of::<ACL>() {
+        return false;
+    }
+    // SAFETY: the ACL header we just read declares `acl_size` bytes for the
+    // allocation returned by GetSecurityInfo.
+    let acl = unsafe { std::slice::from_raw_parts(dacl.cast::<u8>(), acl_size) };
     let dangerous = scope.dangerous_rights();
-    for index in 0..u32::from(ace_count) {
-        let mut raw: *mut c_void = std::ptr::null_mut();
-        // SAFETY: the ACL is valid and `raw` is a valid out-parameter.
-        if unsafe { GetAce(dacl, index, &raw mut raw) } == 0 || raw.is_null() {
+    let mut offset = size_of::<ACL>();
+    for _ in 0..ace_count {
+        if offset + ACE_HEADER_SIZE > acl.len() {
             return false;
         }
-        // SAFETY: GetAce returned a pointer to a complete ACE header.
-        let header = unsafe { &*(raw as *const ACE_HEADER) };
-        if header.AceFlags & (INHERIT_ONLY_ACE as u8) != 0 {
+        let ace_type = acl[offset];
+        let ace_flags = acl[offset + 1];
+        let ace_size = usize::from(u16::from_ne_bytes([acl[offset + 2], acl[offset + 3]]));
+        if ace_size < ACE_HEADER_SIZE || offset + ace_size > acl.len() {
+            return false;
+        }
+        let ace = &acl[offset..offset + ace_size];
+        offset += ace_size;
+        if ace_flags & (INHERIT_ONLY_ACE as u8) != 0 {
             continue;
         }
-        if header.AceType != ACCESS_ALLOWED_ACE_TYPE
-            && header.AceType != ACCESS_ALLOWED_OBJECT_ACE_TYPE
-        {
+        if ace_type != ACCESS_ALLOWED_ACE_TYPE && ace_type != ACCESS_ALLOWED_OBJECT_ACE_TYPE {
             continue;
         }
-        // SAFETY: every ACCESS_ALLOWED* ACE stores its access mask at offset 4.
-        let mask = unsafe { *((raw as *const u8).add(4) as *const u32) };
+        if ace.len() < ACE_SID_OFFSET {
+            return false;
+        }
+        let mask = u32::from_ne_bytes([
+            ace[ACE_MASK_OFFSET],
+            ace[ACE_MASK_OFFSET + 1],
+            ace[ACE_MASK_OFFSET + 2],
+            ace[ACE_MASK_OFFSET + 3],
+        ]);
         if mask & dangerous == 0 {
             continue;
         }
-        if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+        if ace_type != ACCESS_ALLOWED_ACE_TYPE {
             // Object ACE SID offset depends on optional GUIDs; fail closed
             // rather than risk missing a broad grant.
             return false;
         }
-        // SAFETY: a plain ACCESS_ALLOWED_ACE has SidStart after the mask.
-        let ace = unsafe { &*(raw as *const ACCESS_ALLOWED_ACE) };
-        let sid: PSID = (&raw const ace.SidStart).cast_mut().cast();
-        if !sid_is_admin_principal(sid) {
+        let Some(mut sid) = bounded_sid(&ace[ACE_SID_OFFSET..]) else {
+            return false;
+        };
+        if !sid_is_admin_principal(sid.as_mut_ptr().cast()) {
             return false;
         }
     }
