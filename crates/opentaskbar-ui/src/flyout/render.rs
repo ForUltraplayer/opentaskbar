@@ -69,6 +69,7 @@ pub struct FlyoutState<'a> {
     pub(crate) icon_bitmaps: D2dIconBitmapCache,
     /// Screen-reader elements of the tray flyout; empty for every other flyout.
     pub(crate) accessible: super::accessible::AccessibleItems,
+    pub(crate) tray_ui: super::model::TrayGridUi,
     pub(crate) content_top_px: i32,
     pub(crate) viewport_h_px: i32,
     pub(crate) content_h_px: i32,

@@ -271,6 +271,7 @@ pub fn show_flyout_impl<'a>(
         buffer: None,
         icon_bitmaps: D2dIconBitmapCache::default(),
         accessible: accessible::AccessibleItems::default(),
+        tray_ui: crate::flyout::model::TrayGridUi::default(),
         content_top_px,
         viewport_h_px,
         content_h_px,

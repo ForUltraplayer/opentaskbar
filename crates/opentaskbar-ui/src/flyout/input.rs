@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless, clippy::verbose_bit_mask)]
+use super::model::{is_tray_manage_view, remap_tray_target};
 use crate::flyout::*;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
@@ -210,6 +211,23 @@ pub fn secondary_anchor_point() -> (i32, i32) {
         unsafe { GetCursorPos(&mut point) };
         (point.x, point.y)
     })
+}
+
+/// Keyboard focus in a tray flyout after its spec changed from `previous` to
+/// `next`: the same icon or button wherever it moved, nothing when it is gone,
+/// and the first target of the other view after a keyboard-driven view switch.
+pub(crate) fn tray_focus_after_update(
+    previous: &FlyoutSpec,
+    next: &FlyoutSpec,
+    focused: Option<u32>,
+    targets: &[HitTarget],
+    keyboard: bool,
+) -> Option<usize> {
+    if is_tray_manage_view(previous) != is_tray_manage_view(next) {
+        return (keyboard && !targets.is_empty()).then_some(0);
+    }
+    let id = remap_tray_target(previous, next, focused?)?;
+    targets.iter().position(|target| target.id == id)
 }
 
 /// Number of icons when `spec` shows a tray icon grid.
@@ -467,7 +485,8 @@ impl FlyoutState<'_> {
 
     pub(crate) fn apply_live_spec(&mut self, next: FlyoutSpec) {
         self.tray_click.remap_rows(&self.spec, &next);
-        if tray_grid_cells(&self.spec).is_some() != tray_grid_cells(&next).is_some() {
+        let view_switched = is_tray_manage_view(&self.spec) != is_tray_manage_view(&next);
+        if view_switched {
             // A view switch puts other targets under the same ids.
             self.hovered_id = None;
             self.scroll_y = 0;
@@ -549,6 +568,17 @@ impl FlyoutState<'_> {
             s(160.0),
         );
         let new_height_px = panel_height_px(&next, ct + ch + pad, self.dpi).min(available_h);
+        let keyboard_index = if self.tag == "tray" {
+            tray_focus_after_update(
+                &self.spec,
+                &next,
+                focused.map(|target| target.id),
+                &targets,
+                self.tray_ui.is_keyboard(),
+            )
+        } else {
+            focused.and_then(|old| matching_target_index(&targets, old))
+        };
         self.spec = next;
         self.content_top_px = ct;
         self.content_h_px = ch;
@@ -558,7 +588,7 @@ impl FlyoutState<'_> {
         self.strip_viewport = strip_vp;
         self.strip_content_w_px = strip_w;
         self.targets = targets;
-        self.keyboard_index = focused.and_then(|old| matching_target_index(&self.targets, old));
+        self.keyboard_index = keyboard_index;
         if width_px != self.width_px || new_height_px != self.height_px {
             let can_animate_height = width_px == self.width_px
                 && new_height_px != self.height_px
@@ -588,6 +618,14 @@ impl FlyoutState<'_> {
         }
         self.scroll_y = self.scroll_y.clamp(0, self.max_scroll());
         self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
+        if self.tag == "tray" {
+            // Elements must match the new targets before focus is announced.
+            self.accessible
+                .sync(self.hwnd, &self.spec, &self.targets, self.scroll_y);
+            if view_switched {
+                self.focus_target(self.keyboard_index);
+            }
+        }
         if self.tick_enabled {
             // A running stopwatch switches the live cadence to 100 ms so its
             // centiseconds stay live; an idle or paused one disarms the timer
@@ -1181,9 +1219,14 @@ impl FlyoutState<'_> {
             && !external_context_menu_active()
     }
 
-    fn handle_tray_mouse_up(&mut self, x: i32, y: i32) -> bool {
+    pub(crate) fn handle_tray_mouse_up(&mut self, x: i32, y: i32) -> bool {
         if self.closing || self.tag != "tray" {
             return false;
+        }
+        let target = self.hit_at(x, y).map(|target| target.id);
+        if !self.tray_click.accepts_release(target) {
+            let _ = self.tray_click.release(None);
+            return true;
         }
         let hit = self.tray_primary_hit(x, y);
         let Some(event) = self.tray_click.release(hit) else {
@@ -1201,6 +1244,11 @@ impl FlyoutState<'_> {
     pub(crate) fn handle_lbutton_down(&mut self, x: i32, y: i32) {
         if self.closing {
             return;
+        }
+        if self.tag == "tray" {
+            self.tray_ui.pointer_used();
+            let target = self.hit_at(x, y).map(|target| target.id);
+            self.tray_click.arm(target);
         }
         if let Some(target) = self.hit_at(x, y) {
             if target.is_text {
@@ -1275,6 +1323,16 @@ impl FlyoutState<'_> {
             };
             self.dispatch_live(event);
             return;
+        }
+        if self.tag == "tray" {
+            let mut at = POINT::default();
+            // SAFETY: `at` is a valid out parameter for the system cursor API.
+            if unsafe { GetCursorPos(&mut at) } != 0 && self.tray_ui.pointer_moved((at.x, at.y)) {
+                // SAFETY: invalidating this thread's flyout HWND.
+                unsafe {
+                    InvalidateRect(self.hwnd, std::ptr::null(), 0);
+                }
+            }
         }
         let next_pt = Some((x as f32, y as f32));
         let pt_changed = self.hover_pt != next_pt;
@@ -1352,7 +1410,11 @@ impl FlyoutState<'_> {
             return;
         }
         if !self.closing {
-            if let Some(target) = self.hit_at(x, y) {
+            let hit = self.hit_at(x, y);
+            if self.tag == "tray" && !self.tray_click.accepts_release(hit.map(|t| t.id)) {
+                return;
+            }
+            if let Some(target) = hit {
                 if target.is_slider || target.is_text {
                     // Sliders commit on drag; text fields commit on Enter/Escape.
                 } else if self.on_live.is_some() {
@@ -1379,7 +1441,11 @@ impl FlyoutState<'_> {
         if self.closing {
             return;
         }
-        if let Some(id) = self.hit_at(x, y).map(|target| target.menu_id) {
+        let hit = self.hit_at(x, y);
+        if self.tag == "tray" && !self.tray_click.accepts_release(hit.map(|t| t.id)) {
+            return;
+        }
+        if let Some(id) = hit.map(|target| target.menu_id) {
             if let Some(cb) = self.on_secondary.as_deref_mut() {
                 self.suppress_blur = true;
                 // SAFETY: KillTimer on this thread's flyout HWND.
@@ -1503,9 +1569,18 @@ impl FlyoutState<'_> {
         };
         let content_w = self.width_px - 2 * (flyout_pad_dips(&self.spec) * self.dpi).round() as i32;
         let cols = tray_grid_metrics_px(cells, content_w, self.dpi).cols;
-        let Some(index) =
-            tray_grid_key_target(key, self.keyboard_index, cells, cols, self.targets.len())
-        else {
+        let stacked = matches!(
+            self.targets.get(cells..),
+            Some([first, second]) if first.rect.top != second.rect.top
+        );
+        let Some(index) = tray_grid_key_target(
+            key,
+            self.keyboard_index,
+            cells,
+            cols,
+            self.targets.len(),
+            stacked,
+        ) else {
             return false;
         };
         self.focus_target(Some(index));
@@ -1530,6 +1605,8 @@ impl FlyoutState<'_> {
             windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut screen);
         }
         SECONDARY_ANCHOR.set(Some((screen.x, screen.y)));
+        // No pointer press belongs to this menu.
+        self.tray_click.disarm();
         self.handle_rbutton_up(x, y);
         SECONDARY_ANCHOR.set(None);
     }
@@ -1539,8 +1616,9 @@ impl FlyoutState<'_> {
         let Some(index) = index else {
             return;
         };
-        if tray_grid_cells(&self.spec).is_some() {
+        if self.tag == "tray" {
             // The tooltip follows the keyboard until the pointer moves again.
+            self.tray_ui.keyboard_used();
             self.hovered_id = None;
             self.hover_pt = None;
             accessible::announce_focus(self.hwnd, self.targets[index].id);
@@ -1614,8 +1692,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         accessible::WM_APP_ACCESSIBLE_INVOKE if state.tag == "tray" => {
-            let id = wparam as u32;
-            if !state.closing && state.targets.iter().any(|target| target.id == id) {
+            if !state.closing
+                && let Some(id) = state.accessible.invocation_target(wparam, &state.spec)
+            {
+                state.tray_ui.keyboard_used();
                 state.dispatch_live(LiveEvent::Click(id));
             }
             0
@@ -1952,6 +2032,17 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             for decoded in events {
                 state.handle_touch(decoded);
             }
+            0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_RBUTTONDBLCLK
+            if state.tag == "tray" && !state.closing =>
+        {
+            let x = (lparam as u32 & 0xffff) as i16 as i32;
+            let y = ((lparam as u32 >> 16) & 0xffff) as i16 as i32;
+            state.tray_ui.pointer_used();
+            let target = state.hit_at(x, y).map(|target| target.id);
+            state.tray_click.arm(target);
             0
         }
         WM_RBUTTONUP => {

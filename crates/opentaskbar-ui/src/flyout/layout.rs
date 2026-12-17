@@ -849,8 +849,9 @@ pub fn tray_grid_metrics_px(count: usize, content_w: i32, dpi: f32) -> TrayGridM
 }
 
 /// Keyboard target after an arrow, Home or End key in a flyout whose first
-/// `cells` targets are grid cells, followed by the action buttons. `None` when
-/// `key` is not a navigation key or there is nothing to focus.
+/// `cells` targets are grid cells, followed by the action buttons, which sit
+/// below each other when `stacked`. `None` when `key` is not a navigation key
+/// or there is nothing to focus.
 #[must_use]
 pub fn tray_grid_key_target(
     key: u16,
@@ -858,6 +859,7 @@ pub fn tray_grid_key_target(
     cells: usize,
     cols: usize,
     targets: usize,
+    stacked: bool,
 ) -> Option<usize> {
     if targets == 0
         || cols == 0
@@ -879,14 +881,53 @@ pub fn tray_grid_key_target(
         VK_END => last,
         VK_LEFT => index.saturating_sub(1),
         VK_RIGHT => (index + 1).min(last),
+        VK_UP if stacked && index > cells => index - 1,
         VK_UP if index >= cells => cells.saturating_sub(1),
         VK_UP => index.checked_sub(cols).unwrap_or(index),
+        _ if index >= cells && stacked => (index + 1).min(last),
         _ if index >= cells => index,
         _ if index + cols < cells => index + cols,
         // A shorter last row: land on its last icon before leaving the grid.
         _ if index / cols < (cells - 1) / cols => cells - 1,
         _ => cells.min(last),
     })
+}
+
+/// Top edge of the name tooltip for a grid cell spanning `cell` (client pixels)
+/// in a viewport spanning `viewport`: above the visible part of the cell when
+/// there is room, below it otherwise, always inside the panel. `None` when the
+/// cell is scrolled out of view.
+#[must_use]
+pub fn tray_tooltip_top(
+    cell: (f32, f32),
+    viewport: (f32, f32),
+    panel_height: f32,
+    dpi: f32,
+) -> Option<f32> {
+    let top = cell.0.max(viewport.0);
+    let bottom = cell.1.min(viewport.1);
+    if top >= bottom {
+        return None;
+    }
+    let edge = 4.0 * dpi;
+    let above = top - 22.0 * dpi;
+    let wanted = if above >= edge {
+        above
+    } else {
+        bottom + 2.0 * dpi
+    };
+    Some(wanted.min(panel_height - 20.0 * dpi - edge).max(edge))
+}
+
+/// Whether two glyph buttons with these labels fit side by side in a standard
+/// `ButtonBar` spanning `content_dips`.
+#[must_use]
+pub fn button_pair_fits(labels: [&str; 2], content_dips: f32) -> bool {
+    // Horizontal padding, plus slack for the estimate running short on mixed scripts.
+    let room = (content_dips - 6.0) * 0.5 - 24.0 - 8.0;
+    labels
+        .iter()
+        .all(|label| estimate_button_label_width_dips(label, true) <= room)
 }
 
 /// Square icon button of a [`FlyoutBlock::HeaderAction`], in client pixels.

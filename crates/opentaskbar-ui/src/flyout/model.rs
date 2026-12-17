@@ -705,34 +705,63 @@ pub enum FlyoutAction {
     Secondary(u32),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TrayPress {
+    /// No button or contact is being tracked.
+    #[default]
+    Idle,
+    /// The press hit nothing, or what it hit has since left the flyout.
+    Nothing,
+    Target(u32),
+}
+
+impl TrayPress {
+    fn on(target: Option<u32>) -> Self {
+        target.map_or(Self::Nothing, Self::Target)
+    }
+}
+
 /// Row identity across a native mouse click sequence. Windows owns the time
 /// and distance thresholds, so the first release can be delivered immediately.
 #[derive(Default)]
 pub struct TrayClickState {
     last_released: Option<u32>,
     double_pressed: Option<u32>,
+    /// Target under the pointer when a button or contact went down.
+    pressed: TrayPress,
 }
 
 impl TrayClickState {
     /// Preserve a gesture through a refresh only when its row has an
     /// unambiguous identity in both snapshots.
     pub fn remap_rows(&mut self, previous: &FlyoutSpec, next: &FlyoutSpec) {
-        let remap = |id| {
-            let identity = tray_identities(previous)
-                .find_map(|(row_id, identity)| (row_id == id).then_some(identity))?;
-            let unique_id = |spec: &FlyoutSpec| {
-                let mut matches =
-                    tray_identities(spec).filter_map(|(id, key)| (key == identity).then_some(id));
-                let id = matches.next()?;
-                matches.next().is_none().then_some(id)
-            };
-            if unique_id(previous) != Some(id) {
-                return None;
-            }
-            unique_id(next)
-        };
+        if previous == next {
+            return;
+        }
+        let remap = |id| remap_tray_target(previous, next, id);
         self.last_released = self.last_released.and_then(remap);
         self.double_pressed = self.double_pressed.and_then(remap);
+        if let TrayPress::Target(id) = self.pressed {
+            self.pressed = TrayPress::on(remap(id));
+        }
+    }
+
+    /// Records the target a mouse button or touch contact went down on.
+    pub fn arm(&mut self, target: Option<u32>) {
+        self.pressed = TrayPress::on(target);
+    }
+
+    pub fn disarm(&mut self) {
+        self.pressed = TrayPress::Idle;
+    }
+
+    /// Ends the tracked press. `false` means the release landed on a target
+    /// other than the pressed one and must not activate anything.
+    pub fn accepts_release(&mut self, target: Option<u32>) -> bool {
+        match std::mem::take(&mut self.pressed) {
+            TrayPress::Idle => true,
+            pressed => target.is_none_or(|id| pressed == TrayPress::Target(id)),
+        }
     }
 
     pub fn press(&mut self, hit: Option<u32>, double_click: bool) {
@@ -755,25 +784,251 @@ impl TrayClickState {
     }
 }
 
-/// `(primary id, gesture identity)` of every tray icon in `spec`, whether it is
-/// shown as a list row or as a grid cell.
-fn tray_identities(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, &str)> {
-    spec.blocks.iter().flat_map(|block| {
-        let (row, cells) = match block {
+/// Whether `spec` is the manage (list) view of the Background Apps flyout.
+pub(crate) fn is_tray_manage_view(spec: &FlyoutSpec) -> bool {
+    matches!(spec.blocks.first(), Some(FlyoutBlock::HeaderAction { .. }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayTargetOwner<S> {
+    /// A tray icon with a gesture identity.
+    Icon(S),
+    /// A tray icon without one: only the same id under the same name matches.
+    Unidentified(u32, S),
+    /// A button of the flyout itself; their ids are fixed.
+    Action(u32),
+}
+
+/// What a tray flyout hit target stands for. Target ids of icons are
+/// positional, so anything that outlives a refresh compares keys instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrayTargetKey<S> {
+    manage: bool,
+    owner: TrayTargetOwner<S>,
+    /// Primary area, pin, end task or close of a list row.
+    slot: u8,
+}
+
+impl TrayTargetKey<&str> {
+    pub(crate) fn to_owned_key(self) -> TrayTargetKey<String> {
+        TrayTargetKey {
+            manage: self.manage,
+            owner: match self.owner {
+                TrayTargetOwner::Icon(identity) => TrayTargetOwner::Icon(identity.to_owned()),
+                TrayTargetOwner::Unidentified(id, name) => {
+                    TrayTargetOwner::Unidentified(id, name.to_owned())
+                }
+                TrayTargetOwner::Action(id) => TrayTargetOwner::Action(id),
+            },
+            slot: self.slot,
+        }
+    }
+}
+
+impl TrayTargetKey<String> {
+    pub(crate) fn as_key(&self) -> TrayTargetKey<&str> {
+        TrayTargetKey {
+            manage: self.manage,
+            owner: match &self.owner {
+                TrayTargetOwner::Icon(identity) => TrayTargetOwner::Icon(identity.as_str()),
+                TrayTargetOwner::Unidentified(id, name) => {
+                    TrayTargetOwner::Unidentified(*id, name.as_str())
+                }
+                TrayTargetOwner::Action(id) => TrayTargetOwner::Action(*id),
+            },
+            slot: self.slot,
+        }
+    }
+}
+
+/// Every `(id, key)` a tray flyout spec can expose as a hit target.
+fn tray_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, TrayTargetKey<&str>)> {
+    let manage = is_tray_manage_view(spec);
+    let action = move |id| TrayTargetKey {
+        manage,
+        owner: TrayTargetOwner::Action(id),
+        slot: 0,
+    };
+    fn icon<'a>(
+        manage: bool,
+        id: u32,
+        identity: Option<&'a str>,
+        name: &'a str,
+        slot: u8,
+    ) -> TrayTargetKey<&'a str> {
+        TrayTargetKey {
+            manage,
+            owner: identity.map_or(
+                TrayTargetOwner::Unidentified(id, name),
+                TrayTargetOwner::Icon,
+            ),
+            slot,
+        }
+    }
+    spec.blocks.iter().flat_map(move |block| {
+        let mut row = [None; 4];
+        let mut cells: &[TrayIconCell] = &[];
+        let mut buttons: &[FlyoutButton] = &[];
+        match block {
             FlyoutBlock::AppRow {
                 id,
-                identity: Some(identity),
+                identity,
+                title,
+                pin_id,
+                stop_id,
+                close_id,
                 ..
-            } => (Some((*id, identity.as_str())), &[][..]),
-            FlyoutBlock::TrayIconGrid(cells) => (None, cells.as_slice()),
-            _ => (None, &[][..]),
-        };
-        row.into_iter().chain(
-            cells
-                .iter()
-                .filter_map(|cell| Some((cell.id, cell.identity.as_deref()?))),
-        )
+            } => {
+                let slots = [Some(*id), Some(*pin_id), *stop_id, *close_id];
+                for (slot, target) in (0_u8..).zip(slots) {
+                    row[usize::from(slot)] = target.map(|target| {
+                        (
+                            target,
+                            icon(manage, *id, identity.as_deref(), title.as_str(), slot),
+                        )
+                    });
+                }
+            }
+            FlyoutBlock::HeaderAction { id, .. } => row[0] = Some((*id, action(*id))),
+            FlyoutBlock::TrayIconGrid(grid) => cells = grid,
+            FlyoutBlock::ButtonBar(bar) => buttons = bar,
+            _ => {}
+        }
+        row.into_iter()
+            .flatten()
+            .chain(cells.iter().map(move |cell| {
+                (
+                    cell.id,
+                    icon(
+                        manage,
+                        cell.id,
+                        cell.identity.as_deref(),
+                        cell.name.as_str(),
+                        0,
+                    ),
+                )
+            }))
+            .chain(
+                buttons
+                    .iter()
+                    .map(move |button| (button.id, action(button.id))),
+            )
     })
+}
+
+/// Key of the hit target `id` in `spec`.
+pub(crate) fn tray_target_key(spec: &FlyoutSpec, id: u32) -> Option<TrayTargetKey<&str>> {
+    tray_targets(spec).find_map(|(target, key)| (target == id).then_some(key))
+}
+
+/// Current id of `key` in `spec`, when exactly one target carries it.
+pub(crate) fn tray_target_id(spec: &FlyoutSpec, key: TrayTargetKey<&str>) -> Option<u32> {
+    let mut matches = tray_targets(spec).filter_map(|(id, other)| (other == key).then_some(id));
+    let id = matches.next()?;
+    matches.next().is_none().then_some(id)
+}
+
+/// Id that the target `id` of `previous` has in `next`, or `None` when it is
+/// gone or can no longer be told apart from another icon.
+pub(crate) fn remap_tray_target(previous: &FlyoutSpec, next: &FlyoutSpec, id: u32) -> Option<u32> {
+    let key = tray_target_key(previous, id)?;
+    if tray_target_id(previous, key) == Some(id) {
+        return tray_target_id(next, key);
+    }
+    // Icons sharing one identity keep their ids only while none of them changes.
+    let ids = |spec: &FlyoutSpec| {
+        tray_targets(spec)
+            .filter_map(|(id, other)| (other == key).then_some(id))
+            .collect::<Vec<_>>()
+    };
+    (ids(previous) == ids(next)).then_some(id)
+}
+
+/// Input modality and cached tooltip text of the tray icon grid.
+#[derive(Debug, Default)]
+pub(crate) struct TrayGridUi {
+    keyboard: bool,
+    /// Last screen position of the pointer, to tell real movement from the
+    /// mouse-move messages a resize or repaint produces.
+    pointer: Option<(i32, i32)>,
+    pub(crate) tooltip: TooltipFit,
+}
+
+impl TrayGridUi {
+    pub(crate) const fn is_keyboard(&self) -> bool {
+        self.keyboard
+    }
+
+    pub(crate) const fn keyboard_used(&mut self) {
+        self.keyboard = true;
+    }
+
+    pub(crate) const fn pointer_used(&mut self) {
+        self.keyboard = false;
+    }
+
+    /// Returns `true` when this movement took over from the keyboard.
+    pub(crate) fn pointer_moved(&mut self, at: (i32, i32)) -> bool {
+        if self.pointer.replace(at) == Some(at) {
+            return false;
+        }
+        std::mem::take(&mut self.keyboard)
+    }
+
+    /// The icon that shows its name and hover fill: the focused one while the
+    /// keyboard is in use, otherwise only what the pointer is over.
+    pub(crate) const fn active_id(
+        &self,
+        hovered: Option<u32>,
+        focused: Option<u32>,
+    ) -> Option<u32> {
+        if self.keyboard { focused } else { hovered }
+    }
+}
+
+/// Last tooltip label fitted to a width, so repaints do not measure again.
+#[derive(Debug, Default)]
+pub(crate) struct TooltipFit {
+    name: String,
+    max_width: f32,
+    fitted: String,
+}
+
+impl TooltipFit {
+    pub(crate) fn fit(
+        &mut self,
+        name: &str,
+        max_width: f32,
+        mut measure: impl FnMut(&str) -> f32,
+    ) -> &str {
+        if self.name == name && self.max_width.to_bits() == max_width.to_bits() {
+            return &self.fitted;
+        }
+        name.clone_into(&mut self.name);
+        self.max_width = max_width;
+        name.clone_into(&mut self.fitted);
+        if measure(name) > max_width {
+            let ends: Vec<usize> = name.char_indices().map(|(index, _)| index).collect();
+            let shorten = |text: &mut String, end: usize| {
+                text.clear();
+                text.push_str(name[..end].trim_end());
+                text.push('\u{2026}');
+            };
+            // Longest prefix that still fits together with the ellipsis.
+            let (mut low, mut high) = (0, ends.len());
+            while low + 1 < high {
+                let middle = usize::midpoint(low, high);
+                shorten(&mut self.fitted, ends[middle]);
+                if measure(&self.fitted) <= max_width {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            shorten(&mut self.fitted, ends.get(low).copied().unwrap_or(0));
+        }
+        &self.fitted
+    }
 }
 
 /// Interactive event dispatched to live flyouts (`show_flyout_live`).

@@ -67,6 +67,7 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .map(|target| target.id);
         let hovered_id = self.hovered_id;
+        let grid_active_id = self.tray_ui.active_id(hovered_id, focused_id);
         let hover_pt = self.hover_pt;
         let row_drag = self.row_drag;
         let editing_state = &self.editing;
@@ -84,6 +85,7 @@ impl FlyoutState<'_> {
         let strip_content_w_px = self.strip_content_w_px;
         let spatial_glass = &mut self.spatial_glass;
         let icon_bitmaps = &mut self.icon_bitmaps;
+        let tooltip_fit = &mut self.tray_ui.tooltip;
         let _ = self.shadow_rings;
 
         let pal = opentaskbar_design::active_palette_with_border(is_dark, Some(border.rgb));
@@ -7454,7 +7456,7 @@ impl FlyoutState<'_> {
                 );
             }
             if let Some(FlyoutBlock::TrayIconGrid(cells)) = spec.blocks.first()
-                && let Some(active) = hovered_id.or(focused_id)
+                && let Some(active) = grid_active_id
                 && let Some(index) = cells.iter().position(|cell| cell.id == active)
             {
                 let rect = tray_grid_metrics_px(cells.len(), content_w, dpi).cell_rect(
@@ -7462,7 +7464,32 @@ impl FlyoutState<'_> {
                     pad,
                     content_top_px - scroll_y,
                 );
-                paint_tray_tooltip(d2d, &cells[index].name, rect, wf, is_dark, dpi, border_col);
+                if let Some(top) = tray_tooltip_top(
+                    (rect.top as f32, rect.bottom as f32),
+                    (
+                        content_top_px as f32,
+                        (content_top_px + viewport_h_px) as f32,
+                    ),
+                    hf_win,
+                    dpi,
+                ) {
+                    let edge = sf(4.0);
+                    let label =
+                        tooltip_fit.fit(&cells[index].name, wf - 2.0 * edge - sf(16.0), |text| {
+                            d2d.measure_text_width(text, sf(11.0), DWRITE_FONT_WEIGHT_MEDIUM, true)
+                        });
+                    draw_tooltip_pill(
+                        d2d,
+                        label,
+                        (rect.left + rect.right) as f32 * 0.5,
+                        top,
+                        edge,
+                        wf - edge,
+                        is_dark,
+                        dpi,
+                        border_col,
+                    );
+                }
             }
 
             // Thin anti-aliased scrollbar thumb when content overflows.
@@ -7598,6 +7625,7 @@ pub fn render_flyout_spec_offscreen(
         buffer: None,
         icon_bitmaps: D2dIconBitmapCache::default(),
         accessible: accessible::AccessibleItems::default(),
+        tray_ui: crate::flyout::model::TrayGridUi::default(),
         content_top_px,
         viewport_h_px,
         content_h_px,
@@ -7925,6 +7953,7 @@ pub(crate) fn offscreen_state(
         buffer: None,
         icon_bitmaps: D2dIconBitmapCache::default(),
         accessible: accessible::AccessibleItems::default(),
+        tray_ui: crate::flyout::model::TrayGridUi::default(),
         content_top_px,
         viewport_h_px,
         content_h_px,
@@ -8013,53 +8042,6 @@ pub fn render_spec_to_png_file(
         .ok_or_else(|| std::io::Error::other("Invalid offscreen image dimensions"))?;
     img.save_with_format(path, image::ImageFormat::Png)
         .map_err(std::io::Error::other)
-}
-
-/// Name tooltip of a tray grid icon: above the cell when there is room, below
-/// it otherwise, shortened to the flyout width.
-fn paint_tray_tooltip(
-    d2d: &mut DcD2d,
-    name: &str,
-    cell: RECT,
-    width: f32,
-    is_dark: bool,
-    dpi: f32,
-    border: D2D1_COLOR_F,
-) {
-    let sf = |value: f32| value * dpi;
-    let edge = sf(4.0);
-    let max_text_w = width - 2.0 * edge - sf(16.0);
-    let mut measure =
-        |text: &str| d2d.measure_text_width(text, sf(11.0), DWRITE_FONT_WEIGHT_MEDIUM, true);
-    let mut text = std::borrow::Cow::Borrowed(name);
-    if measure(name) > max_text_w {
-        let mut end = name.len();
-        while let Some((index, _)) = name[..end].char_indices().next_back() {
-            end = index;
-            let shortened = format!("{}\u{2026}", name[..end].trim_end());
-            if end == 0 || measure(&shortened) <= max_text_w {
-                text = shortened.into();
-                break;
-            }
-        }
-    }
-    let above = cell.top as f32 - sf(22.0);
-    let top = if above >= edge {
-        above
-    } else {
-        cell.bottom as f32 + sf(2.0)
-    };
-    draw_tooltip_pill(
-        d2d,
-        &text,
-        (cell.left + cell.right) as f32 * 0.5,
-        top,
-        edge,
-        width - edge,
-        is_dark,
-        dpi,
-        border,
-    );
 }
 
 unsafe fn paint_gallery_panel_gradient(

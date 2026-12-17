@@ -1166,3 +1166,36 @@ fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
         .collect();
     assert_eq!(names, ["Sync - work", "Sync - personal", "Chat"]);
 }
+
+#[test]
+fn grid_actions_stack_only_when_a_translation_is_too_long() {
+    let side_by_side = tray_grid_actions("Manage apps".to_owned(), "Windows tray".to_owned());
+    assert!(matches!(
+        side_by_side.as_slice(),
+        [FlyoutBlock::ButtonBar(buttons)] if buttons.len() == 2
+            && buttons.iter().all(|button| !button.full_width)
+    ));
+
+    for (manage, system_tray) in [
+        ("Gérer les apps", "Zone de notification Windows"),
+        ("Gerenciar apps", "Área de notificação do Windows"),
+    ] {
+        let stacked = tray_grid_actions(manage.to_owned(), system_tray.to_owned());
+        let [
+            FlyoutBlock::ButtonBar(first),
+            FlyoutBlock::ButtonBar(second),
+        ] = stacked.as_slice()
+        else {
+            panic!("long labels get one row each");
+        };
+        for (bar, id, label) in [
+            (first, MANAGE_APPS_ID, manage),
+            (second, WINDOWS_TRAY_ID, system_tray),
+        ] {
+            assert_eq!(bar.len(), 1);
+            assert_eq!(bar[0].id, id);
+            assert_eq!(bar[0].label, label);
+            assert!(bar[0].full_width);
+        }
+    }
+}

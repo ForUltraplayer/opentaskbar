@@ -5,21 +5,25 @@
 //! sees a named, invokable control at the right place. The children paint
 //! nothing and are transparent to hit-testing: the flyout keeps all drawing,
 //! pointer and keyboard handling.
+use super::model::{TrayTargetKey, tray_target_id, tray_target_key};
 use crate::flyout::*;
+use opentaskbar_platform::win32_helpers::set_window_long_ptr;
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, EVENT_OBJECT_FOCUS, GetDlgItem, HTTRANSPARENT, OBJID_CLIENT, SetWindowTextW, WM_APP,
-    WM_NCHITTEST, WS_CHILD, WS_VISIBLE,
+    BM_CLICK, EVENT_OBJECT_FOCUS, GWLP_ID, GetDlgItem, HTTRANSPARENT, OBJID_CLIENT, SetWindowTextW,
+    WM_APP, WM_NCHITTEST, WS_CHILD, WS_VISIBLE,
 };
 
 /// Posted to the flyout when assistive technology invokes an element; `wparam`
-/// is the hit-target id.
+/// is the element's token. Tokens are never reused, unlike hit-target ids.
 pub(crate) const WM_APP_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0B;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Item {
+    token: usize,
+    key: TrayTargetKey<String>,
     id: u32,
     name: String,
     rect: (i32, i32, i32, i32),
@@ -29,6 +33,7 @@ struct Item {
 #[derive(Debug, Default)]
 pub(crate) struct AccessibleItems {
     items: Vec<Item>,
+    last_token: usize,
 }
 
 /// Accessible name of the target `id`, or `None` when it gets no element.
@@ -50,6 +55,13 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
 }
 
 impl AccessibleItems {
+    /// Hit-target id an invocation carrying `token` activates in `spec`, or
+    /// `None` when its icon or button is no longer there.
+    pub(crate) fn invocation_target(&self, token: usize, spec: &FlyoutSpec) -> Option<u32> {
+        let item = self.items.iter().find(|item| item.token == token)?;
+        tray_target_id(spec, item.key.as_key())
+    }
+
     /// Brings the child windows in line with the painted targets. Does nothing,
     /// and allocates nothing, while names and positions are unchanged.
     pub(crate) fn sync(
@@ -62,10 +74,12 @@ impl AccessibleItems {
         let wanted = || {
             targets.iter().filter_map(|target| {
                 let name = accessible_name(spec, target.id)?;
+                let key = tray_target_key(spec, target.id)?;
                 let scroll = if target.in_header() { 0 } else { scroll };
                 let rc = target.rect;
                 Some((
                     target.id,
+                    key,
                     name,
                     (
                         rc.left,
@@ -77,26 +91,34 @@ impl AccessibleItems {
             })
         };
         let unchanged = wanted().count() == self.items.len()
-            && wanted().zip(&self.items).all(|((id, name, rect), item)| {
-                id == item.id && name == item.name && rect == item.rect
-            });
+            && wanted()
+                .zip(&self.items)
+                .all(|((id, key, name, rect), item)| {
+                    id == item.id
+                        && key == item.key.as_key()
+                        && name == item.name
+                        && rect == item.rect
+                });
         if unchanged {
             return;
         }
         let mut previous = std::mem::take(&mut self.items);
-        for (id, name, rect) in wanted() {
+        for (id, key, name, rect) in wanted() {
             let reused = previous
                 .iter()
-                .position(|item| item.id == id)
+                .position(|item| item.key.as_key() == key)
                 .map(|index| previous.swap_remove(index));
             let text = wide(name);
-            let child = if let Some(item) = reused {
+            let (child, token) = if let Some(item) = reused {
                 let child = item.hwnd as HWND;
                 // SAFETY: `child` is a live child of this thread's flyout window and
                 // `text` is NUL-terminated for the duration of the calls.
                 unsafe {
                     if item.name != name {
                         SetWindowTextW(child, text.as_ptr());
+                    }
+                    if item.id != id {
+                        set_window_long_ptr(child, GWLP_ID, id as isize);
                     }
                     SetWindowPos(
                         child,
@@ -108,8 +130,10 @@ impl AccessibleItems {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
-                child
+                (child, item.token)
             } else {
+                self.last_token += 1;
+                let token = self.last_token;
                 let class = wide("BUTTON");
                 // SAFETY: standard child-window creation under this thread's flyout
                 // window; both strings are NUL-terminated and outlive the call.
@@ -131,14 +155,16 @@ impl AccessibleItems {
                     if child.is_null() {
                         continue;
                     }
-                    if SetWindowSubclass(child, Some(element_proc), 1, id as usize) == 0 {
+                    if SetWindowSubclass(child, Some(element_proc), 1, token) == 0 {
                         DestroyWindow(child);
                         continue;
                     }
-                    child
+                    (child, token)
                 }
             };
             self.items.push(Item {
+                token,
+                key: key.to_owned_key(),
                 id,
                 name: name.to_owned(),
                 rect,
@@ -176,7 +202,7 @@ unsafe extern "system" fn element_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     _subclass_id: usize,
-    id: usize,
+    token: usize,
 ) -> LRESULT {
     // SAFETY: called by the system for a live child window of the flyout.
     unsafe {
@@ -189,7 +215,7 @@ unsafe extern "system" fn element_proc(
             WM_NCHITTEST => HTTRANSPARENT as LRESULT,
             BM_CLICK => {
                 let parent = windows_sys::Win32::UI::WindowsAndMessaging::GetParent(hwnd);
-                PostMessageW(parent, WM_APP_ACCESSIBLE_INVOKE, id, 0);
+                PostMessageW(parent, WM_APP_ACCESSIBLE_INVOKE, token, 0);
                 0
             }
             _ => DefSubclassProc(hwnd, msg, wparam, lparam),

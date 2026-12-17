@@ -2855,21 +2855,37 @@ fn build_tray_grid_spec(
         }
         _ => tray_note(snapshot, state),
     };
+    let mut blocks = vec![content, FlyoutBlock::Separator];
+    blocks.extend(tray_grid_actions(
+        loc::t("TrayManageApps"),
+        loc::t("WindowsTray"),
+    ));
     FlyoutSpec {
         atmosphere: None,
         title: String::new(),
         subtitle: None,
         width_dips: 336.0,
-        blocks: vec![
-            content,
-            FlyoutBlock::Separator,
-            FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(MANAGE_APPS_ID, loc::t("TrayManageApps"), false)
-                    .with_glyph(0xE8FD),
-                FlyoutButton::new(WINDOWS_TRAY_ID, loc::t("WindowsTray"), false).with_glyph(0xE712),
-            ]),
-        ],
+        blocks,
     }
+}
+
+/// The two actions below the grid: side by side when both labels fit, otherwise
+/// one full-width button each, so long translations are never cut off.
+fn tray_grid_actions(manage: String, system_tray: String) -> Vec<FlyoutBlock> {
+    let fits = flyout::button_pair_fits([&manage, &system_tray], 304.0);
+    let mut buttons = [
+        FlyoutButton::new(MANAGE_APPS_ID, manage, false).with_glyph(0xE8FD),
+        FlyoutButton::new(WINDOWS_TRAY_ID, system_tray, false).with_glyph(0xE712),
+    ];
+    if fits {
+        return vec![FlyoutBlock::ButtonBar(buttons.into())];
+    }
+    for button in &mut buttons {
+        button.full_width = true;
+    }
+    buttons
+        .map(|button| FlyoutBlock::ButtonBar(vec![button]))
+        .into()
 }
 
 fn build_tray_list_spec(

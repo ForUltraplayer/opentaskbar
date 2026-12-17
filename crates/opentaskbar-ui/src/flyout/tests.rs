@@ -2205,7 +2205,7 @@ mod tray_grid {
 
     #[test]
     fn arrows_move_by_column_and_row() {
-        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26);
+        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26, false);
         assert_eq!(key(VK_RIGHT, 0), Some(1));
         assert_eq!(key(VK_RIGHT, 5), Some(6));
         assert_eq!(key(VK_LEFT, 6), Some(5));
@@ -2219,7 +2219,7 @@ mod tray_grid {
 
     #[test]
     fn arrows_cross_between_the_icons_and_the_actions() {
-        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26);
+        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26, false);
         assert_eq!(key(VK_DOWN, 20), Some(24));
         assert_eq!(key(VK_RIGHT, 23), Some(24));
         assert_eq!(key(VK_RIGHT, 24), Some(25));
@@ -2230,7 +2230,7 @@ mod tray_grid {
 
     #[test]
     fn down_reaches_a_shorter_last_row() {
-        let key = |current| tray_grid_key_target(VK_DOWN, Some(current), 8, 6, 10);
+        let key = |current| tray_grid_key_target(VK_DOWN, Some(current), 8, 6, 10, false);
         assert_eq!(key(0), Some(6));
         assert_eq!(key(1), Some(7));
         assert_eq!(key(5), Some(7));
@@ -2239,13 +2239,19 @@ mod tray_grid {
 
     #[test]
     fn keyboard_entry_and_non_navigation_keys() {
-        assert_eq!(tray_grid_key_target(VK_DOWN, None, 5, 6, 7), Some(0));
-        assert_eq!(tray_grid_key_target(VK_RIGHT, None, 5, 6, 7), Some(0));
-        assert_eq!(tray_grid_key_target(VK_UP, None, 5, 6, 7), Some(4));
-        assert_eq!(tray_grid_key_target(VK_DOWN, Some(99), 5, 6, 7), Some(0));
-        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 2), Some(0));
-        assert_eq!(tray_grid_key_target(VK_TAB, Some(0), 5, 6, 7), None);
-        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 0), None);
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 5, 6, 7, false), Some(0));
+        assert_eq!(
+            tray_grid_key_target(VK_RIGHT, None, 5, 6, 7, false),
+            Some(0)
+        );
+        assert_eq!(tray_grid_key_target(VK_UP, None, 5, 6, 7, false), Some(4));
+        assert_eq!(
+            tray_grid_key_target(VK_DOWN, Some(99), 5, 6, 7, false),
+            Some(0)
+        );
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 2, false), Some(0));
+        assert_eq!(tray_grid_key_target(VK_TAB, Some(0), 5, 6, 7, false), None);
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 0, false), None);
     }
 
     #[test]
@@ -2292,6 +2298,439 @@ mod tray_grid {
         };
         assert_eq!(accessible_name(&list, 4), Some("Show icon grid"));
         assert_eq!(accessible_name(&list, 100), None);
+    }
+
+    // ---- State that must survive a refresh by identity, not by position ----
+
+    use super::super::input::flyout_wnd_proc;
+    use super::super::layout::{button_pair_fits, tray_tooltip_top};
+    use super::super::model::{TooltipFit, TrayGridUi};
+    use super::super::render::{FlyoutState, offscreen_state};
+    use std::{cell::RefCell, rc::Rc};
+
+    type Clicks = Rc<RefCell<Vec<u32>>>;
+
+    /// A grid of the icons `apps`, with positional ids like the real flyout.
+    fn grid_of(apps: &[&str]) -> FlyoutSpec {
+        let mut spec = grid(0);
+        spec.blocks[0] = FlyoutBlock::TrayIconGrid(
+            (0_u32..)
+                .zip(apps)
+                .map(|(index, app)| TrayIconCell {
+                    id: 100 + index * 4,
+                    identity: Some((*app).to_owned()),
+                    name: (*app).to_owned(),
+                    icon: None,
+                })
+                .collect(),
+        );
+        spec
+    }
+
+    fn list_of(apps: &[&str]) -> FlyoutSpec {
+        let mut blocks = vec![FlyoutBlock::HeaderAction {
+            id: 4,
+            glyph: 0xF0E2,
+            label: "Show icon grid".to_owned(),
+        }];
+        blocks.extend((0_u32..).zip(apps).map(|(index, app)| FlyoutBlock::AppRow {
+            id: 100 + index * 4,
+            identity: Some((*app).to_owned()),
+            title: (*app).to_owned(),
+            icon: None,
+            pin_id: 101 + index * 4,
+            pinned: false,
+            stop_id: Some(102 + index * 4),
+            close_id: None,
+        }));
+        FlyoutSpec {
+            atmosphere: None,
+            title: "Background Apps".to_owned(),
+            subtitle: None,
+            width_dips: 336.0,
+            blocks,
+        }
+    }
+
+    fn tray_state(spec: &FlyoutSpec) -> (Box<FlyoutState<'static>>, Clicks) {
+        let mut state = Box::new(offscreen_state(spec, false, 1.0, None, None));
+        "tray".clone_into(&mut state.tag);
+        let clicks = Clicks::default();
+        let sink = Rc::clone(&clicks);
+        state.on_live = Some(Box::leak(Box::new(move |event| {
+            if let LiveEvent::Click(id) | LiveEvent::DoubleClick(id) = event {
+                sink.borrow_mut().push(id);
+            }
+            LiveOutcome::KeepOpen
+        })));
+        (state, clicks)
+    }
+
+    fn center(state: &FlyoutState<'_>, id: u32) -> (i32, i32) {
+        let target = state.targets.iter().find(|t| t.id == id).unwrap();
+        (
+            (target.rect.left + target.rect.right) / 2,
+            (target.rect.top + target.rect.bottom) / 2,
+        )
+    }
+
+    fn focused_id(state: &FlyoutState<'_>) -> Option<u32> {
+        state.keyboard_index.map(|index| state.targets[index].id)
+    }
+
+    fn focus(state: &mut FlyoutState<'_>, id: u32) {
+        state.keyboard_index = None;
+        while focused_id(state) != Some(id) {
+            state.focus_next_target(false);
+        }
+    }
+
+    #[test]
+    fn keyboard_focus_follows_its_icon_when_an_earlier_icon_is_removed() {
+        let (mut state, _) = tray_state(&grid_of(&["mail", "chat", "sync"]));
+        focus(&mut state, 104);
+        state.apply_live_spec(grid_of(&["chat", "sync"]));
+        assert_eq!(focused_id(&state), Some(100));
+        state.apply_live_spec(grid_of(&["music", "chat", "sync"]));
+        assert_eq!(focused_id(&state), Some(104));
+    }
+
+    #[test]
+    fn keyboard_focus_is_dropped_with_its_icon_instead_of_moving_to_another() {
+        let (mut state, _) = tray_state(&grid_of(&["mail", "chat", "sync"]));
+        focus(&mut state, 104);
+        state.apply_live_spec(grid_of(&["mail", "sync"]));
+        assert_eq!(focused_id(&state), None);
+    }
+
+    #[test]
+    fn keyboard_focus_on_an_action_survives_icon_changes() {
+        let (mut state, _) = tray_state(&grid_of(&["mail", "chat"]));
+        focus(&mut state, 3);
+        state.apply_live_spec(grid_of(&["chat"]));
+        assert_eq!(focused_id(&state), Some(3));
+    }
+
+    #[test]
+    fn keyboard_focus_on_a_row_action_follows_the_row() {
+        let (mut state, _) = tray_state(&list_of(&["mail", "chat"]));
+        focus(&mut state, 106);
+        state.apply_live_spec(list_of(&["chat"]));
+        assert_eq!(focused_id(&state), Some(102));
+    }
+
+    #[test]
+    fn a_keyboard_view_switch_focuses_the_first_target_of_the_other_view() {
+        let (mut state, _) = tray_state(&grid_of(&["mail", "chat"]));
+        focus(&mut state, 104);
+        state.apply_live_spec(list_of(&["mail", "chat"]));
+        assert_eq!(state.keyboard_index, Some(0));
+        assert_eq!(focused_id(&state), Some(4));
+        state.apply_live_spec(grid_of(&["mail", "chat"]));
+        assert_eq!(state.keyboard_index, Some(0));
+        assert_eq!(focused_id(&state), Some(100));
+    }
+
+    #[test]
+    fn a_pointer_view_switch_shows_no_keyboard_focus() {
+        let (mut state, _) = tray_state(&grid_of(&["mail", "chat"]));
+        focus(&mut state, 104);
+        let (x, y) = center(&state, 3);
+        state.handle_lbutton_down(x, y);
+        state.apply_live_spec(list_of(&["mail", "chat"]));
+        assert_eq!(state.keyboard_index, None);
+    }
+
+    // ---- Press and release ----
+
+    fn press(state: &mut FlyoutState<'_>, (x, y): (i32, i32)) {
+        state.handle_lbutton_down(x, y);
+    }
+
+    fn release(state: &mut FlyoutState<'_>, (x, y): (i32, i32)) {
+        if !state.handle_tray_mouse_up(x, y) {
+            state.handle_lbutton_up(x, y);
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_unchanged_icon_activates_it() {
+        let (mut state, clicks) = tray_state(&grid_of(&["mail", "chat"]));
+        let at = center(&state, 104);
+        press(&mut state, at);
+        release(&mut state, at);
+        assert_eq!(*clicks.borrow(), [104]);
+    }
+
+    #[test]
+    fn release_over_the_replacement_of_a_removed_icon_activates_nothing() {
+        let (mut state, clicks) = tray_state(&grid_of(&["mail", "chat", "sync"]));
+        let at = center(&state, 104);
+        press(&mut state, at);
+        state.apply_live_spec(grid_of(&["mail", "sync"]));
+        release(&mut state, at);
+        assert_eq!(clicks.borrow().len(), 0);
+    }
+
+    #[test]
+    fn release_over_an_icon_that_moved_into_place_activates_nothing() {
+        let (mut state, clicks) = tray_state(&grid_of(&["mail", "chat", "sync"]));
+        let at = center(&state, 104);
+        press(&mut state, at);
+        state.apply_live_spec(grid_of(&["chat", "sync"]));
+        release(&mut state, at);
+        assert_eq!(clicks.borrow().len(), 0);
+    }
+
+    #[test]
+    fn a_press_follows_its_icon_to_the_new_position() {
+        let (mut state, clicks) = tray_state(&grid_of(&["mail", "chat", "sync"]));
+        let pressed_at = center(&state, 104);
+        press(&mut state, pressed_at);
+        state.apply_live_spec(grid_of(&["chat", "sync"]));
+        let at = center(&state, 100);
+        release(&mut state, at);
+        assert_eq!(*clicks.borrow(), [100]);
+    }
+
+    #[test]
+    fn a_press_on_a_gap_does_not_activate_the_icon_under_the_release() {
+        let (mut state, clicks) = tray_state(&grid_of(&["mail", "chat"]));
+        let at = center(&state, 104);
+        let first = state.targets[0].rect;
+        press(&mut state, (first.right + 3, at.1));
+        release(&mut state, at);
+        assert_eq!(clicks.borrow().len(), 0);
+    }
+
+    #[test]
+    fn release_over_the_end_task_button_of_another_row_activates_nothing() {
+        let (mut state, clicks) = tray_state(&list_of(&["mail", "chat"]));
+        let at = center(&state, 102);
+        press(&mut state, at);
+        state.apply_live_spec(list_of(&["chat"]));
+        release(&mut state, at);
+        assert_eq!(clicks.borrow().len(), 0);
+    }
+
+    #[test]
+    fn a_right_click_release_over_a_replacement_icon_opens_no_menu() {
+        let (mut state, _) = tray_state(&grid_of(&["mail", "chat", "sync"]));
+        let menus = Clicks::default();
+        let sink = Rc::clone(&menus);
+        state.on_secondary = Some(Box::leak(Box::new(move |id| {
+            sink.borrow_mut().push(id);
+            false
+        })));
+        let (x, y) = center(&state, 104);
+        state.tray_click.arm(Some(104));
+        state.apply_live_spec(grid_of(&["mail", "sync"]));
+        state.handle_rbutton_up(x, y);
+        assert_eq!(menus.borrow().len(), 0);
+        state.tray_click.arm(Some(104));
+        state.handle_rbutton_up(x, y);
+        assert_eq!(*menus.borrow(), [104]);
+    }
+
+    // ---- Assistive technology ----
+
+    fn invoke_element(parent: windows_sys::Win32::Foundation::HWND, id: u32) -> usize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BM_CLICK, GetDlgItem, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+        };
+        let posted = super::super::accessible::WM_APP_ACCESSIBLE_INVOKE;
+        let child = unsafe { GetDlgItem(parent, id as i32) };
+        assert!(!child.is_null());
+        unsafe { SendMessageW(child, BM_CLICK, 0, 0) };
+        let mut message = MSG::default();
+        assert!(unsafe { PeekMessageW(&mut message, parent, posted, posted, PM_REMOVE) } != 0);
+        message.wParam
+    }
+
+    fn with_element_window(
+        spec: &FlyoutSpec,
+        run: impl FnOnce(&mut FlyoutState<'static>, &Clicks),
+    ) {
+        use opentaskbar_platform::win32_helpers::set_window_long_ptr;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWLP_USERDATA,
+        };
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                400,
+                400,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let (mut state, clicks) = tray_state(spec);
+        state.hwnd = parent;
+        let ptr: *mut FlyoutState<'static> = &raw mut *state;
+        set_window_long_ptr(parent, GWLP_USERDATA, ptr as isize);
+        {
+            let state = unsafe { &mut *ptr };
+            state
+                .accessible
+                .sync(parent, &state.spec, &state.targets, 0);
+            run(state, &clicks);
+        }
+        unsafe {
+            set_window_long_ptr(parent, GWLP_USERDATA, 0);
+            DestroyWindow(parent);
+        }
+    }
+
+    fn deliver(state: &FlyoutState<'_>, token: usize) {
+        let message = super::super::accessible::WM_APP_ACCESSIBLE_INVOKE;
+        unsafe { flyout_wnd_proc(state.hwnd, message, token, 0) };
+    }
+
+    #[test]
+    fn an_accessible_invocation_activates_its_icon() {
+        with_element_window(&grid_of(&["mail", "chat"]), |state, clicks| {
+            let token = invoke_element(state.hwnd, 104);
+            deliver(state, token);
+            assert_eq!(*clicks.borrow(), [104]);
+        });
+    }
+
+    #[test]
+    fn a_queued_accessible_invocation_of_a_removed_icon_is_dropped() {
+        with_element_window(&grid_of(&["mail", "chat", "sync"]), |state, clicks| {
+            let token = invoke_element(state.hwnd, 104);
+            state.apply_live_spec(grid_of(&["mail", "sync"]));
+            deliver(state, token);
+            assert_eq!(clicks.borrow().len(), 0);
+        });
+    }
+
+    #[test]
+    fn a_queued_accessible_invocation_follows_its_icon() {
+        with_element_window(&grid_of(&["mail", "chat", "sync"]), |state, clicks| {
+            let token = invoke_element(state.hwnd, 108);
+            state.apply_live_spec(grid_of(&["chat", "sync"]));
+            deliver(state, token);
+            assert_eq!(*clicks.borrow(), [104]);
+            // The element kept its identity and took over the new control id.
+            assert_eq!(invoke_element(state.hwnd, 104), token);
+        });
+    }
+
+    #[test]
+    fn a_queued_accessible_invocation_does_not_cross_a_view_switch() {
+        with_element_window(&grid_of(&["mail"]), |state, clicks| {
+            let token = invoke_element(state.hwnd, 100);
+            state.apply_live_spec(list_of(&["mail"]));
+            deliver(state, token);
+            assert_eq!(clicks.borrow().len(), 0);
+        });
+    }
+
+    // ---- Tooltip ----
+
+    #[test]
+    fn the_tooltip_follows_the_last_used_input() {
+        let mut ui = TrayGridUi::default();
+        assert_eq!(ui.active_id(None, Some(100)), None);
+        ui.keyboard_used();
+        assert_eq!(ui.active_id(None, Some(100)), Some(100));
+        assert!(ui.pointer_moved((10, 10)));
+        assert_eq!(ui.active_id(Some(104), Some(100)), Some(104));
+        // Into a gap: the old keyboard tooltip stays gone.
+        assert!(!ui.pointer_moved((60, 10)));
+        assert_eq!(ui.active_id(None, Some(100)), None);
+    }
+
+    #[test]
+    fn a_stationary_pointer_does_not_take_over_from_the_keyboard() {
+        let mut ui = TrayGridUi::default();
+        ui.pointer_moved((10, 10));
+        ui.keyboard_used();
+        assert!(!ui.pointer_moved((10, 10)));
+        assert!(ui.is_keyboard());
+    }
+
+    #[test]
+    fn the_tooltip_stays_inside_the_panel_for_partly_scrolled_cells() {
+        let top = |cell, viewport| tray_tooltip_top(cell, viewport, 300.0, 1.0);
+        assert_eq!(top((120.0, 164.0), (16.0, 280.0)), Some(98.0));
+        assert_eq!(top((16.0, 60.0), (16.0, 280.0)), Some(62.0));
+        assert_eq!(top((-30.0, 14.0), (0.0, 280.0)), Some(16.0));
+        assert_eq!(top((270.0, 314.0), (16.0, 280.0)), Some(248.0));
+        assert_eq!(top((-60.0, -16.0), (16.0, 280.0)), None);
+        assert_eq!(top((290.0, 334.0), (16.0, 280.0)), None);
+        assert_eq!(
+            tray_tooltip_top((0.0, 44.0), (0.0, 44.0), 48.0, 1.0),
+            Some(24.0)
+        );
+    }
+
+    #[test]
+    fn a_fitted_tooltip_label_is_measured_once() {
+        let mut fit = TooltipFit::default();
+        let measures = std::cell::Cell::new(0);
+        let measure = |text: &str| {
+            measures.set(measures.get() + 1);
+            text.chars().count() as f32 * 10.0
+        };
+        let long = "a".repeat(512);
+        let label = fit.fit(&long, 100.0, measure).to_owned();
+        assert_eq!(label, format!("{}\u{2026}", "a".repeat(9)));
+        let first = measures.get();
+        assert!(first <= 12, "{first} measurements");
+        for _ in 0..100 {
+            assert_eq!(fit.fit(&long, 100.0, measure), label);
+        }
+        assert_eq!(measures.get(), first);
+        assert_eq!(fit.fit("short", 100.0, measure), "short");
+        assert_eq!(fit.fit(&long, 50.0, measure), "aaaa\u{2026}");
+    }
+
+    #[test]
+    fn a_tooltip_label_is_cut_on_character_boundaries() {
+        let mut fit = TooltipFit::default();
+        let measure = |text: &str| text.chars().count() as f32 * 10.0;
+        assert_eq!(fit.fit("çğışöü çğışöü", 50.0, measure), "çğış\u{2026}");
+        assert_eq!(fit.fit("日本語のアプリ", 5.0, measure), "\u{2026}");
+    }
+
+    // ---- Long labels ----
+
+    #[test]
+    fn long_action_labels_do_not_fit_side_by_side() {
+        assert!(button_pair_fits(["Manage apps", "Windows tray"], 304.0));
+        assert!(!button_pair_fits(
+            ["管理應用程式", "Windows 通知區域"],
+            304.0
+        ));
+        assert!(!button_pair_fits(
+            ["Gérer les apps", "Zone de notification Windows"],
+            304.0
+        ));
+        assert!(!button_pair_fits(
+            ["Gerenciar apps", "Área de notificação do Windows"],
+            304.0
+        ));
+    }
+
+    #[test]
+    fn up_and_down_move_between_stacked_actions() {
+        let key = |key, current| tray_grid_key_target(key, Some(current), 6, 6, 8, true);
+        assert_eq!(key(VK_DOWN, 0), Some(6));
+        assert_eq!(key(VK_DOWN, 6), Some(7));
+        assert_eq!(key(VK_DOWN, 7), Some(7));
+        assert_eq!(key(VK_UP, 7), Some(6));
+        assert_eq!(key(VK_UP, 6), Some(5));
     }
 
     #[test]
