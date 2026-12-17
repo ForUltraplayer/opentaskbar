@@ -299,6 +299,19 @@ pub fn theme_entries(entries: &BTreeMap<String, Vec<u8>>) -> Vec<(std::path::Pat
         .collect()
 }
 
+/// Rejects archive entries that resolve to the same Windows destination.
+/// Otherwise one entry could overwrite another and the rollback bookkeeping
+/// (which keys backups by relative path) would no longer match the targets.
+fn ensure_unique_theme_targets(themes: &[(std::path::PathBuf, &[u8])]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for (rel, _) in themes {
+        if !seen.insert(rel.to_string_lossy().to_lowercase()) {
+            return Err(loc::t("BackupInvalidArchive"));
+        }
+    }
+    Ok(())
+}
+
 /// Full backup import prepared in two phases: [`PreparedBackupImport::prepare`]
 /// validates the archive and stages theme payloads, and
 /// [`PreparedBackupImport::commit_themes`] copies them into the live theme
@@ -319,6 +332,23 @@ impl Drop for PreparedBackupImport {
     }
 }
 
+/// Failure from the theme commit pass. `rollback_restored` is false when at
+/// least one original file could not be put back, in which case the rollback
+/// directory must be preserved.
+struct CommitError {
+    message: String,
+    rollback_restored: bool,
+}
+
+impl CommitError {
+    fn restored(message: String) -> Self {
+        Self {
+            message,
+            rollback_restored: true,
+        }
+    }
+}
+
 impl PreparedBackupImport {
     pub fn settings(&self) -> &DockSettings {
         &self.settings
@@ -331,17 +361,28 @@ impl PreparedBackupImport {
     pub fn commit_themes(mut self) -> Result<DockSettings, String> {
         let rollback = unique_dir(&self.root, THEME_ROLLBACK_PREFIX);
         let committed = self.commit_themes_inner(&rollback);
-        let _ = std::fs::remove_dir_all(&rollback);
+        let rollback_restored = match &committed {
+            Ok(()) => true,
+            Err(err) => err.rollback_restored,
+        };
+        if rollback_restored {
+            let _ = std::fs::remove_dir_all(&rollback);
+        } else {
+            opentaskbar_core::log::error(format!(
+                "Theme import rollback was incomplete; original files were kept in {}",
+                rollback.display()
+            ));
+        }
         let _ = std::fs::remove_dir_all(&self.staging);
         // The staging folder is gone either way; keep Drop from removing a
         // recycled path later in this process.
         self.staging = self.root.join("nonexistent-after-commit");
-        committed?;
+        committed.map_err(|err| err.message)?;
         Ok(self.settings.clone())
     }
 
-    fn commit_themes_inner(&self, rollback: &std::path::Path) -> Result<(), String> {
-        std::fs::create_dir_all(rollback).map_err(|e| e.to_string())?;
+    fn commit_themes_inner(&self, rollback: &std::path::Path) -> Result<(), CommitError> {
+        std::fs::create_dir_all(rollback).map_err(|e| CommitError::restored(e.to_string()))?;
         let mut written: Vec<std::path::PathBuf> = Vec::new();
         let mut backups: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         let committed = (|| -> Result<(), String> {
@@ -362,23 +403,34 @@ impl PreparedBackupImport {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                     Err(err) => return Err(err.to_string()),
                 }
+                // Track the target before writing: a failed write may still
+                // have created or truncated it, and rollback must remove it.
+                written.push(target.clone());
                 std::fs::write(&target, data).map_err(|e| e.to_string())?;
-                written.push(target);
             }
             Ok(())
         })();
-        if committed.is_err() {
+        if let Err(message) = committed {
             for target in written.iter().rev() {
                 let _ = std::fs::remove_file(target);
             }
+            let mut rollback_restored = true;
             for (target, backup) in backups.iter().rev() {
-                if let Some(parent) = target.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                if let Some(parent) = target.parent()
+                    && std::fs::create_dir_all(parent).is_err()
+                {
+                    rollback_restored = false;
                 }
-                let _ = std::fs::rename(backup, target);
+                if std::fs::rename(backup, target).is_err() {
+                    rollback_restored = false;
+                }
             }
+            return Err(CommitError {
+                message,
+                rollback_restored,
+            });
         }
-        committed
+        Ok(())
     }
 }
 
@@ -426,6 +478,7 @@ impl PreparedBackupImport {
 
         let themes = theme_entries(&entries);
         let staged = (|| -> Result<(), String> {
+            ensure_unique_theme_targets(&themes)?;
             for (rel, data) in &themes {
                 let target = target_within_root(&staging, rel)?;
                 std::fs::write(&target, data).map_err(|e| e.to_string())?;
