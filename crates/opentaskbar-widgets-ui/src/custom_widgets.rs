@@ -26,11 +26,13 @@
 //! The widget root (`%LOCALAPPDATA%\OpenTaskbar\Widgets`), the sidecar
 //! executables inside it, and the `CustomWidgetConsent` entry in
 //! `settings.json` are all writable by the same user's unelevated processes.
-//! When OpenTaskbar itself runs elevated (for example the opt-in
-//! elevated-at-logon instance), none of that content is trusted: manifests are
-//! not scanned, consent is ignored, and no sidecar is launched. Only the
-//! administrator-owned installation and the embedded/bundled code are trusted
-//! in that mode.
+//! Production trust is explicit: the app sets it once at startup via
+//! [`set_user_content_trusted`], and an elevated production instance is
+//! untrusted. Unit tests run trusted (`cfg!(test)`) so they can exercise the
+//! sidecar machinery without an elevated CI token changing behavior. While
+//! untrusted, manifests are not scanned, consent is ignored, sidecars are
+//! invalidated, and no sidecar is launched. Only the administrator-owned
+//! installation and the embedded/bundled code are trusted in that mode.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
@@ -355,15 +357,32 @@ pub fn root_dir() -> PathBuf {
     paths::shared_app_data_dir().join("Widgets")
 }
 
+/// Process-wide trust decision for user-writable widget content. Set once at
+/// startup; see [`set_user_content_trusted`].
+static USER_CONTENT_TRUSTED: OnceLock<bool> = OnceLock::new();
+
+/// Records whether user-writable custom-widget content is trusted.
+///
+/// The first call wins; later calls are no-ops so no widget path can widen
+/// trust after startup. Production callers pass
+/// `!is_process_elevated()`.
+pub fn set_user_content_trusted(trusted: bool) {
+    let _ = USER_CONTENT_TRUSTED.set(trusted);
+}
+
 /// True when the elevated instance must refuse all user-writable custom-widget
 /// input (manifests, sidecar executables and `CustomWidgetConsent`).
 ///
 /// Elevation is a security boundary: `%LOCALAPPDATA%` is writable by the same
 /// user's medium-integrity processes, so trusting it would let those processes
-/// run code with the administrator token. The refusal is logged once per
-/// process to keep the 1 Hz widget tick quiet.
+/// run code with the administrator token. When no caller configured trust,
+/// unit tests default to trusted (to exercise the sidecar machinery) and a
+/// production elevated process defaults to untrusted. The refusal is logged
+/// once per process to keep the 1 Hz widget tick quiet.
 fn user_widgets_untrusted() -> bool {
-    if !opentaskbar_platform::win32_helpers::is_process_elevated() {
+    let trusted = *USER_CONTENT_TRUSTED
+        .get_or_init(|| cfg!(test) || !opentaskbar_platform::win32_helpers::is_process_elevated());
+    if trusted {
         return false;
     }
     static LOGGED: AtomicBool = AtomicBool::new(false);

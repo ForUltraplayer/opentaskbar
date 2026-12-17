@@ -397,6 +397,11 @@ pub fn run() {
 
     #[cfg(windows)]
     {
+        // Establish the elevated trust boundary once, before any custom
+        // widget can be scanned or launched. First call wins process-wide.
+        widgets::custom_widgets::set_user_content_trusted(
+            !opentaskbar_platform::win32_helpers::is_process_elevated(),
+        );
         match opentaskbar_core::external_command::parse_cli_action(&args) {
             opentaskbar_core::external_command::CliAction::ListCommands => {
                 platform::command_bridge::write_cli_stdout(
