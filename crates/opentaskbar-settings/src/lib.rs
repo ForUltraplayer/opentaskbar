@@ -203,6 +203,7 @@ pub(crate) fn resolve_detected_location(
     ))
 }
 
+mod a11y;
 mod backup;
 pub mod components;
 pub(crate) mod group_editor;

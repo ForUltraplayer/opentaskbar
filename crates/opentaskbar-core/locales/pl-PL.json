@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Wpisz dzielnicę lub osiedle, aby uzyskać dokładniejszą prognozę w dużym mieście."
   },
   "other": {
+    "StepperDecrease": "Zmniejsz",
+    "StepperIncrease": "Zwiększ",
+    "ClearSearch": "Wyczyść wyszukiwanie",
     "StockPeriodShortYear": "1R",
     "StockPeriodShortMonth": "1 mies.",
     "StockPeriodShortWeek": "1T",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar może ukryć pasek zadań Windows i używać zamiast niego docka.\n\nPasek zadań Windows wraca automatycznie po zamknięciu OpenTaskbar, a w każdej chwili możesz go przywrócić opcją „Przywróć pasek zadań Windows” w Ustawieniach.\n\nWybierz Tak, aby ukryć pasek zadań Windows, lub Nie, aby go zachować i używać docka obok niego. Start, Wyszukiwanie i Szybkie ustawienia również przesuną się obok doka po otwarciu."
   },
   "themes": {
+    "ThemeNameField": "Nazwa motywu",
     "Theme": "Motyw",
     "ThemePack": "Pakiet motywów",
     "ThemePackMissing": "Nie znaleziono pakietu motywów w folderze motywów.",

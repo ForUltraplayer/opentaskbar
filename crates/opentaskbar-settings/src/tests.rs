@@ -591,6 +591,7 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
     // The Settings module tree is scanned as one combined source string.
     let source = concat!(
         include_str!("lib.rs"),
+        include_str!("a11y.rs"),
         include_str!("backup.rs"),
         include_str!("model.rs"),
         include_str!("model/actions.rs"),

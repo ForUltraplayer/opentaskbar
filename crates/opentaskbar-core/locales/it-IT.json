@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Digita un distretto o un quartiere per una previsione più precisa in una grande città."
   },
   "other": {
+    "StepperDecrease": "Diminuisci",
+    "StepperIncrease": "Aumenta",
+    "ClearSearch": "Cancella ricerca",
     "StockPeriodShortYear": "1A",
     "StockPeriodShortMonth": "1 mese",
     "StockPeriodShortWeek": "1S",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar può nascondere la barra delle applicazioni di Windows e usare il dock al suo posto.\n\nLa barra delle applicazioni di Windows torna automaticamente quando OpenTaskbar viene chiuso, e puoi ripristinarla in qualsiasi momento con «Ripristina la barra delle applicazioni di Windows» nelle Impostazioni.\n\nScegli Sì per nascondere la barra delle applicazioni di Windows oppure No per mantenerla e usare il dock accanto. Start, Cerca e Impostazioni rapide si sposteranno accanto al dock quando si aprono."
   },
   "themes": {
+    "ThemeNameField": "Nome del tema",
     "Theme": "Tema",
     "ThemePack": "Pacchetto temi",
     "ThemePackMissing": "Questo pacchetto non è più presente nella cartella Themes.",

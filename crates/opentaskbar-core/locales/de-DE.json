@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten."
   },
   "other": {
+    "StepperDecrease": "Verringern",
+    "StepperIncrease": "Erhöhen",
+    "ClearSearch": "Suche löschen",
     "StockPeriodShortYear": "1J",
     "StockPeriodShortMonth": "1 Mo",
     "StockPeriodShortWeek": "1 Wo",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar kann die Windows-Taskleiste ausblenden und stattdessen das Dock verwenden.\n\nDie Windows-Taskleiste wird automatisch wiederhergestellt, wenn OpenTaskbar beendet wird, und Sie können sie jederzeit in den Einstellungen mit „Windows-Taskleiste wiederherstellen“ zurückholen.\n\nWählen Sie „Ja“, um die Windows-Taskleiste auszublenden, oder „Nein“, um sie zu behalten und das Dock daneben auszuführen. Start, Suche und Schnelleinstellungen werden beim Öffnen ebenfalls neben das Dock verschoben."
   },
   "themes": {
+    "ThemeNameField": "Designname",
     "Theme": "Design",
     "ThemePack": "Design-Paket",
     "ThemePackMissing": "Dieses Paket ist nicht mehr im Themes-Ordner vorhanden.",

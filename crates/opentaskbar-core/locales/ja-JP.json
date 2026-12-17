@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。"
   },
   "other": {
+    "StepperDecrease": "減らす",
+    "StepperIncrease": "増やす",
+    "ClearSearch": "検索をクリア",
     "StockPeriodShortYear": "1年",
     "StockPeriodShortMonth": "1月",
     "StockPeriodShortWeek": "1週",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar は Windows タスクバーを非表示にして、代わりに Dock を使用できます。\n\nWindows タスクバーは OpenTaskbar の終了時に自動的に元に戻ります。また、設定の「Windows タスクバーを復元」でいつでも元に戻せます。\n\nWindows タスクバーを非表示にする場合は [はい]、残したまま Dock を併用する場合は [いいえ] を選んでください。 スタート、検索、クイック設定も開いたときにドックの横に移動します。"
   },
   "themes": {
+    "ThemeNameField": "テーマ名",
     "Theme": "テーマ",
     "ThemePack": "テーマ パック",
     "ThemePackMissing": "このテーマのフォルダーが見つかりませんでした。",

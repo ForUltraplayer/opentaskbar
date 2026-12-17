@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。"
   },
   "other": {
+    "StepperDecrease": "減少",
+    "StepperIncrease": "增加",
+    "ClearSearch": "清除搜尋",
     "StockPeriodShortYear": "1年",
     "StockPeriodShortMonth": "1月",
     "StockPeriodShortWeek": "1週",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar 可以隱藏 Windows 工作列，並用 Dock 代替它。\n\n退出 OpenTaskbar 時，Windows 工作列會自動還原；你也可以隨時在設定中使用「還原 Windows 工作列」將其還原。\n\n選擇「是」隱藏 Windows 工作列，或選擇「否」保留它並同時使用 Dock。 開始功能表、搜尋和快速設定開啟時也會移到 Dock 旁邊。"
   },
   "themes": {
+    "ThemeNameField": "主題名稱",
     "Theme": "主題",
     "ThemePack": "主題包",
     "ThemePackMissing": "Themes 資料夾中未找到此主題包。",

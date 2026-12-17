@@ -1323,6 +1323,7 @@ fn every_search_entry_maps_to_real_target_row() {
     // rendered-target catalogue still sees identical combined source text.
     let settings_src = concat!(
         include_str!("../../opentaskbar-settings/src/lib.rs"),
+        include_str!("../../opentaskbar-settings/src/a11y.rs"),
         include_str!("../../opentaskbar-settings/src/backup.rs"),
         include_str!("../../opentaskbar-settings/src/model.rs"),
         include_str!("../../opentaskbar-settings/src/model/actions.rs"),

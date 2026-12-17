@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın."
   },
   "other": {
+    "StepperDecrease": "Azalt",
+    "StepperIncrease": "Artır",
+    "ClearSearch": "Aramayı temizle",
     "StockPeriodShortYear": "1Y",
     "StockPeriodShortMonth": "1A",
     "StockPeriodShortWeek": "1H",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar, Windows görev çubuğunu gizleyip onun yerine dock'u kullanabilir.\n\nOpenTaskbar kapandığında Windows görev çubuğu otomatik olarak geri gelir; ayrıca Ayarlar'daki \"Windows görev çubuğunu geri yükle\" ile istediğiniz zaman geri getirebilirsiniz.\n\nWindows görev çubuğunu gizlemek için Evet'i, korumak ve dock'u yanında kullanmak için Hayır'ı seçin. Başlat, Arama ve Hızlı Ayarlar da açıldığında dock'un yanına taşınır."
   },
   "themes": {
+    "ThemeNameField": "Tema adı",
     "Theme": "Tema",
     "ThemePack": "Tema paketi",
     "ThemePackMissing": "Bu temanın klasörü bulunamadı.",

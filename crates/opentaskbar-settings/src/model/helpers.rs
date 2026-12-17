@@ -830,6 +830,19 @@ pub enum ActiveTextField {
     SocialSecret(&'static str),
 }
 
+impl ActiveTextField {
+    /// Masked fields expose only bullets to assistive technology, never their text.
+    pub(crate) const fn is_secret(self) -> bool {
+        matches!(
+            self,
+            Self::StockMarketSecret
+                | Self::GitHubActivitySecret
+                | Self::AnalyticsSecret(_)
+                | Self::SocialSecret(_)
+        )
+    }
+}
+
 pub(crate) struct StepperEdit {
     pub(crate) id: &'static str,
     pub(crate) value: String,

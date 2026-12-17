@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "输入区或街区名称，以获得大城市中更精确的天气预报。"
   },
   "other": {
+    "StepperDecrease": "减少",
+    "StepperIncrease": "增加",
+    "ClearSearch": "清除搜索",
     "StockPeriodShortYear": "1年",
     "StockPeriodShortMonth": "1月",
     "StockPeriodShortWeek": "1周",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar 可以隐藏 Windows 任务栏，并用 Dock 代替它。\n\n退出 OpenTaskbar 时，Windows 任务栏会自动恢复；你也可以随时在设置中使用“还原 Windows 任务栏”将其恢复。\n\n选择“是”隐藏 Windows 任务栏，或选择“否”保留它并同时使用 Dock。 开始菜单、搜索和快速设置打开时也会移动到 Dock 旁边。"
   },
   "themes": {
+    "ThemeNameField": "主题名称",
     "Theme": "主题",
     "ThemePack": "主题包",
     "ThemePackMissing": "Themes 文件夹中未找到此主题包。",

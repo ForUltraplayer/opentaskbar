@@ -55,6 +55,60 @@ pub(super) const fn trigger_accessibility(open: bool, is_action_menu: bool) -> A
     AccessibilityConfig::new().role(role).expanded(Some(open))
 }
 
+/// Dropdown trigger with UI Automation semantics. The PlainUI button keeps its
+/// pointer and keyboard behaviour; its own node is hidden and replaced by one
+/// that names the trigger after its setting row (falling back to the visible
+/// label), reports the selection as the value, tracks keyboard focus and opens
+/// or closes the menu for Invoke, Expand and Collapse.
+pub(super) fn accessible_trigger(
+    trigger_id: SharedString,
+    open: bool,
+    is_action_menu: bool,
+    label: SharedString,
+    on_toggle: DropdownSelectHandler,
+    button: impl FnOnce() -> Button + 'static,
+) -> crate::a11y::Labelled {
+    use plainui::accessibility::{AccessibilityInfo, wrap_accessible_with_actions};
+    use plainui::semantic_actions::{ActionError, SemanticAction};
+    crate::a11y::focus_tracked(trigger_id.into(), move |scoped, focus, _, _| {
+        let click = on_toggle.clone();
+        let element = button()
+            .accessibility(trigger_accessibility(open, is_action_menu).hidden(true))
+            .focus_handle(focus.clone())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                click(window, cx);
+            })
+            .into_any_element();
+        let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
+        info.merge_config(&trigger_accessibility(open, is_action_menu));
+        if is_action_menu {
+            info.name = Some(label);
+        } else {
+            info.name = Some(scoped.unwrap_or_else(|| label.clone()));
+            info.value_text = Some(label);
+            info.read_only = true;
+        }
+        wrap_accessible_with_actions(
+            element,
+            info,
+            Some(focus),
+            std::rc::Rc::new(move |action, _, window, cx| {
+                let toggle = match action {
+                    SemanticAction::Invoke => true,
+                    SemanticAction::Expand => !open,
+                    SemanticAction::Collapse => open,
+                    _ => return Err(ActionError::Unsupported),
+                };
+                if toggle {
+                    on_toggle(window, cx);
+                }
+                Ok(())
+            }),
+        )
+    })
+}
+
 thread_local! {
     static DROPDOWN_SCROLL: RefCell<Option<(String, gpui::ScrollHandle)>> = const { RefCell::new(None) };
 }
@@ -217,6 +271,7 @@ pub fn dropdown_option_row(
                         .role(SemanticRole::ListItem)
                         .selected(Some(opt.selected)),
                 )
+                .accessible_label(opt.label.clone())
                 .content(row_content)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -337,30 +392,38 @@ pub fn dropdown_labeled(
     // Keep OpenTaskbar's ViewportPopover controller (titlebar clearance, 260 px menu
     // width for long translations, zero exit-animation repaint loop, and root
     // outside-click/Escape coordination) while backing the trigger with PlainUI Button.
-    let trigger = Button::with_id(SharedString::from(format!("dd-trig-{id}")), current_label)
-        .variant(PlainButtonVariant::Secondary)
-        .size(PlainButtonSize::Md)
-        .style_override(trigger_style_override(theme, open))
-        .style(
-            Style::new()
-                .min_w(CONTROL_RAIL_WIDTH)
-                .h(CONTROL_HEIGHT)
-                .px(TRIGGER_PADDING_X)
-                .rounded(CONTROL_RADIUS)
-                .border_width(border_width),
-        )
-        .focus(move |s| {
-            s.border_width(border_width)
-                .border_color(StyleColor::Custom(rgba_u32_to_hsla(focus_border)))
-        })
-        .active(|s| s.opacity(0.88))
-        .accessibility(trigger_accessibility(open, is_action_menu))
-        .on_mouse_down(|_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_toggle(window, cx);
-        })
-        .content(trigger_content);
+    let trigger_id = SharedString::from(format!("dd-trig-{id}"));
+    let button_id = trigger_id.clone();
+    let button_label = current_label.clone();
+    let style_override = trigger_style_override(theme, open);
+    let trigger = accessible_trigger(
+        trigger_id,
+        open,
+        is_action_menu,
+        current_label,
+        std::rc::Rc::new(on_toggle),
+        move || {
+            Button::with_id(button_id, button_label)
+                .variant(PlainButtonVariant::Secondary)
+                .size(PlainButtonSize::Md)
+                .style_override(style_override)
+                .style(
+                    Style::new()
+                        .min_w(CONTROL_RAIL_WIDTH)
+                        .h(CONTROL_HEIGHT)
+                        .px(TRIGGER_PADDING_X)
+                        .rounded(CONTROL_RADIUS)
+                        .border_width(border_width),
+                )
+                .focus(move |s| {
+                    s.border_width(border_width)
+                        .border_color(StyleColor::Custom(rgba_u32_to_hsla(focus_border)))
+                })
+                .active(|s| s.opacity(0.88))
+                .on_mouse_down(|_, _, cx| cx.stop_propagation())
+                .content(trigger_content)
+        },
+    );
 
     let mut wrap = div().relative().flex_shrink_0().child(trigger);
 

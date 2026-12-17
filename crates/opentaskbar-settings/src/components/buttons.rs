@@ -173,6 +173,11 @@ fn button_with_metrics(
     let focus_width = if dialog && focused { 2.0 } else { 1.0 };
     let min_h = metrics.min_height().unwrap_or(CONTROL_HEIGHT);
     let suppress_tab = !enabled && focus_handle.is_some();
+    let id: gpui::ElementId = id.into();
+    // Enabled buttons without a caller handle get one kept by a lazy wrapper,
+    // identical to the internal tab stop, so their node reports keyboard focus.
+    let track_focus = enabled && focus_handle.is_none();
+    let wrapper_id = id.clone();
     let mut button = Button::with_id(id, label.clone())
         .variant(plain_button_variant(variant))
         .disabled(!enabled)
@@ -221,14 +226,21 @@ fn button_with_metrics(
         button = button
             .disabled_style(|style| style.opacity(DISABLED_OPACITY).cursor(CursorStyle::Arrow));
     }
-    button.customize(move |element| {
+    let button = button.customize(move |element| {
         let element = element.flex_shrink_0();
         if suppress_tab {
             element.tab_stop(false)
         } else {
             element
         }
+    });
+    if !track_focus {
+        return button.into_any_element();
+    }
+    crate::a11y::focus_tracked(wrapper_id, move |_, focus, _, _| {
+        button.focus_handle(focus).into_any_element()
     })
+    .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -591,6 +603,7 @@ pub fn hold_stepper(
             id_minus.into(),
             theme,
             "-",
+            loc::t("StepperDecrease").into(),
             {
                 let step = on_minus.clone();
                 move |kind, window, app| step(kind, window, app)
@@ -601,71 +614,98 @@ pub fn hold_stepper(
             id_plus.into(),
             theme,
             "+",
+            loc::t("StepperIncrease").into(),
             move |kind, window, app| on_plus(kind, window, app),
             on_release,
         ),
     )
 }
 
+/// One -/+ stepper button: a tab stop exposed as a named button whose Invoke
+/// applies one normal step, exactly like a Space/Enter press and release.
 fn hold_stepper_button(
     id: gpui::ElementId,
     theme: &UiTheme,
     label: &'static str,
+    name: SharedString,
     on_step: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
     on_release: std::rc::Rc<StepReleaseHandler>,
-) -> gpui::Stateful<Div> {
-    let hover = theme.surface_hover;
-    let step = std::rc::Rc::new(on_step);
-    let step_mouse = step.clone();
-    let step_keys = step;
-    let release_mouse = on_release.clone();
-    let release_out = on_release.clone();
-    apply_focus_ring(
-        div()
-            .id(id)
-            .w(px(STEPPER_BUTTON_W))
-            .h(px(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(CONTROL_INNER_RADIUS))
-            .border_1()
-            .border_color(rgba(0))
-            .tab_index(0),
-        theme,
-        FocusPolicy::FocusVisible,
-    )
-    .text_size(px(fonts::scaled_size(13.0)))
-    .text_color(rgba(theme.text_primary))
-    .cursor_pointer()
-    .hover(move |s| s.bg(rgba(hover)))
-    .active(|s| s.opacity(0.82))
-    .on_mouse_down(
-        gpui::MouseButton::Left,
-        move |event: &gpui::MouseDownEvent, window, app| {
-            let kind = StepKind::from_modifiers(event.modifiers.shift, event.modifiers.control);
-            step_mouse(&kind, window, app);
-        },
-    )
-    .on_mouse_up(
-        gpui::MouseButton::Left,
-        move |_: &gpui::MouseUpEvent, window, app| release_mouse(window, app),
-    )
-    .on_mouse_up_out(
-        gpui::MouseButton::Left,
-        move |_: &gpui::MouseUpEvent, window, app| release_out(window, app),
-    )
-    .on_key_down(move |event: &gpui::KeyDownEvent, window, app| {
-        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-            step_keys(&StepKind::Normal, window, app);
-        }
+) -> crate::a11y::Labelled {
+    use plainui::accessibility::{AccessibilityInfo, SemanticRole, wrap_accessible_with_actions};
+    use plainui::semantic_actions::{ActionError, SemanticAction};
+    let theme = *theme;
+    crate::a11y::focus_tracked(id.clone(), move |_, focus, _, _| {
+        let theme = &theme;
+        let hover = theme.surface_hover;
+        let step = std::rc::Rc::new(on_step);
+        let step_mouse = step.clone();
+        let step_keys = step.clone();
+        let release_mouse = on_release.clone();
+        let release_out = on_release.clone();
+        let release_keys = on_release.clone();
+        let element = apply_focus_ring(
+            div()
+                .id(id)
+                .track_focus(&focus)
+                .w(px(STEPPER_BUTTON_W))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(CONTROL_INNER_RADIUS))
+                .border_1()
+                .border_color(rgba(0))
+                .tab_index(0),
+            theme,
+            FocusPolicy::FocusVisible,
+        )
+        .text_size(px(fonts::scaled_size(13.0)))
+        .text_color(rgba(theme.text_primary))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgba(hover)))
+        .active(|s| s.opacity(0.82))
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            move |event: &gpui::MouseDownEvent, window, app| {
+                let kind = StepKind::from_modifiers(event.modifiers.shift, event.modifiers.control);
+                step_mouse(&kind, window, app);
+            },
+        )
+        .on_mouse_up(
+            gpui::MouseButton::Left,
+            move |_: &gpui::MouseUpEvent, window, app| release_mouse(window, app),
+        )
+        .on_mouse_up_out(
+            gpui::MouseButton::Left,
+            move |_: &gpui::MouseUpEvent, window, app| release_out(window, app),
+        )
+        .on_key_down(move |event: &gpui::KeyDownEvent, window, app| {
+            if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                step_keys(&StepKind::Normal, window, app);
+            }
+        })
+        .on_key_up(move |event: &gpui::KeyUpEvent, window, app| {
+            if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                release_keys(window, app);
+            }
+        })
+        .child(label);
+        let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
+        info.name = Some(name);
+        wrap_accessible_with_actions(
+            element.into_any_element(),
+            info,
+            Some(focus),
+            std::rc::Rc::new(move |action, _, window, app| {
+                if action != SemanticAction::Invoke {
+                    return Err(ActionError::Unsupported);
+                }
+                step(&StepKind::Normal, window, app);
+                on_release(window, app);
+                Ok(())
+            }),
+        )
     })
-    .on_key_up(move |event: &gpui::KeyUpEvent, window, app| {
-        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-            on_release(window, app);
-        }
-    })
-    .child(label)
 }
 
 // GPUI sends hover-style changes to the view that painted the hitbox.
@@ -808,8 +848,17 @@ pub(crate) fn sidebar_nav_item(
                 }
             })
             .active_style(Style::new().opacity(0.86))
+            .accessibility(
+                plainui::accessibility::AccessibilityConfig::new()
+                    .current(active.then_some(plainui::accessibility::AriaCurrent::Page)),
+            )
             .content(content)
             .on_click(move |event, window, cx| on_click(event, window, cx));
+        // An explicit handle (same tab stop as the internal one) lets the
+        // accessibility node report keyboard focus.
+        let row = crate::a11y::focus_tracked(id.clone(), move |_, focus, _, _| {
+            row.focus_handle(focus).into_any_element()
+        });
         if !icon_only {
             return row.into_any_element();
         }

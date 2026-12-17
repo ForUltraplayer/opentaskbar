@@ -247,10 +247,17 @@ impl SettingsView {
         on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let focus = self.switch_focus_handle(&id, cx);
-        plainui::components::Switch::new(id, checked)
-            .focus_handle(focus)
-            .on_change(on_change)
+        crate::a11y::labelled(id.clone(), move |name, _, _| {
+            let switch = plainui::components::Switch::new(id, checked)
+                .focus_handle(focus)
+                .on_change(on_change);
+            match name {
+                Some(name) => switch.accessible_label(name),
+                None => switch,
+            }
             .into_any_element()
+        })
+        .into_any_element()
     }
 
     /// Returns the focus handle cached for the switch `id`, creating it on first use.
@@ -308,15 +315,28 @@ impl SettingsView {
             &gpui::ElementId::from(SharedString::from(format!("{id}-slider"))),
             cx,
         );
-        let slider = plainui::components::Slider::new(id, 0.0, max, clamped * max)
-            .step(1.0)
-            .theme(crate::plainui_theme::slider_theme(t))
-            .focus_handle(focus)
-            .on_change(move |value, win, app| {
-                let index = value.round().clamp(0.0, max) as usize;
-                let on_step = on_step.clone();
-                let _ = entity.update(app, move |this, cx| on_step(this, index, win, cx));
-            });
+        let label: SharedString = label.into();
+        let value_text = label.clone();
+        let slider_theme = crate::plainui_theme::slider_theme(t);
+        // The readout beside the track is the value a screen reader announces;
+        // the row title is the name.
+        let slider = crate::a11y::labelled(gpui::ElementId::from(id), move |name, _, _| {
+            let slider = plainui::components::Slider::new(id, 0.0, max, clamped * max)
+                .step(1.0)
+                .theme(slider_theme)
+                .focus_handle(focus)
+                .value_format(move |_| value_text.to_string())
+                .on_change(move |value, win, app| {
+                    let index = value.round().clamp(0.0, max) as usize;
+                    let on_step = on_step.clone();
+                    let _ = entity.update(app, move |this, cx| on_step(this, index, win, cx));
+                });
+            match name {
+                Some(name) => slider.accessible_label(name),
+                None => slider,
+            }
+            .into_any_element()
+        });
         div()
             .flex()
             .items_center()
@@ -339,7 +359,7 @@ impl SettingsView {
                     )))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgba(t.text_primary))
-                    .child(label.into()),
+                    .child(label),
             )
     }
 
@@ -467,19 +487,28 @@ impl SettingsView {
                 .child(display_value)
                 .into_any_element()
         };
-        self.stepper_with_readout(id, t, readout, min, max, step, step_read, write, cx)
+        let value_text = SharedString::from(format!("{value}{suffix}"));
+        self.stepper_with_readout(
+            id, t, readout, value_text, min, max, step, step_read, write, cx,
+        )
     }
 
     /// Hold-to-repeat stepper with a caller-formatted readout. This is the one
     /// gate pages use for steppers whose display is not a plain integer (for
     /// example "Off" at zero or a one-decimal thickness); the press/hold/repeat
     /// plumbing stays here so pages never call `hold_stepper` directly.
+    ///
+    /// The readout is exposed as a slider named after the setting row whose value
+    /// text is `value_text` (what the readout shows) and whose range is the raw
+    /// stepper range; Increment/Decrement apply one normal step like a -/+ press
+    /// and SetValue clamps, writes and marks the settings dirty.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn stepper_with_readout(
         &self,
         id: &'static str,
         t: &UiTheme,
         readout: impl IntoElement + 'static,
+        value_text: SharedString,
         min: i32,
         max: i32,
         step: i32,
@@ -487,6 +516,15 @@ impl SettingsView {
         write: std::rc::Rc<StepperWrite>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let readout = self.stepper_readout_accessible(
+            id,
+            readout,
+            value_text,
+            [min, max, step],
+            read.clone(),
+            write.clone(),
+            cx,
+        );
         let entity = cx.entity().downgrade();
         let end_repeat = move |_window: &mut Window, app: &mut App| {
             let _ = entity.update(app, SettingsView::end_stepper_repeat);
@@ -526,6 +564,82 @@ impl SettingsView {
             }),
             end_repeat,
         )
+    }
+
+    /// Wraps a stepper readout in its slider node (see [`Self::stepper_with_readout`]).
+    #[allow(clippy::too_many_arguments)]
+    fn stepper_readout_accessible(
+        &self,
+        id: &'static str,
+        readout: impl IntoElement + 'static,
+        value_text: SharedString,
+        [min, max, step]: [i32; 3],
+        read: std::rc::Rc<StepperRead>,
+        write: std::rc::Rc<StepperWrite>,
+        cx: &mut Context<Self>,
+    ) -> crate::a11y::Labelled {
+        use plainui::accessibility::{
+            AccessibilityInfo, SemanticRole, wrap_accessible_with_actions,
+        };
+        use plainui::semantic_actions::{ActionError, SemanticAction};
+        let now = read(&self.settings);
+        let entity = cx.entity().downgrade();
+        let readout_id = gpui::ElementId::from(SharedString::from(format!("{id}-readout")));
+        crate::a11y::labelled(readout_id, move |name, _, _| {
+            let mut info = AccessibilityInfo::for_role(SemanticRole::Slider);
+            info.name = name;
+            info.value_text = Some(value_text);
+            info.value_min = Some(f64::from(min));
+            info.value_max = Some(f64::from(max));
+            info.value_now = Some(f64::from(now.clamp(min, max)));
+            wrap_accessible_with_actions(
+                readout.into_any_element(),
+                info,
+                None,
+                std::rc::Rc::new(move |action, _, _, app| {
+                    enum Request {
+                        Step(i32),
+                        Set(i32),
+                    }
+                    let request = match action {
+                        SemanticAction::Increment => Request::Step(1),
+                        SemanticAction::Decrement => Request::Step(-1),
+                        SemanticAction::SetValue(value) if value.is_finite() => {
+                            Request::Set(value.round().clamp(f64::from(min), f64::from(max)) as i32)
+                        }
+                        SemanticAction::SetValue(_) => return Err(ActionError::InvalidValue),
+                        _ => return Err(ActionError::Unsupported),
+                    };
+                    let (read, write) = (read.clone(), write.clone());
+                    entity
+                        .update(app, move |this, cx| match request {
+                            Request::Step(direction) => {
+                                this.begin_stepper_repeat(
+                                    min,
+                                    max,
+                                    step,
+                                    crate::components::StepKind::Normal,
+                                    direction,
+                                    read,
+                                    write,
+                                    cx,
+                                );
+                                this.end_stepper_repeat(cx);
+                            }
+                            Request::Set(target) => {
+                                if this.stepper_edit.is_some() && !this.commit_stepper_edit(cx) {
+                                    return;
+                                }
+                                if read(&this.settings) != target {
+                                    write(&mut this.settings, target);
+                                    this.auto_save(cx);
+                                }
+                            }
+                        })
+                        .map_err(|_| ActionError::NotRegistered)
+                }),
+            )
+        })
     }
 }
 

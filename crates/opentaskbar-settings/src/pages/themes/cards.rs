@@ -113,6 +113,24 @@ impl SettingsView {
                     .border_color(rgba(swatches.border.to_gpui())),
             );
 
+        let apply = std::rc::Rc::new(cx.listener(move |this, _: &gpui::ClickEvent, win, cx| {
+            this.open_dropdown = None;
+            this.snapshot_theme_for_undo();
+            this.settings.theme_pack = apply_id.clone().unwrap_or_default();
+            if let Some(ref pid) = apply_id
+                && !theme_packs::is_built_in(pid)
+            {
+                this.custom_theme_name = apply_title.clone();
+                let len = this.custom_theme_name.encode_utf16().count();
+                this.custom_theme_name_selection = len..len;
+            } else {
+                this.custom_theme_name.clear();
+                this.custom_theme_name_selection = 0..0;
+            }
+            persist_theme_tokens(&mut this.settings, Map::new());
+            this.apply_theme_change(Some(win), cx);
+        }));
+        let click = apply.clone();
         let stage = apply_focus_ring(
             div()
                 .id(SharedString::from(format!("theme-apply-{card_id}")))
@@ -129,24 +147,38 @@ impl SettingsView {
             t,
             FocusPolicy::FocusVisible,
         )
-        .on_click(cx.listener(move |this, _, win, cx| {
-            this.open_dropdown = None;
-            this.snapshot_theme_for_undo();
-            this.settings.theme_pack = apply_id.clone().unwrap_or_default();
-            if let Some(ref pid) = apply_id
-                && !theme_packs::is_built_in(pid)
-            {
-                this.custom_theme_name = apply_title.clone();
-                let len = this.custom_theme_name.encode_utf16().count();
-                this.custom_theme_name_selection = len..len;
-            } else {
-                this.custom_theme_name.clear();
-                this.custom_theme_name_selection = 0..0;
-            }
-            persist_theme_tokens(&mut this.settings, Map::new());
-            this.apply_theme_change(Some(win), cx);
-        }))
+        .on_click(move |event, win, cx| click(event, win, cx))
         .child(mini_dock);
+        // The preview stage applies the theme: a selectable item named after the
+        // theme whose Invoke/Select applies it like a click.
+        let stage_id: gpui::ElementId = SharedString::from(format!("theme-apply-{card_id}")).into();
+        let mut stage_info = plainui::accessibility::AccessibilityInfo::for_role(
+            plainui::accessibility::SemanticRole::ListItem,
+        );
+        stage_info.name = Some(title.clone().into());
+        stage_info.selected = Some(active);
+        let stage = crate::a11y::focus_tracked(stage_id, move |_, focus, _, _| {
+            use plainui::semantic_actions::{ActionError, SemanticAction};
+            plainui::accessibility::wrap_accessible_with_actions(
+                stage.track_focus(&focus).into_any_element(),
+                stage_info,
+                Some(focus),
+                std::rc::Rc::new(move |action, bounds, win, cx| match action {
+                    SemanticAction::Select | SemanticAction::Invoke => {
+                        apply(
+                            &gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+                                button: gpui::KeyboardButton::Enter,
+                                bounds,
+                            }),
+                            win,
+                            cx,
+                        );
+                        Ok(())
+                    }
+                    _ => Err(ActionError::Unsupported),
+                }),
+            )
+        });
 
         let mut tools = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
         if let Some(pack_id) = id {

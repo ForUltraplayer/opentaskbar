@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "대도시에서 더 정확한 날씨를 보려면 구나 동네 이름을 입력하세요."
   },
   "other": {
+    "StepperDecrease": "감소",
+    "StepperIncrease": "증가",
+    "ClearSearch": "검색 지우기",
     "StockPeriodShortYear": "1년",
     "StockPeriodShortMonth": "1개월",
     "StockPeriodShortWeek": "1주",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar는 Windows 작업 표시줄을 숨기고 그 자리에 Dock을 사용할 수 있습니다.\n\nOpenTaskbar를 종료하면 Windows 작업 표시줄이 자동으로 다시 나타나며, 설정의 \"Windows 작업 표시줄 복원\"으로 언제든지 되돌릴 수 있습니다.\n\nWindows 작업 표시줄을 숨기려면 [예]를, 그대로 두고 Dock을 함께 사용하려면 [아니요]를 선택하세요. 시작, 검색, 빠른 설정도 열릴 때 독 옆으로 이동합니다."
   },
   "themes": {
+    "ThemeNameField": "테마 이름",
     "Theme": "테마",
     "ThemePack": "테마 팩",
     "ThemePackMissing": "Themes 폴더에 이 테마 팩이 더 이상 없습니다.",

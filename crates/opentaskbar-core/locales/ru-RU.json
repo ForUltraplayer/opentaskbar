@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Введите район или квартал, чтобы получить более точный прогноз в большом городе."
   },
   "other": {
+    "StepperDecrease": "Уменьшить",
+    "StepperIncrease": "Увеличить",
+    "ClearSearch": "Очистить поиск",
     "StockPeriodShortYear": "1Г",
     "StockPeriodShortMonth": "1М",
     "StockPeriodShortWeek": "1Н",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar может скрыть панель задач Windows и использовать вместо неё док.\n\nПанель задач Windows автоматически вернётся при выходе из OpenTaskbar, а в любой момент её можно вернуть кнопкой «Восстановить панель задач Windows» в параметрах.\n\nВыберите «Да», чтобы скрыть панель задач Windows, или «Нет», чтобы оставить её и использовать док рядом с ней. Пуск, Поиск и Быстрые настройки при открытии также будут перемещаться рядом с доком."
   },
   "themes": {
+    "ThemeNameField": "Название темы",
     "Theme": "Тема",
     "ThemePack": "Пакет тем",
     "ThemePackMissing": "Этот пакет тем отсутствует в папке Themes.",

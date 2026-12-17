@@ -302,10 +302,16 @@ impl SettingsView {
             }
         }))
         .child(name_display);
-        let name_input = TextInput::new(
-            name_input_inner,
+        let name_input = self.accessible_text_field(
+            TextInput::new(
+                name_input_inner,
+                self.custom_theme_name_focus.clone(),
+                cx.entity(),
+            ),
+            ActiveTextField::CustomThemeName,
+            loc::t("ThemeNameField"),
             self.custom_theme_name_focus.clone(),
-            cx.entity(),
+            cx,
         );
 
         // 8 core color tokens (2-column grid); clicking opens the full Solid/Gradient Brush Picker.

@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Escribe un distrito o barrio para obtener un pronóstico más preciso en una ciudad grande."
   },
   "other": {
+    "StepperDecrease": "Disminuir",
+    "StepperIncrease": "Aumentar",
+    "ClearSearch": "Borrar búsqueda",
     "StockPeriodShortYear": "1A",
     "StockPeriodShortMonth": "1 mes",
     "StockPeriodShortWeek": "1S",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar puede ocultar la barra de tareas de Windows y usar el dock en su lugar.\n\nLa barra de tareas de Windows vuelve automáticamente al cerrar OpenTaskbar, y puedes recuperarla en cualquier momento con «Restaurar la barra de tareas de Windows» en Configuración.\n\nElige Sí para ocultar la barra de tareas de Windows o No para conservarla y usar el dock junto a ella. Inicio, Búsqueda y Ajustes rápidos también se moverán junto al dock cuando se abran."
   },
   "themes": {
+    "ThemeNameField": "Nombre de tema",
     "Theme": "Tema",
     "ThemePack": "Paquete de temas",
     "ThemePackMissing": "Este paquete ya no se encuentra en la carpeta de temas.",

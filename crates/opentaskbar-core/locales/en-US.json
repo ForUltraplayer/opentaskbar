@@ -206,6 +206,9 @@
     "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city."
   },
   "other": {
+    "StepperDecrease": "Decrease",
+    "StepperIncrease": "Increase",
+    "ClearSearch": "Clear search",
     "StockPeriodShortYear": "1Y",
     "StockPeriodShortMonth": "1M",
     "StockPeriodShortWeek": "1W",
@@ -1829,6 +1832,7 @@
     "TaskbarReplacementConsentMessage": "OpenTaskbar can hide the Windows taskbar and use the dock in its place.\n\nThe Windows taskbar comes back automatically when OpenTaskbar exits, and you can bring it back at any time with \"Restore Windows taskbar\" in Settings.\n\nChoose Yes to hide the Windows taskbar, or No to keep it and run the dock next to it. Start, Search and Quick Settings will also move next to the dock when they open."
   },
   "themes": {
+    "ThemeNameField": "Theme name",
     "Theme": "Theme",
     "ThemePack": "Theme pack",
     "ThemePackMissing": "This theme's folder was not found.",

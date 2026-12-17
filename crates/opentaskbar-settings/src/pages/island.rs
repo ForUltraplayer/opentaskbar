@@ -346,7 +346,8 @@ impl SettingsView {
                             self.stepper_with_readout(
                                 "di-auto-close",
                                 t,
-                                auto_close_label,
+                                auto_close_label.clone(),
+                                SharedString::from(auto_close_label),
                                 0,
                                 120,
                                 2,

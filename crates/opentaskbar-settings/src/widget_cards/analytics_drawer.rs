@@ -174,7 +174,13 @@ impl SettingsView {
             }))
             .child(site_display);
 
-            let site_input = TextInput::new(site_inner, site_focus, cx.entity());
+            let site_input = self.accessible_text_field(
+                TextInput::new(site_inner, site_focus.clone(), cx.entity()),
+                ActiveTextField::PlausibleSiteId,
+                loc::t("AnalyticsSiteDomainHint"),
+                site_focus,
+                cx,
+            );
             let site_controls = div()
                 .flex()
                 .flex_wrap()

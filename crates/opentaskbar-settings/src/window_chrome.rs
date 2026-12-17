@@ -301,9 +301,13 @@ pub(crate) fn reset_window_change_signal() {
 
 /// Serializes tests that touch the process-wide `WINDOW_CHANGE_STATE` waker (including
 /// any GPUI test constructing `SettingsView`) so parallel `TestScheduler`s never drop
-/// each other's wakers across threads.
+/// each other's wakers across threads. Constructing or reloading `SettingsView` also
+/// resyncs the process-wide theme palette, so the guard holds the theme test lock too.
 #[cfg(test)]
-pub(crate) struct WindowChangeTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+pub(crate) struct WindowChangeTestGuard(
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+);
 
 #[cfg(test)]
 impl Drop for WindowChangeTestGuard {
@@ -320,8 +324,9 @@ pub(crate) fn settings_view_test_guard() -> WindowChangeTestGuard {
     let guard = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let theme = opentaskbar_design::theme::theme_test_guard();
     reset_window_change_signal();
-    WindowChangeTestGuard(guard)
+    WindowChangeTestGuard(guard, theme)
 }
 
 /// Resolves with accumulated changes or None once the Settings window closes.

@@ -207,6 +207,20 @@ fn settings_title_label(color: u32) -> impl IntoElement {
         .child(loc::t("SettingsTitle"))
 }
 
+/// Same guarded close as Alt+F4: unsaved edits are confirmed before being
+/// discarded; a clean window closes without prompting.
+fn close_from_caption(
+    this: &mut SettingsView,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    let handle = gpui::Window::window_handle(window);
+    let hwnd = SettingsView::window_hwnd(window) as isize;
+    if this.request_window_close(handle, hwnd, cx) {
+        window.remove_window();
+    }
+}
+
 fn settings_caption_buttons(
     t: &UiTheme,
     maximized: bool,
@@ -215,12 +229,13 @@ fn settings_caption_buttons(
 ) -> gpui::AnyElement {
     let hover_cap = t.surface_hover;
     let close_hover = t.destructive;
+    let entity = cx.entity().downgrade();
     div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .h_full()
-        .child(
+        .child(crate::a11y::invoke_button(
             div()
                 .id("cap-min")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
@@ -232,8 +247,10 @@ fn settings_caption_buttons(
                 .hover(move |s| s.bg(rgba(hover_cap)))
                 .on_click(|_, window, _| window.minimize_window())
                 .child(caption_minimize_icon(t.text_primary)),
-        )
-        .child(
+            loc::t("Minimize"),
+            |window, _| window.minimize_window(),
+        ))
+        .child(crate::a11y::invoke_button(
             div()
                 .id("cap-close")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
@@ -244,18 +261,13 @@ fn settings_caption_buttons(
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgba(close_hover)))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    // Same guarded close as Alt+F4: unsaved edits
-                    // are confirmed before being discarded; a
-                    // clean window closes without prompting.
-                    let handle = gpui::Window::window_handle(window);
-                    let hwnd = SettingsView::window_hwnd(window) as isize;
-                    if this.request_window_close(handle, hwnd, cx) {
-                        window.remove_window();
-                    }
-                }))
+                .on_click(cx.listener(|this, _, window, cx| close_from_caption(this, window, cx)))
                 .child(caption_close_icon(t.text_primary)),
-        )
+            loc::t("Close"),
+            move |window, app| {
+                let _ = entity.update(app, |this, cx| close_from_caption(this, window, cx));
+            },
+        ))
         .into_any_element()
 }
 
@@ -366,29 +378,13 @@ impl EntityInputHandler for SettingsView {
         cx: &mut Context<Self>,
     ) {
         let field = self.focused_text_field(window);
-        let was_non_empty = field == ActiveTextField::Search && !self.search_text.is_empty();
         let marked = self
             .ime_marked
             .as_ref()
             .filter(|(marked_field, _)| *marked_field == field)
             .map(|(_, marked)| marked.clone());
         let range = Self::ime_replacement_range(range, marked, self.text_field_ref(field).1);
-        // replace_text_field_range clears the marked range (commit/cancel).
-        self.replace_text_field_range(field, range, text);
-        if field == ActiveTextField::Search {
-            if !self.search_text.is_empty()
-                && !self.search_transition.active
-                && !matches!(self.page, SettingsPage::Widgets | SettingsPage::Themes)
-            {
-                self.activate_search(window, cx);
-                return;
-            }
-            if was_non_empty && self.search_text.is_empty() && self.search_transition.active {
-                self.dismiss_search(window, cx);
-                return;
-            }
-        }
-        cx.notify();
+        self.apply_text_edit(field, range, text, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1384,7 +1380,8 @@ impl Render for SettingsView {
         .child(search_value);
 
         if !self.search_text.is_empty() {
-            search_inner = search_inner.child(
+            let entity = cx.entity().downgrade();
+            search_inner = search_inner.child(crate::a11y::invoke_button(
                 div()
                     .id("settings-search-clear")
                     .flex_shrink_0()
@@ -1408,22 +1405,28 @@ impl Render for SettingsView {
                         cx.stop_propagation();
                     })
                     .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-                        if this.search_transition.active {
-                            this.dismiss_search(window, cx);
-                        } else {
-                            this.clear_search();
-                            this.highlight_row = None;
-                            this.scroll_anchor = None;
-                            this.search_focus.focus(window, cx);
-                            cx.notify();
-                        }
+                        this.clear_search_from_button(window, cx);
                     }))
                     .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
-            );
+                loc::t("ClearSearch"),
+                move |window, app| {
+                    let _ =
+                        entity.update(app, |this, cx| this.clear_search_from_button(window, cx));
+                },
+            ));
         }
 
-        let search_input_element =
-            TextInput::new(search_inner, self.search_focus.clone(), cx.entity()).into_any_element();
+        let search_input_element = self.accessible_text_field(
+            TextInput::new(search_inner, self.search_focus.clone(), cx.entity()),
+            ActiveTextField::Search,
+            loc::t(if gallery && !search_overlay_visible {
+                "WidgetGallerySearch"
+            } else {
+                "SettingsSearchPlaceholder"
+            }),
+            self.search_focus.clone(),
+            cx,
+        );
         let (mut gallery_search_slot, animated_search_field) = if render_search_in_animated_layer {
             let slot = dedicated_gallery.then(|| {
                 div()
@@ -1466,31 +1469,60 @@ impl Render for SettingsView {
                     } else {
                         t.text_secondary
                     };
-                    apply_focus_ring(
-                        div()
-                            .id(key)
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .rounded(px(6.0))
-                            .px(px(12.0))
-                            .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
-                            .text_color(rgba(fg))
-                            .when(selected, |item| item.bg(rgba(t.surface_hover)))
-                            .hover(move |s| s.bg(rgba(t.surface_hover))),
-                        &t,
-                        FocusPolicy::FocusVisible,
-                    )
-                    .child(icon_glyph(glyph, 15.0, fg))
-                    .child(loc::t(key))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.widget_list_view = list;
-                        this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-                        cx.notify();
-                    }))
+                    let entity = cx.entity().downgrade();
+                    let select = move |app: &mut App| {
+                        let _ = entity.update(app, |this, cx| {
+                            this.widget_list_view = list;
+                            this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                            cx.notify();
+                        });
+                    };
+                    let click = select.clone();
+                    // Exposed as a tab whose Select/Invoke picks this view.
+                    crate::a11y::focus_tracked(key.into(), move |_, focus, _, _| {
+                        use plainui::accessibility::{
+                            AccessibilityInfo, SemanticRole, wrap_accessible_with_actions,
+                        };
+                        use plainui::semantic_actions::{ActionError, SemanticAction};
+                        let mut info = AccessibilityInfo::for_role(SemanticRole::Tab);
+                        info.name = Some(loc::t(key).into());
+                        info.selected = Some(selected);
+                        let element = apply_focus_ring(
+                            div()
+                                .id(key)
+                                .track_focus(&focus)
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .rounded(px(6.0))
+                                .px(px(12.0))
+                                .h(px(32.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
+                                .text_color(rgba(fg))
+                                .when(selected, |item| item.bg(rgba(t.surface_hover)))
+                                .hover(move |s| s.bg(rgba(t.surface_hover))),
+                            &t,
+                            FocusPolicy::FocusVisible,
+                        )
+                        .child(icon_glyph(glyph, 15.0, fg))
+                        .child(loc::t(key))
+                        .on_click(move |_, _, app| click(app))
+                        .into_any_element();
+                        wrap_accessible_with_actions(
+                            element,
+                            info,
+                            Some(focus),
+                            std::rc::Rc::new(move |action, _, _, app| match action {
+                                SemanticAction::Select | SemanticAction::Invoke => {
+                                    select(app);
+                                    Ok(())
+                                }
+                                _ => Err(ActionError::Unsupported),
+                            }),
+                        )
+                    })
                     .into_any_element()
                 })
                 .collect();

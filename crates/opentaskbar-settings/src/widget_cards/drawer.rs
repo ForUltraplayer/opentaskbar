@@ -2398,7 +2398,13 @@ impl SettingsView {
             }))
             .child(id_display);
 
-            let id_input = TextInput::new(id_inner, id_focus, cx.entity());
+            let id_input = self.accessible_text_field(
+                TextInput::new(id_inner, id_focus.clone(), cx.entity()),
+                ActiveTextField::SocialId(wid),
+                loc::t("SocialHandlePlaceholder"),
+                id_focus,
+                cx,
+            );
             let id_controls = div()
                 .flex()
                 .flex_wrap()
@@ -2643,7 +2649,13 @@ impl SettingsView {
             }))
             .child(id_display);
 
-            let id_input = TextInput::new(id_inner, id_focus, cx.entity());
+            let id_input = self.accessible_text_field(
+                TextInput::new(id_inner, id_focus.clone(), cx.entity()),
+                ActiveTextField::SocialId(wid),
+                loc::t(id_placeholder_key),
+                id_focus,
+                cx,
+            );
             let id_controls = div()
                 .flex()
                 .flex_wrap()

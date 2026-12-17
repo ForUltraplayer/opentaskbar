@@ -162,6 +162,8 @@ pub fn build_setting_row_with_icon(
     control: impl IntoElement,
     layout: SettingRowLayout,
 ) -> AnyElement {
+    let title: SharedString = title.into();
+    let control = crate::a11y::name_scope(title.clone(), control);
     let row: Div = match layout {
         SettingRowLayout::Inline => {
             let mut left = div()

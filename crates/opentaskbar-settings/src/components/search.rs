@@ -195,7 +195,7 @@ pub fn searchable_dropdown(
         trigger_left = trigger_left.child(icon_glyph(glyph, 12.0, theme.text_secondary));
     }
     trigger_left = trigger_left.child(
-        Typography::new(current_label)
+        Typography::new(current_label.clone())
             .size(TextSize::Base)
             .weight(Weight::Medium)
             .color(SemanticColor::Foreground)
@@ -219,35 +219,38 @@ pub fn searchable_dropdown(
             },
         ));
 
-    let toggle_click = on_toggle;
-    let trigger =
-        plainui::components::Button::with_id(SharedString::from(format!("sdd-trig-{id}")), "")
-            .variant(plainui::components::ButtonVariant::Secondary)
-            .size(plainui::components::ButtonSize::Sm)
-            .style_override(super::dropdown::trigger_style_override(theme, open))
-            .style(
-                Style::new()
-                    .min_w(CONTROL_RAIL_WIDTH)
-                    .h(32.0)
-                    .px(11.0)
-                    .py(0.0)
-                    .rounded(CONTROL_RADIUS)
-                    .border_width(1.0),
-            )
-            .focus_style(
-                Style::new().border_width(1.0).border_color(
-                    crate::plainui_theme::rgba_u32_to_hsla(
-                        super::dropdown::trigger_focus_border_color(theme, open),
-                    )
-                    .into(),
-                ),
-            )
-            .accessibility(super::dropdown::trigger_accessibility(open, false))
-            .content(trigger_content)
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                toggle_click(window, cx);
-            });
+    let trigger_id = SharedString::from(format!("sdd-trig-{id}"));
+    let button_id = trigger_id.clone();
+    let style_override = super::dropdown::trigger_style_override(theme, open);
+    let focus_border = super::dropdown::trigger_focus_border_color(theme, open);
+    let trigger = super::dropdown::accessible_trigger(
+        trigger_id,
+        open,
+        false,
+        current_label,
+        on_toggle,
+        move || {
+            plainui::components::Button::with_id(button_id, "")
+                .variant(plainui::components::ButtonVariant::Secondary)
+                .size(plainui::components::ButtonSize::Sm)
+                .style_override(style_override)
+                .style(
+                    Style::new()
+                        .min_w(CONTROL_RAIL_WIDTH)
+                        .h(32.0)
+                        .px(11.0)
+                        .py(0.0)
+                        .rounded(CONTROL_RADIUS)
+                        .border_width(1.0),
+                )
+                .focus_style(
+                    Style::new()
+                        .border_width(1.0)
+                        .border_color(crate::plainui_theme::rgba_u32_to_hsla(focus_border).into()),
+                )
+                .content(trigger_content)
+        },
+    );
 
     let mut wrap = div().relative().flex_shrink_0().child(trigger);
 
@@ -354,6 +357,12 @@ pub fn searchable_dropdown(
             theme.text_primary,
             true,
         );
+        let mut input_info = plainui::accessibility::AccessibilityInfo::for_role(
+            plainui::accessibility::SemanticRole::TextInput,
+        );
+        input_info.name = Some(placeholder.clone());
+        input_info.value_text = Some(state.query.clone().into());
+        input_info.text_value = input_info.value_text.clone();
         let input_value = if state.query.is_empty() {
             div()
                 .flex_1()
@@ -428,7 +437,7 @@ pub fn searchable_dropdown(
                 cx.refresh_windows();
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+            .child(plainui::accessibility::wrap_accessible(
                 apply_focus_ring(
                     div()
                         .id(SharedString::from(format!("sdd-input-{id}")))
@@ -450,8 +459,11 @@ pub fn searchable_dropdown(
                 )
                 .on_key_down(key_handler)
                 .child(icon_glyph("\u{E721}", 11.0, theme.text_secondary))
-                .child(input_value),
-            );
+                .child(input_value)
+                .into_any_element(),
+                input_info,
+                Some(focus.clone()),
+            ));
 
         if filtered.is_empty() {
             menu_list = menu_list.child(

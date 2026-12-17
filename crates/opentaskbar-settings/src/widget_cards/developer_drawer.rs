@@ -66,6 +66,7 @@ impl SettingsView {
                     cx.new(|cx| {
                         let mut input = plainui::components::TextInputState::new(cx)
                             .placeholder(placeholder.clone())
+                            .accessible_label(placeholder.clone())
                             .password(password)
                             .style(style)
                             .on_change(move |val, _, app| {

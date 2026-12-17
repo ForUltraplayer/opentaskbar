@@ -893,6 +893,7 @@ impl SettingsView {
                 surf_border_id,
                 t,
                 format!("{surf_border_thickness:.1}"),
+                SharedString::from(format!("{surf_border_thickness:.1}")),
                 0,
                 80,
                 5,
