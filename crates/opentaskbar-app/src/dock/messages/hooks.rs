@@ -12,6 +12,20 @@ use crate::dock::*;
 /// lit phase. Windows flashes at the caret blink rate (530 ms by default).
 const ATTENTION_FLASH_PHASE_MAX: Duration = Duration::from_millis(1500);
 
+/// Whether a dropped path is an executable/shortcut launcher that can be pinned.
+/// Launchers are pinned instead of being passed to the hovered app for execution.
+fn is_pinnable_launcher(path: &str) -> bool {
+    let is_launcher = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("lnk")
+                || ext.eq_ignore_ascii_case("url")
+        });
+    is_launcher && pins::pin_from_path(path).is_some()
+}
+
 /// Records a flash for `hwnd` (replacing any earlier entry) and bounds the list
 /// so several apps flashing at once cannot misattribute each other's redraws.
 fn record_attention_flash(flashes: &mut Vec<(usize, Instant)>, hwnd: usize, now: Instant) {
@@ -596,9 +610,17 @@ impl DockState {
     }
 
     pub(crate) fn handle_drop_files(&mut self, hdrop: usize) {
+        // WM_DROPFILES owns the HDROP handle; extraction releases it exactly once.
+        // OLE drops use the same policy after the COM layer copies the paths.
+        let files = win32::extract_dropped_files_bounded(hdrop, 64);
         let mut screen_pt = POINT { x: 0, y: 0 };
-        unsafe {
-            GetCursorPos(&mut screen_pt);
+        unsafe { GetCursorPos(&mut screen_pt) };
+        self.handle_external_file_drop(files, screen_pt);
+    }
+
+    pub(crate) fn handle_external_file_drop(&mut self, files: Vec<String>, screen_pt: POINT) {
+        if files.is_empty() {
+            return;
         }
         let mut pt = screen_pt;
         unsafe { ScreenToClient(self.hwnd as HWND, &mut pt) };
@@ -609,13 +631,9 @@ impl DockState {
         if let Some((_, rect)) = widget_rects.iter().find(|(id, _)| *id == "filedrop")
             && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
         {
-            let files = win32::extract_dropped_files_bounded(
-                hdrop,
-                opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS,
-            );
-            if files.is_empty() {
-                return;
-            }
+            let files = &files[..files
+                .len()
+                .min(opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS)];
             let result = self
                 .widget_runtime
                 .local_widget_store
@@ -624,7 +642,7 @@ impl DockState {
                 .and_then(|mut store| {
                     crate::widgets::local_widgets::add_file_drop_references(
                         &mut store,
-                        &files,
+                        files,
                         self.settings.shelf_max_items(),
                     )
                 });
@@ -642,11 +660,6 @@ impl DockState {
             }
             self.widget_runtime.tooltip_text = None;
             self.update_visuals();
-            return;
-        }
-
-        let files = win32::extract_dropped_files(hdrop);
-        if files.is_empty() {
             return;
         }
 
@@ -724,39 +737,60 @@ impl DockState {
             return;
         }
 
-        // If dropped directly onto an app icon, open the dropped files with that app.
-        if let Some(idx) = self.hovered_idx
+        // External executables/shortcuts are meant to be pinned even when the
+        // pointer is over an existing dock app. Only document/file drops open
+        // in the hovered app; a mixed drop still pins its launchers instead of
+        // passing them to the app as arguments.
+        let launcher_files: Vec<&String> = files
+            .iter()
+            .filter(|path| is_pinnable_launcher(path))
+            .collect();
+        let document_files: Vec<String> = files
+            .iter()
+            .filter(|path| !is_pinnable_launcher(path))
+            .cloned()
+            .collect();
+        let launched_documents = if let Some(idx) = self.hovered_idx
+            && !document_files.is_empty()
             && let Some(slot) = self.slots.get(idx)
         {
             let target = drop_launch_target(slot, &self.pins, &self.running_windows);
-            let args = layout::build_quoted_arguments(&files);
+            let args = layout::build_quoted_arguments(&document_files);
             pins::launch_with_args(target, args);
+            true
+        } else {
+            false
+        };
+        if launched_documents && launcher_files.is_empty() {
             return;
         }
 
         // Otherwise pin dropped executables and shortcuts to the dock, and pin
-        // dropped folders as individual folder stacks.
+        // dropped folders as individual folder stacks. When documents were
+        // already launched above, only the remaining launchers are pinned.
         let mut added = false;
         let mut stacks_added = false;
-        for path in files {
-            if Path::new(&path).is_dir() {
-                stacks_added |= layout::add_stack_folder(&mut self.settings.stack_folders, &path);
+        for path in &files {
+            if launched_documents && !is_pinnable_launcher(path) {
                 continue;
             }
-            let lower = path.to_lowercase();
-            if (lower.ends_with(".exe") || lower.ends_with(".lnk") || lower.ends_with(".url"))
+            if Path::new(path).is_dir() {
+                stacks_added |= layout::add_stack_folder(&mut self.settings.stack_folders, path);
+                continue;
+            }
+            if is_pinnable_launcher(path)
                 && !self
                     .settings
                     .user_pinned_apps
                     .iter()
-                    .any(|p| pin_specs_match(p, &path))
+                    .any(|p| pin_specs_match(p, path))
             {
                 // Same identity rule as the context-menu toggle: a dropped
                 // exe must cancel a stale `.lnk` unpinned entry for the app.
                 self.settings
                     .user_unpinned_apps
-                    .retain(|p| !pin_specs_match(p, &path));
-                self.settings.user_pinned_apps.push(path);
+                    .retain(|p| !pin_specs_match(p, path));
+                self.settings.user_pinned_apps.push(path.clone());
                 added = true;
             }
         }

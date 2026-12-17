@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    ATTENTION_FLASH_PHASE_MAX, record_attention_flash, redraw_ends_flash_phase,
-    relays_attention_event, should_reassert_dock_topmost,
+    ATTENTION_FLASH_PHASE_MAX, is_pinnable_launcher, record_attention_flash,
+    redraw_ends_flash_phase, relays_attention_event, should_reassert_dock_topmost,
 };
 use crate::dock::run::attention_relay_targets;
 use crate::dock::{
@@ -15,6 +15,29 @@ const OTHER: usize = 0x1234;
 const MAIN_DOCK: usize = 0x0101;
 const SECOND_DOCK: usize = 0x0202;
 const THIRD_DOCK: usize = 0x0303;
+
+#[test]
+fn dropped_launchers_are_only_pinnable_when_the_target_exists() {
+    let dir = std::env::temp_dir().join(format!(
+        "otb-external-drop-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp drop test directory");
+    let exe = dir.join("Sample App.EXE");
+    let document = dir.join("notes.txt");
+    std::fs::write(&exe, []).expect("temp launcher");
+    std::fs::write(&document, []).expect("temp document");
+    assert!(is_pinnable_launcher(&exe.to_string_lossy()));
+    assert!(!is_pinnable_launcher(&document.to_string_lossy()));
+    assert!(!is_pinnable_launcher(
+        &dir.join("missing.exe").to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn main_dock_forwards_an_app_flash_to_the_other_monitors() {

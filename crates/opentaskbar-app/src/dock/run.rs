@@ -1743,7 +1743,7 @@ pub fn delete_files_to_recycle_bin(owner_hwnd: usize, paths: &[String]) -> bool 
 /// RAII guard for the dock UI thread's COM STA apartment and thread-local
 /// COM/WinRT/D2D/WARP caches.
 ///
-/// Releasing these caches *before* `CoUninitialize()` and *before* `main()` calls
+/// Releasing these caches *before* `OleUninitialize()` and *before* `main()` calls
 /// `std::process::exit()` guarantees no `ID2D1DCRenderTarget` (WARP/D3D11),
 /// `DispatcherQueueController`, `IVirtualDesktopManager`, or `IAudioMeterInformation`
 /// is dropped inside `LdrShutdownProcess`'s TLS teardown (where `d3d10warp.dll`
@@ -1754,9 +1754,10 @@ struct DockUiComGuard {
 
 impl DockUiComGuard {
     fn init() -> Self {
-        // SAFETY: initializes COM STA on the dock UI thread; `Drop` balances
-        // `CoUninitialize` only when this call succeeded (not `RPC_E_CHANGED_MODE`).
-        let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        // SAFETY: initializes OLE/COM STA on the dock UI thread (required by
+        // `RegisterDragDrop`); `Drop` balances `OleUninitialize` only when this
+        // call succeeded (not `RPC_E_CHANGED_MODE`).
+        let com_initialized = unsafe { OleInitialize(None) }.is_ok();
         Self { com_initialized }
     }
 }
@@ -1769,10 +1770,10 @@ impl Drop for DockUiComGuard {
         crate::design::spatial_glass::release_thread_resources();
         crate::design::spatial_glass::release_shared_resources();
         if self.com_initialized {
-            // SAFETY: balances the successful `CoInitializeEx` in `init`, after
+            // SAFETY: balances the successful `OleInitialize` in `init`, after
             // all UI-thread COM/WinRT/D2D objects have been released.
             unsafe {
-                CoUninitialize();
+                OleUninitialize();
             }
         }
     }
@@ -1997,6 +1998,11 @@ pub fn run(mut settings: DockSettings) {
                 light_strip,
             ) {
                 Ok(mut state) => {
+                    // Modern Explorer desktop drags use OLE IDataObject instead of
+                    // WM_DROPFILES. Keep legacy DragAcceptFiles only as fallback.
+                    if external_drop::register(hwnd_val) {
+                        unsafe { DragAcceptFiles(hwnd, 0) };
+                    }
                     state.settings_baseline.clone_from(&settings_baseline);
                     state.settings_unreadable = settings_unreadable;
                     state.sync_clipboard_history_listener();

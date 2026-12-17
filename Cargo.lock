@@ -2085,6 +2085,7 @@ dependencies = [
  "opentaskbar-widgets-ui",
  "serde_json",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-numerics 0.3.1",
  "windows-sys",
 ]
