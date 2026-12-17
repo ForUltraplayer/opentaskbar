@@ -15,12 +15,14 @@
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
 
+[![Get it from Microsoft Store](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9p9f67j3q5h8)
+
 <img src="docs/guides/screenshots/hero-desktop-2026-11.jpg" alt="OpenTaskbar on the desktop" width="100%" />
 <img src="docs/guides/screenshots/hero-dock-crop-2026-11.png" alt="The floating dock" width="100%" />
 
 </div>
 
-OpenTaskbar replaces the Windows taskbar with a floating row of app icons. Hover over an icon and it grows; click it and the app opens. It works on Windows 10 and 11. Use the MSI installer to put it in whichever folder you want, or just run the portable EXE — neither option needs administrator rights.
+OpenTaskbar replaces the Windows taskbar with a floating row of app icons. Hover over an icon and it grows; click it and the app opens. It works on Windows 10 and 11. Get it from the [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8), use the MSI installer to put it in whichever folder you want, or just run the portable EXE — neither option needs administrator rights.
 
 ## What you can do with it
 
@@ -76,6 +78,12 @@ The Settings window itself has a flat, neutral look: small corners, grey focus a
 | `Esc` | Close an open menu or popup |
 
 ## Get it running
+
+### Microsoft Store
+
+[Install OpenTaskbar from the Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8).
+
+### GitHub Releases
 
 1. Go to [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) and download the MSI installer: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (most PCs) or [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-bit Windows).
 2. Double-click it and pick any folder you like on the **Destination Folder** page. It installs for your user only, adds a Start Menu shortcut, and can be removed from Settings → Apps. No admin rights or extra software needed.
