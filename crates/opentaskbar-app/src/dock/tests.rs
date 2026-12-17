@@ -3515,6 +3515,81 @@ fn collapse_records_member_icons_in_group_order_for_the_mosaic() {
 }
 
 #[test]
+fn renaming_a_group_leaves_member_titles_unchanged() {
+    let members = [
+        (r"C:\Apps\app-a.exe", None, "Assistant"),
+        (r"C:\Apps\app-b.exe", None, "Editor"),
+    ];
+    assert_group_rename_keeps_member_titles("plain", &members);
+}
+
+#[test]
+fn renaming_a_group_leaves_aumid_member_titles_unchanged() {
+    let members = [
+        (
+            r"shell:AppsFolder\Sample.Video_1234!App",
+            Some("Sample.Video_1234!App"),
+            "動画",
+        ),
+        (r"C:\Apps\app-b.exe", None, "Editor"),
+    ];
+    assert_group_rename_keeps_member_titles("aumid", &members);
+}
+
+fn assert_group_rename_keeps_member_titles(tag: &str, members: &[(&str, Option<&str>, &str)]) {
+    let pins: Vec<PinnedApp> = members
+        .iter()
+        .map(|&(path, aumid, name)| PinnedApp {
+            name: name.into(),
+            launch_path: path.into(),
+            target_exe: aumid.is_none().then(|| path.to_owned()),
+            aumid: aumid.map(str::to_owned),
+            icon_source: path.into(),
+        })
+        .collect();
+    let paths: Vec<String> = members.iter().map(|m| m.0.to_owned()).collect();
+    let mut settings = DockSettings {
+        app_groups: vec![opentaskbar_core::settings::DockAppGroup {
+            id: "folder".to_owned(),
+            name: "Folder".to_owned(),
+            executable_paths: paths.clone(),
+        }],
+        ..DockSettings::default()
+    };
+    let path = std::env::temp_dir().join(format!(
+        "otb-group-rename-{tag}-{}.json",
+        std::process::id()
+    ));
+    let mut slots = build_slots_for(&pins, &[], &[], &settings);
+    for name in ["AI", "エンターテインメント"] {
+        opentaskbar_core::settings::upsert_group(
+            &mut settings,
+            &opentaskbar_core::settings::AppGroupDraft {
+                group_id: Some("folder".to_owned()),
+                name: name.to_owned(),
+                members: paths.clone(),
+            },
+        )
+        .unwrap();
+        opentaskbar_core::settings::save_to(&path, &settings).unwrap();
+        settings = opentaskbar_core::settings::try_load_from(&path).unwrap();
+        // Both a live refresh over the previous slots and a cold start.
+        for rebuilt in [
+            build_slots_for(&pins, &[], &slots, &settings),
+            build_slots_for(&pins, &[], &[], &settings),
+        ] {
+            assert_eq!(rebuilt.len(), 1);
+            assert_eq!(rebuilt[0].label, name);
+            for &(member, _, title) in members {
+                assert_eq!(group_member_title(member, &rebuilt), title);
+            }
+            slots = rebuilt;
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn collapse_sets_stable_group_id_on_the_group_slot() {
     let pin_a = PinnedApp {
         name: "A".into(),

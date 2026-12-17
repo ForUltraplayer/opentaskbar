@@ -1121,22 +1121,37 @@ pub fn middle_click_close_windows(
 }
 
 pub fn group_member_title(member_path: &str, slots: &[DockSlot]) -> String {
-    if let Some(slot) = slots.iter().find(|s| {
-        s.launch_path
-            .trim()
-            .eq_ignore_ascii_case(member_path.trim())
-    }) && !slot.label.trim().is_empty()
+    // A collapsed group slot borrows its first member's launch path and AUMID
+    // but is labelled with the group name; app names live in `group_members`.
+    let apps = || {
+        slots.iter().flat_map(|slot| {
+            let own = slot.group_index.is_none().then_some((
+                slot.launch_path.as_str(),
+                slot.aumid.as_deref(),
+                slot.label.as_str(),
+            ));
+            let members = slot.group_members.iter().map(|member| {
+                (
+                    member.launch_path.as_str(),
+                    member.aumid.as_deref(),
+                    member.label.as_str(),
+                )
+            });
+            own.into_iter().chain(members)
+        })
+    };
+    if let Some((_, _, label)) =
+        apps().find(|(path, _, _)| path.trim().eq_ignore_ascii_case(member_path.trim()))
+        && !label.trim().is_empty()
     {
-        return slot.label.clone();
+        return label.to_owned();
     }
     if let Some(aumid) = apps_folder_aumid_from_spec(member_path) {
-        if let Some(slot) = slots.iter().find(|s| {
-            s.aumid
-                .as_deref()
-                .is_some_and(|id| id.trim().eq_ignore_ascii_case(aumid))
-        }) && !slot.label.trim().is_empty()
+        if let Some((_, _, label)) =
+            apps().find(|(_, id, _)| id.is_some_and(|id| id.trim().eq_ignore_ascii_case(aumid)))
+            && !label.trim().is_empty()
         {
-            return slot.label.clone();
+            return label.to_owned();
         }
         if let Some(packaged) = pins::resolve_packaged_app(aumid) {
             return packaged.name;
