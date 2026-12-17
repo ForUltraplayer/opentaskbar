@@ -1656,8 +1656,8 @@ fn activate_or_relaunch(
     source_flyout: Option<flyout::LiveUpdateHandle>,
 ) {
     if let Some(double_click) = double_click
-        && let Some(icon) = matching_live_tray_icon(app, &live_tray::snapshot())
-        && post_primary_at_cursor(icon, double_click)
+        && let Some(icon) = gesture_icon(app, &live_tray::snapshot())
+        && post_primary_at_cursor(&icon, double_click)
     {
         return;
     }
@@ -1771,11 +1771,11 @@ fn activate_background_app(
         guid: app.tray_guid.as_deref(),
     };
     let icons = live_tray::snapshot();
-    let icon = matching_live_tray_icon(&app, &icons)
+    let icon = gesture_icon(&app, &icons)
         .or_else(|| {
             let mut by_path = app.clone();
             by_path.pid = 0;
-            matching_live_tray_icon(&by_path, &icons)
+            matching_live_tray_icon(&by_path, &icons).cloned()
         })
         .filter(|icon| {
             !icon.hidden
@@ -1791,7 +1791,7 @@ fn activate_background_app(
         > 1;
     if icon.is_some_and(|icon| {
         activation_is_current(generation)
-            && live_tray::post_tray_primary_activation(icon, point, use_double_click)
+            && live_tray::post_tray_primary_activation(&icon, point, use_double_click)
                 == TrayContextMenuResult::Posted
     }) {
         return;
@@ -2080,6 +2080,35 @@ fn post_live_tray_context_menu(app: &BackgroundApp, click_point: POINT) -> TrayC
         exe_path: app.exe_path.clone(),
     };
     live_tray::post_tray_context_menu(&live, click_point)
+}
+
+/// Only consult the previous Dock instance for a missing or incomplete callback.
+fn gesture_icon(app: &BackgroundApp, icons: &[LiveTrayIcon]) -> Option<LiveTrayIcon> {
+    let live = matching_live_tray_icon(app, icons);
+    if let Some(icon) = live
+        && icon.callback_message != 0
+        && icon.version.is_some()
+    {
+        return Some(icon.clone());
+    }
+    live_tray::recovered_callback(
+        app.pid,
+        &app.exe_path,
+        app.tray_hwnd,
+        app.tray_uid,
+        app.tray_guid.as_deref(),
+    )
+    .filter(|saved| {
+        live.is_none_or(|icon| {
+            icon.hwnd == saved.hwnd
+                && icon.uid == saved.uid
+                && icon.pid == saved.pid
+                && icon.guid == saved.guid
+                && (icon.callback_message == 0 || icon.callback_message == saved.callback_message)
+                && (icon.version.is_none() || icon.version == saved.version)
+        })
+    })
+    .or_else(|| live.cloned())
 }
 
 /// Matches a flyout row to a live notification icon without selecting an
@@ -2924,7 +2953,7 @@ pub(super) fn open_background_apps_flyout(
         // restarted apps can keep the same PID/path while replacing their owner HWND.
         let hydrated_live = live_app.and_then(|app| {
             let icons = live_tray::snapshot();
-            matching_live_tray_icon(app, &icons).map(|icon| {
+            gesture_icon(app, &icons).map(|icon| {
                 let mut updated = app.clone();
                 updated.tray_hwnd = icon.hwnd;
                 updated.tray_uid = Some(icon.uid);

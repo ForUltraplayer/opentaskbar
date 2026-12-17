@@ -44,6 +44,10 @@ use super::{
 };
 use crate::win32_helpers::wide;
 
+#[path = "cache.rs"]
+mod cache;
+pub use cache::recovered_callback;
+
 /// `COPYDATASTRUCT.dwData` value for `Shell_NotifyIconW` packets.
 const COPYDATA_TRAY_NOTIFY: usize = 1;
 
@@ -495,9 +499,11 @@ unsafe extern "system" fn spy_wnd_proc(
             if ok != 0 {
                 // A duplicate or otherwise rejected NIM_ADD must not reset
                 // the observed protocol for an existing Explorer registration.
-                if result != 0
-                    && let Some((event, pid, exe_path)) = observed_event
-                {
+                if let Some((event, pid, exe_path)) = observed_event {
+                    cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
+                    if result == 0 {
+                        return 0;
+                    }
                     store()
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -514,6 +520,7 @@ unsafe extern "system" fn spy_wnd_proc(
         // Explorer restarted when `wParam == 0` (not our own startup broadcast).
         if wparam == 0 {
             TASKBAR_GENERATION.fetch_add(1, Ordering::AcqRel);
+            cache::clear();
             store()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -696,6 +703,7 @@ fn run_spy_thread() {
         SPY_RUNNING.store(false, Ordering::Release);
         return;
     }
+    let writer = cache::start();
     // Allow `WM_COPYDATA` across integrity levels (UIPI).
     // SAFETY: `hwnd` is our own live window.
     unsafe {
@@ -724,6 +732,7 @@ fn run_spy_thread() {
     }
 
     uninstall_explorer_hooks();
+    cache::stop(writer);
     SPY_HWND.store(0, Ordering::Release);
     if atom != 0 {
         // SAFETY: unregister our class after our window has been destroyed.

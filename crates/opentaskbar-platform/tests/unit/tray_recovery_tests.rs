@@ -1,0 +1,154 @@
+use super::*;
+
+const OWNER: Instance = Instance {
+    pid: 501,
+    session: 1,
+    created: 20,
+};
+const SHELL: Instance = Instance {
+    pid: 502,
+    session: 1,
+    created: 10,
+};
+const PATH: &str = r"C:\Test\Example.exe";
+
+fn event(message: u32) -> ParsedTrayEvent {
+    ParsedTrayEvent {
+        message,
+        hwnd: 123,
+        uid: 7,
+        guid: None,
+        flags: 0,
+        callback_message: (message == NIM_ADD).then_some(0x8001),
+        version: (message == NIM_SETVERSION).then_some(4),
+        icon_handle: None,
+        image: None,
+        tooltip: None,
+        hidden: None,
+    }
+}
+
+fn apply(cache: &mut Cache, event: &ParsedTrayEvent, accepted: bool) {
+    cache.update(event, PATH, Some(OWNER), Some(SHELL), accepted);
+}
+
+#[test]
+fn restart_preserves_exact_protocol_and_atomic_replacement() {
+    let path =
+        std::env::temp_dir().join(format!("opentaskbar-tray-test-{}.json", std::process::id()));
+    let mut cache = Cache::default();
+    apply(&mut cache, &event(NIM_ADD), true);
+    assert_eq!(cache.entries[0].version, Some(0));
+    apply(&mut cache, &event(NIM_SETVERSION), true);
+    save(&path, &cache.entries).unwrap();
+    let mut restarted = Cache {
+        entries: load(&path).unwrap(),
+        ..Cache::default()
+    };
+    let r = &restarted.entries[0];
+    assert!(r.usable() && r.matches(501, PATH, 123, Some(7), None));
+    assert_eq!(r.icon().callback_message, 0x8001);
+    assert_eq!(r.icon().version, Some(4));
+    apply(&mut restarted, &event(NIM_DELETE), true);
+    save(&path, &restarted.entries).unwrap();
+    assert!(load(&path).unwrap().is_empty());
+    fs::write(&path, b"[{").unwrap();
+    assert!(load(&path).is_none());
+    fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
+    assert!(load(&path).is_none());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn rejected_registration_needs_both_protocol_and_callback_confirmation() {
+    let mut cache = Cache::default();
+    apply(&mut cache, &event(NIM_ADD), false);
+    assert!(!cache.entries[0].usable());
+    apply(&mut cache, &event(NIM_SETVERSION), true);
+    assert!(!cache.entries[0].usable());
+    let mut change = event(NIM_MODIFY);
+    change.callback_message = Some(0x8011);
+    apply(&mut cache, &change, true);
+    assert!(cache.entries[0].usable());
+    apply(&mut cache, &event(NIM_ADD), false);
+    assert_eq!(cache.entries[0].callback, 0x8011);
+    assert_eq!(cache.entries[0].version, Some(4));
+    apply(&mut cache, &event(NIM_ADD), true);
+    assert_eq!(cache.entries[0].version, Some(0));
+    assert_eq!(cache.entries[0].callback, 0x8001);
+}
+
+#[test]
+fn multi_icon_owner_requires_exact_identity_and_delete_only_invalidates_one() {
+    let mut cache = Cache::default();
+    apply(&mut cache, &event(NIM_ADD), true);
+    let mut other = event(NIM_ADD);
+    other.uid = 8;
+    apply(&mut cache, &other, true);
+    let first = &cache.entries[0];
+    assert!(!first.matches(501, PATH, 123, Some(8), None));
+    assert!(!first.matches(501, PATH, 124, Some(7), None));
+    assert!(!first.matches(501, PATH, 123, None, None));
+    assert!(!first.matches(500, PATH, 123, Some(7), None));
+    assert!(!first.matches(501, "other", 123, Some(7), None));
+    apply(&mut cache, &event(NIM_DELETE), true);
+    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.entries[0].uid, 8);
+    other.message = NIM_MODIFY;
+    other.hidden = Some(true);
+    apply(&mut cache, &other, true);
+    assert!(cache.entries.is_empty());
+}
+
+#[test]
+fn recycled_owner_and_shell_generations_invalidate_saved_callbacks() {
+    let mut cache = Cache::default();
+    for (owner, shell) in [
+        (
+            Instance {
+                created: 33,
+                ..OWNER
+            },
+            SHELL,
+        ),
+        (
+            Instance {
+                session: 2,
+                ..OWNER
+            },
+            SHELL,
+        ),
+        (
+            OWNER,
+            Instance {
+                created: 34,
+                ..SHELL
+            },
+        ),
+    ] {
+        apply(&mut cache, &event(NIM_ADD), true);
+        cache.update(&event(NIM_SETVERSION), PATH, Some(owner), Some(shell), true);
+        assert!(cache.entries.is_empty());
+    }
+}
+
+#[test]
+fn guid_and_message_validation_fail_closed() {
+    let mut cache = Cache::default();
+    let mut add = event(NIM_ADD);
+    let guid = "fbed1924-0f0e-4ae6-87d3-246dcd41eee1";
+    add.guid = Some(guid.into());
+    apply(&mut cache, &add, true);
+    let r = &mut cache.entries[0];
+    assert!(r.usable() && r.matches(501, PATH, 0, None, Some(guid)));
+    assert!(!r.matches(501, PATH, 123, Some(7), None));
+    assert!(!r.matches(501, PATH, 0, None, Some("different")));
+    r.callback = 0x10;
+    assert!(!r.usable());
+    r.callback = 0x8001;
+    r.version = Some(99);
+    assert!(!r.usable());
+    r.version = Some(4);
+    r.guid = Some("invalid".into());
+    assert!(!r.usable());
+}

@@ -29,14 +29,25 @@ use crate::tray_host;
 mod spy;
 #[cfg(not(feature = "store"))]
 pub use spy::{
-    ReassertBudget, cached_snapshot, is_reassert_trigger, is_running, observed_pin_keys, snapshot,
-    spy_needs_raise, start, stop, subscribe_updates, taskbar_generation, unsubscribe_updates,
+    ReassertBudget, cached_snapshot, is_reassert_trigger, is_running, observed_pin_keys,
+    recovered_callback, snapshot, spy_needs_raise, start, stop, subscribe_updates,
+    taskbar_generation, unsubscribe_updates,
 };
 
 /// The Store build uses Explorer UI Automation instead of the observer.
 #[cfg(feature = "store")]
 mod store_api {
     use super::LiveTrayIcon;
+
+    pub fn recovered_callback(
+        _pid: u32,
+        _path: &str,
+        _hwnd: usize,
+        _uid: Option<u32>,
+        _guid: Option<&str>,
+    ) -> Option<LiveTrayIcon> {
+        None
+    }
 
     #[must_use]
     pub fn snapshot() -> Vec<LiveTrayIcon> {
@@ -697,7 +708,7 @@ fn post_tray_messages(icon: &LiveTrayIcon, messages: Vec<(usize, isize)>) -> Tra
     let mut pid = 0u32;
     // SAFETY: `hwnd` was just validated by `is_live_icon_valid`.
     let target_thread = unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
-    if pid == 0 || target_thread == 0 {
+    if pid == 0 || target_thread == 0 || (icon.pid != 0 && pid != icon.pid) {
         return TrayContextMenuResult::Unavailable;
     }
 
@@ -719,7 +730,12 @@ fn post_tray_messages(icon: &LiveTrayIcon, messages: Vec<(usize, isize)>) -> Tra
             // SAFETY: `GetLastError` reads the calling thread's last error code.
             let err = unsafe { GetLastError() };
             if err == ERROR_ACCESS_DENIED {
-                return TrayContextMenuResult::AccessDenied;
+                // A delivered prefix already belongs to this gesture.
+                return if any_posted {
+                    TrayContextMenuResult::Posted
+                } else {
+                    TrayContextMenuResult::AccessDenied
+                };
             }
         }
     }
