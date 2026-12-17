@@ -99,6 +99,14 @@ pub fn safe_backup_path(name: &str) -> Option<std::path::PathBuf> {
     if path.is_absolute() {
         return None;
     }
+    // Defense in depth: reject `..` explicitly so traversal stays rejected
+    // even if the Normal-only loop below is refactored.
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
     let mut any = false;
     for component in path.components() {
         if !matches!(component, std::path::Component::Normal(_)) {
