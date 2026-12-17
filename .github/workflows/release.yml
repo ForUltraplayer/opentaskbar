@@ -397,6 +397,71 @@ jobs:
             'Microsoft Store distribution is independent of this submission.'
           ) | Add-Content $env:GITHUB_STEP_SUMMARY
 
+
+  winget-submit:
+    name: Submit stable WinGet manifests
+    needs: [authorize, winget-handoff]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-technical
+          path: manifests
+      - name: Open upstream package PR
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ needs.authorize.outputs.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^PackageVersion: *//p' manifests/OpenTaskbar.OpenTaskbar.yaml | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" == "v$version-stable" ]]
+          branch="opentaskbar-$version"
+          path="manifests/o/OpenTaskbar/OpenTaskbar/$version"
+          base=$(gh api repos/microsoft/winget-pkgs --jq .default_branch)
+          existing=$(gh pr list -R microsoft/winget-pkgs --state open --head "alztrk:$branch" --json url --jq '.[0].url // empty')
+          if [[ -n "$existing" ]]; then echo "$existing" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          if gh api "repos/microsoft/winget-pkgs/contents/$path?ref=$base" >/dev/null 2>&1; then
+            echo "Version already exists upstream; inspect before resubmitting" >&2; exit 1
+          fi
+          gh auth setup-git
+          git clone --depth 1 --filter=blob:none --sparse --branch "$base" https://github.com/microsoft/winget-pkgs.git upstream
+          cd upstream
+          git sparse-checkout set "$path"
+          git switch -c "$branch"
+          mkdir -p "$path"
+          cp ../manifests/OpenTaskbar.OpenTaskbar*.yaml "$path/"
+          git add -- "$path"
+          git -c user.name='OpenTaskbar Release CI' -c user.email='alztrk@users.noreply.github.com' commit -m "New version: OpenTaskbar.OpenTaskbar version $version"
+          git push https://github.com/alztrk/winget-pkgs.git "HEAD:refs/heads/$branch"
+          gh pr create -R microsoft/winget-pkgs --base "$base" --head "alztrk:$branch" --title "New version: OpenTaskbar.OpenTaskbar version $version" --body "Stable OpenTaskbar release: https://github.com/alztrk/opentaskbar/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  store-submit:
+    name: Submit stable Microsoft Store packages
+    needs: [authorize, publish]
+    if: needs.authorize.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: artifacts/release
+      - name: Submit packages for certification
+        env:
+          TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          CLIENT: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+        run: python3 .github/scripts/store-submit.py
+
+
   virustotal:
     name: Deploy release assets to VirusTotal
     needs: [authorize, publish]
