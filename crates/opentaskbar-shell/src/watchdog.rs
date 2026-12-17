@@ -14,13 +14,14 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
-#[cfg(not(feature = "store"))]
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
-use std::os::windows::process::CommandExt;
+use std::io::Read;
 #[cfg(not(feature = "store"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::io::Write;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,6 +55,13 @@ const HEARTBEAT_PREFIX: &str = r"Local\OpenTaskbar.Heartbeat.";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+/// Allow other readers (notably `CreateProcess` mapping the image) but deny
+/// write and delete sharing while the verified handle is held.
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+/// Open the directory entry itself, never a reparse target, so a planted
+/// symlink/junction is visible as `FILE_ATTRIBUTE_REPARSE_POINT`.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
 /// A named-event handle that can be shared with the heartbeat thread and is
 /// closed exactly once when the last clone goes away.
@@ -179,6 +187,46 @@ fn create_event(name: &str, manual_reset: bool) -> Option<EventHandle> {
     })
 }
 
+/// A verified watchdog image plus the handle that keeps it immutable until the
+/// child process has been created.
+///
+/// The handle is opened read-only with `FILE_SHARE_READ` (denying write/delete)
+/// and is dropped only after `Command::spawn` returns. A same-user process can
+/// therefore no longer swap the executable between the byte check and the
+/// spawn, even though the containing directory is user-writable.
+struct WatchdogImage {
+    path: PathBuf,
+    /// Held for its share-mode side effect, not for I/O.
+    _handle: fs::File,
+}
+
+/// Opens `path` as an immutable image handle and verifies it through that same
+/// handle. Reparse points are rejected, and `expected` (when provided) must
+/// match the file bytes exactly. `None` means the image cannot be trusted.
+fn open_verified_image(path: &Path, expected: Option<&[u8]>) -> Option<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    if let Some(expected) = expected {
+        let mut bytes = Vec::with_capacity(expected.len());
+        (&file)
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes != expected {
+            return None;
+        }
+    }
+    Some(file)
+}
+
 /// Byte-exact update check. A file with the right length but different bytes is
 /// stale/corrupt and must be rewritten (`SequenceEqual` parity).
 #[cfg(not(feature = "store"))]
@@ -191,7 +239,8 @@ fn needs_watchdog_refresh(existing: Option<&[u8]>, expected: &[u8]) -> bool {
 /// architecture-matched binary built by `build.rs`.
 #[cfg(not(feature = "store"))]
 fn app_dir_watchdog_matches(path: &Path) -> bool {
-    fs::read(path).is_ok_and(|bytes| bytes == WATCHDOG_BYTES)
+    // Reuses the hardened open: byte-identical, regular file, not a reparse point.
+    open_verified_image(path, Some(WATCHDOG_BYTES)).is_some()
 }
 
 #[cfg(not(feature = "store"))]
@@ -208,27 +257,69 @@ fn app_dir_watchdog() -> Option<PathBuf> {
         .map(|dir| dir.join("OpenTaskbarWatchdog.exe"))
 }
 
+/// A unique, unpredictable temp name next to the destination so `create_new`
+/// can never follow a pre-existing symlink planted by another process.
 #[cfg(not(feature = "store"))]
-fn ensure_watchdog_exe() -> Option<PathBuf> {
+fn unique_watchdog_temp(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy();
+    let token = RandomState::new().hash_one((std::process::id(), std::time::SystemTime::now()));
+    Some(path.with_file_name(format!(".{name}.{token:016x}.tmp")))
+}
+
+/// Materializes the embedded PE with `create_new` + atomic replace. A kill
+/// mid-write leaves only an orphaned temp file, never a truncated watchdog.
+#[cfg(not(feature = "store"))]
+fn refresh_watchdog_exe(path: &Path) {
+    // A reparse point is never trusted: read it as "missing" so the temp-file
+    // replace below overwrites the link itself instead of its target.
+    let existing = fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        .and_then(|_| fs::read(path).ok());
+    if !needs_watchdog_refresh(existing.as_deref(), WATCHDOG_BYTES) {
+        return;
+    }
+    let Some(tmp) = unique_watchdog_temp(path) else {
+        return;
+    };
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut file| {
+            file.write_all(WATCHDOG_BYTES)?;
+            file.flush()
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return;
+    }
+    // `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (what std uses on Windows)
+    // replaces the destination atomically. If the destination is locked,
+    // fall back to remove + rename like the previous implementation.
+    if fs::rename(&tmp, path).is_err() {
+        if fs::remove_file(path).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+#[cfg(not(feature = "store"))]
+fn ensure_watchdog_exe() -> Option<WatchdogImage> {
     let data_dir = opentaskbar_core::paths::shared_app_data_dir();
     let data_path = opentaskbar_core::paths::watchdog_path();
     let path = select_watchdog_path(app_dir_watchdog(), data_path);
     if path == opentaskbar_core::paths::watchdog_path() {
         let _ = fs::create_dir_all(&data_dir);
-        let existing = fs::read(&path).ok();
-        if needs_watchdog_refresh(existing.as_deref(), WATCHDOG_BYTES) {
-            // A kill mid-write must not leave a truncated watchdog behind.
-            let tmp = path.with_extension("exe.tmp");
-            if fs::write(&tmp, WATCHDOG_BYTES).is_ok()
-                && fs::rename(&tmp, &path).is_err()
-                && path.exists()
-                && fs::remove_file(&path).is_ok()
-            {
-                let _ = fs::rename(&tmp, &path);
-            }
-        }
+        refresh_watchdog_exe(&path);
     }
-    path.exists().then_some(path)
+    let handle = open_verified_image(&path, Some(WATCHDOG_BYTES))?;
+    Some(WatchdogImage {
+        path,
+        _handle: handle,
+    })
 }
 
 /// Store/MSIX builds only launch the signed side-by-side binary shipped next to
@@ -239,10 +330,10 @@ fn select_packaged_watchdog_path(app_dir_candidate: Option<PathBuf>) -> Option<P
 }
 
 #[cfg(feature = "store")]
-fn ensure_watchdog_exe() -> Option<PathBuf> {
+fn ensure_watchdog_exe() -> Option<WatchdogImage> {
     let candidate = app_dir_watchdog();
     let resolved = select_packaged_watchdog_path(candidate.clone());
-    if resolved.is_none() {
+    let Some(path) = resolved else {
         match candidate {
             Some(path) => log::warn(format!(
                 "Packaged OpenTaskbarWatchdog.exe not found next to executable ({}); \
@@ -254,8 +345,22 @@ fn ensure_watchdog_exe() -> Option<PathBuf> {
                  skipping watchdog launch in Store build.",
             ),
         }
+        return None;
+    };
+    // No embedded PE to compare against in Store builds, but the handle still
+    // rejects reparse points and blocks replacement until the child exists.
+    let handle = open_verified_image(&path, None);
+    if handle.is_none() {
+        log::warn(format!(
+            "Packaged OpenTaskbarWatchdog.exe at {} is not a trustworthy regular file; \
+             skipping watchdog launch in Store build.",
+            path.display()
+        ));
     }
-    resolved
+    handle.map(|handle| WatchdogImage {
+        path,
+        _handle: handle,
+    })
 }
 
 /// Consecutive `SetEvent` failures after which the heartbeat gives up. The
@@ -368,7 +473,7 @@ pub fn arm() {
             discard_watchdog_state(state);
         }
     }
-    let Some(exe) = ensure_watchdog_exe() else {
+    let Some(image) = ensure_watchdog_exe() else {
         #[cfg(not(feature = "store"))]
         log::warn("Failed to materialize native OpenTaskbarWatchdog.exe.");
         return;
@@ -398,7 +503,7 @@ pub fn arm() {
     // Fall back to a plain spawn and say so in the log: if breakaway is
     // denied by the job, recovery still works for crashes, just not across
     // package removal.
-    let breakaway = Command::new(&exe)
+    let breakaway = Command::new(&image.path)
         .arg(&arg)
         .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
         .spawn();
@@ -408,12 +513,15 @@ pub fn arm() {
             log::warn(format!(
                 "Watchdog breakaway spawn failed ({breakaway_error}); retrying inside the job."
             ));
-            Command::new(&exe)
+            Command::new(&image.path)
                 .arg(&arg)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
         }
     };
+    // Both spawn attempts are done: the image is mapped and the verified handle
+    // no longer needs to block replacement of the on-disk file.
+    drop(image);
     match spawned {
         Ok(child) => {
             let stop = Arc::new(AtomicBool::new(false));

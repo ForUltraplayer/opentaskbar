@@ -9,9 +9,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
@@ -21,7 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
@@ -42,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use opentaskbar_core::external_command::SettingsSection;
-use opentaskbar_platform::win32_helpers::{set_window_long_ptr, wide};
+use opentaskbar_platform::win32_helpers::{is_process_elevated, set_window_long_ptr, wide};
 
 pub(crate) fn is_remote_session() -> bool {
     // SAFETY: SM_REMOTESESSION is a read-only system metric with no pointer arguments.
@@ -73,16 +71,9 @@ pub const MAX_DEEP_LINK_UTF16_UNITS: usize = 512;
 pub const MAX_DEEP_LINK_BYTES: usize = MAX_DEEP_LINK_UTF16_UNITS * 2;
 /// Timeout (ms) for forwarding a deep link to the running Settings window via `WM_COPYDATA`.
 const DEEP_LINK_SEND_TIMEOUT_MS: u32 = 2000;
-const TOKEN_QUERY: u32 = 0x0008;
-const TOKEN_ELEVATION_CLASS: u32 = 20;
 
-#[repr(C)]
-struct TokenElevation {
-    token_is_elevated: u32,
-}
-
-// `windows-sys` gates `CreateMutexW` and token APIs behind `Win32_Security` (not enabled), so
-// bind them directly; a null `SECURITY_ATTRIBUTES` pointer is all we ever pass.
+// `windows-sys` gates `CreateMutexW` behind `Win32_Security` (not enabled), so
+// bind it directly; a null `SECURITY_ATTRIBUTES` pointer is all we ever pass.
 #[link(name = "kernel32")]
 unsafe extern "system" {
     #[link_name = "CreateMutexW"]
@@ -91,50 +82,6 @@ unsafe extern "system" {
         initial_owner: i32,
         name: *const u16,
     ) -> isize;
-}
-
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    #[link_name = "OpenProcessToken"]
-    fn open_process_token(
-        process_handle: HANDLE,
-        desired_access: u32,
-        token_handle: *mut HANDLE,
-    ) -> i32;
-    #[link_name = "GetTokenInformation"]
-    fn get_token_information(
-        token_handle: HANDLE,
-        token_information_class: u32,
-        token_information: *mut core::ffi::c_void,
-        token_information_length: u32,
-        return_length: *mut u32,
-    ) -> i32;
-}
-
-/// Returns `true` when the current process runs with an elevated (administrator) token.
-fn is_process_elevated() -> bool {
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: read-only elevation query against the current process token.
-    unsafe {
-        if open_process_token(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0
-            || token.is_null()
-        {
-            return false;
-        }
-        let mut elevation = TokenElevation {
-            token_is_elevated: 0,
-        };
-        let mut returned = 0u32;
-        let ok = get_token_information(
-            token,
-            TOKEN_ELEVATION_CLASS,
-            (&raw mut elevation).cast(),
-            size_of::<TokenElevation>() as u32,
-            &raw mut returned,
-        );
-        CloseHandle(token);
-        ok != 0 && elevation.token_is_elevated != 0
-    }
 }
 
 /// Validated navigation target forwarded to the running Settings window via `WM_COPYDATA`
