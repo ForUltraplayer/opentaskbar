@@ -18,7 +18,14 @@ impl SettingsView {
                 loc::t("ThemePackExport"),
                 ButtonVariant::Secondary,
                 cx.listener(|this, _, _, cx| {
-                    let data = build_backup(&this.settings_for_export());
+                    let data = match try_build_backup(&this.settings_for_export()) {
+                        Ok(data) => data,
+                        Err(err) => {
+                            this.backup_status = format!("{}: {err}", loc::t("BackupExportFailed"));
+                            cx.notify();
+                            return;
+                        }
+                    };
                     let filter = loc::t("BackupArchiveName");
                     run_modal_then(
                         cx,
@@ -38,7 +45,10 @@ impl SettingsView {
                                 Ok(()) => {
                                     loc::t_fmt("BackupExported", &[path.to_string_lossy().as_ref()])
                                 }
-                                Err(err) => loc::t_fmt("BackupExportFailed", &[&err.to_string()]),
+                                Err(err) => loc::t_fmt(
+                                    "BackupErrorWithPath",
+                                    &[path.to_string_lossy().as_ref(), &err.to_string()],
+                                ),
                             };
                             cx.notify();
                         },
@@ -127,31 +137,32 @@ impl SettingsView {
                                         PreparedBackupImport::prepare(&data, &theme_folder())
                                     }) {
                                         Ok(prepared) => {
-                                            // Settings first: `replace_settings`
-                                            // may refuse (unreadable file) — the
-                                            // staged themes must not be committed
-                                            // in that case; dropping `prepared`
-                                            // removes the staging directory.
-                                            if this
-                                                .replace_settings(prepared.settings().clone(), cx)
-                                            {
-                                                match prepared.commit_themes() {
-                                                    Ok(_) => {
+                                            // Themes first, settings second:
+                                            // the guard rolls the theme writes
+                                            // back unless the settings save
+                                            // succeeds and finalizes it.
+                                            let settings = prepared.settings().clone();
+                                            match prepared.commit_themes_guarded() {
+                                                Ok(guard) => {
+                                                    if this.replace_settings(settings, cx) {
+                                                        guard.finalize();
                                                         this.backup_status = loc::t_fmt(
                                                             "BackupImported",
                                                             &[path.to_string_lossy().as_ref()],
                                                         );
-                                                    }
-                                                    Err(err) => {
+                                                    } else if let Some(err) = &this.save_error {
                                                         this.backup_status = loc::t_fmt(
                                                             "BackupImportFailed",
-                                                            &[&err],
+                                                            &[err],
                                                         );
                                                     }
+                                                    // On failure `guard` drops here
+                                                    // and restores the themes.
                                                 }
-                                            } else if let Some(err) = &this.save_error {
-                                                this.backup_status =
-                                                    loc::t_fmt("BackupImportFailed", &[err]);
+                                                Err(err) => {
+                                                    this.backup_status =
+                                                        loc::t_fmt("BackupImportFailed", &[&err]);
+                                                }
                                             }
                                         }
                                         Err(err) => {
