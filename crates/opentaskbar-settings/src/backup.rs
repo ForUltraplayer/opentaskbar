@@ -671,17 +671,18 @@ impl PreparedBackupImport {
                 finalized: false,
             }),
             Err(message) => {
-                // Dropping the guard performs the rollback and reports each
-                // failed cleanup operation.
-                drop(ThemeCommit {
+                let guard = ThemeCommit {
                     settings,
                     staging,
                     rollback,
                     written,
                     backups,
                     finalized: false,
-                });
-                Err(message)
+                };
+                match guard.rollback() {
+                    Ok(()) => Err(message),
+                    Err(rollback_error) => Err(format!("{message}; {rollback_error}")),
+                }
             }
         }
     }

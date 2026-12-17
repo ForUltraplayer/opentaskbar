@@ -496,7 +496,7 @@ fn production_import_cleans_staging_directory() {
             "fn staging_dir(",
             "THEME_STAGING_PREFIX",
             "remove_dir_all",
-            "create_unique_dir(root, THEME_STAGING_PREFIX)",
+            "std::fs::create_dir_all(&staging)",
         ],
     );
     common::assert_source_has(
