@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 app running",
     "TrayAppsRunningMany": "{0} apps running",
     "TrayAppNameFallback": "App",
+    "TrayManageApps": "Manage apps",
+    "TrayShowIconGrid": "Show icon grid",
     "TrayFallbackAppName": "App",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "Edit dock",

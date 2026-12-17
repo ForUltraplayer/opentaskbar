@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 aplicación en ejecución",
     "TrayAppsRunningMany": "{0} aplicaciones en ejecución",
     "TrayAppNameFallback": "Aplicación",
+    "TrayManageApps": "Gestionar apps",
+    "TrayShowIconGrid": "Mostrar cuadrícula de iconos",
     "TrayFallbackAppName": "Aplicación",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "Editar dock",

@@ -126,7 +126,15 @@ pub fn show_flyout_impl<'a>(
         CreateWindowExW(
             ex_style,
             class_name.as_ptr(),
-            wide(if is_tray { &spec.title } else { "" }).as_ptr(),
+            wide(&if !is_tray {
+                String::new()
+            } else if spec.title.is_empty() {
+                // The icon grid has no heading; the window keeps its name.
+                loc::t("TrayApps")
+            } else {
+                spec.title.clone()
+            })
+            .as_ptr(),
             WS_POPUP,
             x + dx,
             top_y + dy,
@@ -262,6 +270,7 @@ pub fn show_flyout_impl<'a>(
         dcomp_fg,
         buffer: None,
         icon_bitmaps: D2dIconBitmapCache::default(),
+        accessible: accessible::AccessibleItems::default(),
         content_top_px,
         viewport_h_px,
         content_h_px,

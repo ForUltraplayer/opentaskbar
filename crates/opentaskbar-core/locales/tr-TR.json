@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 uygulama çalışıyor",
     "TrayAppsRunningMany": "{0} uygulama çalışıyor",
     "TrayAppNameFallback": "Uygulama",
+    "TrayManageApps": "Uygulamaları yönet",
+    "TrayShowIconGrid": "Simge ızgarasını göster",
     "TrayFallbackAppName": "Uygulama",
     "DockWidthPixelsValue": "{0} ({1} px)",
     "DockEditEnter": "Dock'u düzenle",

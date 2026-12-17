@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 個應用程式正在執行",
     "TrayAppsRunningMany": "{0} 個應用程式正在執行",
     "TrayAppNameFallback": "應用程式",
+    "TrayManageApps": "管理應用程式",
+    "TrayShowIconGrid": "顯示圖示格狀檢視",
     "TrayFallbackAppName": "應用程式",
     "DockWidthPixelsValue": "{0} ({1} 像素)",
     "DockEditEnter": "編輯 Dock",

@@ -13,13 +13,15 @@ fn tray_flyout_options_arm_external_native_menu_retention() {
 #[test]
 fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
     let pins = Vec::new();
-    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, &pins);
+    let loading =
+        build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Loading, &pins);
     assert!(loading.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == &loc::t("QuickLoading")
     )));
 
-    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed, &pins);
+    let unavailable =
+        build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Failed, &pins);
     assert!(unavailable.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == &loc::t("SystemDataUnavailable")
@@ -30,7 +32,12 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
         rows: Vec::new(),
         icons: HashMap::new(),
     };
-    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading, &pins);
+    let ready = build_tray_flyout_spec(
+        TrayView::Manage,
+        Some(&empty),
+        &TrayDiscoveryState::Loading,
+        &pins,
+    );
     assert!(ready.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == &loc::t("TrayEmpty")
@@ -69,13 +76,23 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
         tray_uid: Some(2),
         ..first.clone()
     };
+    for view in [TrayView::Grid, TrayView::Manage] {
+        assert_double_click_survives_refresh(&first, &second, view);
+    }
+}
+
+fn assert_double_click_survives_refresh(
+    first: &BackgroundApp,
+    second: &BackgroundApp,
+    view: TrayView,
+) {
     let spec_for = |apps: &[BackgroundApp]| {
         let snapshot = TrayFlyoutSnapshot {
             apps: apps.to_vec(),
             rows: build_tray_flyout_rows(apps, &[], false),
             icons: HashMap::new(),
         };
-        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, &[])
+        build_tray_flyout_spec(view, Some(&snapshot), &TrayDiscoveryState::Loading, &[])
     };
     let initial = spec_for(&[first.clone(), second.clone()]);
     let refreshed = spec_for(&[second.clone(), first.clone()]);
@@ -109,7 +126,7 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
 
     // A removed or ambiguous registration must not continue the previous click.
     for next in [
-        spec_for(std::slice::from_ref(&second)),
+        spec_for(std::slice::from_ref(second)),
         spec_for(&[first.clone(), first.clone()]),
     ] {
         clicks.press(Some(first_id), false);
@@ -977,4 +994,175 @@ fn opentaskbar_self_pid_descendants_and_current_exe_are_filtered() {
         self_exe,
         &parents,
     ));
+}
+
+fn named_app(name: &str, uid: u32, tooltip: Option<&str>) -> BackgroundApp {
+    BackgroundApp {
+        name: name.to_owned(),
+        tooltip: tooltip.map(str::to_owned),
+        exe_path: format!(r"C:\Apps\{name}.exe"),
+        pid: 4000,
+        tray_uid: Some(uid),
+        ..Default::default()
+    }
+}
+
+fn snapshot_of(apps: Vec<BackgroundApp>) -> TrayFlyoutSnapshot {
+    TrayFlyoutSnapshot {
+        rows: build_tray_flyout_rows(&apps, &[], false),
+        apps,
+        icons: HashMap::new(),
+    }
+}
+
+fn button_ids(spec: &FlyoutSpec) -> Vec<u32> {
+    spec.blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::ButtonBar(buttons) => Some(buttons),
+            _ => None,
+        })
+        .flatten()
+        .map(|button| button.id)
+        .collect()
+}
+
+#[test]
+fn grid_view_has_no_heading_and_two_actions_below_the_icons() {
+    let snapshot = snapshot_of(vec![
+        named_app("Alpha", 1, None),
+        named_app("Beta", 1, None),
+    ]);
+    let spec = build_tray_flyout_spec(
+        TrayView::default(),
+        Some(&snapshot),
+        &TrayDiscoveryState::Loading,
+        &[],
+    );
+    assert_eq!(spec.title, "");
+    assert_eq!(spec.subtitle, None);
+    assert!(matches!(
+        spec.blocks.as_slice(),
+        [
+            FlyoutBlock::TrayIconGrid(cells),
+            FlyoutBlock::Separator,
+            FlyoutBlock::ButtonBar(_),
+        ] if cells.len() == 2
+    ));
+    assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
+}
+
+#[test]
+fn grid_keeps_the_actions_while_loading_unavailable_or_empty() {
+    let empty = snapshot_of(Vec::new());
+    for (snapshot, state, key) in [
+        (None, TrayDiscoveryState::Loading, "QuickLoading"),
+        (None, TrayDiscoveryState::Failed, "SystemDataUnavailable"),
+        (Some(&empty), TrayDiscoveryState::Loading, "TrayEmpty"),
+    ] {
+        let spec = build_tray_flyout_spec(TrayView::Grid, snapshot, &state, &[]);
+        assert_eq!(spec.blocks.first(), Some(&FlyoutBlock::Note(loc::t(key))));
+        assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
+    }
+}
+
+#[test]
+fn view_switches_only_on_its_two_buttons() {
+    assert_eq!(TrayView::default(), TrayView::Grid);
+    assert_eq!(
+        TrayView::selected_by(MANAGE_APPS_ID),
+        Some(TrayView::Manage)
+    );
+    assert_eq!(TrayView::selected_by(SHOW_GRID_ID), Some(TrayView::Grid));
+    for id in [
+        TASK_MANAGER_ID,
+        WINDOWS_TRAY_ID,
+        APP_ROW_ID_BASE,
+        APP_ROW_ID_BASE + 1,
+    ] {
+        assert_eq!(TrayView::selected_by(id), None);
+    }
+}
+
+#[test]
+fn manage_view_is_the_list_with_a_way_back_to_the_grid() {
+    let snapshot = snapshot_of(vec![named_app("Alpha", 1, None)]);
+    let spec = build_tray_flyout_spec(
+        TrayView::Manage,
+        Some(&snapshot),
+        &TrayDiscoveryState::Loading,
+        &[],
+    );
+    assert_eq!(spec.title, loc::t("TrayApps"));
+    assert_eq!(spec.subtitle, Some(loc::t("TrayAppsRunningOne")));
+    assert!(matches!(
+        spec.blocks.as_slice(),
+        [
+            FlyoutBlock::HeaderAction {
+                id: SHOW_GRID_ID,
+                ..
+            },
+            FlyoutBlock::AppRow {
+                id: APP_ROW_ID_BASE,
+                ..
+            },
+            FlyoutBlock::Separator,
+            FlyoutBlock::ButtonBar(_),
+        ]
+    ));
+    assert_eq!(button_ids(&spec), [TASK_MANAGER_ID, WINDOWS_TRAY_ID]);
+}
+
+#[test]
+fn grid_cells_follow_the_list_order_and_share_its_open_ids() {
+    let apps = vec![
+        named_app("Alpha", 1, None),
+        named_app("Beta", 1, None),
+        named_app("Gamma", 1, None),
+    ];
+    let pins = [r"C:\Apps\Gamma.exe".to_owned()];
+    let snapshot = TrayFlyoutSnapshot {
+        rows: build_tray_flyout_rows(&apps, &pins, true),
+        apps,
+        icons: HashMap::new(),
+    };
+    let state = TrayDiscoveryState::Loading;
+    let grid = build_tray_flyout_spec(TrayView::Grid, Some(&snapshot), &state, &pins);
+    let list = build_tray_flyout_spec(TrayView::Manage, Some(&snapshot), &state, &pins);
+    let Some(FlyoutBlock::TrayIconGrid(cells)) = grid.blocks.first() else {
+        panic!("grid view starts with the icon grid");
+    };
+    let rows: Vec<_> = list
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::AppRow {
+                id,
+                identity,
+                title,
+                ..
+            } => Some((*id, identity.clone(), title.clone())),
+            _ => None,
+        })
+        .collect();
+    let from_grid: Vec<_> = cells
+        .iter()
+        .map(|cell| (cell.id, cell.identity.clone(), cell.name.clone()))
+        .collect();
+    assert_eq!(from_grid, rows);
+    assert_eq!(cells[0].name, "Gamma");
+}
+
+#[test]
+fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
+    let snapshot = snapshot_of(vec![
+        named_app("Sync", 1, Some("Sync - work")),
+        named_app("Sync", 2, Some("Sync - personal")),
+        named_app("Chat", 1, Some("Chat - 3 unread")),
+    ]);
+    let names: Vec<_> = tray_grid_cells(&snapshot, &[])
+        .into_iter()
+        .map(|cell| cell.name)
+        .collect();
+    assert_eq!(names, ["Sync - work", "Sync - personal", "Chat"]);
 }

@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 запущенное приложение",
     "TrayAppsRunningMany": "{0} запущенных приложений",
     "TrayAppNameFallback": "Приложение",
+    "TrayManageApps": "Управление",
+    "TrayShowIconGrid": "Показать сетку значков",
     "TrayFallbackAppName": "Приложение",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "Изменить док",

@@ -334,6 +334,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
     assert_eq!(FLYOUT_CLASS_NAME, "OpenTaskBarFlyout");
     let code = concat!(
         include_str!("input.rs"),
+        include_str!("accessible.rs"),
         include_str!("gallery.rs"),
         include_str!("layout.rs"),
         include_str!("model.rs"),
@@ -1991,5 +1992,330 @@ fn clipboard_list_caps_only_the_text_rows_at_each_scale() {
             super::panel_height_px(&spec, top + content + top, dpi),
             fixed + (266.0 * dpi).round() as i32 + top
         );
+    }
+}
+
+mod tray_grid {
+    use super::super::accessible::accessible_name;
+    use super::super::input::{resolve_hit_target, tray_grid_cells};
+    use super::super::layout::{
+        TRAY_GRID_MAX_COLS, header_action_rect, tray_grid_key_target, tray_grid_metrics_px,
+    };
+    use super::super::model::{TrayClickState, TrayIconCell};
+    use super::super::{VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_TAB, VK_UP};
+    use super::*;
+
+    fn cells(count: u32) -> Vec<TrayIconCell> {
+        (0..count)
+            .map(|index| TrayIconCell {
+                id: 100 + index * 4,
+                identity: Some(format!("app-{index}")),
+                name: format!("App {index}"),
+                icon: None,
+            })
+            .collect()
+    }
+
+    fn grid(count: u32) -> FlyoutSpec {
+        FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 336.0,
+            blocks: vec![
+                FlyoutBlock::TrayIconGrid(cells(count)),
+                FlyoutBlock::Separator,
+                FlyoutBlock::ButtonBar(vec![
+                    FlyoutButton::new(3, "Manage apps", false),
+                    FlyoutButton::new(2, "System tray", false),
+                ]),
+            ],
+        }
+    }
+
+    #[test]
+    fn six_columns_fit_the_default_width_at_every_scale() {
+        for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
+            let width = (336.0 * dpi).round() as i32;
+            let pad = (16.0 * dpi).round() as i32;
+            let metrics = tray_grid_metrics_px(24, width - 2 * pad, dpi);
+            assert_eq!(metrics.cols, 6, "dpi {dpi}");
+        }
+    }
+
+    #[test]
+    fn columns_drop_with_the_available_width() {
+        for (content, cols) in [(304, 6), (252, 5), (200, 4), (148, 3), (96, 2), (44, 1)] {
+            assert_eq!(tray_grid_metrics_px(24, content, 1.0).cols, cols);
+        }
+        assert_eq!(tray_grid_metrics_px(99, 4000, 1.0).cols, TRAY_GRID_MAX_COLS);
+        assert_eq!(tray_grid_metrics_px(3, 1, 1.0).cols, 1);
+    }
+
+    #[test]
+    fn cells_stay_inside_the_content_and_never_overlap() {
+        for dpi in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+            for content_dips in [90.0_f32, 180.0, 240.0, 304.0] {
+                let content = (content_dips * dpi).round() as i32;
+                for count in [1_usize, 5, 6, 7, 24, 25, 61] {
+                    let metrics = tray_grid_metrics_px(count, content, dpi);
+                    let rects: Vec<_> = (0..count).map(|i| metrics.cell_rect(i, 16, 10)).collect();
+                    for (index, rect) in rects.iter().enumerate() {
+                        assert!(rect.left >= 16 && rect.right <= 16 + content);
+                        assert!(rect.top >= 10 && rect.bottom <= 10 + metrics.height);
+                        for other in &rects[index + 1..] {
+                            assert!(
+                                rect.right <= other.left
+                                    || other.right <= rect.left
+                                    || rect.bottom <= other.top
+                                    || other.bottom <= rect.top
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_keeps_its_cell_while_later_icons_come_and_go() {
+        let five = tray_grid_metrics_px(5, 304, 1.0);
+        let many = tray_grid_metrics_px(24, 304, 1.0);
+        for index in 0..5 {
+            let (a, b) = (five.cell_rect(index, 16, 16), many.cell_rect(index, 16, 16));
+            assert_eq!(
+                (a.left, a.top, a.right, a.bottom),
+                (b.left, b.top, b.right, b.bottom)
+            );
+        }
+    }
+
+    #[test]
+    fn height_grows_by_whole_rows() {
+        assert_eq!(tray_grid_metrics_px(0, 304, 1.0).height, 0);
+        assert_eq!(tray_grid_metrics_px(1, 304, 1.0).height, 44 + 6);
+        assert_eq!(tray_grid_metrics_px(6, 304, 1.0).height, 44 + 6);
+        assert_eq!(tray_grid_metrics_px(7, 304, 1.0).height, 2 * 44 + 8 + 6);
+        assert_eq!(
+            tray_grid_metrics_px(24, 304, 1.0).height,
+            4 * 44 + 3 * 8 + 6
+        );
+    }
+
+    #[test]
+    fn layout_emits_one_target_per_icon_then_the_two_actions() {
+        for dpi in [1.0_f32, 1.5, 2.0] {
+            for count in [1_u32, 5, 24] {
+                let spec = grid(count);
+                let width = (336.0 * dpi).round() as i32;
+                let (top, height, targets) = layout_flyout(&spec, width, dpi);
+                let ids: Vec<_> = targets.iter().map(|target| target.id).collect();
+                let mut expected: Vec<_> = (0..count).map(|index| 100 + index * 4).collect();
+                expected.extend([3, 2]);
+                assert_eq!(ids, expected);
+                let summed: i32 = spec
+                    .blocks
+                    .iter()
+                    .map(|block| {
+                        block_height_px_for_width(
+                            block,
+                            dpi,
+                            width - 2 * (16.0 * dpi).round() as i32,
+                        )
+                    })
+                    .sum();
+                // A trailing button bar gives back its bottom gap.
+                assert_eq!(height, summed - (6.0 * dpi).round() as i32);
+                assert!(
+                    targets
+                        .iter()
+                        .all(|target| target.rect.bottom <= top + height)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hit_testing_resolves_icons_gaps_and_scroll() {
+        let spec = grid(24);
+        let (top, height, targets) = layout_flyout(&spec, 336, 1.0);
+        let hit = |point, scroll| {
+            resolve_hit_target(&targets, None, top, height, scroll, 0, point).map(|t| t.id)
+        };
+        for target in &targets[..24] {
+            let center = (
+                (target.rect.left + target.rect.right) / 2,
+                (target.rect.top + target.rect.bottom) / 2,
+            );
+            assert_eq!(hit(center, 0), Some(target.id));
+        }
+        let first = targets[0].rect;
+        assert_eq!(hit((first.right + 3, first.top + 10), 0), None);
+        assert_eq!(hit((first.left + 10, first.bottom + 3), 0), None);
+        assert_eq!(
+            hit((first.left + 10, first.top + 10), 52),
+            Some(100 + 6 * 4)
+        );
+    }
+
+    #[test]
+    fn header_action_is_clickable_above_the_scrolled_content() {
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: "Background Apps".to_owned(),
+            subtitle: Some("2 running".to_owned()),
+            width_dips: 336.0,
+            blocks: vec![
+                FlyoutBlock::HeaderAction {
+                    id: 4,
+                    glyph: 0xF0E2,
+                    label: "Show icon grid".to_owned(),
+                },
+                FlyoutBlock::Note("row".to_owned()),
+            ],
+        };
+        let (top, height, targets) = layout_flyout(&spec, 336, 1.0);
+        let rect = header_action_rect(336, 16, 1.0);
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].in_header());
+        assert!(rect.bottom <= top + 8);
+        for scroll in [0, 500] {
+            let hit = resolve_hit_target(
+                &targets,
+                None,
+                top,
+                height,
+                scroll,
+                0,
+                (rect.left + 4, rect.top + 4),
+            );
+            assert_eq!(hit.map(|target| target.id), Some(4));
+        }
+    }
+
+    #[test]
+    fn header_action_adds_no_height_to_the_list() {
+        let block = FlyoutBlock::HeaderAction {
+            id: 4,
+            glyph: 0xF0E2,
+            label: String::new(),
+        };
+        assert_eq!(block_height_px_for_width(&block, 1.0, 304), 0);
+    }
+
+    #[test]
+    fn arrows_move_by_column_and_row() {
+        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26);
+        assert_eq!(key(VK_RIGHT, 0), Some(1));
+        assert_eq!(key(VK_RIGHT, 5), Some(6));
+        assert_eq!(key(VK_LEFT, 6), Some(5));
+        assert_eq!(key(VK_LEFT, 0), Some(0));
+        assert_eq!(key(VK_DOWN, 1), Some(7));
+        assert_eq!(key(VK_UP, 7), Some(1));
+        assert_eq!(key(VK_UP, 1), Some(1));
+        assert_eq!(key(VK_HOME, 17), Some(0));
+        assert_eq!(key(VK_END, 3), Some(23));
+    }
+
+    #[test]
+    fn arrows_cross_between_the_icons_and_the_actions() {
+        let key = |key, current| tray_grid_key_target(key, Some(current), 24, 6, 26);
+        assert_eq!(key(VK_DOWN, 20), Some(24));
+        assert_eq!(key(VK_RIGHT, 23), Some(24));
+        assert_eq!(key(VK_RIGHT, 24), Some(25));
+        assert_eq!(key(VK_RIGHT, 25), Some(25));
+        assert_eq!(key(VK_DOWN, 24), Some(24));
+        assert_eq!(key(VK_UP, 25), Some(23));
+    }
+
+    #[test]
+    fn down_reaches_a_shorter_last_row() {
+        let key = |current| tray_grid_key_target(VK_DOWN, Some(current), 8, 6, 10);
+        assert_eq!(key(0), Some(6));
+        assert_eq!(key(1), Some(7));
+        assert_eq!(key(5), Some(7));
+        assert_eq!(key(7), Some(8));
+    }
+
+    #[test]
+    fn keyboard_entry_and_non_navigation_keys() {
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 5, 6, 7), Some(0));
+        assert_eq!(tray_grid_key_target(VK_RIGHT, None, 5, 6, 7), Some(0));
+        assert_eq!(tray_grid_key_target(VK_UP, None, 5, 6, 7), Some(4));
+        assert_eq!(tray_grid_key_target(VK_DOWN, Some(99), 5, 6, 7), Some(0));
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 2), Some(0));
+        assert_eq!(tray_grid_key_target(VK_TAB, Some(0), 5, 6, 7), None);
+        assert_eq!(tray_grid_key_target(VK_DOWN, None, 0, 6, 0), None);
+    }
+
+    #[test]
+    fn only_a_leading_grid_block_is_grid_mode() {
+        assert_eq!(tray_grid_cells(&grid(5)), Some(5));
+        let mut list = grid(5);
+        list.blocks.remove(0);
+        assert_eq!(tray_grid_cells(&list), None);
+    }
+
+    #[test]
+    fn every_icon_and_action_has_an_accessible_name() {
+        let spec = grid(24);
+        let (_, _, targets) = layout_flyout(&spec, 336, 1.0);
+        for target in &targets {
+            assert!(accessible_name(&spec, target.id).is_some_and(|name| name.len() > 3));
+        }
+    }
+
+    #[test]
+    fn header_action_is_named_and_list_rows_are_left_alone() {
+        let list = FlyoutSpec {
+            atmosphere: None,
+            title: String::new(),
+            subtitle: None,
+            width_dips: 336.0,
+            blocks: vec![
+                FlyoutBlock::HeaderAction {
+                    id: 4,
+                    glyph: 0xF0E2,
+                    label: "Show icon grid".to_owned(),
+                },
+                FlyoutBlock::AppRow {
+                    id: 100,
+                    identity: None,
+                    title: "Sync".to_owned(),
+                    icon: None,
+                    pin_id: 101,
+                    pinned: false,
+                    stop_id: None,
+                    close_id: None,
+                },
+            ],
+        };
+        assert_eq!(accessible_name(&list, 4), Some("Show icon grid"));
+        assert_eq!(accessible_name(&list, 100), None);
+    }
+
+    #[test]
+    fn grid_rows_are_remapped_by_identity_across_refreshes() {
+        let previous = grid(3);
+        let mut next = grid(3);
+        let Some(FlyoutBlock::TrayIconGrid(cells)) = next.blocks.first_mut() else {
+            panic!("grid spec");
+        };
+        cells.remove(0);
+        for (index, cell) in cells.iter_mut().enumerate() {
+            cell.id = 100 + index as u32 * 4;
+        }
+        let mut state = TrayClickState::default();
+        state.press(Some(104), false);
+        assert!(matches!(
+            state.release(Some(104)),
+            Some(LiveEvent::Click(104))
+        ));
+        state.remap_rows(&previous, &next);
+        state.press(Some(100), true);
+        assert!(matches!(
+            state.release(Some(100)),
+            Some(LiveEvent::DoubleClick(100))
+        ));
     }
 }

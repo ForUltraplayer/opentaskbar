@@ -5,6 +5,8 @@ use crate::flyout::*;
 pub(crate) enum TargetSpace {
     Content,
     ImageStrip,
+    /// Fixed in the header: outside the scrolling viewport.
+    Header,
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +29,9 @@ pub struct HitTarget {
 impl HitTarget {
     pub(crate) const fn in_image_strip(&self) -> bool {
         matches!(self.space, TargetSpace::ImageStrip)
+    }
+    pub(crate) const fn in_header(&self) -> bool {
+        matches!(self.space, TargetSpace::Header)
     }
     pub(crate) const fn click(id: u32, rect: RECT) -> Self {
         Self::with_menu(id, id, rect)
@@ -780,6 +785,120 @@ pub fn toggle_grid_layout(content_w: i32, gap: i32, min_tile_w: i32) -> (usize, 
     }
 }
 
+/// Square cell, gap and icon size (DIP) of a `TrayIconGrid`. Six cells and five
+/// gaps fill the 304 DIP content width of the Background Apps flyout.
+pub const TRAY_GRID_CELL_DIPS: f32 = 44.0;
+pub const TRAY_GRID_GAP_DIPS: f32 = 8.0;
+pub const TRAY_GRID_ICON_DIPS: f32 = 24.0;
+pub const TRAY_GRID_MAX_COLS: usize = 6;
+
+/// Pixel geometry of a `TrayIconGrid`, shared by layout, paint and keyboard
+/// navigation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrayGridMetrics {
+    pub cols: usize,
+    /// Offset of the first column from the content's left edge.
+    pub inset: i32,
+    pub cell: i32,
+    pub gap: i32,
+    /// Vertical advance of the block, including its bottom gap.
+    pub height: i32,
+}
+
+impl TrayGridMetrics {
+    #[must_use]
+    pub const fn cell_rect(&self, index: usize, pad: i32, top: i32) -> RECT {
+        let left = pad + self.inset + (index % self.cols) as i32 * (self.cell + self.gap);
+        let top = top + (index / self.cols) as i32 * (self.cell + self.gap);
+        rect_i32(left, top, left + self.cell, top + self.cell)
+    }
+}
+
+/// Columns follow the width the flyout actually got (at most
+/// [`TRAY_GRID_MAX_COLS`]), so a narrow work area or a high scale drops columns.
+/// The count does not depend on the number of icons: an icon keeps its cell
+/// while apps after it come and go.
+#[must_use]
+pub fn tray_grid_metrics_px(count: usize, content_w: i32, dpi: f32) -> TrayGridMetrics {
+    let s = |v: f32| (v * dpi).round() as i32;
+    // One DIP of tolerance: independent rounding of the flyout width, its
+    // padding and the cells must not cost a column at fractional scales.
+    let fit = (content_w as f32 / dpi + TRAY_GRID_GAP_DIPS + 1.0)
+        / (TRAY_GRID_CELL_DIPS + TRAY_GRID_GAP_DIPS);
+    let cols = (fit as usize).clamp(1, TRAY_GRID_MAX_COLS);
+    let gaps = cols as i32 - 1;
+    let cell = s(TRAY_GRID_CELL_DIPS).min(content_w / cols as i32).max(1);
+    let spare = (content_w - cell * cols as i32).max(0);
+    let gap = if gaps > 0 {
+        s(TRAY_GRID_GAP_DIPS).min(spare / gaps)
+    } else {
+        0
+    };
+    let rows = count.div_ceil(cols) as i32;
+    TrayGridMetrics {
+        cols,
+        inset: (spare - gap * gaps) / 2,
+        cell,
+        gap,
+        height: if rows == 0 {
+            0
+        } else {
+            rows * cell + (rows - 1) * gap + s(6.0)
+        },
+    }
+}
+
+/// Keyboard target after an arrow, Home or End key in a flyout whose first
+/// `cells` targets are grid cells, followed by the action buttons. `None` when
+/// `key` is not a navigation key or there is nothing to focus.
+#[must_use]
+pub fn tray_grid_key_target(
+    key: u16,
+    current: Option<usize>,
+    cells: usize,
+    cols: usize,
+    targets: usize,
+) -> Option<usize> {
+    if targets == 0
+        || cols == 0
+        || !matches!(key, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END)
+    {
+        return None;
+    }
+    let last = targets - 1;
+    let Some(index) = current.filter(|&index| index <= last) else {
+        return Some(if matches!(key, VK_UP | VK_END) && cells > 0 {
+            cells - 1
+        } else {
+            0
+        });
+    };
+    Some(match key {
+        VK_HOME => 0,
+        VK_END if cells > 0 => cells - 1,
+        VK_END => last,
+        VK_LEFT => index.saturating_sub(1),
+        VK_RIGHT => (index + 1).min(last),
+        VK_UP if index >= cells => cells.saturating_sub(1),
+        VK_UP => index.checked_sub(cols).unwrap_or(index),
+        _ if index >= cells => index,
+        _ if index + cols < cells => index + cols,
+        // A shorter last row: land on its last icon before leaving the grid.
+        _ if index / cols < (cells - 1) / cols => cells - 1,
+        _ => cells.min(last),
+    })
+}
+
+/// Square icon button of a [`FlyoutBlock::HeaderAction`], in client pixels.
+#[must_use]
+pub fn header_action_rect(width_px: i32, pad: i32, dpi: f32) -> RECT {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let size = s(28.0);
+    let right = width_px - pad + s(4.0);
+    let top = pad - s(3.0);
+    rect_i32(right - size, top, right, top + size)
+}
+
 /// Nominal tile width (DIP) for `AppTileGrid`; the grid drops columns on
 /// narrow flyouts instead of squeezing tiles below this.
 pub const APP_TILE_W_DIPS: f32 = 88.0;
@@ -1344,6 +1463,10 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
             brightness_slider_height_px(*supported, dpi)
         }
         FlyoutBlock::AppTileGrid(tiles) => app_tile_grid_metrics_px(tiles.len(), content_w, dpi).4,
+        FlyoutBlock::TrayIconGrid(cells) => {
+            tray_grid_metrics_px(cells.len(), content_w, dpi).height
+        }
+        FlyoutBlock::HeaderAction { .. } => 0,
         FlyoutBlock::MetricTiles(tiles) => {
             let cols = metric_tile_columns(tiles.len(), dpi, content_w);
             let rows = tiles.len().div_ceil(cols) as i32;
@@ -1862,6 +1985,19 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     ));
                 }
                 y += total_h;
+            }
+            FlyoutBlock::TrayIconGrid(cells) => {
+                let grid = tray_grid_metrics_px(cells.len(), content_w, dpi);
+                for (index, cell) in cells.iter().enumerate() {
+                    targets.push(HitTarget::click(cell.id, grid.cell_rect(index, pad, y)));
+                }
+                y += grid.height;
+            }
+            FlyoutBlock::HeaderAction { id, .. } => {
+                targets.push(HitTarget {
+                    space: TargetSpace::Header,
+                    ..HitTarget::click(*id, header_action_rect(width_px, pad, dpi))
+                });
             }
             FlyoutBlock::MetricTiles(_) => {
                 y += block_height_px_for_width(block, dpi, content_w);

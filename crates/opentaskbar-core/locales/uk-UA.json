@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 запущений застосунок",
     "TrayAppsRunningMany": "{0} запущених застосунків",
     "TrayAppNameFallback": "Застосунок",
+    "TrayManageApps": "Керування",
+    "TrayShowIconGrid": "Показати сітку значків",
     "TrayFallbackAppName": "Застосунок",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "Редагувати док-панель",

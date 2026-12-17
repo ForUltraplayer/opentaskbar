@@ -718,23 +718,11 @@ impl TrayClickState {
     /// unambiguous identity in both snapshots.
     pub fn remap_rows(&mut self, previous: &FlyoutSpec, next: &FlyoutSpec) {
         let remap = |id| {
-            let identity = previous.blocks.iter().find_map(|block| match block {
-                FlyoutBlock::AppRow {
-                    id: row_id,
-                    identity: Some(identity),
-                    ..
-                } if *row_id == id => Some(identity),
-                _ => None,
-            })?;
+            let identity = tray_identities(previous)
+                .find_map(|(row_id, identity)| (row_id == id).then_some(identity))?;
             let unique_id = |spec: &FlyoutSpec| {
-                let mut matches = spec.blocks.iter().filter_map(|block| match block {
-                    FlyoutBlock::AppRow {
-                        id,
-                        identity: Some(key),
-                        ..
-                    } if key == identity => Some(*id),
-                    _ => None,
-                });
+                let mut matches =
+                    tray_identities(spec).filter_map(|(id, key)| (key == identity).then_some(id));
                 let id = matches.next()?;
                 matches.next().is_none().then_some(id)
             };
@@ -765,6 +753,27 @@ impl TrayClickState {
             Some(LiveEvent::Click(id))
         }
     }
+}
+
+/// `(primary id, gesture identity)` of every tray icon in `spec`, whether it is
+/// shown as a list row or as a grid cell.
+fn tray_identities(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, &str)> {
+    spec.blocks.iter().flat_map(|block| {
+        let (row, cells) = match block {
+            FlyoutBlock::AppRow {
+                id,
+                identity: Some(identity),
+                ..
+            } => (Some((*id, identity.as_str())), &[][..]),
+            FlyoutBlock::TrayIconGrid(cells) => (None, cells.as_slice()),
+            _ => (None, &[][..]),
+        };
+        row.into_iter().chain(
+            cells
+                .iter()
+                .filter_map(|cell| Some((cell.id, cell.identity.as_deref()?))),
+        )
+    })
 }
 
 /// Interactive event dispatched to live flyouts (`show_flyout_live`).
@@ -918,6 +927,18 @@ pub struct AppTile {
     pub title: String,
     pub icon: Option<FlyoutIcon>,
     pub running: bool,
+}
+
+/// One icon of a [`FlyoutBlock::TrayIconGrid`]. `id` is both the primary action
+/// id and the secondary (context menu) id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayIconCell {
+    pub id: u32,
+    /// Tray gesture identity, independent of the positional action id.
+    pub identity: Option<String>,
+    /// App name, shown as the tooltip and exposed as the accessible name.
+    pub name: String,
+    pub icon: Option<FlyoutIcon>,
 }
 
 /// One card inside a 2-column [`FlyoutBlock::SparkCardGrid`]: title, primary readout,
@@ -1370,6 +1391,17 @@ pub enum FlyoutBlock {
         pinned: bool,
         stop_id: Option<u32>,
         close_id: Option<u32>,
+    },
+    /// Compact icon-only grid of background apps; see
+    /// [`crate::flyout::layout::tray_grid_metrics_px`].
+    TrayIconGrid(Vec<TrayIconCell>),
+    /// Icon button on the right of the title. It takes no space in the content
+    /// flow and does not scroll; `label` is shown in place of the subtitle
+    /// while the button is hovered or focused.
+    HeaderAction {
+        id: u32,
+        glyph: u16,
+        label: String,
     },
     /// Clean-room quote row (44 DIP) with a deterministic monogram circle, coin/asset
     /// name and ticker, right-aligned price and change, and a separate pin button.

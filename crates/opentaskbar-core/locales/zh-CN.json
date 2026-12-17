@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 个应用正在运行",
     "TrayAppsRunningMany": "{0} 个应用正在运行",
     "TrayAppNameFallback": "应用",
+    "TrayManageApps": "管理应用",
+    "TrayShowIconGrid": "显示图标网格",
     "TrayFallbackAppName": "应用",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "编辑停靠栏",

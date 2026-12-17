@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "1 個のアプリが実行中",
     "TrayAppsRunningMany": "{0} 個のアプリが実行中",
     "TrayAppNameFallback": "アプリ",
+    "TrayManageApps": "アプリを管理",
+    "TrayShowIconGrid": "アイコン グリッドを表示",
     "TrayFallbackAppName": "アプリ",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "ドックを編集",

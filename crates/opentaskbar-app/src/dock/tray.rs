@@ -38,13 +38,19 @@ use crate::platform::live_tray::{self, LiveTrayIcon, TrayContextMenuResult};
 use crate::platform::tray_host::{self, TrayIconInfo};
 use crate::platform::{icon_cache, pins};
 use crate::ui::flyout::FlyoutButton;
-use crate::ui::flyout::{self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec};
+use crate::ui::flyout::{
+    self, FlyoutAction, FlyoutBlock, FlyoutIcon, FlyoutOptions, FlyoutSpec, TrayIconCell,
+};
 use crate::ui::menu::{self, BorderStyle, MenuEntry, MenuIcon};
 
 use super::worker_queue::IdleExitQueue;
 
-/// First id reserved for background-app flyout rows (`ButtonBar` uses `1`/`2`).
+/// First id reserved for background-app flyout rows; the ids below are buttons.
 const APP_ROW_ID_BASE: u32 = 100;
+const TASK_MANAGER_ID: u32 = 1;
+const WINDOWS_TRAY_ID: u32 = 2;
+const MANAGE_APPS_ID: u32 = 3;
+const SHOW_GRID_ID: u32 = 4;
 /// Ids allocated per `FlyoutBlock::AppRow`: `open | pin | stop | close`.
 const APP_ROW_ID_STRIDE: u32 = 4;
 /// Offset of the open action within a row's id group.
@@ -289,6 +295,25 @@ pub(super) fn warm_tray_snapshot_cache() {
                 }
             }));
         });
+}
+
+/// What the Background Apps flyout shows. It always opens as the icon grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TrayView {
+    #[default]
+    Grid,
+    Manage,
+}
+
+impl TrayView {
+    /// View selected by a flyout button, or `None` for any other id.
+    const fn selected_by(id: u32) -> Option<Self> {
+        match id {
+            MANAGE_APPS_ID => Some(Self::Manage),
+            SHOW_GRID_ID => Some(Self::Grid),
+            _ => None,
+        }
+    }
 }
 
 enum TrayDiscoveryState {
@@ -2744,12 +2769,119 @@ fn build_tray_flyout_rows(
     rows
 }
 
+/// The row's current artwork: the live notification icon when one matches,
+/// then the registry snapshot, then the executable's icon.
+fn row_icon(
+    row: &TrayFlyoutRow,
+    live_icons: &[LiveTrayIcon],
+    snapshot: &TrayFlyoutSnapshot,
+) -> Option<FlyoutIcon> {
+    row.app
+        .as_ref()
+        .and_then(|app| matching_live_tray_icon(app, live_icons))
+        .and_then(|icon| icon.image.as_ref())
+        .or_else(|| row.app.as_ref().and_then(|app| app.registry_icon.as_ref()))
+        .map(|image| FlyoutIcon {
+            width: image.width,
+            height: image.height,
+            bgra: image.pixels.to_vec(),
+        })
+        .or_else(|| snapshot.icons.get(&row.path).cloned())
+}
+
+fn row_title(row: &TrayFlyoutRow) -> String {
+    row.app
+        .as_ref()
+        .map_or_else(|| friendly_name(&row.path), |app| app.name.clone())
+}
+
+fn tray_grid_cells(
+    snapshot: &TrayFlyoutSnapshot,
+    live_icons: &[LiveTrayIcon],
+) -> Vec<TrayIconCell> {
+    let titles: Vec<String> = snapshot.rows.iter().map(row_title).collect();
+    snapshot
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let title = &titles[index];
+            // Several icons of one app share its name; their own tooltip text
+            // is what tells them apart.
+            let shared = titles.iter().filter(|other| *other == title).count() > 1;
+            let tooltip = row.app.as_ref().filter(|_| shared).and_then(|app| {
+                let live = matching_live_tray_icon(app, live_icons)
+                    .and_then(|icon| clean_tooltip_line(Some(&icon.tooltip)));
+                live.or_else(|| app.tooltip.clone())
+            });
+            TrayIconCell {
+                id: APP_ROW_ID_BASE + index as u32 * APP_ROW_ID_STRIDE,
+                identity: Some(row.gesture_identity()),
+                name: tooltip.unwrap_or_else(|| title.clone()),
+                icon: row_icon(row, live_icons, snapshot),
+            }
+        })
+        .collect()
+}
+
+fn tray_note(snapshot: Option<&TrayFlyoutSnapshot>, state: &TrayDiscoveryState) -> FlyoutBlock {
+    FlyoutBlock::Note(loc::t(match state {
+        _ if snapshot.is_some() => "TrayEmpty",
+        TrayDiscoveryState::Loading => "QuickLoading",
+        TrayDiscoveryState::Failed => "SystemDataUnavailable",
+        TrayDiscoveryState::Ready(_) => "TrayEmpty",
+    }))
+}
+
 fn build_tray_flyout_spec(
+    view: TrayView,
     snapshot: Option<&TrayFlyoutSnapshot>,
     state: &TrayDiscoveryState,
     pinned_paths: &[String],
 ) -> FlyoutSpec {
-    let mut blocks = Vec::new();
+    match view {
+        TrayView::Grid => build_tray_grid_spec(snapshot, state),
+        TrayView::Manage => build_tray_list_spec(snapshot, state, pinned_paths),
+    }
+}
+
+fn build_tray_grid_spec(
+    snapshot: Option<&TrayFlyoutSnapshot>,
+    state: &TrayDiscoveryState,
+) -> FlyoutSpec {
+    let content = match snapshot {
+        Some(snapshot) if !snapshot.rows.is_empty() => {
+            FlyoutBlock::TrayIconGrid(tray_grid_cells(snapshot, &live_tray::cached_snapshot()))
+        }
+        _ => tray_note(snapshot, state),
+    };
+    FlyoutSpec {
+        atmosphere: None,
+        title: String::new(),
+        subtitle: None,
+        width_dips: 336.0,
+        blocks: vec![
+            content,
+            FlyoutBlock::Separator,
+            FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(MANAGE_APPS_ID, loc::t("TrayManageApps"), false)
+                    .with_glyph(0xE8FD),
+                FlyoutButton::new(WINDOWS_TRAY_ID, loc::t("WindowsTray"), false).with_glyph(0xE712),
+            ]),
+        ],
+    }
+}
+
+fn build_tray_list_spec(
+    snapshot: Option<&TrayFlyoutSnapshot>,
+    state: &TrayDiscoveryState,
+    pinned_paths: &[String],
+) -> FlyoutSpec {
+    let mut blocks = vec![FlyoutBlock::HeaderAction {
+        id: SHOW_GRID_ID,
+        glyph: 0xF0E2,
+        label: loc::t("TrayShowIconGrid"),
+    }];
     let live_icons = live_tray::cached_snapshot();
     let apps = snapshot.map_or(&[][..], |snapshot| snapshot.apps.as_slice());
     if let Some(snapshot) = snapshot {
@@ -2770,22 +2902,8 @@ fn build_tray_flyout_spec(
             blocks.push(FlyoutBlock::AppRow {
                 id: open_id,
                 identity: Some(row.gesture_identity()),
-                title: row
-                    .app
-                    .as_ref()
-                    .map_or_else(|| friendly_name(&row.path), |app| app.name.clone()),
-                icon: row
-                    .app
-                    .as_ref()
-                    .and_then(|app| matching_live_tray_icon(app, &live_icons))
-                    .and_then(|icon| icon.image.as_ref())
-                    .or_else(|| row.app.as_ref().and_then(|app| app.registry_icon.as_ref()))
-                    .map(|image| FlyoutIcon {
-                        width: image.width,
-                        height: image.height,
-                        bgra: image.pixels.to_vec(),
-                    })
-                    .or_else(|| snapshot.icons.get(&row.path).cloned()),
+                title: row_title(row),
+                icon: row_icon(row, &live_icons, snapshot),
                 pin_id,
                 pinned,
                 stop_id: has_process.then_some(stop_id),
@@ -2793,20 +2911,15 @@ fn build_tray_flyout_spec(
             });
         }
     } else {
-        let note = match state {
-            TrayDiscoveryState::Loading => loc::t("QuickLoading"),
-            TrayDiscoveryState::Failed => loc::t("SystemDataUnavailable"),
-            TrayDiscoveryState::Ready(_) => loc::t("TrayEmpty"),
-        };
-        blocks.push(FlyoutBlock::Note(note));
+        blocks.push(tray_note(None, state));
     }
     if snapshot.is_some_and(|snapshot| snapshot.rows.is_empty()) {
         blocks.push(FlyoutBlock::Note(loc::t("TrayEmpty")));
     }
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::ButtonBar(vec![
-        FlyoutButton::new(1, loc::t("TaskManager"), false).with_glyph(0xE9D9),
-        FlyoutButton::new(2, loc::t("WindowsTray"), false).with_glyph(0xE712),
+        FlyoutButton::new(TASK_MANAGER_ID, loc::t("TaskManager"), false).with_glyph(0xE9D9),
+        FlyoutButton::new(WINDOWS_TRAY_ID, loc::t("WindowsTray"), false).with_glyph(0xE712),
     ]));
     let subtitle = snapshot.map(|_| {
         if apps.len() == 1 {
@@ -2857,8 +2970,13 @@ pub(super) fn open_background_apps_flyout(
             .as_ref()
             .map_or_else(Vec::new, |snap| snap.rows.clone()),
     ));
+    let initial_spec = build_tray_flyout_spec(
+        TrayView::default(),
+        cached.as_ref(),
+        &TrayDiscoveryState::Loading,
+        &initial_pins,
+    );
     let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
-    let initial_spec = build_tray_flyout_spec(None, &initial_state, &initial_pins);
     let state = Arc::new(Mutex::new(initial_state));
     let update = flyout::LiveUpdateHandle::new();
     flyout::set_next_live_update_handle(Some(update.clone()));
@@ -2929,9 +3047,8 @@ pub(super) fn open_background_apps_flyout(
         // cursor-anchored next to the row that was right-clicked. Capture the
         // click point synchronously (the cursor has not moved yet while this
         // WM_RBUTTONUP handler runs) so the menu cannot drift afterwards.
-        let mut click_point = POINT { x: 0, y: 0 };
-        // SAFETY: `click_point` is a valid out parameter for the system cursor API.
-        unsafe { GetCursorPos(&mut click_point) };
+        let (x, y) = flyout::secondary_anchor_point();
+        let click_point = POINT { x, y };
 
         let exe_path = row
             .app
@@ -3060,9 +3177,34 @@ pub(super) fn open_background_apps_flyout(
         .map(LiveTrayIcon::identity_key)
         .collect();
     let mut primary_action: Option<u32> = None;
+    let mut view = TrayView::default();
     let mut handle_live_update = |ev| match ev {
         flyout::LiveEvent::Click(id) | flyout::LiveEvent::DoubleClick(id) => {
             let double_click = matches!(ev, flyout::LiveEvent::DoubleClick(_));
+            if let Some(selected) = TrayView::selected_by(id) {
+                view = selected;
+                let state = live_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pins = live_pinned_paths
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let snapshot = match &*state {
+                    TrayDiscoveryState::Ready(snapshot) => Some(snapshot),
+                    _ => None,
+                };
+                if let Some(snapshot) = snapshot {
+                    // The new view's ids index into these rows.
+                    live_rows_for_update
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone_from(&snapshot.rows);
+                }
+                let spec = build_tray_flyout_spec(view, snapshot, &state, &pins);
+                drop(pins);
+                drop(state);
+                return flyout::LiveOutcome::Update(spec);
+            }
             if let Some((index, APP_ROW_PIN_OFFSET)) = decode_app_row_id(id) {
                 // Toggle pin in-place without closing the flyout so the user can
                 // pin/unpin multiple tray apps in one go, and keep the row in the
@@ -3091,9 +3233,9 @@ pub(super) fn open_background_apps_flyout(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let spec = if let TrayDiscoveryState::Ready(snapshot) = &*state {
-                        build_tray_flyout_spec(Some(snapshot), &state, &pins)
+                        build_tray_flyout_spec(view, Some(snapshot), &state, &pins)
                     } else {
-                        build_tray_flyout_spec(None, &state, &pins)
+                        build_tray_flyout_spec(view, None, &state, &pins)
                     };
                     drop(state);
                     drop(pins);
@@ -3184,9 +3326,14 @@ pub(super) fn open_background_apps_flyout(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone_from(&snapshot.rows);
-                flyout::LiveOutcome::Update(build_tray_flyout_spec(Some(snapshot), &state, &pins))
+                flyout::LiveOutcome::Update(build_tray_flyout_spec(
+                    view,
+                    Some(snapshot),
+                    &state,
+                    &pins,
+                ))
             } else {
-                flyout::LiveOutcome::Update(build_tray_flyout_spec(None, &state, &pins))
+                flyout::LiveOutcome::Update(build_tray_flyout_spec(view, None, &state, &pins))
             }
         }
         _ => flyout::LiveOutcome::Close,
@@ -3208,8 +3355,8 @@ pub(super) fn open_background_apps_flyout(
         _ => None,
     });
     match primary {
-        Some(1) => pins::launch("taskmgr.exe".to_owned()),
-        Some(2) => opentaskbar_shell::taskbar::open_tray_overflow(),
+        Some(TASK_MANAGER_ID) => pins::launch("taskmgr.exe".to_owned()),
+        Some(WINDOWS_TRAY_ID) => opentaskbar_shell::taskbar::open_tray_overflow(),
         Some(id) if id >= APP_ROW_ID_BASE => {
             if let Some((index, action)) = decode_app_row_id(id) {
                 let rows = live_rows

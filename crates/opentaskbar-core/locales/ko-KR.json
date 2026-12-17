@@ -1817,6 +1817,8 @@
     "TrayAppsRunningOne": "앱 1개 실행 중",
     "TrayAppsRunningMany": "앱 {0}개 실행 중",
     "TrayAppNameFallback": "앱",
+    "TrayManageApps": "앱 관리",
+    "TrayShowIconGrid": "아이콘 격자 보기",
     "TrayFallbackAppName": "앱",
     "DockWidthPixelsValue": "{0} ({1}px)",
     "DockEditEnter": "독 편집",

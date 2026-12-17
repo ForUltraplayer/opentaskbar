@@ -375,11 +375,44 @@ impl FlyoutState<'_> {
             // Header title + optional subtitle. Reserve a right-hand pocket only for
             // Prayer motifs (Clock and Weather render beside the hero).
             let has_header_motif = matches!(spec.atmosphere, Some(SurfaceAtmosphere::Prayer(_)));
+            let header_action = spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::HeaderAction { id, glyph, label } => Some((*id, *glyph, label)),
+                _ => None,
+            });
             let header_right = if has_header_motif {
                 wf - sf(54.0)
+            } else if header_action.is_some() {
+                wf - pad_f - sf(30.0)
             } else {
                 wf - pad_f - cell_width
             };
+            if let Some((id, glyph, _)) = header_action {
+                let rect = header_action_rect(w, pad, dpi);
+                let active = hovered_id.or(focused_id) == Some(id);
+                if active {
+                    d2d.fill_rrect(
+                        rect.left as f32,
+                        rect.top as f32,
+                        rect.right as f32,
+                        rect.bottom as f32,
+                        sf(7.0),
+                        hover_bg,
+                    );
+                }
+                if let Some(glyph) = char::from_u32(u32::from(glyph)) {
+                    d2d.draw_glyph(
+                        glyph,
+                        d2d_rect(
+                            rect.left as f32,
+                            rect.top as f32,
+                            rect.right as f32,
+                            rect.bottom as f32,
+                        ),
+                        sf(14.0),
+                        if active { text_fg } else { muted_fg },
+                    );
+                }
+            }
             if !spec.title.is_empty() {
                 d2d.draw_text(
                     &spec.title,
@@ -414,6 +447,9 @@ impl FlyoutState<'_> {
                         } else {
                             None
                         }
+                    }
+                    FlyoutBlock::HeaderAction { id, label, .. } => {
+                        (hovered_id.or(focused_id) == Some(*id)).then(|| label.clone())
                     }
                     FlyoutBlock::QuoteRow { pin_id, pinned, .. } => {
                         let active = hovered_id.or(focused_id);
@@ -4033,6 +4069,34 @@ impl FlyoutState<'_> {
                         }
                         y = app.bottom + s(3.0);
                     }
+                    FlyoutBlock::HeaderAction { .. } => {}
+                    FlyoutBlock::TrayIconGrid(cells) => {
+                        let grid = tray_grid_metrics_px(cells.len(), content_w, dpi);
+                        for (index, cell) in cells.iter().enumerate() {
+                            let rect = grid.cell_rect(index, pad, y);
+                            let (l, t) = (rect.left as f32, rect.top as f32);
+                            let (r, b) = (rect.right as f32, rect.bottom as f32);
+                            if hovered_id.or(focused_id) == Some(cell.id) {
+                                d2d.fill_rrect(l, t, r, b, pill_r, hover_bg);
+                            }
+                            let size = sf(TRAY_GRID_ICON_DIPS).min(r - l);
+                            let ix = (l + (r - l - size) * 0.5).round();
+                            let iy = (t + (b - t - size) * 0.5).round();
+                            let icon_rect = d2d_rect(ix, iy, ix + size, iy + size);
+                            if let Some(icon) = &cell.icon {
+                                icon_bitmaps.draw_revision_icon(
+                                    d2d,
+                                    icon.width,
+                                    icon.height,
+                                    &icon.bgra,
+                                    icon_rect,
+                                );
+                            } else {
+                                d2d.draw_glyph('\u{E81E}', icon_rect, sf(16.0), muted_fg);
+                            }
+                        }
+                        y += grid.height;
+                    }
                     FlyoutBlock::QuoteRow {
                         id,
                         pin_id,
@@ -7350,6 +7414,7 @@ impl FlyoutState<'_> {
             }
             if let Some(index) = keyboard_index
                 && let Some(t) = targets.get(index)
+                && !t.in_header()
             {
                 let scroll_y = if t.rect.top < content_top_px + fixed {
                     0
@@ -7373,6 +7438,31 @@ impl FlyoutState<'_> {
             }
             unsafe {
                 d2d.target().PopAxisAlignedClip();
+            }
+            if let Some(t) = keyboard_index
+                .and_then(|index| targets.get(index))
+                .filter(|t| t.in_header())
+            {
+                d2d.stroke_rrect(
+                    t.rect.left as f32 + sf(1.0),
+                    t.rect.top as f32 + sf(1.0),
+                    t.rect.right as f32 - sf(1.0),
+                    t.rect.bottom as f32 - sf(1.0),
+                    pill_r,
+                    accent,
+                    1.5,
+                );
+            }
+            if let Some(FlyoutBlock::TrayIconGrid(cells)) = spec.blocks.first()
+                && let Some(active) = hovered_id.or(focused_id)
+                && let Some(index) = cells.iter().position(|cell| cell.id == active)
+            {
+                let rect = tray_grid_metrics_px(cells.len(), content_w, dpi).cell_rect(
+                    index,
+                    pad,
+                    content_top_px - scroll_y,
+                );
+                paint_tray_tooltip(d2d, &cells[index].name, rect, wf, is_dark, dpi, border_col);
             }
 
             // Thin anti-aliased scrollbar thumb when content overflows.
@@ -7507,6 +7597,7 @@ pub fn render_flyout_spec_offscreen(
         dcomp_fg: None,
         buffer: None,
         icon_bitmaps: D2dIconBitmapCache::default(),
+        accessible: accessible::AccessibleItems::default(),
         content_top_px,
         viewport_h_px,
         content_h_px,
@@ -7768,6 +7859,14 @@ pub(crate) fn offscreen_state(
     let (strip_viewport, strip_content_w_px) = image_strip_bounds(spec, width_px, safe_dpi)
         .map_or((None, 0), |(rect, width)| (Some(rect), width));
     let viewport_h_px = (height_px - content_top_px - pad).max(1);
+    // The grid tooltip depends on the hovered icon, so resolve it like a live move.
+    let hovered_id = hover_pt
+        .filter(|_| tray_grid_cells(spec).is_some())
+        .and_then(|(x, y)| {
+            let point = (x as i32, y as i32);
+            resolve_hit_target(&targets, None, content_top_px, viewport_h_px, 0, 0, point)
+        })
+        .map(|target| target.id);
     let mut border = border_override.unwrap_or_else(|| {
         BorderStyle::from_widget_settings(
             is_dark,
@@ -7825,6 +7924,7 @@ pub(crate) fn offscreen_state(
         dcomp_fg: None,
         buffer: None,
         icon_bitmaps: D2dIconBitmapCache::default(),
+        accessible: accessible::AccessibleItems::default(),
         content_top_px,
         viewport_h_px,
         content_h_px,
@@ -7834,7 +7934,7 @@ pub(crate) fn offscreen_state(
         strip_scroll_x: 0,
         targets,
         tray_click: TrayClickState::default(),
-        hovered_id: None,
+        hovered_id,
         hover_pt,
         hover_t: HashMap::new(),
         hover_anim: false,
@@ -7913,6 +8013,53 @@ pub fn render_spec_to_png_file(
         .ok_or_else(|| std::io::Error::other("Invalid offscreen image dimensions"))?;
     img.save_with_format(path, image::ImageFormat::Png)
         .map_err(std::io::Error::other)
+}
+
+/// Name tooltip of a tray grid icon: above the cell when there is room, below
+/// it otherwise, shortened to the flyout width.
+fn paint_tray_tooltip(
+    d2d: &mut DcD2d,
+    name: &str,
+    cell: RECT,
+    width: f32,
+    is_dark: bool,
+    dpi: f32,
+    border: D2D1_COLOR_F,
+) {
+    let sf = |value: f32| value * dpi;
+    let edge = sf(4.0);
+    let max_text_w = width - 2.0 * edge - sf(16.0);
+    let mut measure =
+        |text: &str| d2d.measure_text_width(text, sf(11.0), DWRITE_FONT_WEIGHT_MEDIUM, true);
+    let mut text = std::borrow::Cow::Borrowed(name);
+    if measure(name) > max_text_w {
+        let mut end = name.len();
+        while let Some((index, _)) = name[..end].char_indices().next_back() {
+            end = index;
+            let shortened = format!("{}\u{2026}", name[..end].trim_end());
+            if end == 0 || measure(&shortened) <= max_text_w {
+                text = shortened.into();
+                break;
+            }
+        }
+    }
+    let above = cell.top as f32 - sf(22.0);
+    let top = if above >= edge {
+        above
+    } else {
+        cell.bottom as f32 + sf(2.0)
+    };
+    draw_tooltip_pill(
+        d2d,
+        &text,
+        (cell.left + cell.right) as f32 * 0.5,
+        top,
+        edge,
+        width - edge,
+        is_dark,
+        dpi,
+        border,
+    );
 }
 
 unsafe fn paint_gallery_panel_gradient(

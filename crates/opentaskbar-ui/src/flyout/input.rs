@@ -8,7 +8,8 @@ use crate::touch::{TouchEvent, TouchGesture};
 use std::cell::RefCell;
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    KillTimer, PM_REMOVE, PeekMessageW, PostMessageW, SWP_NOCOPYBITS, SetTimer, WM_CLOSE, WM_TOUCH,
+    KillTimer, PM_REMOVE, PeekMessageW, PostMessageW, SWP_NOCOPYBITS, SetTimer, WM_CLOSE,
+    WM_CONTEXTMENU, WM_TOUCH,
 };
 
 /// Focus-loss close delay; long enough for a capture overlay to take over.
@@ -169,6 +170,12 @@ pub fn resolve_hit_target(
     strip_scroll_x: i32,
     (x, y): (i32, i32),
 ) -> Option<HitTarget> {
+    if let Some(target) = targets
+        .iter()
+        .find(|t| t.in_header() && pt_in_rect(&t.rect, x, y))
+    {
+        return Some(*target);
+    }
     if y < content_top_px || y >= content_top_px + viewport_h_px {
         return None;
     }
@@ -176,7 +183,9 @@ pub fn resolve_hit_target(
     targets
         .iter()
         .find(|t| {
-            if t.in_image_strip() {
+            if t.in_header() {
+                false
+            } else if t.in_image_strip() {
                 strip_viewport.is_some_and(|vp| pt_in_rect(&vp, x, cy))
                     && pt_in_rect(&t.rect, x + strip_scroll_x, cy)
             } else {
@@ -184,6 +193,31 @@ pub fn resolve_hit_target(
             }
         })
         .copied()
+}
+
+thread_local! {
+    /// Screen point of a keyboard-invoked context menu while its callback runs.
+    static SECONDARY_ANCHOR: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+}
+
+/// Screen point a secondary-click callback should open its menu at: the focused
+/// target for Shift+F10 or the context-menu key, otherwise the pointer.
+#[must_use]
+pub fn secondary_anchor_point() -> (i32, i32) {
+    SECONDARY_ANCHOR.get().unwrap_or_else(|| {
+        let mut point = POINT::default();
+        // SAFETY: `point` is a valid out parameter for the system cursor API.
+        unsafe { GetCursorPos(&mut point) };
+        (point.x, point.y)
+    })
+}
+
+/// Number of icons when `spec` shows a tray icon grid.
+pub(crate) fn tray_grid_cells(spec: &FlyoutSpec) -> Option<usize> {
+    match spec.blocks.first() {
+        Some(FlyoutBlock::TrayIconGrid(cells)) => Some(cells.len()),
+        _ => None,
+    }
 }
 
 /// Computes the next horizontal scroll offset for an `ImageStrip` given wheel `delta`.
@@ -433,6 +467,11 @@ impl FlyoutState<'_> {
 
     pub(crate) fn apply_live_spec(&mut self, next: FlyoutSpec) {
         self.tray_click.remap_rows(&self.spec, &next);
+        if tray_grid_cells(&self.spec).is_some() != tray_grid_cells(&next).is_some() {
+            // A view switch puts other targets under the same ids.
+            self.hovered_id = None;
+            self.scroll_y = 0;
+        }
         if let Some((editing, _)) = &self.editing {
             for block in &next.blocks {
                 let next_value = match block {
@@ -1093,11 +1132,11 @@ impl FlyoutState<'_> {
         let hit = self.hit_at(x, y)?;
         (self.tag == "tray"
             && self.on_live.is_some()
-            && self
-                .spec
-                .blocks
-                .iter()
-                .any(|block| matches!(block, FlyoutBlock::AppRow { id, .. } if *id == hit.id)))
+            && self.spec.blocks.iter().any(|block| match block {
+                FlyoutBlock::AppRow { id, .. } => *id == hit.id,
+                FlyoutBlock::TrayIconGrid(cells) => cells.iter().any(|c| c.id == hit.id),
+                _ => false,
+            }))
         .then_some(hit.id)
     }
 
@@ -1453,10 +1492,63 @@ impl FlyoutState<'_> {
             backwards,
             self.on_live.is_some(),
         );
+        self.focus_target(index);
+    }
+
+    /// Moves keyboard focus inside a tray icon grid. Returns `false` when the
+    /// flyout shows no grid or `key` is not a navigation key.
+    fn move_grid_focus(&mut self, key: u16) -> bool {
+        let Some(cells) = tray_grid_cells(&self.spec) else {
+            return false;
+        };
+        let content_w = self.width_px - 2 * (flyout_pad_dips(&self.spec) * self.dpi).round() as i32;
+        let cols = tray_grid_metrics_px(cells, content_w, self.dpi).cols;
+        let Some(index) =
+            tray_grid_key_target(key, self.keyboard_index, cells, cols, self.targets.len())
+        else {
+            return false;
+        };
+        self.focus_target(Some(index));
+        true
+    }
+
+    /// Opens the context menu of the keyboard-focused tray icon at that icon.
+    fn open_keyboard_context_menu(&mut self) {
+        let Some(target) = self
+            .keyboard_index
+            .and_then(|index| self.targets.get(index))
+            .copied()
+        else {
+            return;
+        };
+        let scroll = if target.in_header() { 0 } else { self.scroll_y };
+        let x = (target.rect.left + target.rect.right) / 2;
+        let y = (target.rect.top + target.rect.bottom) / 2 - scroll;
+        let mut screen = POINT { x, y };
+        // SAFETY: `screen` is a valid in/out point for this thread's flyout HWND.
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut screen);
+        }
+        SECONDARY_ANCHOR.set(Some((screen.x, screen.y)));
+        self.handle_rbutton_up(x, y);
+        SECONDARY_ANCHOR.set(None);
+    }
+
+    fn focus_target(&mut self, index: Option<usize>) {
         self.keyboard_index = index;
         let Some(index) = index else {
             return;
         };
+        if tray_grid_cells(&self.spec).is_some() {
+            // The tooltip follows the keyboard until the pointer moves again.
+            self.hovered_id = None;
+            self.hover_pt = None;
+            accessible::announce_focus(self.hwnd, self.targets[index].id);
+        }
+        if self.targets[index].in_header() {
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            return;
+        }
         let rect = self.targets[index].rect;
         let start = rect.bottom - self.content_top_px - self.viewport_h_px;
         let end = rect.top - self.content_top_px - self.fixed_clipboard_height();
@@ -1514,6 +1606,23 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             state.paint();
+            if state.tag == "tray" {
+                state
+                    .accessible
+                    .sync(hwnd, &state.spec, &state.targets, state.scroll_y);
+            }
+            0
+        }
+        accessible::WM_APP_ACCESSIBLE_INVOKE if state.tag == "tray" => {
+            let id = wparam as u32;
+            if !state.closing && state.targets.iter().any(|target| target.id == id) {
+                state.dispatch_live(LiveEvent::Click(id));
+            }
+            0
+        }
+        // Shift+F10 and the context-menu key arrive with no pointer position.
+        WM_CONTEXTMENU if state.tag == "tray" && lparam as u32 == u32::MAX => {
+            state.open_keyboard_context_menu();
             0
         }
         WM_DROPFILES => {
@@ -1884,6 +1993,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         WM_KEYDOWN if state.keyboard_navigation && !state.closing => {
             match wparam as u16 {
                 VK_TAB => state.focus_next_target(unsafe { GetKeyState(VK_SHIFT as i32) } < 0),
+                key if state.move_grid_focus(key) => {}
                 // Ctrl+Up/Down moves a focused draggable row, as dragging it would.
                 key @ (VK_UP | VK_DOWN) if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 => {
                     state.move_focused_row(key == VK_UP);
