@@ -17,8 +17,6 @@
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
-#[cfg(not(feature = "store"))]
-use std::io::Write;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -270,16 +268,21 @@ fn unique_watchdog_temp(path: &Path) -> Option<PathBuf> {
 /// mid-write leaves only an orphaned temp file, never a truncated watchdog.
 #[cfg(not(feature = "store"))]
 fn refresh_watchdog_exe(path: &Path) {
+    use std::io::Write;
+
+    // Shadow with an owned path so the atomic-replace call keeps its exact
+    // `fs::rename(&tmp, &path)` form.
+    let path = path.to_path_buf();
     // A reparse point is never trusted: read it as "missing" so the temp-file
     // replace below overwrites the link itself instead of its target.
-    let existing = fs::symlink_metadata(path)
+    let existing = fs::symlink_metadata(&path)
         .ok()
         .filter(|meta| meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-        .and_then(|_| fs::read(path).ok());
+        .and_then(|_| fs::read(&path).ok());
     if !needs_watchdog_refresh(existing.as_deref(), WATCHDOG_BYTES) {
         return;
     }
-    let Some(tmp) = unique_watchdog_temp(path) else {
+    let Some(tmp) = unique_watchdog_temp(&path) else {
         return;
     };
     let written = fs::OpenOptions::new()
@@ -297,9 +300,9 @@ fn refresh_watchdog_exe(path: &Path) {
     // `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (what std uses on Windows)
     // replaces the destination atomically. If the destination is locked,
     // fall back to remove + rename like the previous implementation.
-    if fs::rename(&tmp, path).is_err() {
-        if fs::remove_file(path).is_ok() {
-            let _ = fs::rename(&tmp, path);
+    if fs::rename(&tmp, &path).is_err() {
+        if fs::remove_file(&path).is_ok() {
+            let _ = fs::rename(&tmp, &path);
         } else {
             let _ = fs::remove_file(&tmp);
         }
