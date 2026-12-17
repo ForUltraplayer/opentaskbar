@@ -93,9 +93,7 @@ const MAX_ARCHIVE_COMPONENT_UTF16: usize = 255;
 /// DOS device names are reserved even with an extension (`CON.txt`).
 fn is_reserved_windows_name(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or(component);
-    let upper = stem
-        .trim_end_matches(|c| c == ' ' || c == '.')
-        .to_ascii_uppercase();
+    let upper = stem.trim_end_matches([' ', '.']).to_ascii_uppercase();
     if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
@@ -112,7 +110,7 @@ fn valid_archive_component(component: &str) -> bool {
     !component.is_empty()
         && component != "."
         && component != ".."
-        && !component.ends_with(|c| c == ' ' || c == '.')
+        && !component.ends_with([' ', '.'])
         && !is_reserved_windows_name(component)
         && component.encode_utf16().count() <= MAX_ARCHIVE_COMPONENT_UTF16
         && !component
