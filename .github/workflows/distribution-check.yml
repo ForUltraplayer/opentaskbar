@@ -1,0 +1,28 @@
+name: Distribution credentials check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check WinGet fork access
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api repos/alztrk/winget-pkgs --jq 'if .fork and .parent.full_name == "microsoft/winget-pkgs" and .permissions.push then "WinGet fork access verified" else error("Missing fork or push permission") end'
+      - name: Check Microsoft Store application access
+        env:
+          TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          CLIENT: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${TENANT:?Missing tenant}" "${CLIENT:?Missing client}" "${SECRET:?Missing secret}"
+          token=$(curl --silent --show-error --fail --request POST "https://login.microsoftonline.com/$TENANT/oauth2/token" --data-urlencode "grant_type=client_credentials" --data-urlencode "client_id=$CLIENT" --data-urlencode "client_secret=$SECRET" --data-urlencode "resource=https://manage.devcenter.microsoft.com" | jq -er '.access_token')
+          echo "::add-mask::$token"
+          curl --silent --show-error --fail -H "Authorization: Bearer $token" https://manage.devcenter.microsoft.com/v1.0/my/applications/9P9F67J3Q5H8 | jq -e 'select(.id == "9P9F67J3Q5H8") | {id, primaryName, hasPublishedSubmission: (.lastPublishedApplicationSubmission.id != null), hasPendingSubmission: (.pendingApplicationSubmission.id != null)}'

@@ -350,6 +350,53 @@ jobs:
             fi
           done < <(jq -r '.[] | [.id,.name] | @tsv' "$RUNNER_TEMP/release-assets.json")
 
+
+  winget-handoff:
+    name: Verify stable WinGet submission inputs
+    needs: [authorize, publish]
+    if: needs.authorize.outputs.is_prerelease == 'false'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-technical
+          path: winget-submission
+
+      - name: Validate WinGet manifests and published MSI hashes
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.authorize.outputs.tag_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifests = @(Get-ChildItem winget-submission -Filter 'OpenTaskbar.OpenTaskbar*.yaml')
+          if ($manifests.Count -ne 3) { throw 'Expected three WinGet manifests' }
+          $installer = Get-Content winget-submission/OpenTaskbar.OpenTaskbar.installer.yaml -Raw
+          foreach ($arch in @('x64', 'x86')) {
+            $name = "OpenTaskbar-$arch.msi"
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEASE_TAG/$name"
+            if (-not $installer.Contains($url)) { throw "Missing versioned installer URL: $url" }
+            $path = Join-Path $env:RUNNER_TEMP $name
+            Invoke-WebRequest -Uri $url -OutFile $path
+            $hash = (Get-FileHash $path -Algorithm SHA256).Hash
+            if ($installer -notmatch [regex]::Escape($hash)) { throw "Manifest hash mismatch: $name" }
+          }
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            throw 'WinGet CLI unavailable on runner'
+          }
+          $manifestDir = Join-Path $env:RUNNER_TEMP 'winget-manifests'
+          New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null
+          $manifests | Copy-Item -Destination $manifestDir
+          winget validate --manifest $manifestDir
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet manifest validation failed' }
+          @(
+            '### WinGet stable release handoff'
+            'Validated manifests are available in the release-technical artifact.'
+            'Submit them to microsoft/winget-pkgs after checking the package identifier and existing versions.'
+            'Microsoft Store distribution is independent of this submission.'
+          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+
   virustotal:
     name: Deploy release assets to VirusTotal
     needs: [authorize, publish]
