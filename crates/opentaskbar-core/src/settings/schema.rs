@@ -1362,6 +1362,22 @@ pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
 /// silently falling back to defaults.
 pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     let raw = read_to_string_with_retry(path)?;
+    parse_settings_json(raw.as_bytes())
+}
+
+/// Runs the full settings loading pipeline (legacy migration, normalization,
+/// clamping and validation) on raw `settings.json` bytes.
+///
+/// This is the single authority for interpreting a settings document: file
+/// loads and backup imports must both go through it so a restored archive
+/// cannot bypass migrations or bounds checks.
+pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
+    let raw = std::str::from_utf8(raw).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unreadable settings ({error})"),
+        )
+    })?;
     let clean = raw.trim_start_matches('\u{feff}');
     let normalized = normalize_legacy_json(clean);
     let mut settings = serde_json::from_str::<DockSettings>(&normalized).map_err(|error| {

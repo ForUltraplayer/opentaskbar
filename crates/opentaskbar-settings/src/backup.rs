@@ -25,37 +25,111 @@ pub fn zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     cursor.into_inner()
 }
 
-/// Reads stored ZIP entries (rejects compressed entries with a clear error).
-pub fn zip_unstore(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+/// Largest `.otbackup` archive accepted from disk (and largest total payload
+/// unpacked from one archive).
+pub const MAX_BACKUP_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest single entry accepted from a `.otbackup` archive.
+pub const MAX_BACKUP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_bounded(mut reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
+    let mut data = Vec::new();
+    reader
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > limit {
+        return Err(loc::t("BackupInvalidArchive"));
+    }
+    Ok(data)
+}
+
+/// Reads a backup archive from disk without trusting its size.
+pub fn read_backup_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if let Ok(metadata) = file.metadata()
+        && metadata.len() > MAX_BACKUP_ARCHIVE_BYTES
+    {
+        return Err(loc::t("BackupInvalidArchive"));
+    }
+    read_bounded(file, MAX_BACKUP_ARCHIVE_BYTES)
+}
+
+/// Reads stored ZIP entries (rejects compressed entries with a clear error).
+///
+/// Entry sizes in the ZIP header are attacker-controlled, so payloads are
+/// streamed through a bounded reader instead of being pre-allocated from them.
+pub fn zip_unstore(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    if bytes.len() as u64 > MAX_BACKUP_ARCHIVE_BYTES {
+        return Err(loc::t("BackupInvalidArchive"));
+    }
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut out = BTreeMap::new();
+    let mut remaining = MAX_BACKUP_ARCHIVE_BYTES;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
         if file.compression() != zip::CompressionMethod::Stored {
             return Err(loc::t("BackupCompressedEntriesUnsupported"));
         }
         let name = file.name().map_err(|e| e.to_string())?.into_owned();
-        let mut data = Vec::with_capacity(file.size() as usize);
-        file.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        let limit = MAX_BACKUP_ENTRY_BYTES.min(remaining);
+        let data = read_bounded(&mut file, limit)?;
+        remaining -= data.len() as u64;
         out.insert(name, data);
     }
     Ok(out)
 }
 
+/// Accepts only relative paths made exclusively of normal components.
+///
+/// Rooted paths (`/Users/...`), drive/UNC prefixes, `.`/`..` and empty
+/// components are all rejected. The caller must still verify the joined
+/// destination stays under its intended root (see [`target_within_root`]).
 pub fn safe_backup_path(name: &str) -> Option<std::path::PathBuf> {
-    let path = std::path::Path::new(name);
-    if path.is_absolute()
+    if name.is_empty()
         || name.contains('\\')
         || name.contains(':')
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || name.split('/').any(str::is_empty)
     {
         return None;
     }
-    Some(path.to_path_buf())
+    let path = std::path::Path::new(name);
+    if path.is_absolute() {
+        return None;
+    }
+    let mut any = false;
+    for component in path.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return None;
+        }
+        any = true;
+    }
+    any.then(|| path.to_path_buf())
+}
+
+/// Resolves `rel` under `root` and verifies (after creating the parent) that
+/// the canonicalized parent is still inside the canonicalized root, so a
+/// junction or reparse point cannot redirect the write elsewhere.
+fn target_within_root(
+    root: &std::path::Path,
+    rel: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let target = root.join(rel);
+    let parent = target
+        .parent()
+        .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let parent = parent.canonicalize().map_err(|e| e.to_string())?;
+    if !parent.starts_with(&root) {
+        return Err(loc::t("BackupInvalidArchive"));
+    }
+    let name = target
+        .file_name()
+        .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+    Ok(parent.join(name))
 }
 
 pub fn theme_folder() -> std::path::PathBuf {
@@ -150,8 +224,8 @@ pub fn inspect_backup(bytes: &[u8]) -> BackupPreview {
             };
         }
     };
-    let manifest_ok = entries
-        .get("manifest.json")
+    let manifest = entries.get("manifest.json").map(Vec::as_slice);
+    let manifest_ok = manifest
         .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
         .and_then(|v| {
             v.get("Format")
@@ -166,9 +240,16 @@ pub fn inspect_backup(bytes: &[u8]) -> BackupPreview {
             ..Default::default()
         };
     }
+    if !settings::backup_manifest_version_supported(manifest) {
+        return BackupPreview {
+            valid: false,
+            error: Some(loc::t("BackupInvalidArchive")),
+            ..Default::default()
+        };
+    }
     let settings = entries
         .get("settings.json")
-        .and_then(|raw| serde_json::from_slice::<DockSettings>(raw).ok());
+        .and_then(|raw| settings::parse_settings_json(raw).ok());
     let pinned_apps = entries
         .get("pins.json")
         .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
@@ -192,15 +273,18 @@ pub fn inspect_backup(bytes: &[u8]) -> BackupPreview {
 /// A `.otbackup` is unpacked here first so a failure can never leave a
 /// half-written theme file in the live theme folder.
 pub const THEME_STAGING_PREFIX: &str = ".staging-";
+/// Prefix of the temporary folder that holds originals while themes commit.
+pub const THEME_ROLLBACK_PREFIX: &str = ".rollback-";
 
-pub fn staging_dir(root: &std::path::Path) -> std::path::PathBuf {
+fn unique_dir(root: &std::path::Path, prefix: &str) -> std::path::PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    root.join(format!(
-        "{THEME_STAGING_PREFIX}{}-{unique}",
-        std::process::id()
-    ))
+    root.join(format!("{prefix}{}-{unique}", std::process::id()))
+}
+
+pub fn staging_dir(root: &std::path::Path) -> std::path::PathBuf {
+    unique_dir(root, THEME_STAGING_PREFIX)
 }
 
 /// Validated `theme/…` entries shared by the staging and commit passes.
@@ -240,27 +324,61 @@ impl PreparedBackupImport {
         &self.settings
     }
 
-    /// Copies the staged theme payloads into the live folder, removes the
-    /// staging directory, and returns the imported settings.
+    /// Copies the staged theme payloads into the live folder and returns the
+    /// imported settings. Any pre-existing target is moved aside first and
+    /// restored if a later write fails, so the theme folder is never left in a
+    /// partially imported state.
     pub fn commit_themes(mut self) -> Result<DockSettings, String> {
-        let committed = (|| -> Result<(), String> {
-            for rel in &self.themes {
-                let source = self.staging.join(rel);
-                let target = self.root.join(rel);
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                let data = std::fs::read(&source).map_err(|e| e.to_string())?;
-                std::fs::write(&target, data).map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        })();
+        let rollback = unique_dir(&self.root, THEME_ROLLBACK_PREFIX);
+        let committed = self.commit_themes_inner(&rollback);
+        let _ = std::fs::remove_dir_all(&rollback);
         let _ = std::fs::remove_dir_all(&self.staging);
         // The staging folder is gone either way; keep Drop from removing a
         // recycled path later in this process.
         self.staging = self.root.join("nonexistent-after-commit");
         committed?;
         Ok(self.settings.clone())
+    }
+
+    fn commit_themes_inner(&self, rollback: &std::path::Path) -> Result<(), String> {
+        std::fs::create_dir_all(rollback).map_err(|e| e.to_string())?;
+        let mut written: Vec<std::path::PathBuf> = Vec::new();
+        let mut backups: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        let committed = (|| -> Result<(), String> {
+            for rel in &self.themes {
+                let source = self.staging.join(rel);
+                let data = std::fs::read(&source).map_err(|e| e.to_string())?;
+                let target = target_within_root(&self.root, rel)?;
+                match std::fs::symlink_metadata(&target) {
+                    Ok(metadata) if metadata.file_type().is_file() => {
+                        let backup = rollback.join(rel);
+                        if let Some(parent) = backup.parent() {
+                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        }
+                        std::fs::rename(&target, &backup).map_err(|e| e.to_string())?;
+                        backups.push((target.clone(), backup));
+                    }
+                    Ok(_) => return Err(loc::t("BackupInvalidArchive")),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.to_string()),
+                }
+                std::fs::write(&target, data).map_err(|e| e.to_string())?;
+                written.push(target);
+            }
+            Ok(())
+        })();
+        if committed.is_err() {
+            for target in written.iter().rev() {
+                let _ = std::fs::remove_file(target);
+            }
+            for (target, backup) in backups.iter().rev() {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::rename(backup, target);
+            }
+        }
+        committed
     }
 }
 
@@ -309,10 +427,7 @@ impl PreparedBackupImport {
         let themes = theme_entries(&entries);
         let staged = (|| -> Result<(), String> {
             for (rel, data) in &themes {
-                let target = staging.join(rel);
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
+                let target = target_within_root(&staging, rel)?;
                 std::fs::write(&target, data).map_err(|e| e.to_string())?;
             }
             Ok(())

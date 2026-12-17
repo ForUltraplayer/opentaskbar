@@ -61,7 +61,7 @@ impl SettingsView {
                             let Some(path) = path else {
                                 return;
                             };
-                            match std::fs::read(&path) {
+                            match read_backup_file(&path) {
                                 Ok(data) => {
                                     let preview = inspect_backup(&data);
                                     this.backup_status = if preview.valid {
@@ -81,8 +81,7 @@ impl SettingsView {
                                     this.backup_preview = Some(preview);
                                 }
                                 Err(err) => {
-                                    this.backup_status =
-                                        loc::t_fmt("BackupReadFailed", &[&err.to_string()]);
+                                    this.backup_status = loc::t_fmt("BackupReadFailed", &[&err]);
                                 }
                             }
                             cx.notify();
@@ -124,11 +123,9 @@ impl SettingsView {
                                     if !confirmed {
                                         return;
                                     }
-                                    match std::fs::read(&path).map_err(|e| e.to_string()).and_then(
-                                        |data| {
-                                            PreparedBackupImport::prepare(&data, &theme_folder())
-                                        },
-                                    ) {
+                                    match read_backup_file(&path).and_then(|data| {
+                                        PreparedBackupImport::prepare(&data, &theme_folder())
+                                    }) {
                                         Ok(prepared) => {
                                             // Settings first: `replace_settings`
                                             // may refuse (unreadable file) — the
