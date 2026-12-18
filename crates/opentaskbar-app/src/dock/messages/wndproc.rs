@@ -10,6 +10,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ENDSESSION, WM_MOUSEACTIVATE, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_THEMECHANGED,
 };
 
+/// A display/DPI notification arrived while enumeration was incomplete.
+/// The poll timer retries once the topology query is usable again.
+static DISPLAY_REFRESH_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Queues the single rebuild request for a display change.
+fn request_display_rebuild(state: &mut DockState) {
+    if crate::dock::run::shutdown_requested() || REBUILD_DOCKS.load(Ordering::SeqCst) {
+        return;
+    }
+    if REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    state.cancel_genie(true);
+    opentaskbar_core::log::info("Dock rebuild requested: display topology or DPI changed.");
+    // SAFETY: posts a quit message to this UI thread; the run loop treats it as
+    // a rebuild while REBUILD_DOCKS is set.
+    unsafe { PostQuitMessage(0) };
+}
+
 /// Returns `true` when clicking the dock should activate it on `WM_MOUSEACTIVATE`
 /// so Windows natively light-dismisses an open Start/Search/Quick Settings shell
 /// flyout and grants foreground permission for switching to the clicked app.
@@ -214,9 +234,9 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_ENDSESSION && wparam != 0 {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
-        crate::dock::run::prepare_shutdown("WM_ENDSESSION");
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
+        crate::dock::run::prepare_shutdown("WM_ENDSESSION");
         unsafe { PostQuitMessage(0) };
         return 0;
     }
@@ -225,9 +245,9 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_CLOSE {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
-        crate::dock::run::prepare_shutdown("WM_CLOSE");
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
+        crate::dock::run::prepare_shutdown("WM_CLOSE");
         unsafe { PostQuitMessage(0) };
         return 0;
     }
@@ -244,9 +264,9 @@ unsafe extern "system" fn dock_wnd_proc(
         ) {
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();
-            crate::dock::run::prepare_shutdown("external quit command");
             REBUILD_DOCKS.store(false, Ordering::SeqCst);
             opentaskbar_shell::taskbar::end_replacement();
+            crate::dock::run::prepare_shutdown("external quit command");
             unsafe { PostQuitMessage(0) };
             return 1;
         }
@@ -1559,6 +1579,16 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.is_suspended() {
                 return 0;
             }
+            if DISPLAY_REFRESH_PENDING.swap(false, Ordering::SeqCst) {
+                let current_monitors = crate::platform::win32::enumerate_display_monitors();
+                if current_monitors.is_empty()
+                    || current_monitors.iter().any(|monitor| monitor.handle == 0)
+                {
+                    DISPLAY_REFRESH_PENDING.store(true, Ordering::SeqCst);
+                } else if !same_display_topology(&state.all_monitors, &current_monitors) {
+                    request_display_rebuild(state);
+                }
+            }
             state.recover_shell_reservation();
             if !state.is_secondary {
                 state.retry_display_change();
@@ -2448,18 +2478,18 @@ impl DockState {
             ContextAction::ShowDesktop => self.toggle_show_desktop(),
             ContextAction::RestoreTaskbar => {
                 crate::ui::flyout::dismiss_active_flyout();
-                crate::dock::run::prepare_shutdown("restore taskbar action");
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 opentaskbar_shell::taskbar::restore_from_journal();
+                crate::dock::run::prepare_shutdown("restore taskbar action");
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::Exit => {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::ui::menu::dismiss_active_menu();
-                crate::dock::run::prepare_shutdown("exit action");
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
+                crate::dock::run::prepare_shutdown("exit action");
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::None => {}

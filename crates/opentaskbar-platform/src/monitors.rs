@@ -127,23 +127,36 @@ fn order_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
 /// A temporarily missing CCD identity alone does not invalidate the layout.
 #[must_use]
 pub fn same_display_topology(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
-    !a.is_empty()
-        && a.len() == b.len()
-        && a.iter().all(|x| {
-            x.handle != 0
-                && b.iter().any(|y| {
-                    x.handle == y.handle
-                        && x.device_name.eq_ignore_ascii_case(&y.device_name)
-                        && (x.left, x.top, x.right, x.bottom) == (y.left, y.top, y.right, y.bottom)
-                        && x.dpi_scale.to_bits() == y.dpi_scale.to_bits()
-                        && x.is_primary == y.is_primary
-                        && match (x.stable_id.as_deref(), y.stable_id.as_deref()) {
-                            (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
-                            (None, Some(_)) => false,
-                            _ => true,
-                        }
-                })
-        })
+    if a.is_empty() || a.len() != b.len() {
+        return false;
+    }
+    let compatible = |x: &MonitorInfo, y: &MonitorInfo| {
+        x.handle != 0
+            && x.handle == y.handle
+            && x.device_name.eq_ignore_ascii_case(&y.device_name)
+            && (x.left, x.top, x.right, x.bottom) == (y.left, y.top, y.right, y.bottom)
+            && x.dpi_scale.to_bits() == y.dpi_scale.to_bits()
+            && x.is_primary == y.is_primary
+            && match (x.stable_id.as_deref(), y.stable_id.as_deref()) {
+                (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
+                // A transient CCD failure on either side is not a topology
+                // change; handle/bounds/DPI still guard.
+                _ => true,
+            }
+    };
+    // One-to-one matching: two entries must never pair with the same monitor.
+    let mut matched = vec![false; b.len()];
+    for x in a {
+        let Some(index) = b
+            .iter()
+            .enumerate()
+            .position(|(index, y)| !matched[index] && compatible(x, y))
+        else {
+            return false;
+        };
+        matched[index] = true;
+    }
+    true
 }
 
 #[derive(Default)]

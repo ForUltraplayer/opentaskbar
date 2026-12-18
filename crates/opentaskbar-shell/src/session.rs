@@ -751,6 +751,8 @@ pub fn configure_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px
     if dock_hwnd != 0 {
         let observed = native_tray::find_secondary_leases().len();
         if replacement_active() {
+            // A rebuild or newly attached display may add secondaries; never
+            // lower the expectation from a begin while the session is live.
             SECONDARY_TRAYS_AT_BEGIN.fetch_max(observed, Ordering::SeqCst);
         } else {
             SECONDARY_TRAYS_AT_BEGIN.store(observed, Ordering::SeqCst);
@@ -897,8 +899,9 @@ pub fn run_hide_retry_step() -> HideRetryStep {
         start_degraded_reconcile("HideRetry");
     } else if step.exhausted {
         // The hide budget ended with a tray still visible (or unverified).
-        // Hand off instead of leaving the session armed with no worker.
-        start_degraded_reconcile("HideRetryExhausted");
+        // This is a fresh trigger, so reset a budget an earlier reconcile
+        // episode may have spent; otherwise the handoff would be inert.
+        restart_degraded_reconcile("HideRetryExhausted");
     }
     step
 }
@@ -918,6 +921,11 @@ fn start_hide_retry_now(require_stable_settle: bool) {
 fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Option<u32>) {
     // Only the worker that acquires ownership may reset the attempt budget.
     if !replacement_active() || HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
+        // A running worker owns the counters; resetting them here could erase
+        // its progress and be overwritten by its next step anyway.
         return;
     }
     {
@@ -1013,17 +1021,24 @@ pub fn rearm_degraded_if_pending() {
     }
 }
 
+/// Primary and every secondary tray must have a responsive owning thread.
+/// Checking only `Shell_TrayWnd` misses a hung secondary Explorer taskbar.
 fn explorer_trays_responding() -> bool {
     let Some(primary) = native_tray::try_acquire() else {
         return false;
     };
-    // SAFETY: read-only responsiveness queries for validated Explorer windows.
-    unsafe {
-        IsHungAppWindow(primary.hwnd as HWND) == 0
-            && native_tray::find_secondary_leases()
-                .iter()
-                .all(|tray| IsHungAppWindow(tray.hwnd as HWND) == 0)
+    if !primary.is_valid_primary() {
+        return false;
     }
+    // SAFETY: read-only responsiveness query for the validated shell tray.
+    if unsafe { IsHungAppWindow(primary.hwnd as HWND) } != 0 {
+        return false;
+    }
+    native_tray::find_secondary_leases().iter().all(|tray| {
+        !tray.is_valid() ||
+        // SAFETY: lease-validated Explorer-owned secondary taskbar.
+        unsafe { IsHungAppWindow(tray.hwnd as HWND) } == 0
+    })
 }
 
 fn start_degraded_reconcile(reason: &str) {
@@ -1064,6 +1079,7 @@ fn start_degraded_reconcile(reason: &str) {
         .is_err()
     {
         DEGRADED_ACTIVE.store(false, Ordering::Release);
+        DEGRADED_RESTART.store(false, Ordering::SeqCst);
     }
 }
 

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <shellapi.h>
+#include <stdarg.h>
 #include <wchar.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,62 @@
 #define SWAP_SLEEP_MS    200
 #define SHA256_SIZE      32
 #define MAX_PAYLOAD_SIZE (128LL * 1024 * 1024)
+#define UPDATER_LOG_MAX_BYTES (256LL * 1024)
+
+// Append one bounded, non-sensitive line to
+// %LOCALAPPDATA%\OpenTaskbar\logs\updater.log. Never log payload paths,
+// command lines, digests or tokens: PIDs, result codes and Win32 errors are
+// enough to attribute a failed update.
+static void UpdaterLog(const WCHAR *format, ...) {
+    WCHAR message[1024];
+    va_list args;
+    va_start(args, format);
+    _vsnwprintf_s(message, _countof(message), _TRUNCATE, format, args);
+    va_end(args);
+
+    WCHAR base[UPDATER_PATH_CAP];
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", base, UPDATER_PATH_CAP);
+    if (length == 0 || length >= UPDATER_PATH_CAP) {
+        return;
+    }
+    WCHAR dir[UPDATER_PATH_CAP];
+    if (_snwprintf_s(dir, UPDATER_PATH_CAP, _TRUNCATE, L"%ls\\OpenTaskbar\\logs", base) < 0) {
+        return;
+    }
+    WCHAR parent[UPDATER_PATH_CAP];
+    if (_snwprintf_s(parent, UPDATER_PATH_CAP, _TRUNCATE, L"%ls\\OpenTaskbar", base) < 0) {
+        return;
+    }
+    CreateDirectoryW(parent, NULL);
+    CreateDirectoryW(dir, NULL);
+    WCHAR path[UPDATER_PATH_CAP];
+    if (_snwprintf_s(path, UPDATER_PATH_CAP, _TRUNCATE, L"%ls\\updater.log", dir) < 0) {
+        return;
+    }
+    HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    LARGE_INTEGER size;
+    if (GetFileSizeEx(file, &size) && size.QuadPart > UPDATER_LOG_MAX_BYTES) {
+        SetFilePointer(file, 0, NULL, FILE_BEGIN);
+        SetEndOfFile(file);
+    }
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    WCHAR line[1200];
+    _snwprintf_s(line, _countof(line), _TRUNCATE,
+        L"[%04u-%02u-%02u %02u:%02u:%02u] %ls\r\n",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, message);
+    char utf8[4096];
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof(utf8), NULL, NULL);
+    if (bytes > 1) {
+        DWORD written = 0;
+        WriteFile(file, utf8, (DWORD)(bytes - 1), &written, NULL);
+    }
+    CloseHandle(file);
+}
 
 typedef struct {
     DWORD pid;
@@ -188,15 +245,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     BYTE expected[SHA256_SIZE];
     if (!srcPath || !dstPath || !srcPath[0] || !dstPath[0] || !ParseDigest(sha256, expected)) {
+        UpdaterLog(L"invalid arguments");
         LocalFree(argv);
         return 2;
     }
+    UpdaterLog(L"start dockPid=%lu settingsPid=%lu", dockPid, settingsPid);
 
     WCHAR bakPath[UPDATER_PATH_CAP], newPath[UPDATER_PATH_CAP], lockPath[UPDATER_PATH_CAP];
     unsigned long pid = GetCurrentProcessId();
     if (_snwprintf_s(bakPath, UPDATER_PATH_CAP, _TRUNCATE, L"%ls.bak.%lu", dstPath, pid) < 0 ||
         _snwprintf_s(newPath, UPDATER_PATH_CAP, _TRUNCATE, L"%ls.new.%lu", dstPath, pid) < 0 ||
         _snwprintf_s(lockPath, UPDATER_PATH_CAP, _TRUNCATE, L"%ls.update-lock", dstPath) < 0) {
+        UpdaterLog(L"could not build update paths");
         LocalFree(argv);
         return 4;
     }
@@ -205,6 +265,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     HANDLE lock = CreateFileW(lockPath, GENERIC_WRITE, 0, NULL, CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (lock == INVALID_HANDLE_VALUE) {
+        UpdaterLog(L"another updater holds the lock (error=%lu)", GetLastError());
         LocalFree(argv);
         return 4;
     }
@@ -215,21 +276,25 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     HANDLE source = CreateFileW(srcPath, GENERIC_READ | DELETE, FILE_SHARE_READ, NULL,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (source == INVALID_HANDLE_VALUE) {
+        UpdaterLog(L"staged payload could not be opened (error=%lu)", GetLastError());
         goto cleanup;
     }
     // Preserve any recovery backup left by a previous failed transaction.
     if (GetFileAttributesW(bakPath) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) {
+        UpdaterLog(L"recovery backup already exists; refusing to overwrite it");
         result = 4;
         goto cleanup;
     }
     HANDLE output = CreateFileW(newPath, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (output == INVALID_HANDLE_VALUE) {
+        UpdaterLog(L"staged output could not be created (error=%lu)", GetLastError());
         goto cleanup;
     }
     staged = TRUE;
     BOOL verified = StagePayload(source, output, expected);
     CloseHandle(output);
     if (!verified) {
+        UpdaterLog(L"staged payload failed verification");
         goto cleanup;
     }
 
@@ -238,11 +303,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
     // already been closed, so cleanup must relaunch the installed binary.
     // A hung dock or PID mismatch aborts installation.
     if (!CloseAndWaitPid(dockPid, dstPath)) {
+        UpdaterLog(L"dock pid %lu did not exit", dockPid);
         result = 7;
         goto cleanup;
     }
     dockClosed = dockPid != 0;
+    UpdaterLog(L"dock pid %lu closed", dockPid);
     if (!CloseAndWaitPid(settingsPid, dstPath)) {
+        UpdaterLog(L"settings pid %lu did not exit", settingsPid);
         result = 7;
         goto cleanup;
     }
@@ -278,6 +346,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         }
         Sleep(SWAP_SLEEP_MS);
     }
+    UpdaterLog(L"swap did not complete; last error=%lu", GetLastError());
 
 cleanup:
     // Every failure after the dock was closed must leave the user with a
@@ -291,7 +360,11 @@ cleanup:
     }
     if (result != 0 && result != 8 && dockClosed && !LaunchExecutable(dstPath)) {
         result = 6;
+        UpdaterLog(L"installed binary could not be relaunched");
+    } else if (result != 0 && dockClosed) {
+        UpdaterLog(L"installed binary relaunched after failure");
     }
+    UpdaterLog(L"finish result=%d dockClosed=%d", result, dockClosed);
     if (staged) {
         DeleteFileW(newPath);
     }
