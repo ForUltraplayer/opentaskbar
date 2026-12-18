@@ -1059,11 +1059,18 @@ fn observe_followed_dialog(hwnd: windows_sys::Win32::Foundation::HWND) {
         {
             return None;
         }
-        let (main, _) = watch.candidate?;
-        (main != hwnd as usize).then_some((main, watch.pid))
+        let (main, main_pid) = watch.candidate?;
+        (main != hwnd as usize).then_some((main, main_pid))
     }) else {
         return;
     };
+    let mut current_main_pid = 0;
+    // SAFETY: A destroyed or recycled main HWND must not own a follow operation.
+    if unsafe { GetWindowThreadProcessId(main as _, &raw mut current_main_pid) } == 0
+        || current_main_pid != main_pid
+    {
+        return;
+    }
     if hwnd.is_null()
         // SAFETY: the hook supplied this HWND; every query below revalidates it.
         || unsafe {
