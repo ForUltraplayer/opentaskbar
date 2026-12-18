@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
+use crate::dock::flyouts::hide_dock_tooltip;
 use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1390,6 +1391,7 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_DESTROY => {
             external_drop::unregister(hwnd as usize);
+            hide_dock_tooltip(hwnd as usize);
             state.cancel_genie(false);
             crate::ui::flyout::dismiss_active_flyout();
             sync_escape_hook_for_drag(hwnd as usize, false);

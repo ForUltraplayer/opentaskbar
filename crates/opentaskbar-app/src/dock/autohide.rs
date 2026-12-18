@@ -1,6 +1,7 @@
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::fn_params_excessive_bools)]
+use crate::dock::flyouts::hide_dock_tooltip;
 use crate::dock::*;
 
 use opentaskbar_ui::motion::{Curve, MotionChannel};
@@ -1005,6 +1006,7 @@ impl DockState {
         self.pressed_tray_pin = None;
         self.pressed_bin = false;
         self.hide_preview_now();
+        hide_dock_tooltip(hwnd as usize);
         self.disarm_hover_intent();
         self.hover_flyout_pending = None;
         self.tracking_mouse = false;

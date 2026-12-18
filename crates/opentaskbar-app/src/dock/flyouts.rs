@@ -7,10 +7,21 @@
     clippy::redundant_closure_for_method_calls
 )]
 use crate::design::spatial_glass::GlassRect;
+use crate::dock::dcomp::color_rgba;
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
 use opentaskbar_ui::motion::snap_if_rest;
+use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
+use windows_sys::Win32::Foundation::SIZE;
+use windows_sys::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_TOPMOST, MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_MOUSEACTIVATE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+};
 
 pub(super) fn mosaic_binding_changed(bound: (&str, bool, u64), current: (&str, bool, u64)) -> bool {
     bound != current
@@ -1715,14 +1726,19 @@ impl DockState {
                     None
                 }
             });
+        // Resolved before the tooltip text borrows `self` mutably (widget labels).
+        let (win_x, win_y, _, _) = self
+            .last_window_rect
+            .unwrap_or_else(|| self.window_rect_for_layout());
         // Borrow text from existing state; allocate only when the surface actually changes.
         // Cow keeps borrowed label strings allocation-free; only localized strings whose source
         // is produced by `loc::t` need an owned buffer.
-        let tooltip_info: Option<(Cow<'_, str>, f32, f32)> = if vertical
-            || active_drag.is_some()
+        let tooltip_info: Option<(Cow<'_, str>, f32, f32)> = if active_drag.is_some()
             || self.widget_drag.is_some_and(|d| d.active)
             || self.stack_drag.is_some_and(|d| d.active)
             || self.hover_flyout_open
+            // The popup is a separate window: it would outlive the dock's slide-out.
+            || self.hide_motion.value > 0.0
         {
             None
         } else if let Some((text, center)) = self.edit.tooltip() {
@@ -1744,17 +1760,24 @@ impl DockState {
                     pill_cross_end - inset,
                 )
             });
-            let cx = bin_rc.map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
+            let cx = bin_rc.map_or(axis.main_span(pill_rect).1 - 60.0, |rc| {
+                let (l, r) = axis.main_span(rc);
+                (l + r) * 0.5
+            });
             Some((Cow::Owned(loc::t("RecycleBin")), cx, pill_top - 8.0))
         } else if self.hovered_tray {
             let tray_rc = self.tray_button_rect_in(content, pill_rect);
-            let cx = tray_rc.map_or(pill_left + pill_w - 110.0, |(l, _, r, _)| (l + r) * 0.5);
+            let cx = tray_rc.map_or(axis.main_span(pill_rect).1 - 110.0, |rc| {
+                let (l, r) = axis.main_span(rc);
+                (l + r) * 0.5
+            });
             Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
         } else if let Some(index) = self.hovered_tray_pin
             && self.active_tray_pins.get(index).is_some()
             && let Some(tray) = self.tray_button_rect_in(content, pill_rect)
         {
-            let (left, _, right, _) = tray_pin_rect(
+            let pin_rc = tray_pin_rect_for_axis(
+                axis,
                 tray,
                 tray_pin_cell(base),
                 self.widget_gap(),
@@ -1775,13 +1798,17 @@ impl DockState {
                 || Cow::Borrowed(label),
                 |count| Cow::Owned(format!("{label} ({count})")),
             );
-            Some((tooltip, (left + right) * 0.5, pill_top - 8.0))
+            let (l, r) = axis.main_span(pin_rc);
+            Some((tooltip, (l + r) * 0.5, pill_top - 8.0))
         } else if let Some(index) = self.hovered_stack
             && let Some(text) = stack_tip
         {
             let cx = stack_rects
                 .get(index)
-                .map_or(pill_left + pill_w - 60.0, |(l, _, r, _)| (l + r) * 0.5);
+                .map_or(axis.main_span(pill_rect).1 - 60.0, |rc| {
+                    let (l, r) = axis.main_span(*rc);
+                    (l + r) * 0.5
+                });
             let lift = self
                 .stack_visuals
                 .get(index)
@@ -1831,51 +1858,103 @@ impl DockState {
         };
 
         if let Some((text, center_x, bottom_y)) = tooltip_info {
-            let needs_redraw = self
-                .tooltip_cache
-                .as_ref()
-                .is_none_or(|c| c.text != text.as_ref());
-            if needs_redraw {
-                match self.dcomp.create_tooltip_surface(
-                    text.as_ref(),
-                    dpi,
-                    self.is_dark,
-                    self.settings
-                        .menu_border_color
-                        .as_deref()
-                        .and_then(design::parse_hex_rgb)
-                        .unwrap_or(design::active_palette(self.is_dark).border_rgb),
-                    self.settings.menu_border_thickness.clamp(0.0, 8.0) as f32,
-                ) {
-                    Ok((surf, w_dips, h_dips)) => {
-                        self.tooltip_node.set_content(Some(&surf));
-                        self.tooltip_cache = Some(TooltipCache {
-                            text: text.into_owned(),
-                            width_dips: w_dips,
-                            height_dips: h_dips,
-                        });
-                    }
-                    Err(error) => {
-                        // Never move the previous label over the newly hovered item:
-                        // it would describe a different widget.
-                        opentaskbar_core::log::warn(format!(
-                            "Dock tooltip surface could not be drawn: {error}"
-                        ));
-                        self.tooltip_cache = None;
-                        self.tooltip_node.set_content(None);
-                        self.tooltip_node.hide();
+            let anchor = if vertical {
+                // The main axis is vertical: `center_x` is the hovered item's Y center.
+                TooltipAnchor::Vertical {
+                    center_y_px: win_y + (center_x * dpi).round() as i32,
+                    pill_left_px: win_x + (pill_left * dpi).round() as i32,
+                    pill_right_px: win_x + ((pill_left + pill_w) * dpi).round() as i32,
+                    to_right: edge == DockEdge::Left,
+                }
+            } else {
+                TooltipAnchor::Horizontal {
+                    center_x_px: win_x + (center_x * dpi).round() as i32,
+                    bottom_px: win_y + (bottom_y * dpi).round() as i32,
+                    pill_bottom_px: win_y + ((pill_top + pill_h) * dpi).round() as i32,
+                }
+            };
+            let request = TooltipRequest {
+                text: text.as_ref(),
+                dpi,
+                is_dark: self.is_dark,
+                border_rgb: self
+                    .settings
+                    .menu_border_color
+                    .as_deref()
+                    .and_then(design::parse_hex_rgb)
+                    .unwrap_or(design::active_palette(self.is_dark).border_rgb),
+                border_width_dips: self.settings.menu_border_thickness.clamp(0.0, 8.0) as f32,
+                anchor,
+            };
+            // The popup escapes the dock window, which on a side dock is only the
+            // shelf width. The in-window surface stays as the fallback when the
+            // popup window cannot be created or presented.
+            if TooltipPopup::with(|popup| popup.show(self.hwnd, &self.dcomp, &request))
+                .flatten()
+                .is_some()
+            {
+                // The popup owns the visible label and the node is hidden, so the
+                // fallback cache must not claim the node still shows this text.
+                self.tooltip_cache = None;
+                self.tooltip_node.hide();
+            } else if vertical {
+                // The in-window surface lays text out along the horizontal axis
+                // only; a side dock gets its tooltip from the popup or not at all.
+                self.tooltip_cache = None;
+                self.tooltip_node.set_content(None);
+                self.tooltip_node.hide();
+            } else {
+                let needs_redraw = self
+                    .tooltip_cache
+                    .as_ref()
+                    .is_none_or(|c| c.text != text.as_ref());
+                if needs_redraw {
+                    match self.dcomp.create_tooltip_surface(
+                        text.as_ref(),
+                        dpi,
+                        self.is_dark,
+                        self.settings
+                            .menu_border_color
+                            .as_deref()
+                            .and_then(design::parse_hex_rgb)
+                            .unwrap_or(design::active_palette(self.is_dark).border_rgb),
+                        self.settings.menu_border_thickness.clamp(0.0, 8.0) as f32,
+                    ) {
+                        Ok((surf, w_dips, h_dips)) => {
+                            self.tooltip_node.set_content(Some(&surf));
+                            self.tooltip_cache = Some(TooltipCache {
+                                text: text.into_owned(),
+                                width_dips: w_dips,
+                                height_dips: h_dips,
+                            });
+                        }
+                        Err(error) => {
+                            // Never move the previous label over the newly hovered
+                            // item: it would describe a different widget.
+                            opentaskbar_core::log::warn(format!(
+                                "Dock tooltip surface could not be drawn: {error}"
+                            ));
+                            self.tooltip_cache = None;
+                            self.tooltip_node.set_content(None);
+                            self.tooltip_node.hide();
+                        }
                     }
                 }
-            }
-            if let Some(ref tc) = self.tooltip_cache {
-                let tx = (center_x - tc.width_dips * 0.5)
-                    .clamp(6.0, (win_w - tc.width_dips - 6.0).max(6.0))
-                    .round();
-                let ty = (bottom_y - tc.height_dips).max(2.0).round();
-                self.tooltip_node
-                    .set_transform(1.0, 1.0, (tx * dpi).round(), (ty * dpi).round());
+                if let Some(ref tc) = self.tooltip_cache {
+                    let tx = (center_x - tc.width_dips * 0.5)
+                        .clamp(6.0, (win_w - tc.width_dips - 6.0).max(6.0))
+                        .round();
+                    let ty = (bottom_y - tc.height_dips).max(2.0).round();
+                    self.tooltip_node.set_transform(
+                        1.0,
+                        1.0,
+                        (tx * dpi).round(),
+                        (ty * dpi).round(),
+                    );
+                }
             }
         } else {
+            TooltipPopup::hide_shared(self.hwnd);
             self.tooltip_node.hide();
         }
 
@@ -2145,6 +2224,7 @@ impl DockState {
     pub(crate) fn hide_tooltip_for_flyout(&mut self) {
         self.tooltip_node.hide();
         self.tooltip_cache = None;
+        TooltipPopup::hide_shared(self.hwnd);
         self.dcomp.commit_if_dirty();
     }
 
@@ -3418,5 +3498,425 @@ pub(crate) fn shell_glyph_origin_px(
         pos.round()
     } else {
         pos
+    }
+}
+
+// ---- Dock tooltip popup ----------------------------------------------------
+
+/// Screen-space placement metrics for the tooltip popup; the pill's own
+/// metrics live in `dcomp::glass` so both renderers stay identical.
+const TOOLTIP_GAP_DIPS: f32 = 8.0;
+const TOOLTIP_WORK_MARGIN_DIPS: f32 = 6.0;
+
+/// Where a tooltip points, in screen pixels.
+#[derive(Clone, Copy)]
+enum TooltipAnchor {
+    /// Horizontal dock: centered on the item above the pill (below it when the
+    /// work area has no room above, e.g. a top dock).
+    Horizontal {
+        center_x_px: i32,
+        /// Bottom edge of the tooltip: the lifted icon's top edge.
+        bottom_px: i32,
+        pill_bottom_px: i32,
+    },
+    /// Side dock: beside the pill, vertically centered on the item.
+    Vertical {
+        center_y_px: i32,
+        pill_left_px: i32,
+        pill_right_px: i32,
+        to_right: bool,
+    },
+}
+
+struct TooltipRequest<'a> {
+    text: &'a str,
+    dpi: f32,
+    is_dark: bool,
+    border_rgb: design::Rgb,
+    border_width_dips: f32,
+    anchor: TooltipAnchor,
+}
+
+/// Everything that changes the pill's pixels; equal keys skip the redraw.
+#[derive(PartialEq)]
+struct TooltipRenderKey {
+    text: String,
+    dpi_centi: u32,
+    is_dark: bool,
+    border_rgb: design::Rgb,
+    border_width_centi: u32,
+}
+
+impl TooltipRenderKey {
+    fn new(req: &TooltipRequest<'_>) -> Self {
+        Self {
+            text: req.text.to_owned(),
+            dpi_centi: (req.dpi.max(0.5) * 100.0).round() as u32,
+            is_dark: req.is_dark,
+            border_rgb: req.border_rgb,
+            border_width_centi: (req.border_width_dips * 100.0).round() as u32,
+        }
+    }
+}
+
+/// One non-activating layered tooltip window per UI thread.
+///
+/// The tooltip used to be a DirectComposition child of the dock window, so it
+/// was clipped to the dock window's width: a side dock's window is only the
+/// shelf width (~72 DIP) wide, which made long labels unreadable. The popup is
+/// positioned against the monitor work area instead. It is cached in a
+/// thread-local because `DockState` owns no tooltip-window field; only one
+/// tooltip can be visible at a time, so every dock on the thread shares it.
+struct TooltipPopup {
+    hwnd: HWND,
+    /// Dock window currently driving the tooltip; another dock's frame must
+    /// not hide it (only the owner, or a destroyed owner, may).
+    owner: usize,
+    rendered: Option<TooltipRenderKey>,
+    size_px: (i32, i32),
+    origin_px: (i32, i32),
+    visible: bool,
+}
+
+enum TooltipSlot {
+    Uninitialized,
+    /// Window creation failed once; never retried or logged again.
+    Unavailable,
+    Ready(TooltipPopup),
+}
+
+thread_local! {
+    static TOOLTIP_POPUP: std::cell::RefCell<TooltipSlot> =
+        const { std::cell::RefCell::new(TooltipSlot::Uninitialized) };
+}
+
+impl TooltipPopup {
+    /// Runs `f` on this thread's tooltip popup, creating the window on first use.
+    fn with<R>(f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        TOOLTIP_POPUP.with(|slot| {
+            let mut slot = slot.try_borrow_mut().ok()?;
+            if let TooltipSlot::Uninitialized = &*slot {
+                *slot = if let Some(popup) = Self::create() {
+                    TooltipSlot::Ready(popup)
+                } else {
+                    opentaskbar_core::log::warn("Dock tooltip window could not be created");
+                    TooltipSlot::Unavailable
+                };
+            }
+            match &mut *slot {
+                TooltipSlot::Ready(popup) => Some(f(popup)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Hides the popup without creating the window on a dock that never showed
+    /// a tooltip. A frame from another dock leaves a live owner's tooltip alone;
+    /// a destroyed owner (dock rebuild) always releases it.
+    fn hide_shared(owner: usize) {
+        TOOLTIP_POPUP.with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let TooltipSlot::Ready(popup) = &mut *slot
+                // SAFETY: `IsWindow` accepts any HWND value, including a stale one.
+                && (popup.owner == owner || unsafe { IsWindow(popup.owner as HWND) } == 0)
+            {
+                popup.hide();
+            }
+        });
+    }
+
+    fn create() -> Option<Self> {
+        let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        opentaskbar_ui::host::register_popup_class(
+            "OpenTaskBarDockTooltip",
+            tooltip_wnd_proc,
+            hinstance,
+            0,
+        );
+        let class_name = opentaskbar_core::wide("OpenTaskBarDockTooltip");
+        let title = opentaskbar_core::wide("");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            return None;
+        }
+        Some(Self {
+            hwnd,
+            owner: 0,
+            rendered: None,
+            size_px: (0, 0),
+            origin_px: (i32::MIN, i32::MIN),
+            visible: false,
+        })
+    }
+
+    /// Shows `req`; `None` when it cannot be rendered or presented this frame.
+    fn show(&mut self, owner: usize, dcomp: &DcompEngine, req: &TooltipRequest<'_>) -> Option<()> {
+        self.owner = owner;
+        let key = TooltipRenderKey::new(req);
+        if self.rendered.as_ref() != Some(&key) {
+            if let Some(size_px) = self.render(dcomp, req) {
+                self.size_px = size_px;
+                self.rendered = Some(key);
+                // The window was resized: reposition even when the anchor is unchanged.
+                self.origin_px = (i32::MIN, i32::MIN);
+            } else {
+                self.hide();
+                return None;
+            }
+        }
+        let origin = self.origin(req);
+        if !self.visible || origin != self.origin_px {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    origin.0,
+                    origin.1,
+                    self.size_px.0,
+                    self.size_px.1,
+                    SWP_NOACTIVATE,
+                );
+            }
+            self.origin_px = origin;
+        }
+        if !self.visible {
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            self.visible = true;
+        }
+        Some(())
+    }
+
+    fn hide(&mut self) {
+        if self.visible {
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.visible = false;
+        }
+        // The next show must repaint: the theme may have changed while hidden.
+        self.rendered = None;
+    }
+
+    /// Draws the pill into an offscreen BGRA buffer and uploads it to the
+    /// layered window. The buffer is as wide as the widest possible pill; only
+    /// the measured pill width is presented.
+    fn render(&mut self, dcomp: &DcompEngine, req: &TooltipRequest<'_>) -> Option<(i32, i32)> {
+        let dpi = req.dpi.max(0.5);
+        let max_w_px = (dcomp::TOOLTIP_MAX_W_DIPS * dpi).ceil() as i32;
+        // DirectWrite metrics from the dock's tooltip format keep the popup and
+        // the in-window surface exactly the same height.
+        let h_px = (dcomp.tooltip_height_dips(req.text)? * dpi).ceil().max(1.0) as i32;
+        let pad = dcomp::TOOLTIP_TEXT_PAD_DIPS * dpi;
+        let pal = design::active_palette_with_border(req.is_dark, Some(req.border_rgb));
+        let bg = color_rgba(pal.surface.0, pal.surface.1, pal.surface.2, 0.96);
+        let border = color_rgba(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 0.90);
+        let ink = color_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            1.0,
+        );
+        let border_w = (req.border_width_dips * dpi).max(0.0);
+        let text = req.text;
+        let mut width_px = 0;
+        let pixels = design::d2d::render_offscreen_d2d(max_w_px, h_px, |dc, _, _| {
+            dc.clear(color_rgba(0, 0, 0, 0.0));
+            let text_w = dc.measure_text_width(text, 12.0 * dpi, DWRITE_FONT_WEIGHT_MEDIUM, false);
+            let w = (text_w + pad * 2.0)
+                .clamp(dcomp::TOOLTIP_MIN_W_DIPS * dpi, max_w_px as f32)
+                .ceil();
+            width_px = w as i32;
+            let radius = dcomp::TOOLTIP_RADIUS_DIPS * dpi;
+            dc.fill_rrect(0.0, 0.0, w, h_px as f32, radius, bg);
+            if border_w > 0.0 {
+                dc.stroke_rrect(0.0, 0.0, w, h_px as f32, radius, border, border_w);
+            }
+            dc.draw_text(
+                text,
+                design::d2d::d2d_rect(pad, 0.0, w - pad, h_px as f32),
+                12.0 * dpi,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                design::d2d::TextAlign::Center,
+                ink,
+                false,
+            );
+        })?;
+        self.present(&pixels, width_px, h_px, max_w_px)?;
+        Some((width_px, h_px))
+    }
+
+    fn present(
+        &self,
+        pixels: &[u8],
+        width_px: i32,
+        height_px: i32,
+        buffer_w_px: i32,
+    ) -> Option<()> {
+        let w = buffer_w_px.max(1);
+        let h = height_px.max(1);
+        let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        if width_px <= 0 || pixels.len() < expected {
+            return None;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..unsafe { std::mem::zeroed() }
+            },
+            ..unsafe { std::mem::zeroed() }
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let bmp =
+                CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp as _);
+                }
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bmp as _);
+            // SAFETY: the DIB holds `expected` writable BGRA bytes and the
+            // renderer returned at least that many.
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), expected);
+            let size = SIZE {
+                cx: width_px,
+                cy: height_px,
+            };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ok = UpdateLayeredWindow(
+                self.hwnd,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &size,
+                dc,
+                &src,
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0;
+            SelectObject(dc, old);
+            DeleteObject(bmp as _);
+            DeleteDC(dc);
+            ok.then_some(())
+        }
+    }
+
+    /// Clamps the pill to the monitor work area: above (or below) the dock for
+    /// horizontal edges, beside it for side docks.
+    fn origin(&self, req: &TooltipRequest<'_>) -> (i32, i32) {
+        let dpi = req.dpi.max(0.5);
+        let (w, h) = self.size_px;
+        let margin = (TOOLTIP_WORK_MARGIN_DIPS * dpi).round() as i32;
+        let gap = (TOOLTIP_GAP_DIPS * dpi).round() as i32;
+        match req.anchor {
+            TooltipAnchor::Horizontal {
+                center_x_px,
+                bottom_px,
+                pill_bottom_px,
+            } => {
+                let (work, _) = crate::ui::flyout::monitor_work_area_at(center_x_px, bottom_px);
+                let x = (center_x_px - w / 2).clamp(
+                    work.left + margin,
+                    (work.right - w - margin).max(work.left + margin),
+                );
+                let mut y = bottom_px - h;
+                if y < work.top + margin {
+                    y = pill_bottom_px + gap;
+                }
+                let y = y.clamp(
+                    work.top + margin,
+                    (work.bottom - h - margin).max(work.top + margin),
+                );
+                (x, y)
+            }
+            TooltipAnchor::Vertical {
+                center_y_px,
+                pill_left_px,
+                pill_right_px,
+                to_right,
+            } => {
+                let (work, _) = crate::ui::flyout::monitor_work_area_at(pill_left_px, center_y_px);
+                let near = if to_right {
+                    pill_right_px + gap
+                } else {
+                    pill_left_px - gap - w
+                };
+                let x = near.clamp(
+                    work.left + margin,
+                    (work.right - w - margin).max(work.left + margin),
+                );
+                let y = (center_y_px - h / 2).clamp(
+                    work.top + margin,
+                    (work.bottom - h - margin).max(work.top + margin),
+                );
+                (x, y)
+            }
+        }
+    }
+}
+
+impl Drop for TooltipPopup {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// Hides the dock tooltip popup when its owning dock window is destroyed or
+/// hidden natively. Frames from other docks leave a live owner's tooltip alone.
+pub(crate) fn hide_dock_tooltip(owner: usize) {
+    TooltipPopup::hide_shared(owner);
+}
+
+unsafe extern "system" fn tooltip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        // The tooltip is a passive overlay: every click belongs to the dock below it.
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }

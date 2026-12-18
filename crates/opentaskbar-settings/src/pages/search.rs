@@ -72,7 +72,9 @@ impl SettingsView {
                 entry.row_id.as_str(),
                 "ThemeStudio" | "ThemeTokens" | "ThemeBrushPicker"
             ) {
-                self.theme_studio_open = true;
+                // Same session start as the card buttons, so closing the studio
+                // rolls back its token edits instead of leaving them live.
+                self.open_theme_studio_without_focus();
                 if matches!(entry.row_id.as_str(), "ThemeTokens" | "ThemeBrushPicker") {
                     self.advanced_tokens_open = true;
                 }

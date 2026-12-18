@@ -682,6 +682,9 @@ impl SettingsView {
                 .id("email-consent-backdrop")
                 .absolute()
                 .inset_0()
+                // Without a hitbox the scrim is paint-only and clicks fall through to
+                // the Settings controls behind the modal.
+                .occlude()
                 .rounded(px(settings_corner_radius(window_chrome::is_windows_11())))
                 .flex()
                 .items_center()

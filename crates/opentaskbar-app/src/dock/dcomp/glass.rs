@@ -133,6 +133,15 @@ pub fn glyph_halo(
     }
 }
 
+/// Tooltip pill metrics shared by the in-window DirectComposition surface and
+/// the dock tooltip popup (`dock::flyouts`), so the two renderers cannot drift.
+pub(crate) const TOOLTIP_MAX_W_DIPS: f32 = 440.0;
+pub(crate) const TOOLTIP_MIN_W_DIPS: f32 = 48.0;
+pub(crate) const TOOLTIP_MIN_H_DIPS: f32 = 26.0;
+pub(crate) const TOOLTIP_TEXT_PAD_DIPS: f32 = 11.0;
+pub(crate) const TOOLTIP_V_PAD_DIPS: f32 = 10.0;
+pub(crate) const TOOLTIP_RADIUS_DIPS: f32 = 8.0;
+
 impl DcompEngine {
     pub(crate) fn draw_surface(
         &self,
@@ -861,6 +870,32 @@ impl DcompEngine {
         })
     }
 
+    /// Tooltip pill height in DIPs for `text`, from the same DirectWrite
+    /// metrics the in-window surface uses (single line, no wrapping). The dock
+    /// tooltip popup shares it so both renderers agree exactly.
+    pub(crate) fn tooltip_height_dips(&self, text: &str) -> Option<f32> {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: COM calls on live factory/format; the layout is local.
+        let layout = unsafe {
+            self.dwrite_factory.CreateTextLayout(
+                &wide,
+                &self.tooltip_format,
+                TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
+                28.0,
+            )
+        }
+        .ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            layout.GetMetrics(&mut metrics).ok()?;
+        }
+        Some(
+            (metrics.height + TOOLTIP_V_PAD_DIPS)
+                .max(TOOLTIP_MIN_H_DIPS)
+                .ceil(),
+        )
+    }
+
     /// Creates a crisp DirectWrite tooltip pill surface and returns `(surface, width_dips, height_dips)`.
     pub fn create_tooltip_surface(
         &self,
@@ -872,19 +907,25 @@ impl DcompEngine {
     ) -> Result<(IDCompositionSurface, f32, f32)> {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let layout = unsafe {
-            self.dwrite_factory
-                .CreateTextLayout(&wide, &self.tooltip_format, 418.0, 28.0)?
+            self.dwrite_factory.CreateTextLayout(
+                &wide,
+                &self.tooltip_format,
+                TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
+                28.0,
+            )?
         };
         let mut metrics = DWRITE_TEXT_METRICS::default();
         unsafe {
             layout.GetMetrics(&mut metrics)?;
         }
-        let w_dips = (metrics.widthIncludingTrailingWhitespace + 22.0)
-            .clamp(48.0, 440.0)
+        let w_dips = (metrics.widthIncludingTrailingWhitespace + TOOLTIP_TEXT_PAD_DIPS * 2.0)
+            .clamp(TOOLTIP_MIN_W_DIPS, TOOLTIP_MAX_W_DIPS)
             .ceil();
-        let h_dips = (metrics.height + 10.0).max(26.0).ceil();
+        let h_dips = (metrics.height + TOOLTIP_V_PAD_DIPS)
+            .max(TOOLTIP_MIN_H_DIPS)
+            .ceil();
         unsafe {
-            layout.SetMaxWidth((w_dips - 22.0).max(16.0))?;
+            layout.SetMaxWidth((w_dips - TOOLTIP_TEXT_PAD_DIPS * 2.0).max(16.0))?;
             layout.SetMaxHeight(h_dips)?;
         }
         let w_px = (w_dips * dpi).ceil() as u32;
@@ -917,8 +958,8 @@ impl DcompEngine {
                     right: w - half_bw,
                     bottom: h - half_bw,
                 },
-                radiusX: 8.0 * dpi,
-                radiusY: 8.0 * dpi,
+                radiusX: TOOLTIP_RADIUS_DIPS * dpi,
+                radiusY: TOOLTIP_RADIUS_DIPS * dpi,
             };
             dc.FillRoundedRectangle(&rr, &bg);
             if bw > 0.0 {
@@ -937,7 +978,10 @@ impl DcompEngine {
                 M32: prev.M32,
             });
             dc.DrawTextLayout(
-                Vector2 { X: 11.0, Y: 0.0 },
+                Vector2 {
+                    X: TOOLTIP_TEXT_PAD_DIPS,
+                    Y: 0.0,
+                },
                 &layout,
                 &fg,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,

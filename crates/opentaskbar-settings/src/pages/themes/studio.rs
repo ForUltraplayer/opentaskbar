@@ -40,19 +40,111 @@ pub(crate) fn restore_overlay_focus(
     }
 }
 
+/// Key of the Theme Studio session record stored inside the session baseline
+/// (`theme_prev_snapshot.extra`), never inside the live settings.
+const THEME_STUDIO_SESSION: &str = "ThemeStudioSession";
+const THEME_STUDIO_COPY_SOURCE: &str = "copy_source";
+const THEME_STUDIO_NAME: &str = "custom_theme_name";
+/// Undo snapshot that the studio baseline replaced when it opened.
+const THEME_STUDIO_PRIOR: &str = "prior_snapshot";
+
 impl SettingsView {
-    pub(crate) fn open_theme_studio(
-        &mut self,
-        create_new: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_dropdown = None;
-        if create_new {
-            self.custom_theme_name = loc::t("ThemePackNewDefault");
-            let len = self.custom_theme_name.encode_utf16().count();
+    /// Records the draft the studio opened on. Closing the studio restores it;
+    /// saving commits it. The snapshot also carries the studio session record
+    /// (copy source, name and the undo snapshot it displaced) so no extra view
+    /// state is needed.
+    pub(crate) fn begin_theme_studio_session(&mut self, copy_source: Option<&str>) {
+        if self.theme_studio_session().is_some() {
+            // An already open studio keeps its original baseline.
+            return;
+        }
+        // A record can only linger here if a snapshot was restored outside the
+        // studio; drop it so it can never be written to settings.json.
+        self.settings.extra.remove(THEME_STUDIO_SESSION);
+        let mut snapshot = self.settings.clone();
+        let mut session = Map::new();
+        if let Some(source) = copy_source {
+            session.insert(
+                THEME_STUDIO_COPY_SOURCE.to_owned(),
+                Value::String(source.to_owned()),
+            );
+        }
+        session.insert(
+            THEME_STUDIO_NAME.to_owned(),
+            Value::String(self.custom_theme_name.clone()),
+        );
+        // `theme_prev_snapshot` is also the one-level theme undo slot. Keep
+        // its previous value in the session so ending the studio restores it.
+        if let Some(mut prior) = self.theme_prev_snapshot.take() {
+            prior.extra.remove(THEME_STUDIO_SESSION);
+            if let Ok(value) = serde_json::to_value(&prior) {
+                session.insert(THEME_STUDIO_PRIOR.to_owned(), value);
+            }
+        }
+        snapshot
+            .extra
+            .insert(THEME_STUDIO_SESSION.to_owned(), Value::Object(session));
+        self.theme_prev_snapshot = Some(snapshot);
+    }
+
+    fn theme_studio_session(&self) -> Option<&Map<String, Value>> {
+        self.theme_prev_snapshot
+            .as_ref()?
+            .extra
+            .get(THEME_STUDIO_SESSION)?
+            .as_object()
+    }
+
+    fn theme_studio_copy_source(&self) -> Option<&str> {
+        self.theme_studio_session()?
+            .get(THEME_STUDIO_COPY_SOURCE)?
+            .as_str()
+    }
+
+    /// Ends the studio session. With `restore`, the draft values the studio
+    /// changed (theme pack and manual token overrides) are put back and the live
+    /// theme is re-resolved; without it the session is just committed/discarded.
+    pub(crate) fn end_theme_studio_session(&mut self, restore: bool) -> bool {
+        let Some(snapshot) = self.theme_prev_snapshot.take() else {
+            return false;
+        };
+        let Some(session) = snapshot.extra.get(THEME_STUDIO_SESSION) else {
+            // Not a studio session (theme undo snapshot): leave it untouched.
+            self.theme_prev_snapshot = Some(snapshot);
+            return false;
+        };
+        // Put back the undo snapshot the studio displaced when it opened.
+        self.theme_prev_snapshot = session
+            .get(THEME_STUDIO_PRIOR)
+            .and_then(|value| serde_json::from_value::<DockSettings>(value.clone()).ok());
+        if !restore {
+            return true;
+        }
+        let name = session
+            .get(THEME_STUDIO_NAME)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.settings.theme_pack = snapshot.theme_pack.clone();
+        match snapshot.extra.get("ThemeTokens") {
+            Some(tokens) => {
+                self.settings
+                    .extra
+                    .insert("ThemeTokens".to_owned(), tokens.clone());
+            }
+            None => {
+                self.settings.extra.remove("ThemeTokens");
+            }
+        }
+        if let Some(name) = name {
+            let len = name.encode_utf16().count();
+            self.custom_theme_name = name;
             self.custom_theme_name_selection = len..len;
         }
+        sync_from_settings(&self.settings);
+        true
+    }
+
+    fn show_theme_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_studio_open = true;
         self.theme_studio_scroll
             .set_offset(gpui::point(px(0.0), px(0.0)));
@@ -60,10 +152,60 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Opens the studio from a path without a window (search navigation); the
+    /// next render reconciles focus. Still starts the session so closing the
+    /// studio rolls its edits back.
+    pub(crate) fn open_theme_studio_without_focus(&mut self) {
+        self.begin_theme_studio_session(None);
+        self.theme_studio_open = true;
+        self.theme_studio_scroll
+            .set_offset(gpui::point(px(0.0), px(0.0)));
+    }
+
+    pub(crate) fn open_theme_studio(
+        &mut self,
+        create_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dropdown = None;
+        self.begin_theme_studio_session(None);
+        if create_new {
+            self.custom_theme_name = loc::t("ThemePackNewDefault");
+            let len = self.custom_theme_name.encode_utf16().count();
+            self.custom_theme_name_selection = len..len;
+        }
+        self.show_theme_studio(window, cx);
+    }
+
+    /// Opens Theme Studio on a copy that only exists as a draft: the source pack
+    /// is previewed, nothing is written to disk, and closing the studio restores
+    /// the previously active theme. The copy is created when the user saves.
+    pub(crate) fn open_theme_studio_for_copy(
+        &mut self,
+        source_id: &str,
+        source_title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dropdown = None;
+        self.begin_theme_studio_session(Some(source_id));
+        self.settings.theme_pack = source_id.to_owned();
+        self.custom_theme_name = loc::t_fmt("ThemeNewEditableName", &[source_title]);
+        let len = self.custom_theme_name.encode_utf16().count();
+        self.custom_theme_name_selection = len..len;
+        self.apply_theme_change(Some(window), cx);
+        self.show_theme_studio(window, cx);
+    }
+
     /// Closes the theme studio and returns focus to the control that held it
-    /// before the studio opened.
+    /// before the studio opened. Unsaved studio edits are rolled back.
     pub(crate) fn close_theme_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restored = self.end_theme_studio_session(true);
         self.theme_studio_open = false;
+        if restored {
+            self.sync_settings_glass(window);
+        }
         restore_overlay_focus(&mut self.overlay_return_focus, window, cx);
         cx.notify();
     }
@@ -75,37 +217,48 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let active_id = self.settings.theme_pack.trim().to_owned();
-        let target_id =
-            if update_existing && !active_id.is_empty() && !theme_packs::is_built_in(&active_id) {
-                Some(active_id.as_str())
-            } else {
-                None
-            };
+        let copy_source = self.theme_studio_copy_source().map(str::to_owned);
+        // A duplicated theme is still a draft: "Update custom" must never
+        // overwrite the source it was copied from.
+        let target_id = if copy_source.is_none()
+            && update_existing
+            && !active_id.is_empty()
+            && !theme_packs::is_built_in(&active_id)
+        {
+            Some(active_id.clone())
+        } else {
+            None
+        };
+        let source_id = copy_source.as_deref().unwrap_or(&active_id);
+        let source_pack = if source_id.is_empty() {
+            None
+        } else {
+            theme_packs::ThemePack::load(&Self::themes_root().join(source_id)).ok()
+        };
         let raw_name = self.custom_theme_name.trim().to_owned();
         let display_name = if !raw_name.is_empty() {
             raw_name
-        } else if let Some(id) = target_id {
-            theme_packs::ThemePack::load(&Self::themes_root().join(id))
-                .map(|p| p.display_name().to_owned())
-                .unwrap_or_else(|_| id.to_owned())
+        } else if let Some(pack) = source_pack.as_ref() {
+            pack.display_name().to_owned()
         } else {
             loc::t("ThemePackNewDefault")
         };
 
-        let mut widgets = if !active_id.is_empty() {
-            theme_packs::ThemePack::load(&Self::themes_root().join(&active_id))
-                .ok()
-                .and_then(|pack| pack.widgets)
-                .unwrap_or_default()
-        } else {
-            WidgetPackManifest::default()
-        };
+        let mut widgets: WidgetPackManifest = source_pack
+            .as_ref()
+            .and_then(|pack| pack.widgets.clone())
+            .unwrap_or_default();
         widgets.name = Some(format!(
             "{} {}",
             display_name,
             loc::t("ThemeWidgetPackSuffix")
         ));
 
+        // Deliberate save scope: the studio previews one variant (the title
+        // shows which one), so the edited tokens are folded into that variant
+        // only. The other variant and the shared `tokens` layer keep the source
+        // pack's own values - light colors are never copied into dark. Global
+        // overrides are cleared afterwards because they have just been saved.
         let is_dark = self.is_dark();
         let theme_layer = if is_dark {
             &mut widgets.dark
@@ -123,18 +276,31 @@ impl SettingsView {
             }
         }
 
+        let metadata = |field: fn(&theme_packs::ThemeManifest) -> &str| {
+            source_pack
+                .as_ref()
+                .map(|pack| field(&pack.manifest).trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
         let manifest = ThemePackManifest {
             name: Some(display_name.clone()),
-            author: None,
-            description: None,
+            author: metadata(|m| &m.author),
+            description: metadata(|m| &m.description),
         };
-        match theme_packs::save_custom_theme(&Self::themes_root(), target_id, &manifest, &widgets) {
+        match theme_packs::save_custom_theme_from(
+            &Self::themes_root(),
+            source_pack.as_ref().map(|pack| pack.id.as_str()),
+            target_id.as_deref(),
+            &manifest,
+            &widgets,
+        ) {
             Ok(saved) => {
                 self.theme_packs_cache = None;
                 self.settings.theme_pack = saved.id.clone();
                 self.custom_theme_name = saved.display_name().to_owned();
                 let len = self.custom_theme_name.encode_utf16().count();
                 self.custom_theme_name_selection = len..len;
+                self.end_theme_studio_session(false);
                 persist_theme_tokens(&mut self.settings, Map::new());
                 self.theme_status = loc::t("ThemeSavedMessage");
                 self.theme_studio_open = false;
@@ -509,7 +675,8 @@ impl SettingsView {
         }
 
         let is_active_custom = !self.settings.theme_pack.trim().is_empty()
-            && !theme_packs::is_built_in(&self.settings.theme_pack);
+            && !theme_packs::is_built_in(&self.settings.theme_pack)
+            && self.theme_studio_copy_source().is_none();
 
         let body = div()
             .id("theme-studio-scroll")
@@ -631,6 +798,21 @@ impl SettingsView {
             div()
                 .track_focus(&self.theme_studio_focus)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Escape is a close: roll the session back before the root
+                // handler can hide the studio without restoring it, keeping
+                // the same top-most-layer priority as the root handler.
+                .on_action(cx.listener(|this, _: &CloseWidgetPanel, window, cx| {
+                    if this.open_dropdown.take().is_some() {
+                        cx.notify();
+                        return;
+                    }
+                    if this.brush_picker_open {
+                        this.close_brush_picker(window, cx);
+                        return;
+                    }
+                    this.close_theme_studio(window, cx);
+                    cx.stop_propagation();
+                }))
                 .w(px(560.0))
                 .max_w(px(580.0))
                 .max_h(px(620.0))
@@ -656,7 +838,11 @@ impl SettingsView {
                                 .text_size(px(fonts::scaled_size(15.0)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgba(t.text_primary))
-                                .child(loc::t("ThemeStudioTitle")),
+                                .child(format!(
+                                    "{} \u{00B7} {}",
+                                    loc::t("ThemeStudioTitle"),
+                                    loc::t(if is_dark { "Dark" } else { "Light" })
+                                )),
                         )
                         .child(
                             IconButton::new(

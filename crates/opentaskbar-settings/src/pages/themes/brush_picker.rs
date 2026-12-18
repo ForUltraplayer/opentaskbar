@@ -397,19 +397,7 @@ impl SettingsView {
                 cx.stop_propagation();
             });
 
-        // Header
-        modal = modal
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(12.0))
-                    .right(px(12.0))
-                    .h(px(1.0))
-                    .bg(rgba(t.separator)),
-            )
-            .track_focus(&self.brush_picker_focus)
-            .tab_group();
+        modal = modal.track_focus(&self.brush_picker_focus).tab_group();
         let hover_bg = t.surface_hover;
         modal = modal.child(
             div()

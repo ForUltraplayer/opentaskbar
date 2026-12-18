@@ -376,15 +376,9 @@ pub fn export_theme(root: &Path, id: &str, destination: &Path) -> Result<(), Str
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    // std::fs::rename cannot replace an existing file on Windows.
-    if destination.exists() {
-        fs::remove_file(destination).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
-    }
-    if let Err(error) = fs::rename(&temporary, destination) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("ErrorThemeInstall: {error}"));
-    }
-    Ok(())
+    // The previous archive stays until the new one is in place: a failed
+    // rename (AV lock, permissions, volume) must never lose the old export.
+    replace_file(&temporary, destination)
 }
 
 fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<(), String> {
@@ -887,30 +881,99 @@ pub fn preview_swatches(
     }
 }
 
+/// Moves a freshly written temporary file onto `destination`, replacing it
+/// atomically (the shared retrying `MoveFileExW` helper keeps the previous file
+/// intact when the move fails).
+fn replace_file(source: &Path, destination: &Path) -> Result<(), String> {
+    opentaskbar_core::settings::replace_file_with_retry(source, destination)
+        .map_err(|e| format!("ErrorThemeInstall: {e}"))
+}
+
 fn write_file_atomic(path: &Path, contents: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "ErrorThemeInstall: missing parent directory".to_owned())?;
     fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
     let temporary = temp_path(parent, "tmp");
-    fs::write(&temporary, contents).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
-    if path.exists()
-        && let Err(error) = fs::remove_file(path)
-    {
+    if let Err(error) = fs::write(&temporary, contents) {
         let _ = fs::remove_file(&temporary);
         return Err(format!("ErrorThemeInstall: {error}"));
     }
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("ErrorThemeInstall: {error}"));
+    replace_file(&temporary, path)
+}
+
+/// Writes the two files of a saved pack as one rollback-safe unit: the previous
+/// contents are captured first, and a failure of the second write restores the
+/// first instead of leaving a half-updated pack behind. This is error-safe, not
+/// crash-atomic across both files: a process stop between the two replacements
+/// can leave one file new and one old (each file is replaced atomically and is
+/// never lost).
+fn write_pack_files(target: &Path, manifest_json: &str, widgets_json: &str) -> Result<(), String> {
+    let manifest_path = target.join(MANIFEST_FILE_NAME);
+    let widgets_path = target
+        .join(WIDGET_FOLDER)
+        .join(crate::widget_pack::MANIFEST_FILE_NAME);
+    if let Some(parent) = widgets_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    }
+    // Both files are small and already bounded by the manifest size limits.
+    // Only a truly missing manifest may later be removed on rollback; an
+    // existing but unreadable one aborts before anything is written.
+    let previous_manifest = match fs::read(&manifest_path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("ErrorThemeInstall: {error}")),
+    };
+    write_file_atomic(&manifest_path, manifest_json)?;
+    if let Err(error) = write_file_atomic(&widgets_path, widgets_json) {
+        return Err(
+            match restore_file(&manifest_path, previous_manifest.as_deref()) {
+                Ok(()) => error,
+                Err(restore_error) => format!("{error}; {restore_error}"),
+            },
+        );
     }
     Ok(())
+}
+
+/// Puts `contents` back at `path`, removing it when it did not exist before.
+fn restore_file(path: &Path, contents: Option<&[u8]>) -> Result<(), String> {
+    match contents {
+        Some(contents) => {
+            let text =
+                std::str::from_utf8(contents).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+            write_file_atomic(path, text)
+        }
+        None => fs::remove_file(path)
+            .or_else(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
+            .map_err(|e| format!("ErrorThemeInstall: {e}")),
+    }
 }
 
 /// Creates or updates a user-authored custom theme pack under `root` with `theme.json`
 /// and `widgets/pack.json`. Rejects built-in theme IDs and unsafe folder slugs.
 pub fn save_custom_theme(
     root: &Path,
+    id: Option<&str>,
+    manifest: &ThemePackManifest,
+    widgets: &WidgetPackManifest,
+) -> Result<ThemePack, String> {
+    save_custom_theme_from(root, None, id, manifest, widgets)
+}
+
+/// Like [`save_custom_theme`], but a newly created pack starts as a full copy of
+/// `source_id`: custom icons, extra assets and manifest metadata (author,
+/// description, license, unknown fields) survive "Save as new". Updating an
+/// existing `id` keeps the folder's assets and only rewrites the two manifests.
+pub fn save_custom_theme_from(
+    root: &Path,
+    source_id: Option<&str>,
     id: Option<&str>,
     manifest: &ThemePackManifest,
     widgets: &WidgetPackManifest,
@@ -939,22 +1002,113 @@ pub fn save_custom_theme(
     let Some(target) = theme_path(root, &folder_id) else {
         return Err("ErrorThemeInvalid".to_owned());
     };
-    let manifest_json = manifest.to_string_pretty()?;
-    let widgets_json =
-        serde_json::to_string_pretty(&widgets.to_value()).map_err(|e| e.to_string())?;
+    let created = !target.exists();
+    let source = source_id
+        .filter(|source| *source != folder_id.as_str())
+        .and_then(|source| theme_path(root, source))
+        .filter(|source| source.is_dir());
+    // Read the files we are about to replace (or inherit, for a new copy) before
+    // writing anything so a serialization error cannot leave a partial pack.
+    let base = if created {
+        source.as_deref()
+    } else {
+        Some(target.as_path())
+    };
+    let manifest_json = manifest_json_with_base(
+        base.and_then(|dir| read_json_object(&dir.join(MANIFEST_FILE_NAME), MAX_MANIFEST_BYTES)),
+        manifest,
+    )?;
+    let widgets_json = widgets_json_with_base(
+        base.and_then(|dir| {
+            read_json_object(
+                &dir.join(WIDGET_FOLDER)
+                    .join(crate::widget_pack::MANIFEST_FILE_NAME),
+                MAX_WIDGET_BYTES,
+            )
+        }),
+        widgets,
+    )?;
     if widgets_json.len() as u64 > MAX_WIDGET_BYTES {
         return Err("ErrorThemeInvalid: widgets/pack.json too large".to_owned());
     }
-    fs::create_dir_all(target.join(WIDGET_FOLDER))
-        .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
-    write_file_atomic(&target.join(MANIFEST_FILE_NAME), &manifest_json)?;
-    write_file_atomic(
-        &target
-            .join(WIDGET_FOLDER)
-            .join(crate::widget_pack::MANIFEST_FILE_NAME),
-        &widgets_json,
-    )?;
-    ThemePack::load(&target)
+
+    if created {
+        // Build the new pack beside its final location and move it in as one
+        // rename, so an interrupted copy never looks like a valid theme.
+        let staging = temp_path(root, "theme");
+        let written = fs::create_dir_all(&staging)
+            .map_err(|e| format!("ErrorThemeInstall: {e}"))
+            .and_then(|()| match &source {
+                Some(source) => {
+                    copy_directory(source, &staging).map_err(|e| format!("ErrorThemeInstall: {e}"))
+                }
+                None => Ok(()),
+            })
+            .and_then(|()| write_pack_files(&staging, &manifest_json, &widgets_json))
+            .and_then(|()| {
+                fs::rename(&staging, &target).map_err(|e| format!("ErrorThemeInstall: {e}"))
+            });
+        if let Err(error) = written {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    } else {
+        write_pack_files(&target, &manifest_json, &widgets_json)?;
+    }
+    match ThemePack::load(&target) {
+        Ok(pack) => Ok(pack),
+        Err(error) => {
+            if created {
+                let _ = fs::remove_dir_all(&target);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Replaces `key` in `object`, dropping differently-cased duplicates so a
+/// legacy `"Name"` never survives next to the canonical `"name"`.
+fn insert_manifest_key(object: &mut Map<String, Value>, key: &str, value: Value) {
+    object.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    object.insert(key.to_owned(), value);
+}
+
+/// Serializes a theme manifest, keeping keys of the base object (license, version,
+/// future metadata) that [`ThemePackManifest`] does not model.
+fn manifest_json_with_base(
+    base: Option<Value>,
+    manifest: &ThemePackManifest,
+) -> Result<String, String> {
+    let mut object = base
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for (key, value) in [
+        ("name", &manifest.name),
+        ("author", &manifest.author),
+        ("description", &manifest.description),
+    ] {
+        if let Some(value) = value {
+            insert_manifest_key(&mut object, key, Value::String(value.clone()));
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(object)).map_err(|e| e.to_string())
+}
+
+/// Serializes a widget pack, keeping unmodelled keys of the base object.
+fn widgets_json_with_base(
+    base: Option<Value>,
+    widgets: &WidgetPackManifest,
+) -> Result<String, String> {
+    let mut object = base
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let typed = widgets.to_value();
+    if let Value::Object(typed) = typed {
+        for (key, value) in typed {
+            insert_manifest_key(&mut object, &key, value);
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(object)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

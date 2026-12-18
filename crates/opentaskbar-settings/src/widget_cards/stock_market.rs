@@ -51,9 +51,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let secret_key = widgets::telemetry::STOCK_MARKET_API_KEY_SECRET;
-        let is_saved = widgets::telemetry::has_dpapi_secret(secret_key);
+        let pending = self.settings.stock_market_credential_revision()
+            != self.saved_settings.stock_market_credential_revision();
         let raw_buf = self.stock_market_secret_buffer.as_str();
         let has_input = !raw_buf.trim().is_empty();
+        // A staged clear hides the stored key immediately without touching DPAPI.
+        let is_saved = widgets::telemetry::has_dpapi_secret(secret_key) && (!pending || has_input);
         let settings_writable = self.settings_unreadable.is_none();
         let focus_handle = self.stock_market_secret_focus.clone();
         let placeholder = if is_saved {
@@ -101,24 +104,20 @@ impl SettingsView {
                         cx.notify();
                         return;
                     }
-                    let had_saved_key = widgets::telemetry::has_dpapi_secret(secret_key);
-                    let previous_key = widgets::telemetry::read_dpapi_secret(secret_key);
-                    if had_saved_key && previous_key.is_none() {
+                    // Never replace a stored credential that cannot be read.
+                    if widgets::telemetry::has_dpapi_secret(secret_key)
+                        && widgets::telemetry::read_dpapi_secret(secret_key).is_none()
+                    {
                         this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
                         cx.notify();
                         return;
                     }
-                    if !widgets::telemetry::save_dpapi_secret(secret_key, &secret) {
-                        this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                        cx.notify();
-                        return;
-                    }
+                    // Staged only: the DPAPI file is written by the footer Save.
                     this.settings.mark_stock_market_credentials_changed();
+                    let len = this.stock_market_secret_buffer.encode_utf16().count();
+                    this.stock_market_secret_selection = len..len;
+                    this.stock_market_key_status = Some(loc::t("SettingsUnsavedChanges"));
                     this.auto_save(cx);
-                    this.stock_market_secret_buffer.clear();
-                    this.stock_market_secret_selection = 0..0;
-                    this.stock_market_key_status = Some(loc::t("StockMarketApiKeyStored"));
-                    cx.notify();
                 }),
             ))
             .child(button_with_state(
@@ -133,21 +132,12 @@ impl SettingsView {
                     {
                         return;
                     }
-                    if widgets::telemetry::has_dpapi_secret(secret_key) {
-                        if !widgets::telemetry::clear_dpapi_secret(secret_key) {
-                            this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                            cx.notify();
-                            return;
-                        }
-                        this.settings.mark_stock_market_credentials_changed();
-                        this.auto_save(cx);
-                    }
-                    if !widgets::telemetry::has_dpapi_secret(secret_key) {
-                        this.stock_market_secret_buffer.clear();
-                        this.stock_market_secret_selection = 0..0;
-                        this.stock_market_key_status = Some(loc::t("StockMarketDisconnected"));
-                        cx.notify();
-                    }
+                    // Staged only: the DPAPI file is removed by the footer Save.
+                    this.stock_market_secret_buffer.clear();
+                    this.stock_market_secret_selection = 0..0;
+                    this.settings.mark_stock_market_credentials_changed();
+                    this.stock_market_key_status = Some(loc::t("SettingsUnsavedChanges"));
+                    this.auto_save(cx);
                 }),
             ));
         let description = self

@@ -192,25 +192,9 @@ impl SettingsView {
                 loc::t("ThemePackDuplicate"),
                 cx.listener(move |this, _, win, cx| {
                     this.open_dropdown = None;
-                    let clone_name = loc::t_fmt("ThemeNewEditableName", &[&dup_title]);
-                    match theme_packs::create_theme_named(&clone_name, None, Some(&dup_id)) {
-                        Ok(cloned) => {
-                            this.theme_packs_cache = None;
-                            this.snapshot_theme_for_undo();
-                            this.settings.theme_pack = cloned.id.clone();
-                            this.custom_theme_name = cloned.display_name().to_owned();
-                            let len = this.custom_theme_name.encode_utf16().count();
-                            this.custom_theme_name_selection = len..len;
-                            this.theme_status = loc::t("ThemePackDuplicated");
-                            this.apply_theme_change(Some(win), cx);
-                            this.open_theme_studio(false, win, cx);
-                        }
-                        Err(err) => {
-                            this.theme_status =
-                                loc::t_fmt("ThemeCreationFailed", &[&localize_theme_error(&err)]);
-                            cx.notify();
-                        }
-                    }
+                    // A duplicate is only a draft until it is saved: no folder
+                    // is created and closing the studio keeps the old theme.
+                    this.open_theme_studio_for_copy(&dup_id, &dup_title, win, cx);
                 }),
             ));
 

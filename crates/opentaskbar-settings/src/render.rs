@@ -616,6 +616,9 @@ impl Render for SettingsView {
             self.clear_search();
         }
         if !theme_gallery && self.theme_studio_open {
+            // Leaving the gallery ends the session; keep the record from
+            // lingering as a Restore target.
+            self.end_theme_studio_session(true);
             self.theme_studio_open = false;
         }
         if theme_gallery {
@@ -819,7 +822,13 @@ impl Render for SettingsView {
                 icon_rail,
                 cx.listener(|this, _, _, cx| {
                     this.clear_search();
-                    this.theme_studio_open = false;
+                    if this.theme_studio_open {
+                        // Navigation ends the session instead of only hiding the
+                        // modal; the session record must not linger as a
+                        // Restore target that could be written to settings.
+                        this.end_theme_studio_session(true);
+                        this.theme_studio_open = false;
+                    }
                     this.page = SettingsPage::Dock;
                     this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
                     cx.notify();
