@@ -18,6 +18,12 @@
 //! In Microsoft Store builds (`--features store`), the undocumented `SetPropW(Shell_TrayWnd,
 //! "TaskbandHWND", ...)` redirection is compiled out and replaced with a clean no-op handle.
 //!
+//! While OpenTaskbar runs elevated (or its elevation cannot be confirmed), the tap is not
+//! installed at all: `TaskbandHWND` stays on Explorer's band, so a medium-integrity sender can
+//! never make the elevated dock relay pointer-shaped operands into Explorer. When the tap does
+//! run, only the observed `ITaskbarList` message range (`WM_USER + 50..=87`) is forwarded, and
+//! `SetOverlayIcon` additionally requires a live target window in `wParam`.
+//!
 //! Limitation: an app that created its `ITaskbarList` object before the tap installed keeps
 //! sending to the band address it captured at creation time, so the tap never sees those
 //! calls. The overlay appears once the app re-creates the object (typically after the app or
@@ -69,16 +75,19 @@ mod imp {
     use opentaskbar_core::wide;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    #[cfg(test)]
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
         DispatchMessageW, EnumChildWindows, GetClassNameW, GetMessageW, GetPropW, IsWindow, MSG,
         MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-        SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_APP, WM_CLOSE, WM_DESTROY, WM_USER,
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_CLOSE, WM_DESTROY, WM_USER,
         WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use super::OverlayIcon;
     use crate::icon_cache::{RawIcon, hicon_to_bgra};
+    use crate::win32_helpers::{ProcessElevation, process_elevation};
 
     const TASKBAND_PROP: &str = "TaskbandHWND";
     const TASKBAND_CLASS: &str = "MSTaskSwWClass";
@@ -89,9 +98,9 @@ mod imp {
     pub(super) const TEST_WM_USER: u32 = WM_USER;
     #[cfg(test)]
     pub(super) const TEST_WM_APP: u32 = WM_APP;
-    /// `ITaskbarList` messages observed so far span `WM_USER + 50..=87`; the filter range leaves
-    /// headroom so an elevated dock never blocks a newer call from a normal app.
-    const TASKBAR_LIST_MESSAGES: std::ops::RangeInclusive<u32> = WM_USER + 50..=WM_USER + 120;
+    /// `ITaskbarList` messages actually observed from Explorer interactions span
+    /// `WM_USER + 50..=87`. Nothing outside that observed set is forwarded.
+    const TASKBAR_LIST_MESSAGES: std::ops::RangeInclusive<u32> = WM_USER + 50..=WM_USER + 87;
     /// Bounds how long a forwarded call may wait on Explorer's band.
     const FORWARD_TIMEOUT_MS: u32 = 500;
 
@@ -152,8 +161,22 @@ mod imp {
     }
 
     /// `ITaskbarList` uses the private `WM_USER` range of Explorer's band class.
+    /// Kept inclusive of `WM_USER` itself for the long-standing range contract;
+    /// only [`is_forwardable_taskbar_message`] decides what is relayed.
     pub(super) fn is_taskbar_list_message(msg: u32) -> bool {
-        (WM_USER..WM_APP).contains(&msg)
+        (WM_USER..=*TASKBAR_LIST_MESSAGES.end()).contains(&msg)
+    }
+
+    /// Only the observed `ITaskbarList` call range is forwarded to Explorer.
+    fn is_forwardable_taskbar_message(msg: u32) -> bool {
+        TASKBAR_LIST_MESSAGES.contains(&msg)
+    }
+
+    /// `SetOverlayIcon` carries a live app window in `wParam`; reject a spoofed
+    /// or stale target instead of relaying pointer-shaped operands.
+    fn overlay_target_is_window(wparam: WPARAM) -> bool {
+        // SAFETY: `IsWindow` only validates a handle value.
+        wparam != 0 && unsafe { IsWindow(wparam as HWND) } != 0
     }
 
     /// The tray the tap is installed on and Explorer's band it forwards to.
@@ -198,6 +221,20 @@ mod imp {
         /// Starts the tap thread. `notify` runs on that thread whenever an overlay appears,
         /// changes or disappears; it must only post a repaint request to the dock.
         pub fn start(notify: fn()) -> Result<Self, String> {
+            // The tap relays arbitrary pointer-shaped operands from any sender
+            // into Explorer. An elevated dock must never be that relay: leave
+            // `TaskbandHWND` pointing at Explorer and do nothing. `Unknown`
+            // elevation is treated the same as elevated.
+            if process_elevation() != ProcessElevation::NotElevated {
+                opentaskbar_core::log::warn(
+                    "Overlay icon tap disabled while OpenTaskbar runs elevated \
+                     (or elevation is unknown); ITaskbarList messages stay with Explorer.",
+                );
+                return Ok(Self {
+                    hwnd: 0,
+                    thread: None,
+                });
+            }
             let (ready, started) = mpsc::channel();
             let thread = std::thread::Builder::new()
                 .name("opentaskbar-overlay-tap".into())
@@ -225,16 +262,18 @@ mod imp {
 
     impl Drop for OverlayIconTap {
         fn drop(&mut self) {
-            let mut shared = shared();
-            shared.notify = None;
-            shared.store = OverlayStore::default();
-            drop(shared);
-            // SAFETY: posting to the tap window; its thread uninstalls and destroys it on `WM_CLOSE`.
-            let posted = unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) } != 0;
-            if !posted {
-                // The tap thread may have exited without its `WM_CLOSE`; hand the
-                // property back ourselves so it never names the dead window.
-                uninstall_stale(self.hwnd);
+            if self.hwnd != 0 {
+                let mut shared = shared();
+                shared.notify = None;
+                shared.store = OverlayStore::default();
+                drop(shared);
+                // SAFETY: posting to the tap window; its thread uninstalls and destroys it on `WM_CLOSE`.
+                let posted = unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) } != 0;
+                if !posted {
+                    // The tap thread may have exited without its `WM_CLOSE`; hand the
+                    // property back ourselves so it never names the dead window.
+                    uninstall_stale(self.hwnd);
+                }
             }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -509,6 +548,12 @@ mod imp {
         if !is_taskbar_list_message(msg) {
             // SAFETY: default handling for our own window.
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
+        if !is_forwardable_taskbar_message(msg) {
+            return 0;
+        }
+        if msg == MSG_SET_OVERLAY_ICON && !overlay_target_is_window(wparam) {
+            return 0;
         }
         if let Some((target, hicon)) = overlay_change(msg, wparam, lparam) {
             record_overlay(target, hicon);
