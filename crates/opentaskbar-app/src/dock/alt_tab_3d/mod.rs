@@ -430,6 +430,7 @@ struct Session {
     windows: Vec<RunningWindow>,
     selected: usize,
     pressed_close: Option<(usize, u32)>,
+    pending_closes: Vec<((usize, u32), Instant)>,
     scene: Option<Scene>,
     revealed: bool,
     reveal_started: Option<Instant>,
@@ -497,6 +498,7 @@ impl Session {
             windows,
             selected,
             pressed_close: None,
+            pending_closes: Vec::new(),
             scene: None,
             revealed: false,
             reveal_started: None,
@@ -716,6 +718,26 @@ impl Session {
             }
             alive
         });
+        let mut close_unconfirmed = false;
+        self.pending_closes.retain(|&((hwnd, pid), deadline)| {
+            if !self
+                .windows
+                .iter()
+                .any(|window| window.hwnd == hwnd && window.pid == pid)
+            {
+                return false;
+            }
+            if now < deadline {
+                return true;
+            }
+            // A disabled owner commonly has a save or confirmation dialog.
+            // Leave that decision to the user and never issue a second close.
+            close_unconfirmed |= unsafe { IsWindowEnabled(hwnd as HWND) } != 0;
+            false
+        });
+        if close_unconfirmed {
+            super::tray::show_action_error(0, &i18n::t("WindowCloseStillOpen"));
+        }
         if removed.is_empty() {
             return Ok(false);
         }
@@ -803,10 +825,42 @@ impl Session {
             // The Desktop entry cannot be closed.
             return Ok(false);
         }
+        let key = (window.hwnd, window.pid);
+        if self
+            .pending_closes
+            .iter()
+            .any(|(pending, _)| *pending == key)
+        {
+            return Ok(false);
+        }
         if capture::live(window) {
             // Verified HWND/PID close: a recycled handle never receives WM_CLOSE.
-            if !tracker::close_window_verified(window.hwnd, window.pid) {
-                log::warn("Alt+Tab could not request the window to close.");
+            match tracker::request_window_close(window.hwnd, window.pid) {
+                Ok(()) => self
+                    .pending_closes
+                    .push((key, Instant::now() + Duration::from_secs(3))),
+                Err(tracker::WindowCloseRequestError::StaleWindow) => {}
+                Err(tracker::WindowCloseRequestError::MessageRejected(error)) => {
+                    log::warn(format!("Alt+Tab close message rejected (Win32 {error})."));
+                    let (hwnd, pid) = (window.hwnd, window.pid);
+                    let message = i18n::t("WindowCloseStillOpen");
+                    let worker_message = message.clone();
+                    // UI Automation can block on an external provider. Keep the switcher
+                    // responsive and leave the card in place until liveness confirms closure.
+                    if let Err(error) = thread::Builder::new()
+                        .name("alt-tab-window-close".into())
+                        .spawn(move || {
+                            if !crate::platform::win32_helpers::close_window_via_uia(hwnd, pid)
+                                && tracker::window_identity_matches(hwnd, pid)
+                            {
+                                super::tray::show_action_error(0, &worker_message);
+                            }
+                        })
+                    {
+                        log::warn(format!("Could not start Alt+Tab close worker: {error}"));
+                        super::tray::show_action_error(0, &message);
+                    }
+                }
             }
         }
         self.next_liveness = Instant::now();

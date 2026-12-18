@@ -155,6 +155,17 @@ impl DockState {
     /// `HSHELL_WINDOWACTIVATED` / `HSHELL_RUDEAPPACTIVATED`) for instant close detection,
     /// app attention blink, and auto-clear on focus.
     pub(crate) fn handle_shell_hook(&mut self, event: usize, target_hwnd: usize) {
+        if !self.is_secondary
+            && matches!(
+                event,
+                HSHELL_WINDOWCREATED_CODE
+                    | HSHELL_WINDOWDESTROYED_CODE
+                    | HSHELL_WINDOWACTIVATED_CODE
+                    | HSHELL_RUDEAPPACTIVATED_CODE
+            )
+        {
+            crate::dock::run::relay_shell_window_event(self.hwnd, event, target_hwnd);
+        }
         if target_hwnd == 0
             && !matches!(
                 event,
@@ -223,6 +234,7 @@ impl DockState {
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {
+                self.log_monitor_geometry("activation");
                 let launcher_active =
                     crate::platform::launcher_compat::is_launcher_hwnd(target_hwnd as HWND)
                         || crate::platform::launcher_compat::is_launcher_foreground();

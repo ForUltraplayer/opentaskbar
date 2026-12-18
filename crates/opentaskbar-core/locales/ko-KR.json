@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "모든 화면",
+    "WindowCloseStillOpen": "창이 아직 열려 있습니다. 앱에 확인 또는 추가 권한이 필요할 수 있습니다.",
     "AltTabScopeCurrentMonitor": "이 화면만",
     "StepperDecrease": "감소",
     "StepperIncrease": "증가",

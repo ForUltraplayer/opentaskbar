@@ -1055,9 +1055,37 @@ fn identity_matches(hwnd_val: usize, pid: u32) -> bool {
     current == pid
 }
 
+/// Checks whether a captured window still belongs to the expected process.
+pub fn window_identity_matches(hwnd_val: usize, pid: u32) -> bool {
+    identity_matches(hwnd_val, pid)
+}
+
 /// Requests a graceful close only when the HWND still belongs to the captured process.
 pub fn close_window_verified(hwnd_val: usize, pid: u32) -> bool {
-    identity_matches(hwnd_val, pid) && close_window(hwnd_val)
+    request_window_close(hwnd_val, pid).is_ok()
+}
+
+#[derive(Debug)]
+pub enum WindowCloseRequestError {
+    StaleWindow,
+    MessageRejected(u32),
+}
+
+/// Preserve the Win32 error so callers can distinguish a rejected message
+/// (including UIPI access denial) from a stale window identity.
+pub fn request_window_close(hwnd_val: usize, pid: u32) -> Result<(), WindowCloseRequestError> {
+    if !identity_matches(hwnd_val, pid) {
+        return Err(WindowCloseRequestError::StaleWindow);
+    }
+    // SAFETY: WM_CLOSE has no pointer parameters and is posted asynchronously
+    // to the HWND whose process identity was just checked.
+    if unsafe { PostMessageW(hwnd_val as HWND, WM_CLOSE, 0, 0) } == 0 {
+        // SAFETY: read the thread's error immediately after PostMessageW.
+        return Err(WindowCloseRequestError::MessageRejected(unsafe {
+            windows_sys::Win32::Foundation::GetLastError()
+        }));
+    }
+    Ok(())
 }
 
 /// Terminates the captured process only when the HWND still belongs to it and its image path

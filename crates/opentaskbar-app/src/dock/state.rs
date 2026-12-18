@@ -1066,6 +1066,8 @@ pub struct DockState {
     pub(crate) slots: Vec<DockSlot>,
     /// Window snapshot from the last async `sync_slots` call, reused by auto-hide overlap checks.
     pub(crate) running_windows: Vec<RunningWindow>,
+    /// Stable, unfiltered inventory. Each dock projects its own monitor scope from it.
+    pub(crate) window_inventory: Vec<RunningWindow>,
     /// Raw previous enumeration pass, used to ignore one-pass window flaps.
     pub(crate) window_snapshot_previous: Vec<RunningWindow>,
     /// Worker replies to `enumerate_windows_async`; the UI thread only drains them.
@@ -1092,6 +1094,8 @@ pub struct DockState {
     pub(crate) appbar_recovery_attempts: u8,
     /// Last per-monitor AppBar `(edge, rect)` committed for this dock so
     /// unrelated settings reloads do not spam redundant `SHAppBarMessage` calls.
+    /// Last successfully submitted request, used to avoid repeating a reservation
+    /// when Explorer adjusts the assigned rectangle. The assigned rect is logged separately.
     pub(crate) last_monitor_appbar: Option<(u32, RECT)>,
     pub(crate) dcomp: DcompEngine,
     pub(crate) spatial_glass: Option<design::spatial_glass::SpatialGlassHost>,
@@ -1443,6 +1447,7 @@ impl DockState {
         pins: Vec<PinnedApp>,
         initial_slots: Vec<DockSlot>,
         initial_running: Vec<RunningWindow>,
+        initial_inventory: Vec<RunningWindow>,
         initial_rect: (i32, i32, i32, i32),
         is_secondary: bool,
         light_strip: bool,
@@ -1793,7 +1798,8 @@ impl DockState {
             pins,
             slots: initial_slots,
             running_windows: initial_running.clone(),
-            window_snapshot_previous: initial_running,
+            window_inventory: initial_inventory.clone(),
+            window_snapshot_previous: initial_inventory,
             window_snapshot_rx: None,
             window_snapshot_in_flight: false,
             window_snapshot_dirty: false,

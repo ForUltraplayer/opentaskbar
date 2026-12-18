@@ -493,7 +493,8 @@ fn execute_shell_target(
     args: Option<&str>,
     monitor_point: Option<(i32, i32)>,
 ) -> Result<(), u32> {
-    let launch_hooks = monitor_point.and_then(|_| install_launch_window_events());
+    let launch_hooks = monitor_point
+        .and_then(|_| install_launch_window_events(apps_folder_id(target).map(str::to_owned)));
     let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let params = args.map(|args| args.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let path = Path::new(target);
@@ -553,22 +554,35 @@ fn execute_shell_target(
         return Err(error);
     }
     if let (Some(point), Some(hooks)) = (monitor_point, launch_hooks) {
-        let pid = unsafe { GetProcessId(info.hProcess) };
-        if pid != 0 {
+        let pid = if info.hProcess.is_null() {
+            0
+        } else {
+            unsafe { GetProcessId(info.hProcess) }
+        };
+        let packaged = apps_folder_id(target).is_some();
+        if pid != 0 || packaged {
             LAUNCH_WINDOW_WATCH.with(|slot| {
                 if let Some(watch) = slot.borrow_mut().as_mut() {
                     watch.pid = pid;
+                    watch.ready = true;
                     for (event_pid, event, hwnd, rect) in std::mem::take(&mut watch.early_events) {
-                        if event_pid == pid {
-                            observe_launch_window(watch, event, hwnd, rect);
+                        if packaged || event_pid == pid {
+                            observe_launch_window(watch, event_pid, event, hwnd, rect);
                         }
                     }
                 }
             });
-            pump_launch_window_events(info.hProcess, hooks);
+            pump_launch_window_events(
+                if packaged {
+                    std::ptr::null_mut()
+                } else {
+                    info.hProcess
+                },
+                hooks,
+            );
             let watch = LAUNCH_WINDOW_WATCH.with(|slot| slot.borrow_mut().take());
             if let Some(watch) = watch {
-                place_new_process_window(pid, point, &watch);
+                place_new_process_window(point, &watch);
             }
         } else {
             finish_launch_window_events(hooks);
@@ -609,11 +623,27 @@ fn snapshot_top_level_windows() -> Vec<usize> {
 
 struct LaunchWindowWatch {
     pid: u32,
+    ready: bool,
+    aumid: Option<String>,
     baseline: Vec<usize>,
     early_events: Vec<(u32, u32, usize, Option<RECT>)>,
-    candidate: Option<usize>,
+    candidate: Option<(usize, u32)>,
     candidate_rect: Option<RECT>,
     user_moved: bool,
+}
+
+fn window_matches_aumid(hwnd: usize, expected: &str) -> bool {
+    // Packaged apps may be hosted by a different process than ShellExecute's
+    // broker. Match the window's Shell identity before considering placement.
+    unsafe {
+        let Ok(store): windows::core::Result<IPropertyStore> =
+            SHGetPropertyStoreForWindow(HWND(hwnd as *mut _))
+        else {
+            return false;
+        };
+        read_prop_string(&store, &PKEY_APPUSERMODEL_ID)
+            .is_some_and(|id| id.eq_ignore_ascii_case(expected))
+    }
 }
 
 thread_local! {
@@ -632,6 +662,19 @@ unsafe extern "system" fn launch_window_event(
     if hwnd.is_null() || object_id != OBJID_WINDOW || child_id != CHILDID_SELF as i32 {
         return;
     }
+    // Shell property access can pump COM messages. Do not hold the watch's
+    // RefCell borrow across it.
+    let expected = LAUNCH_WINDOW_WATCH.with(|slot| {
+        let slot = slot.borrow();
+        let watch = slot.as_ref()?;
+        (!watch.baseline.contains(&(hwnd as usize))).then(|| watch.aumid.clone())
+    });
+    let Some(expected) = expected else { return };
+    if let Some(expected) = expected.as_deref()
+        && !window_matches_aumid(hwnd as usize, expected)
+    {
+        return;
+    }
     LAUNCH_WINDOW_WATCH.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(watch) = slot.as_mut() else {
@@ -640,7 +683,7 @@ unsafe extern "system" fn launch_window_event(
         let mut pid = 0u32;
         // SAFETY: Win32 validates the event HWND and writes the owning PID.
         if unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) } == 0
-            || (watch.pid != 0 && pid != watch.pid)
+            || (watch.ready && watch.aumid.is_none() && pid != watch.pid)
             || watch.baseline.contains(&(hwnd as usize))
         {
             return;
@@ -660,19 +703,20 @@ unsafe extern "system" fn launch_window_event(
         } else {
             return;
         };
-        if watch.pid == 0 {
+        if !watch.ready {
             // ShellExecute can pump messages before returning the process ID.
             if watch.early_events.len() < 64 {
                 watch.early_events.push((pid, event, hwnd as usize, rect));
             }
         } else {
-            observe_launch_window(watch, event, hwnd as usize, rect);
+            observe_launch_window(watch, pid, event, hwnd as usize, rect);
         }
     });
 }
 
 fn observe_launch_window(
     watch: &mut LaunchWindowWatch,
+    pid: u32,
     event: u32,
     hwnd: usize,
     rect: Option<RECT>,
@@ -681,12 +725,12 @@ fn observe_launch_window(
         // Never override a window that the user or application started moving.
         watch.user_moved = true;
     } else if event == EVENT_OBJECT_SHOW && watch.candidate.is_none() && rect.is_some() {
-        watch.candidate = Some(hwnd);
+        watch.candidate = Some((hwnd, pid));
         watch.candidate_rect = rect;
     }
 }
 
-fn install_launch_window_events() -> Option<(HWINEVENTHOOK, HWINEVENTHOOK)> {
+fn install_launch_window_events(aumid: Option<String>) -> Option<(HWINEVENTHOOK, HWINEVENTHOOK)> {
     let baseline = snapshot_top_level_windows();
     let mut message = MSG::default();
     // Force a message queue before registering out-of-context WinEvent hooks.
@@ -735,6 +779,8 @@ fn install_launch_window_events() -> Option<(HWINEVENTHOOK, HWINEVENTHOOK)> {
     LAUNCH_WINDOW_WATCH.with(|slot| {
         *slot.borrow_mut() = Some(LaunchWindowWatch {
             pid: 0,
+            ready: false,
+            aumid,
             baseline,
             early_events: Vec::new(),
             candidate: None,
@@ -757,7 +803,10 @@ fn pump_launch_window_events(
     hooks: (HWINEVENTHOOK, HWINEVENTHOOK),
 ) {
     let mut message = MSG::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+    // Brokered activation can outlive the process handle returned by Shell.
+    // The wait is event driven and stops immediately on a matching window.
+    let timeout_ms = if process.is_null() { 2_000 } else { 750 };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     let pending = || {
         LAUNCH_WINDOW_WATCH.with(|slot| {
             slot.borrow()
@@ -772,12 +821,14 @@ fn pump_launch_window_events(
             break;
         }
         let handles = [process];
-        let result =
-            unsafe { MsgWaitForMultipleObjects(1, handles.as_ptr(), 0, remaining_ms, QS_ALLINPUT) };
-        if result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT {
+        let count = u32::from(!process.is_null());
+        let result = unsafe {
+            MsgWaitForMultipleObjects(count, handles.as_ptr(), 0, remaining_ms, QS_ALLINPUT)
+        };
+        if (count != 0 && result == WAIT_OBJECT_0) || result == WAIT_TIMEOUT {
             break;
         }
-        if result != WAIT_OBJECT_0 + 1 {
+        if result != WAIT_OBJECT_0 + count {
             break;
         }
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
@@ -794,17 +845,22 @@ fn pump_launch_window_events(
     finish_launch_window_events(hooks);
 }
 
-/// Moves only a newly-created, visible top-level window for the process
-/// returned by ShellExecuteEx. The Shell monitor hint remains the first choice.
-/// This bounded WinEvent fallback is intentionally process-scoped and skips
-/// existing HWNDs, so it cannot relocate a normal single-instance activation.
-fn place_new_process_window(pid: u32, point: (i32, i32), watch: &LaunchWindowWatch) {
+/// Moves only a newly observed top-level window matching the launched process
+/// or Shell identity. Existing HWNDs and windows moved by the user are skipped.
+fn place_new_process_window(point: (i32, i32), watch: &LaunchWindowWatch) {
     if watch.user_moved {
         return;
     }
-    let Some(hwnd) = watch.candidate else {
+    let Some((hwnd, pid)) = watch.candidate else {
         return;
     };
+    if watch
+        .aumid
+        .as_deref()
+        .is_some_and(|id| !window_matches_aumid(hwnd, id))
+    {
+        return;
+    }
     let mut current_pid = 0u32;
     // SAFETY: the hook supplied this HWND, but it may have been destroyed or
     // recycled after the callback, so revalidate its current owner.

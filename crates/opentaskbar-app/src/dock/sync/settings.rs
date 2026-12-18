@@ -546,10 +546,73 @@ impl DockState {
         }
     }
 
-    /// Resizes the per-monitor `AppBar` of every owner that reserves its own
-    /// edge (mirror dock, main dock on a target display, secondary light
-    /// strip) so the work area follows the dock's current edge and thickness
-    /// without a restart.
+    /// Capture physical geometry only when verbose logging is explicitly enabled.
+    /// Called on shell transitions, never from the render or polling path.
+    pub(crate) fn log_monitor_geometry(&self, phase: &str) {
+        if std::env::var_os("OT_VERBOSE_LOG").is_none_or(|value| value != "1") {
+            return;
+        }
+        use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowRect, IsZoomed,
+        };
+
+        let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        let mut monitor = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the monitor and window handles are queried into local output buffers.
+        let monitor_info = unsafe { GetMonitorInfoW(self.monitor.handle as _, &raw mut monitor) };
+        let mut dock = RECT::default();
+        let dock_rect =
+            (unsafe { GetWindowRect(self.hwnd as _, &raw mut dock) } != 0).then_some(rect(dock));
+        let foreground = unsafe { GetForegroundWindow() };
+        let maximized = !foreground.is_null()
+            && unsafe { IsZoomed(foreground) } != 0
+            && unsafe { MonitorFromWindow(foreground, 0) } as usize == self.monitor.handle;
+        if phase == "activation" && !maximized {
+            return;
+        }
+        let dwm_bounds = |hwnd| {
+            let mut bounds = RECT::default();
+            // SAFETY: DWM writes a RECT into the correctly sized output buffer.
+            let status = unsafe {
+                DwmGetWindowAttribute(
+                    windows::Win32::Foundation::HWND(hwnd as _),
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    (&raw mut bounds).cast(),
+                    std::mem::size_of::<RECT>() as u32,
+                )
+            };
+            status.is_ok().then_some(rect(bounds))
+        };
+        let dock_frame = dwm_bounds(self.hwnd as windows_sys::Win32::Foundation::HWND);
+        let frame = maximized.then(|| dwm_bounds(foreground)).flatten();
+        let pill = self
+            .visible_pill_screen_rect()
+            .map(|r| (r.left, r.top, r.right, r.bottom));
+        opentaskbar_core::log::debug(format!(
+            "MonitorGeometry phase={phase} monitor={:#x} dpi={} bounds={:?} work={:?} dock={dock_rect:?} dock_frame={dock_frame:?} pill={pill:?} maximized_frame={frame:?} height_dips={:?} top_gap_dips={:?} bottom_gap_dips={:?} appbar={}",
+            self.monitor.handle,
+            self.dpi,
+            (
+                self.monitor.left,
+                self.monitor.top,
+                self.monitor.right,
+                self.monitor.bottom
+            ),
+            (monitor_info != 0).then_some(rect(monitor.rcWork)),
+            self.effective.height_dips,
+            self.effective.top_gap_dips,
+            self.effective.bottom_gap_dips,
+            self.appbar_reason,
+        ));
+    }
+
+    /// Resize each monitor's reservation when its dock geometry changes.
     fn sync_monitor_appbar(&mut self, strip_px: i32) {
         if !self.appbar_registered
             || !is_monitor_appbar_reason(self.appbar_reason)
@@ -602,6 +665,7 @@ impl DockState {
         if committed.is_some() {
             self.last_monitor_appbar = Some((edge, requested));
         }
+        self.log_monitor_geometry("appbar-update");
     }
 }
 

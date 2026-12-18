@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "Tüm ekranlar",
+    "WindowCloseStillOpen": "Pencere hâlâ açık. Uygulama onay veya ek izin gerektiriyor olabilir.",
     "AltTabScopeCurrentMonitor": "Yalnızca bu ekran",
     "StepperDecrease": "Azalt",
     "StepperIncrease": "Artır",

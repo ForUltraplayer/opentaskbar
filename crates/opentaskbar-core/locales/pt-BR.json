@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "Todas as telas",
+    "WindowCloseStillOpen": "A janela ainda está aberta. O aplicativo pode exigir confirmação ou permissões adicionais.",
     "AltTabScopeCurrentMonitor": "Somente esta tela",
     "StepperDecrease": "Diminuir",
     "StepperIncrease": "Aumentar",

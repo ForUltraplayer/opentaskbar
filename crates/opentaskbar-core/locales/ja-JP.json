@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "すべての画面",
+    "WindowCloseStillOpen": "ウィンドウはまだ開いています。アプリの確認操作または追加の権限が必要な可能性があります。",
     "AltTabScopeCurrentMonitor": "この画面のみ",
     "StepperDecrease": "減らす",
     "StepperIncrease": "増やす",

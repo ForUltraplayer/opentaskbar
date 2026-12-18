@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "Усі екрани",
+    "WindowCloseStillOpen": "Вікно досі відкрите. Застосунок може потребувати підтвердження або додаткових дозволів.",
     "AltTabScopeCurrentMonitor": "Лише цей екран",
     "StepperDecrease": "Зменшити",
     "StepperIncrease": "Збільшити",

@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "所有屏幕",
+    "WindowCloseStillOpen": "窗口仍然打开。应用可能需要确认或其他权限。",
     "AltTabScopeCurrentMonitor": "仅此屏幕",
     "StepperDecrease": "减少",
     "StepperIncrease": "增加",

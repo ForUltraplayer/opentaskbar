@@ -265,14 +265,14 @@ impl DockState {
                 Ok(windows) => {
                     snapshot_received = true;
                     let stable = stabilize_window_snapshot(
-                        &self.running_windows,
+                        &self.window_inventory,
                         &self.window_snapshot_previous,
                         &windows,
                         tracked_window_is_live,
                     );
-                    self.running_windows = if animate_closes {
+                    self.window_inventory = if animate_closes {
                         keep_graced_windows(
-                            &self.running_windows,
+                            &self.window_inventory,
                             stable,
                             &self.window_hidden_since,
                             now,
@@ -297,16 +297,35 @@ impl DockState {
         let mut pruned_closed = false;
         if animate_closes {
             pruned_closed = prune_hidden_windows(
-                &mut self.running_windows,
+                &mut self.window_inventory,
                 &mut self.window_hidden_since,
                 now,
                 |window| tracked_window_is_alive(window.hwnd, window.pid),
                 tracked_window_is_visible,
             );
+        } else {
+            // A frozen reconcile neither prunes nor ages the grace windows.
+            self.window_hidden_since.clear();
+        }
+        // Never feed a monitor-filtered projection back into snapshot stabilization.
+        // A moved window must remain available to every dock's scope calculation.
+        self.running_windows.clone_from(&self.window_inventory);
+        if self.light_strip {
+            self.running_windows.clear();
+        } else if layout::monitor_local_apps(&self.settings, self.all_monitors.len()) {
+            let monitor_handle = self.monitor.handle;
+            self.running_windows
+                .retain(|window| win32::is_window_on_monitor(window.hwnd, monitor_handle));
+        }
+        if self.settings.current_desktop_only {
+            self.running_windows
+                .retain(|window| tracker::is_on_current_desktop(window.hwnd));
+        }
+        if animate_closes {
             let aggregate = layout::aggregate_by_executable_path(&self.settings);
             let pruned_alive = tracked.iter().filter(|old| {
                 !self
-                    .running_windows
+                    .window_inventory
                     .iter()
                     .any(|window| window.hwnd == old.hwnd)
                     && tracked_window_is_alive(old.hwnd, old.pid)
@@ -316,9 +335,6 @@ impl DockState {
                 pruned_alive.map(|old| running_group_key(old, aggregate)),
                 now,
             );
-        } else {
-            // A frozen reconcile neither prunes nor ages the grace windows.
-            self.window_hidden_since.clear();
         }
         let urgent_snapshot = self.window_snapshot_dirty || pruned_closed;
         if !self.window_snapshot_in_flight
@@ -339,24 +355,6 @@ impl DockState {
         if snapshot_received {
             self.start_pending_show_desktop_after_snapshot();
         }
-        if self.light_strip {
-            // A shelf strip reserves space and hosts shell buttons only.
-            self.running_windows.clear();
-        } else if layout::monitor_local_apps(&self.settings, self.all_monitors.len()) {
-            let monitor_handle = self.monitor.handle;
-            self.running_windows
-                .retain(|window| win32::is_window_on_monitor(window.hwnd, monitor_handle));
-        }
-        if self.settings.current_desktop_only {
-            self.running_windows
-                .retain(|window| tracker::is_on_current_desktop(window.hwnd));
-        }
-        // Forget windows the filters above dropped for reasons other than closing.
-        self.window_hidden_since.retain(|hwnd, _| {
-            self.running_windows
-                .iter()
-                .any(|window| window.hwnd == *hwnd)
-        });
         // A worker snapshot may have been captured before the latest activation.
         // Read the live HWND on every reconciliation, even when reusing the cache.
         // SAFETY: GetForegroundWindow only reads the current foreground HWND.

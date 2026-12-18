@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "Todas las pantallas",
+    "WindowCloseStillOpen": "La ventana sigue abierta. Es posible que la aplicación requiera confirmación o permisos adicionales.",
     "AltTabScopeCurrentMonitor": "Solo esta pantalla",
     "StepperDecrease": "Disminuir",
     "StepperIncrease": "Aumentar",
@@ -347,7 +348,7 @@
     "BluetoothTypePhone": "Teléfono",
     "BluetoothTypeDevice": "Dispositivo Bluetooth",
     "ContentAlignment": "Alineación del contenido",
-    "ContentAlignmentDescription": "Coloca apps y widgets dentro de una barra del dock a ancho completo.",
+    "ContentAlignmentDescription": "Distribuye las aplicaciones y los widgets a lo largo de toda la barra del dock.",
     "RecycleBin": "Papelera de reciclaje",
     "EmptyRecycleBin": "Vaciar Papelera de reciclaje",
     "StackEmpty": "Esta carpeta está vacía.",

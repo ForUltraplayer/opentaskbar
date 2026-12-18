@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "Alle schermen",
+    "WindowCloseStillOpen": "Het venster is nog open. De toepassing heeft mogelijk bevestiging of extra rechten nodig.",
     "AltTabScopeCurrentMonitor": "Alleen dit scherm",
     "StepperDecrease": "Verlagen",
     "StepperIncrease": "Verhogen",

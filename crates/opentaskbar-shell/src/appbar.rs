@@ -435,6 +435,15 @@ pub fn set_and_verify_state(state: u32, reason: &str) -> bool {
     verified
 }
 
+fn log_reservation_rects(reason: &str, requested: RECT, committed: Option<RECT>) {
+    let coordinates = |rect: RECT| (rect.left, rect.top, rect.right, rect.bottom);
+    log::debug(format!(
+        "AppBarReservation reason={reason} requested={:?} committed={:?}",
+        coordinates(requested),
+        committed.map(coordinates),
+    ));
+}
+
 /// Runs the two-step reservation protocol and returns the rectangle Explorer
 /// actually assigned. `pin_edge = true` pins the QUERYPOS result to the
 /// requested edge before SETPOS (the reference `PositionAdjustment` callback).
@@ -460,7 +469,9 @@ pub fn set_position(
         data.rc = pin_rect_to_edge(data.rc, edge, requested);
     }
     let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
-    (committed != 0).then_some(data.rc)
+    let assigned = (committed != 0).then_some(data.rc);
+    log_reservation_rects(reason, requested, assigned);
+    assigned
 }
 
 /// Edge-pinning wrapper used for the secondary dock shelf and vertical docks.
@@ -517,7 +528,9 @@ pub fn set_position_bottom_exact(hwnd: usize, requested: RECT, reason: &str) -> 
         bottom,
     });
     let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
-    (committed != 0).then_some(data.rc)
+    let assigned = (committed != 0).then_some(data.rc);
+    log_reservation_rects(reason, requested, assigned);
+    assigned
 }
 
 pub fn register(hwnd: usize, callback_message: u32, reason: &str) -> usize {

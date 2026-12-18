@@ -210,6 +210,7 @@
   },
   "other": {
     "AltTabScopeAllMonitors": "Alle Bildschirme",
+    "WindowCloseStillOpen": "Das Fenster ist noch geöffnet. Die Anwendung benötigt möglicherweise eine Bestätigung oder zusätzliche Berechtigungen.",
     "AltTabScopeCurrentMonitor": "Nur dieser Bildschirm",
     "StepperDecrease": "Verringern",
     "StepperIncrease": "Erhöhen",

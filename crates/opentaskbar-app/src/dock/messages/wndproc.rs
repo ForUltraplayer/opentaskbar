@@ -815,6 +815,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_APP_SHELL_WINDOW_EVENT => {
+            state.handle_shell_hook(wparam, lparam as usize);
+            0
+        }
         WM_APP_WINDOW_MOVED => {
             if !state.is_suspended() && !state.light_strip {
                 state.window_snapshot_dirty = true;

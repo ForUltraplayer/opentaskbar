@@ -177,6 +177,25 @@ pub(crate) const WM_APP_SHELL_RESTARTED: u32 = WM_APP + 0x36;
 /// The Show Desktop edge strip routes clicks back to its owning dock so the
 /// existing Genie engine can animate the operation on the UI thread.
 pub(crate) const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 0x37;
+pub(crate) const WM_APP_SHELL_WINDOW_EVENT: u32 = WM_APP + 0x38;
+
+/// Only the main dock registers the shell hook. Relay window lifecycle events
+/// so secondary docks run the same creation follow-ups and reconciliation.
+pub(crate) fn relay_shell_window_event(owner: usize, event: usize, hwnd: usize) {
+    DOCK_HWNDS.with(|list| {
+        for &dock in list.borrow().iter().filter(|&&dock| dock != owner) {
+            // SAFETY: the message carries values only, with no borrowed pointers.
+            unsafe {
+                PostMessageW(
+                    dock as HWND,
+                    WM_APP_SHELL_WINDOW_EVENT,
+                    event,
+                    hwnd as isize,
+                )
+            };
+        }
+    });
+}
 
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -2056,7 +2075,8 @@ pub fn run(mut settings: DockSettings) {
 
         let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
         let initial_pins = load_effective_pins(&settings);
-        let mut initial_running = tracker::enumerate_windows();
+        let initial_inventory = tracker::enumerate_windows();
+        let mut initial_running = initial_inventory.clone();
         if settings.current_desktop_only {
             initial_running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
@@ -2175,6 +2195,7 @@ pub fn run(mut settings: DockSettings) {
                 initial_pins.clone(),
                 dock_slots,
                 dock_running,
+                initial_inventory.clone(),
                 rect,
                 !is_main,
                 light_strip,
@@ -2285,6 +2306,7 @@ pub fn run(mut settings: DockSettings) {
                         }
                     }
                     state.power_notify = power_notify;
+                    state.log_monitor_geometry("startup");
                     state.shell_hook_registered = is_main;
                     if is_main {
                         state.volume_watcher = crate::platform::volume_watch::VolumeWatcher::start(
