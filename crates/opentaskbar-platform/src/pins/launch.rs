@@ -1,5 +1,6 @@
 #![allow(clippy::borrow_as_ptr)]
 #![allow(clippy::redundant_closure_for_method_calls)]
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -13,13 +14,28 @@ use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
 use windows::core::w;
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, POINT};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-use windows_sys::Win32::UI::Shell::{
-    SEE_MASK_HMONITOR, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0, ShellExecuteExW,
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, GetLastError, POINT, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+};
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::GetProcessId;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_HMONITOR, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    SHELLEXECUTEINFOW_0, ShellExecuteExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_MOVESIZESTART, EnumWindows,
+    GA_ROOT, GUI_INMOVESIZE, GUITHREADINFO, GWL_EXSTYLE, GetAncestor, GetGUIThreadInfo,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MSG,
+    MsgWaitForMultipleObjects, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
 
 use super::{
     APPS_FOLDER_PREFIX, EXPLORER_AUMID, PKEY_APPUSERMODEL_ID, apps_folder_id, is_apps_folder_app,
@@ -477,6 +493,7 @@ fn execute_shell_target(
     args: Option<&str>,
     monitor_point: Option<(i32, i32)>,
 ) -> Result<(), u32> {
+    let launch_hooks = monitor_point.and_then(|_| install_launch_window_events());
     let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let params = args.map(|args| args.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let path = Path::new(target);
@@ -504,6 +521,7 @@ fn execute_shell_target(
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The worker has no message loop and exits as soon as the shell hands off the launch.
         fMask: SEE_MASK_NOASYNC
+            | SEE_MASK_NOCLOSEPROCESS
             | if monitor.is_null() {
                 0
             } else {
@@ -525,13 +543,350 @@ fn execute_shell_target(
         nShow: SW_SHOWNORMAL,
         ..Default::default()
     };
-    // SAFETY: All pointers refer to live, null-terminated strings. No process handle is requested.
-    unsafe {
-        if ShellExecuteExW(&mut info) == 0 {
-            return Err(GetLastError());
+    // SAFETY: All pointers refer to live, null-terminated strings.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let error = unsafe { GetLastError() };
+        if let Some(hooks) = launch_hooks {
+            finish_launch_window_events(hooks);
+            LAUNCH_WINDOW_WATCH.with(|slot| *slot.borrow_mut() = None);
+        }
+        return Err(error);
+    }
+    if let (Some(point), Some(hooks)) = (monitor_point, launch_hooks) {
+        let pid = unsafe { GetProcessId(info.hProcess) };
+        if pid != 0 {
+            LAUNCH_WINDOW_WATCH.with(|slot| {
+                if let Some(watch) = slot.borrow_mut().as_mut() {
+                    watch.pid = pid;
+                    for (event_pid, event, hwnd, rect) in std::mem::take(&mut watch.early_events) {
+                        if event_pid == pid {
+                            observe_launch_window(watch, event, hwnd, rect);
+                        }
+                    }
+                }
+            });
+            pump_launch_window_events(info.hProcess, hooks);
+            let watch = LAUNCH_WINDOW_WATCH.with(|slot| slot.borrow_mut().take());
+            if let Some(watch) = watch {
+                place_new_process_window(pid, point, &watch);
+            }
+        } else {
+            finish_launch_window_events(hooks);
+            LAUNCH_WINDOW_WATCH.with(|slot| *slot.borrow_mut() = None);
         }
     }
+    if !info.hProcess.is_null() {
+        // SAFETY: ShellExecuteExW returned the requested process handle and no
+        // other code owns it. The fallback has finished using it above.
+        unsafe { CloseHandle(info.hProcess) };
+    }
     Ok(())
+}
+
+/// Captures top-level HWNDs before a launch so a single-instance application
+/// that merely activates an existing window is never moved by the fallback.
+fn snapshot_top_level_windows() -> Vec<usize> {
+    unsafe extern "system" fn collect(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        data: isize,
+    ) -> i32 {
+        // SAFETY: EnumWindows invokes the callback synchronously while the
+        // vector pointer remains valid on the launch worker stack.
+        unsafe {
+            let windows = &mut *(data as *mut Vec<usize>);
+            if IsWindow(hwnd) != 0 {
+                windows.push(hwnd as usize);
+            }
+        }
+        1
+    }
+
+    let mut windows = Vec::new();
+    // SAFETY: `windows` outlives the synchronous enumeration callback.
+    unsafe { EnumWindows(Some(collect), std::ptr::from_mut(&mut windows) as isize) };
+    windows
+}
+
+struct LaunchWindowWatch {
+    pid: u32,
+    baseline: Vec<usize>,
+    early_events: Vec<(u32, u32, usize, Option<RECT>)>,
+    candidate: Option<usize>,
+    candidate_rect: Option<RECT>,
+    user_moved: bool,
+}
+
+thread_local! {
+    static LAUNCH_WINDOW_WATCH: RefCell<Option<LaunchWindowWatch>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn launch_window_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    object_id: i32,
+    child_id: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if hwnd.is_null() || object_id != OBJID_WINDOW || child_id != CHILDID_SELF as i32 {
+        return;
+    }
+    LAUNCH_WINDOW_WATCH.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(watch) = slot.as_mut() else {
+            return;
+        };
+        let mut pid = 0u32;
+        // SAFETY: Win32 validates the event HWND and writes the owning PID.
+        if unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) } == 0
+            || (watch.pid != 0 && pid != watch.pid)
+            || watch.baseline.contains(&(hwnd as usize))
+        {
+            return;
+        }
+        let rect = if event == EVENT_OBJECT_SHOW {
+            if unsafe { IsWindowVisible(hwnd) == 0 || GetAncestor(hwnd, GA_ROOT) != hwnd } {
+                return;
+            }
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            if style & WS_EX_APPWINDOW == 0 && style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
+                return;
+            }
+            let mut rect = RECT::default();
+            (unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0).then_some(rect)
+        } else if event == EVENT_SYSTEM_MOVESIZESTART {
+            None
+        } else {
+            return;
+        };
+        if watch.pid == 0 {
+            // ShellExecute can pump messages before returning the process ID.
+            if watch.early_events.len() < 64 {
+                watch.early_events.push((pid, event, hwnd as usize, rect));
+            }
+        } else {
+            observe_launch_window(watch, event, hwnd as usize, rect);
+        }
+    });
+}
+
+fn observe_launch_window(
+    watch: &mut LaunchWindowWatch,
+    event: u32,
+    hwnd: usize,
+    rect: Option<RECT>,
+) {
+    if event == EVENT_SYSTEM_MOVESIZESTART {
+        // Never override a window that the user or application started moving.
+        watch.user_moved = true;
+    } else if event == EVENT_OBJECT_SHOW && watch.candidate.is_none() && rect.is_some() {
+        watch.candidate = Some(hwnd);
+        watch.candidate_rect = rect;
+    }
+}
+
+fn install_launch_window_events() -> Option<(HWINEVENTHOOK, HWINEVENTHOOK)> {
+    let baseline = snapshot_top_level_windows();
+    let mut message = MSG::default();
+    // Force a message queue before registering out-of-context WinEvent hooks.
+    unsafe {
+        PeekMessageW(
+            &raw mut message,
+            std::ptr::null_mut(),
+            WM_USER,
+            WM_USER,
+            PM_NOREMOVE,
+        );
+    }
+    let show_hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            std::ptr::null_mut(),
+            Some(launch_window_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    let move_hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZESTART,
+            EVENT_SYSTEM_MOVESIZESTART,
+            std::ptr::null_mut(),
+            Some(launch_window_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if show_hook.is_null() || move_hook.is_null() {
+        if !show_hook.is_null() {
+            unsafe { UnhookWinEvent(show_hook) };
+        }
+        if !move_hook.is_null() {
+            unsafe { UnhookWinEvent(move_hook) };
+        }
+        log::debug("Launch monitor fallback could not install WinEvent hooks.");
+        return None;
+    }
+
+    LAUNCH_WINDOW_WATCH.with(|slot| {
+        *slot.borrow_mut() = Some(LaunchWindowWatch {
+            pid: 0,
+            baseline,
+            early_events: Vec::new(),
+            candidate: None,
+            candidate_rect: None,
+            user_moved: false,
+        });
+    });
+    Some((show_hook, move_hook))
+}
+
+fn finish_launch_window_events(hooks: (HWINEVENTHOOK, HWINEVENTHOOK)) {
+    unsafe {
+        UnhookWinEvent(hooks.0);
+        UnhookWinEvent(hooks.1);
+    }
+}
+
+fn pump_launch_window_events(
+    process: windows_sys::Win32::Foundation::HANDLE,
+    hooks: (HWINEVENTHOOK, HWINEVENTHOOK),
+) {
+    let mut message = MSG::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+    let pending = || {
+        LAUNCH_WINDOW_WATCH.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|watch| watch.candidate.is_none() && !watch.user_moved)
+        })
+    };
+    while pending() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let remaining_ms = remaining.as_millis().min(u128::from(u32::MAX)) as u32;
+        if remaining_ms == 0 {
+            break;
+        }
+        let handles = [process];
+        let result =
+            unsafe { MsgWaitForMultipleObjects(1, handles.as_ptr(), 0, remaining_ms, QS_ALLINPUT) };
+        if result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT {
+            break;
+        }
+        if result != WAIT_OBJECT_0 + 1 {
+            break;
+        }
+        while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
+        {
+            unsafe {
+                TranslateMessage(&raw const message);
+                DispatchMessageW(&raw const message);
+            }
+            if !pending() {
+                break;
+            }
+        }
+    }
+    finish_launch_window_events(hooks);
+}
+
+/// Moves only a newly-created, visible top-level window for the process
+/// returned by ShellExecuteEx. The Shell monitor hint remains the first choice.
+/// This bounded WinEvent fallback is intentionally process-scoped and skips
+/// existing HWNDs, so it cannot relocate a normal single-instance activation.
+fn place_new_process_window(pid: u32, point: (i32, i32), watch: &LaunchWindowWatch) {
+    if watch.user_moved {
+        return;
+    }
+    let Some(hwnd) = watch.candidate else {
+        return;
+    };
+    let mut current_pid = 0u32;
+    // SAFETY: the hook supplied this HWND, but it may have been destroyed or
+    // recycled after the callback, so revalidate its current owner.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd as _, &raw mut current_pid) };
+    if thread == 0
+        || current_pid != pid
+        || watch.baseline.contains(&hwnd)
+        || unsafe { IsWindow(hwnd as _) == 0 || IsWindowVisible(hwnd as _) == 0 }
+    {
+        return;
+    }
+    let target = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: point.0,
+                y: point.1,
+            },
+            MONITOR_DEFAULTTONULL,
+        )
+    };
+    if target.is_null() {
+        return;
+    }
+    let current = unsafe { MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONULL) };
+    if current == target {
+        return;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(target, &raw mut info) } == 0 {
+        return;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd as _, &raw mut rect) } == 0 {
+        return;
+    }
+    let Some(initial) = watch.candidate_rect else {
+        return;
+    };
+    if (rect.left, rect.top, rect.right, rect.bottom)
+        != (initial.left, initial.top, initial.right, initial.bottom)
+    {
+        return;
+    }
+    let width = rect.right.saturating_sub(rect.left);
+    let height = rect.bottom.saturating_sub(rect.top);
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let work_width = info.rcWork.right.saturating_sub(info.rcWork.left);
+    let work_height = info.rcWork.bottom.saturating_sub(info.rcWork.top);
+    let left = info.rcWork.left + (work_width.saturating_sub(width.max(1)) / 2);
+    let top = info.rcWork.top + (work_height.saturating_sub(height.max(1)) / 2);
+    // SAFETY: HWND was returned by a fresh process-scoped enumeration and is
+    // revalidated immediately before the asynchronous position request.
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(thread, &raw mut gui) } == 0 || gui.flags & GUI_INMOVESIZE != 0 {
+        return;
+    }
+    let mut verified_pid = 0;
+    let moved = unsafe {
+        GetWindowThreadProcessId(hwnd as _, &raw mut verified_pid) != 0
+            && verified_pid == pid
+            && IsWindow(hwnd as _) != 0
+            && SetWindowPos(
+                hwnd as _,
+                std::ptr::null_mut(),
+                left,
+                top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            ) != 0
+    };
+    if !moved {
+        log::debug("Launch monitor fallback could not reposition the new window.");
+    }
 }
 
 #[cfg(test)]
