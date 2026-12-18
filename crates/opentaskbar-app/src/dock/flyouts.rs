@@ -2268,12 +2268,16 @@ impl DockState {
         {
             (rc.left, rc.top, rc.right, rc.bottom)
         } else {
-            self.last_window_rect.unwrap_or((
-                self.monitor.left,
-                self.monitor.top,
-                self.monitor.right,
-                self.monitor.bottom,
-            ))
+            // `last_window_rect` is (x, y, width, height); consumers below
+            // expect an LTRB rect, which matters on negative-origin monitors.
+            self.last_window_rect
+                .map(|(x, y, width, height)| (x, y, x + width, y + height))
+                .unwrap_or((
+                    self.monitor.left,
+                    self.monitor.top,
+                    self.monitor.right,
+                    self.monitor.bottom,
+                ))
         }
     }
 

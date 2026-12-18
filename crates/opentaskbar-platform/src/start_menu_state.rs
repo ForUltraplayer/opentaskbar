@@ -155,6 +155,12 @@ static ON_OPENED: Mutex<Option<OpenedCallback>> = Mutex::new(None);
 /// Start HWND)` on a fresh open, `(menu closed, 0)` on a genuine dismissal.
 type StateChangedCallback = fn(bool, usize);
 static ON_STATE_CHANGED: Mutex<Option<StateChangedCallback>> = Mutex::new(None);
+static ON_FOREGROUND: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Reuse the shell foreground hook. The UI re-reads the current HWND on delivery.
+pub fn on_foreground(callback: fn()) {
+    ON_FOREGROUND.get_or_init(|| callback);
+}
 /// One notification per HWND in an open session. Foreground and uncloak can
 /// arrive in either order, including more than 100 ms apart.
 static LAST_OPENED_NOTIFY: Mutex<Option<usize>> = Mutex::new(None);
@@ -841,6 +847,9 @@ unsafe extern "system" fn on_foreground_event(
 ) {
     if event_type != EVENT_SYSTEM_FOREGROUND || object_id != OBJID_WINDOW || hwnd.is_null() {
         return;
+    }
+    if let Some(notify) = ON_FOREGROUND.get() {
+        notify();
     }
     if is_search_menu_process(hwnd) && is_on_screen(hwnd) {
         if let Ok(mut state) = SEARCH_STATE.lock() {

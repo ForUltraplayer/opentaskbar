@@ -55,6 +55,7 @@ impl DockState {
 pub use opentaskbar_platform::monitors::{
     main_dock_monitor_index, migrate_monitor_bindings, migrate_reloaded_monitor_bindings,
     migrate_saved_monitor_bindings, monitor_matches_target, resolve_dock_monitors,
+    same_display_topology,
 };
 
 /// Combines Windows' display DPI with the user's per-display dock multiplier.

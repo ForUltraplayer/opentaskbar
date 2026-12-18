@@ -21,16 +21,15 @@ use windows::core::GUID;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    TerminateProcess,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow,
-    ShowWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -942,182 +941,51 @@ pub fn is_shell_flyout_foreground() -> bool {
     unsafe { is_shell_flyout_window(GetForegroundWindow()) }
 }
 
-/// Activates and restores a specific window within Windows foreground restrictions.
-pub fn activate_window(hwnd_val: usize) {
-    if hwnd_val == 0 {
-        return;
-    }
-    let hwnd = hwnd_val as HWND;
-    // SAFETY: standard Win32 activation calls on a live window handle.
+/// A successful Win32 request can precede the target thread's activation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Activation {
+    Stale,
+    Denied,
+    Requested,
+    Foreground,
+}
+
+fn request_activation(hwnd: HWND) -> Activation {
+    // SAFETY: HWNDs are opaque. Never join foreign input queues or replace
+    // the focused child selected by the target application's message loop.
     unsafe {
-        if IsWindow(hwnd) == 0 {
-            return;
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return Activation::Stale;
         }
-        let before = gui_input_state();
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-        let initial_set = SetForegroundWindow(hwnd) != 0;
+        let restoring = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
+        let accepted = SetForegroundWindow(hwnd) != 0;
         let foreground = GetForegroundWindow();
-        let after_set = gui_input_state();
-        let target_foreground = foreground == hwnd
-            || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) == hwnd);
-        let mut attached = None;
-        let mut previous_focus = None;
-        // A foreground window can still have no keyboard focus. Preserve an
-        // existing focused control, including controls in an owned dialog.
-        if target_foreground
-            && let Some(state) = after_set
-            && !focus_in_window(state.focus, foreground)
+        if foreground == hwnd
+            || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) == hwnd)
         {
-            let current_thread = GetCurrentThreadId();
-            let target_thread = state.thread;
-            let joined = target_thread != 0
-                && target_thread != current_thread
-                && AttachThreadInput(current_thread, target_thread, 1) != 0;
-            attached = Some(joined);
-            if (target_thread == current_thread || joined) && GetForegroundWindow() == foreground {
-                // Recheck after joining because input state is shared while attached.
-                if let Some(info) = gui_input_state()
-                    && info.thread == target_thread
-                    && !focus_in_window(info.focus, foreground)
-                {
-                    let active = if focus_in_window(info.active, foreground) {
-                        info.active
-                    } else {
-                        let _ = SetActiveWindow(foreground);
-                        foreground as usize
-                    };
-                    if GetForegroundWindow() == foreground
-                        && gui_input_state().is_some_and(|s| {
-                            s.thread == target_thread && !focus_in_window(s.focus, foreground)
-                        })
-                    {
-                        previous_focus = Some(SetFocus(active as HWND) as usize);
-                    }
-                }
-            }
-            if joined {
-                let _ = AttachThreadInput(current_thread, target_thread, 0);
-            }
-        }
-        let final_fg = GetForegroundWindow();
-        log_activation_result(
-            hwnd_val,
-            initial_set,
-            before,
-            after_set,
-            gui_input_state(),
-            attached,
-            previous_focus,
-        );
-        if !target_foreground {
+            Activation::Foreground
+        } else if accepted || restoring {
+            Activation::Requested
+        } else {
             opentaskbar_core::log::warn(format!(
-                "activate_window could not foreground {hwnd_val:#x} (fg={:#x}).",
-                final_fg as usize
+                "Foreground request declined for {:#x}.",
+                hwnd as usize
             ));
+            Activation::Denied
         }
     }
 }
 
-/// A click may outlive its window snapshot. Verify ownership immediately before activation.
-pub fn activate_window_verified(hwnd: usize, pid: u32) -> bool {
-    if !identity_matches(hwnd, pid) {
-        return false;
-    }
-    activate_window(hwnd);
-    // SAFETY: these queries accept a window that may have been destroyed.
-    unsafe {
-        let foreground = GetForegroundWindow();
-        foreground as usize == hwnd
-            || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) as usize == hwnd)
-    }
+pub fn activate_window(hwnd: usize) {
+    request_activation(hwnd as HWND);
 }
 
-#[derive(Clone, Copy)]
-struct GuiInputState {
-    foreground: usize,
-    thread: u32,
-    active: usize,
-    focus: usize,
-    capture: usize,
-}
-
-fn gui_input_state() -> Option<GuiInputState> {
-    // SAFETY: the initialized structure has the documented size and lives
-    // through the call. Windows may return transient handles during activation.
-    unsafe {
-        let foreground = GetForegroundWindow();
-        if foreground.is_null() {
-            return None;
-        }
-        let thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
-        if thread == 0 {
-            return None;
-        }
-        let mut info = GUITHREADINFO {
-            cbSize: size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        if GetGUIThreadInfo(thread, &mut info) == 0 || GetForegroundWindow() != foreground {
-            return None;
-        }
-        Some(GuiInputState {
-            foreground: foreground as usize,
-            thread,
-            active: info.hwndActive as usize,
-            focus: info.hwndFocus as usize,
-            capture: info.hwndCapture as usize,
-        })
-    }
-}
-
-fn focus_in_window(window: usize, foreground: HWND) -> bool {
-    // SAFETY: GetAncestor validates the queried handle.
-    window != 0
-        && (window == foreground as usize
-            || unsafe { GetAncestor(window as HWND, GA_ROOT) == foreground })
-}
-
-fn log_activation_result(
-    hwnd: usize,
-    set: bool,
-    before: Option<GuiInputState>,
-    after_set: Option<GuiInputState>,
-    after: Option<GuiInputState>,
-    attached: Option<bool>,
-    previous_focus: Option<usize>,
-) {
-    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *TRACE.get_or_init(|| {
-        std::env::var("OPENTASKBAR_INPUT_TRACE").is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0"
-        })
-    }) {
-        let describe = |state: Option<GuiInputState>| {
-            state.map_or_else(
-                || "unavailable".to_owned(),
-                |s| {
-                    format!(
-                        "fg={:#x},thread={},active={:#x},focus={:#x},capture={:#x}",
-                        s.foreground, s.thread, s.active, s.focus, s.capture
-                    )
-                },
-            )
-        };
-        opentaskbar_core::log::event(
-            "WindowActivation",
-            &[
-                ("hwnd", format!("{hwnd:#x}")),
-                ("set_foreground", set.to_string()),
-                ("before", describe(before)),
-                ("after_set", describe(after_set)),
-                ("after", describe(after)),
-                ("attach", format!("{attached:?}")),
-                ("previous_focus", format!("{previous_focus:?}")),
-            ],
-        );
+/// A click can outlive the window snapshot used to resolve its target.
+pub fn activate_window_verified(hwnd: usize, pid: u32) -> Activation {
+    if identity_matches(hwnd, pid) {
+        request_activation(hwnd as HWND)
+    } else {
+        Activation::Stale
     }
 }
 
@@ -1267,7 +1135,7 @@ pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: us
             0
         };
         if (fg == live[0] || fg_root_owner == live[0]) && unsafe { IsIconic(hwnd) } == 0 {
-            unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) };
         } else {
             activate_window(live[0]);
         }

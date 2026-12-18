@@ -74,48 +74,44 @@ pub(crate) fn post_attention_relay(source: usize, event: usize, target_hwnd: usi
 /// the dock 12 s to exit after `WM_CLOSE`; a teardown blocked on a worker join
 /// must not keep the process (and the single-instance lock) alive past it.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
-const SHUTDOWN_DEADLINE_SLICE: Duration = Duration::from_millis(100);
 
-/// Counts rebuild requests so an exit deadline armed before a later
-/// display/settings rebuild is disarmed instead of killing the rebuilt dock.
-static REBUILD_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Sticky shutdown intent. It is deliberately separate from `REBUILD_DOCKS`:
+/// a display or settings reload processed after `WM_CLOSE` must not turn the
+/// pending exit back into a rebuild after the taskbar was already restored.
+static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static SHUTDOWN_DEADLINE_ARMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-/// Marks a dock rebuild request. A pending shutdown deadline from before the
-/// request no longer applies: the message loop will rebuild instead of exit.
-pub(crate) fn note_rebuild_request() {
-    REBUILD_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+/// Whether a real exit has been requested. Rebuild handlers must be no-ops
+/// after this point, and the message loop must take the shutdown branch.
+pub(crate) fn shutdown_requested() -> bool {
+    SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Records why the dock is shutting down and arms a bounded exit deadline in
-/// case a teardown step blocks. Call right before posting `WM_QUIT` on every
-/// real shutdown path (never on the rebuild paths). One deadline runs per
-/// rebuild generation, and it exits early if a rebuild supersedes the
-/// shutdown. The forced exit is a shutdown backstop, not a crash report, so
-/// it keeps exit code 0 for the updater.
+/// case a teardown step blocks. Call before posting `WM_QUIT` on every real
+/// shutdown path. The forced exit is a shutdown backstop, not a crash report,
+/// so it keeps exit code 0 for the updater.
 pub(crate) fn prepare_shutdown(reason: &str) {
-    opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
-    static ARMED_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-    let epoch = REBUILD_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
-    if ARMED_EPOCH.swap(epoch, std::sync::atomic::Ordering::SeqCst) == epoch {
+    use std::sync::atomic::Ordering;
+    if !SHUTDOWN_REQUESTED.swap(true, Ordering::SeqCst) {
+        opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
+    }
+    if SHUTDOWN_DEADLINE_ARMED.swap(true, Ordering::SeqCst) {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("opentaskbar-exit-deadline".into())
-        .spawn(move || {
-            let mut waited = Duration::ZERO;
-            while waited < SHUTDOWN_DEADLINE {
-                std::thread::sleep(SHUTDOWN_DEADLINE_SLICE);
-                waited += SHUTDOWN_DEADLINE_SLICE;
-                if REBUILD_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != epoch {
-                    return;
-                }
-            }
+        .spawn(|| {
+            std::thread::sleep(SHUTDOWN_DEADLINE);
             opentaskbar_core::log::error(
                 "Dock teardown exceeded the shutdown deadline; forcing process exit.",
             );
             std::process::exit(0);
         });
     if let Err(err) = spawned {
+        SHUTDOWN_DEADLINE_ARMED.store(false, Ordering::SeqCst);
         opentaskbar_core::log::warn(format!(
             "Could not start the shutdown deadline thread: {err}"
         ));
@@ -471,6 +467,16 @@ pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize>
                 && target.hwnd != source
         })
         .map(|target| target.hwnd)
+}
+
+pub(crate) fn notify_external_foreground() {
+    if let Ok(docks) = ACTIVE_DOCK_HWNDS.try_lock() {
+        for &hwnd in docks.iter() {
+            // SAFETY: pointer-free notification only. The regular poll also
+            // refreshes history if a dock is rebuilding or its queue is full.
+            unsafe { PostMessageW(hwnd as HWND, WM_APP_EXTERNAL_FOREGROUND, 0, 0) };
+        }
+    }
 }
 
 pub(crate) fn notify_window_moved() {
@@ -1713,9 +1719,7 @@ pub unsafe extern "system" fn mouse_wheel_hook(
                 info.pt,
             );
         }
-        if super::drag_input::route_mouse(msg, info.pt) {
-            return 1;
-        }
+        super::drag_input::route_mouse(msg, info.pt);
     }
     if code >= 0 && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && lparam != 0 {
         // Low-level hooks must not call WindowFromPoint (cross-thread / DPI
@@ -2493,9 +2497,14 @@ pub fn run(mut settings: DockSettings) {
             }
         }
 
-        let rebuilding = REBUILD_DOCKS.swap(false, Ordering::SeqCst);
+        // A sticky shutdown wins over any rebuild request that was queued
+        // after it; otherwise a late display/settings message could turn the
+        // pending exit into a rebuild after the taskbar was already restored.
+        let rebuild_requested = REBUILD_DOCKS.swap(false, Ordering::SeqCst);
+        let rebuilding = rebuild_requested && !shutdown_requested();
         let teardown_t0 = Instant::now();
         if !rebuilding {
+            prepare_shutdown("message loop ended");
             // The Settings UI is a separate `--settings` process; quitting the dock from the Exit
             // menu must close it as reference MainWindow.Window_Closed does with
             // SettingsWindow.CloseForShutdown(), otherwise its window stays on screen.
@@ -2569,6 +2578,8 @@ pub fn run(mut settings: DockSettings) {
                 // User data is cleared before DestroyWindow, so WM_DESTROY can
                 // no longer reach DockState: release the accessible children
                 // while the dock and its state still exist.
+                cancel_capture_for_dock(hwnd);
+                drag_input::cancel(hwnd as usize);
                 (*ptr).accessible.borrow_mut().clear(hwnd);
                 set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(hwnd);

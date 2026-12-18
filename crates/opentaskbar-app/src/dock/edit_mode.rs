@@ -905,7 +905,7 @@ impl DockState {
         }
         let pressed = self.edit.pressed.take();
         self.cancel_widget_or_stack_drag();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         match pressed.map(|press| press.control) {
             Some(Control::Empty) => {
                 self.dismiss_edit_mode();

@@ -211,6 +211,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
 
     int result = 3;
     BOOL staged = FALSE;
+    BOOL dockClosed = FALSE;
     HANDLE source = CreateFileW(srcPath, GENERIC_READ | DELETE, FILE_SHARE_READ, NULL,
         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (source == INVALID_HANDLE_VALUE) {
@@ -232,9 +233,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         goto cleanup;
     }
 
-    // Give the dock a chance to restore Explorer and signal a clean exit to its watchdog.
-    // A hung dock or PID mismatch must abort installation.
-    if (!CloseAndWaitPid(settingsPid, dstPath) || !CloseAndWaitPid(dockPid, dstPath)) {
+    // Close the dock first: its shutdown path also closes spawned Settings
+    // windows. If Settings still refuses to exit afterwards, the dock has
+    // already been closed, so cleanup must relaunch the installed binary.
+    // A hung dock or PID mismatch aborts installation.
+    if (!CloseAndWaitPid(dockPid, dstPath)) {
+        result = 7;
+        goto cleanup;
+    }
+    dockClosed = dockPid != 0;
+    if (!CloseAndWaitPid(settingsPid, dstPath)) {
         result = 7;
         goto cleanup;
     }
@@ -270,9 +278,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLi
         }
         Sleep(SWAP_SLEEP_MS);
     }
-    LaunchExecutable(dstPath);
 
 cleanup:
+    // Every failure after the dock was closed must leave the user with a
+    // runnable app. On an uncertain swap (8), first try to put the preserved
+    // original back; launch only a destination we can identify.
+    if (result == 8 && dockClosed &&
+        GetFileAttributesW(dstPath) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(bakPath) != INVALID_FILE_ATTRIBUTES &&
+        MoveFileExW(bakPath, dstPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        result = 6;
+    }
+    if (result != 0 && result != 8 && dockClosed && !LaunchExecutable(dstPath)) {
+        result = 6;
+    }
     if (staged) {
         DeleteFileW(newPath);
     }

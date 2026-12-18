@@ -207,9 +207,7 @@ impl DynamicIslandWindow {
             self.handle_capture_changed();
             // `handle_capture_changed` clears the visual press state. Release
             // the native capture after the state is safe to re-enter.
-            unsafe {
-                ReleaseCapture();
-            }
+            self.release_owned_capture();
             self.render_all();
             return;
         }
@@ -302,7 +300,7 @@ pub unsafe extern "system" fn island_wnd_proc(
         crate::dock::drag_input::DRAG_ABORT => {
             if wparam == crate::dock::drag_input::generation() {
                 state.handle_capture_changed();
-                unsafe { ReleaseCapture() };
+                state.release_owned_capture();
             }
             0
         }
@@ -436,6 +434,11 @@ pub unsafe extern "system" fn island_wnd_proc(
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE => {
+            state.handle_capture_changed();
+            state.release_owned_capture();
+            0
+        }
         WM_CAPTURECHANGED => {
             state.handle_capture_changed();
             0
@@ -474,6 +477,9 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            if !state.pointer_down || crate::dock::drag_input::release_pending(hwnd as usize) {
+                return 0;
+            }
             crate::dock::input_trace::button("island", "up", hwnd, lparam, None, None);
             crate::dock::drag_input::cancel(hwnd as usize);
             if is_modal_flyout_active() || state.input_passthrough {

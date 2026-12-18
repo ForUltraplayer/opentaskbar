@@ -32,17 +32,43 @@ static void AttachToDefaultDesktop(void) {
     }
 }
 
+typedef struct {
+    DWORD explorerPid;
+    int count;
+    BOOL presented;
+} TrayObservation;
+
+static BOOL IsTaskbarPresented(HWND hwnd);
+
 static BOOL CALLBACK EnumSecondaryTrays(HWND hwnd, LPARAM lParam) {
-    (void)lParam;
     WCHAR className[64];
     if (GetClassNameW(hwnd, className, 64) > 0) {
         if (wcscmp(className, L"Shell_SecondaryTrayWnd") == 0) {
-            ShowWindow(hwnd, SW_SHOW);
+            if (lParam) {
+                TrayObservation *observation = (TrayObservation *)lParam;
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hwnd, &pid);
+                if (pid == observation->explorerPid) {
+                    observation->count++;
+                    if (!IsTaskbarPresented(hwnd)) observation->presented = FALSE;
+                }
+                return TRUE;
+            }
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         }
     }
     return TRUE;
+}
+
+static TrayObservation ObserveSecondaryTrays(HWND primary) {
+    TrayObservation observation = {0, 0, TRUE};
+    if (!primary || !GetWindowThreadProcessId(primary, &observation.explorerPid) ||
+        !EnumWindows(EnumSecondaryTrays, (LPARAM)&observation)) {
+        observation.presented = FALSE;
+    }
+    return observation;
 }
 
 static BOOL CALLBACK FindTaskband(HWND hwnd, LPARAM lParam) {
@@ -161,7 +187,7 @@ static void BroadcastTaskbarCreated(void) {
     if (message) SendNotifyMessageW((HWND)0xFFFF, message, 0, 0);
 }
 
-static void RestoreNativeTaskbars(DWORD dockPid) {
+static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     AttachToDefaultDesktop();
 
     // 0. The dock may be gone, but its flyouts are hosted by long-lived shell processes. Put them back first.
@@ -233,7 +259,16 @@ static void RestoreNativeTaskbars(DWORD dockPid) {
     //    positive observation is not enough to delete the only recovery clue.
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
-        if (IsTaskbarPresented(hPrimary)) {
+        TrayObservation trays = ObserveSecondaryTrays(hPrimary);
+        int available = GetSystemMetrics(SM_CMONITORS) - 1;
+        int required = expectedSecondary < available ? expectedSecondary : available;
+        APPBARDATA query = {0};
+        query.cbSize = sizeof(query);
+        query.hWnd = hPrimary;
+        DWORD observed = (DWORD)SHAppBarMessage(ABM_GETSTATE, &query);
+        if (hPrimary == FindWindowW(L"Shell_TrayWnd", NULL) && IsTaskbarPresented(hPrimary) &&
+            trays.presented && trays.count >= required &&
+            (observed & (ABS_AUTOHIDE | ABS_ALWAYSONTOP)) == state) {
             cleanPasses++;
             if (cleanPasses >= 2) break;
         } else {
@@ -315,9 +350,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     LocalFree(argv);
     if (!argsValid) return 1;
 
+    // The taskbar may already be hidden. Count actual Explorer trays instead
+    // of assuming the user enables a taskbar on every connected display.
+    int expectedSecondary = ObserveSecondaryTrays(FindWindowW(L"Shell_TrayWnd", NULL)).count;
     HANDLE hProcess = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parentPid);
     if (!hProcess) {
-        RestoreNativeTaskbars((DWORD)parentPid);
+        RestoreNativeTaskbars((DWORD)parentPid, expectedSecondary);
         return 0;
     }
 
@@ -391,7 +429,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     CloseHandle(hProcess);
 
     if (!cleanExit) {
-        RestoreNativeTaskbars((DWORD)parentPid);
+        RestoreNativeTaskbars((DWORD)parentPid, expectedSecondary);
     }
 
     return 0;

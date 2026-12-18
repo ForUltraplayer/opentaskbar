@@ -544,7 +544,7 @@ impl DynamicIslandWindow {
                 self.pointer_down = false;
                 crate::dock::drag_input::cancel(self.hwnd);
                 // SAFETY: this gesture owns the island's pointer capture.
-                unsafe { ReleaseCapture() };
+                self.release_owned_capture();
                 self.render_all();
             }
             return;
@@ -792,12 +792,22 @@ impl DynamicIslandWindow {
         }
     }
 
+    pub(crate) fn release_owned_capture(&self) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+        // SAFETY: only the surface currently holding thread capture may drop it.
+        unsafe {
+            if GetCapture() == self.hwnd as HWND {
+                ReleaseCapture();
+            }
+        }
+    }
+
     pub(crate) fn handle_capture_changed(&mut self) {
+        crate::dock::drag_input::cancel(self.hwnd);
         if widget_transfer::active()
             && widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd)
         {
             widget_transfer::cancel();
-            crate::dock::drag_input::cancel(self.hwnd);
         }
         let was_dragging = self.is_dragging;
         let was_scrubbing = self.media_scrub_ratio.take().is_some();
@@ -871,16 +881,12 @@ impl DynamicIslandWindow {
             }
             // The transfer session is committed or cancelled above, so the
             // synchronous capture-change callback cannot discard it now.
-            unsafe {
-                ReleaseCapture();
-            }
+            self.release_owned_capture();
             self.pressed_chip = None;
             self.drag_start_x = 0.0;
             return;
         }
-        unsafe {
-            ReleaseCapture();
-        }
+        self.release_owned_capture();
         match self.current_presentation() {
             Presentation::Overlay => {
                 let pressed = self.pressed_overlay_btn.take();

@@ -123,6 +123,29 @@ fn order_monitors(mut monitors: Vec<MonitorInfo>) -> Vec<MonitorInfo> {
     monitors
 }
 
+/// A changed handle also invalidates monitor filters even if the bounds match.
+/// A temporarily missing CCD identity alone does not invalidate the layout.
+#[must_use]
+pub fn same_display_topology(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
+    !a.is_empty()
+        && a.len() == b.len()
+        && a.iter().all(|x| {
+            x.handle != 0
+                && b.iter().any(|y| {
+                    x.handle == y.handle
+                        && x.device_name.eq_ignore_ascii_case(&y.device_name)
+                        && (x.left, x.top, x.right, x.bottom) == (y.left, y.top, y.right, y.bottom)
+                        && x.dpi_scale.to_bits() == y.dpi_scale.to_bits()
+                        && x.is_primary == y.is_primary
+                        && match (x.stable_id.as_deref(), y.stable_id.as_deref()) {
+                            (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
+                            (None, Some(_)) => false,
+                            _ => true,
+                        }
+                })
+        })
+}
+
 #[derive(Default)]
 struct MonitorTarget {
     friendly_name: String,
@@ -165,24 +188,41 @@ fn monitor_targets() -> std::collections::HashMap<String, Vec<MonitorTarget>> {
         return names;
     }
 
-    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
-        vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
-        vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-    // SAFETY: buffers match the sizes returned by `GetDisplayConfigBufferSizes`.
-    let status = unsafe {
-        QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        )
+    let mut query_attempts = 0u8;
+    let (paths, path_count) = loop {
+        query_attempts += 1;
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+            vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+            vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        // SAFETY: buffers match the sizes returned by `GetDisplayConfigBufferSizes`.
+        let status = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            )
+        };
+        if status == windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER && query_attempts < 3 {
+            // The topology changed between the size query and the data query.
+            // Re-read both sizes rather than returning an empty identity map.
+            // SAFETY: out-pointers are valid stack locals.
+            let resized = unsafe {
+                GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            };
+            if resized.0 != 0 || path_count == 0 {
+                return names;
+            }
+            continue;
+        }
+        if status.0 != 0 {
+            return names;
+        }
+        break (paths, path_count);
     };
-    if status.0 != 0 {
-        return names;
-    }
 
     for path in paths.iter().take(path_count as usize) {
         let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();

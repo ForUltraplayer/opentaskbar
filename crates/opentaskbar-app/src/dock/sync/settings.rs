@@ -218,11 +218,12 @@ impl DockState {
                 && (self.settings.auto_hide != next.auto_hide))
         {
             self.replace_settings(next);
-            if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
+            if !crate::dock::run::shutdown_requested()
+                && !REBUILD_DOCKS.swap(true, Ordering::SeqCst)
+            {
                 opentaskbar_core::log::info(
                     "Dock rebuild requested: monitor topology or auto-hide settings changed.",
                 );
-                crate::dock::run::note_rebuild_request();
                 unsafe {
                     PostQuitMessage(0);
                 }

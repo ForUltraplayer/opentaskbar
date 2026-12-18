@@ -23,8 +23,8 @@ use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::ABS_AUTOHIDE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetClassNameW, GetMessageW, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SW_SHOW, ShowWindow, WM_QUIT,
+    DispatchMessageW, GetClassNameW, GetMessageW, IsHungAppWindow, IsWindowVisible, MSG,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SW_SHOW, ShowWindow, WM_QUIT,
 };
 
 use opentaskbar_core::log;
@@ -176,15 +176,15 @@ pub fn evaluate_hide_retry_step(
         };
     }
 
-    // A visible tray resets the stability streak; only a successful hide at the
-    // budget boundary counts as settled.
+    // A visible tray resets the stability streak. `HidVisible` only means the
+    // asynchronous hide was requested, not observed: never report it settled at
+    // the budget boundary. Hand off to reconcile instead.
     if attempt >= max_attempts {
-        let settled = observation == HideObservation::HidVisible;
         return HideRetryStep {
             stop_timer: true,
-            settled,
+            settled: false,
             needs_degraded_reconcile: false,
-            exhausted: !settled,
+            exhausted: true,
             next_delay_ms: 0,
             next_consecutive_clean: 0,
         };
@@ -596,6 +596,11 @@ impl RuntimeState {
 static RUNTIME: Mutex<RuntimeState> = Mutex::new(RuntimeState::new());
 static HIDE_RETRY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEGRADED_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// A fresh degraded episode was requested while the worker was still exiting.
+static DEGRADED_RESTART: AtomicBool = AtomicBool::new(false);
+/// The degraded budget ended with the session still armed and broken; a later
+/// Explorer-responsive observation or shell event may start a fresh episode.
+static DEGRADED_PENDING: AtomicBool = AtomicBool::new(false);
 /// Secondary Explorer taskbars observed when this replacement session took
 /// over. Restore verification must see at least this many of them presented
 /// again: iterating only the trays that currently exist silently accepts one
@@ -683,6 +688,8 @@ pub(crate) fn abort_replacement_session() {
 
 fn stop_replacement_session(wait_for_workers: bool) {
     REPLACEMENT_ACTIVE.store(false, Ordering::SeqCst);
+    DEGRADED_PENDING.store(false, Ordering::SeqCst);
+    DEGRADED_RESTART.store(false, Ordering::SeqCst);
     {
         let mut state = runtime();
         // Invalidate every in-flight reconcile pass before workers are
@@ -721,6 +728,8 @@ pub fn configure_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px
     // Live `update_replacement_config` edits deliberately do not bump: an
     // in-flight pass finishing with its snapshot config is harmless, and
     // the next pass picks the edit up.
+    DEGRADED_PENDING.store(false, Ordering::SeqCst);
+    DEGRADED_RESTART.store(false, Ordering::SeqCst);
     state.generation = state.generation.wrapping_add(1);
     state.config = ReplacementConfig {
         dock_hwnd,
@@ -807,6 +816,7 @@ pub fn reconcile_after_taskbar_created() -> bool {
     // this token, so a teardown (or a new session) between or during the
     // passes stops the stale driver instead of letting pass two commit
     // the old session's geometry into the new one.
+    DEGRADED_PENDING.store(false, Ordering::SeqCst);
     let (config, token) = {
         let mut state = runtime();
         let (degraded, hide) = reset_budgets();
@@ -875,6 +885,10 @@ pub fn run_hide_retry_step() -> HideRetryStep {
     }
     if step.needs_degraded_reconcile {
         start_degraded_reconcile("HideRetry");
+    } else if step.exhausted {
+        // The hide budget ended with a tray still visible (or unverified).
+        // Hand off instead of leaving the session armed with no worker.
+        start_degraded_reconcile("HideRetryExhausted");
     }
     step
 }
@@ -926,8 +940,9 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
 }
 
 /// One degraded reconcile attempt, bounded at 45 tries. When exhausted the
-/// worker stops (zero idle cost); the shell hooks remain armed and reset the
-/// budget on a new `TaskbarCreated`.
+/// worker stops (zero idle cost); the shell hooks stay armed, a new
+/// `TaskbarCreated` resets the budget, and an exhausted episode is re-armed
+/// from the existing poll timer once Explorer answers again.
 pub fn run_degraded_reconcile_step() -> RetryDecision {
     let (attempt, config, token) = {
         let mut state = runtime();
@@ -948,6 +963,21 @@ pub fn run_degraded_reconcile_step() -> RetryDecision {
     degraded_step_decision(decision, reconciled)
 }
 
+/// Clears the worker-active flag and, if a restart raced the final budget
+/// check, starts the replacement episode from the exiting worker itself. This
+/// closes the window where a request could see the worker still active and be
+/// lost when that worker then exited.
+struct DegradedActiveGuard;
+
+impl Drop for DegradedActiveGuard {
+    fn drop(&mut self) {
+        DEGRADED_ACTIVE.store(false, Ordering::Release);
+        if DEGRADED_RESTART.swap(false, Ordering::SeqCst) {
+            start_degraded_reconcile("restart");
+        }
+    }
+}
+
 /// Resets the degraded budget and starts the bounded reconciler for a fresh
 /// replacement failure: a previous episode may have exhausted the budget, and
 /// its remaining count must not make this retry inert.
@@ -956,13 +986,37 @@ pub(crate) fn restart_degraded_reconcile(reason: &str) {
         return;
     }
     runtime().degraded_attempts = 0;
+    DEGRADED_PENDING.store(false, Ordering::SeqCst);
+    // Publish before checking ACTIVE so an exiting worker cannot miss the handoff.
+    DEGRADED_RESTART.store(true, Ordering::SeqCst);
     start_degraded_reconcile(reason);
+}
+
+/// Re-arms an exhausted degraded episode once Explorer answers again. Called
+/// from the existing dock poll timer only while an episode is pending, so a
+/// long Explorer hang cannot leave the session permanently idle without
+/// adding a new timer or an unbounded busy retry.
+pub fn rearm_degraded_if_pending() {
+    if !DEGRADED_PENDING.load(Ordering::SeqCst) || !replacement_active() {
+        return;
+    }
+    let Some(tray) = native_tray::try_acquire() else {
+        return;
+    };
+    // SAFETY: read-only responsiveness query for the validated shell tray.
+    if unsafe { IsHungAppWindow(tray.hwnd as HWND) } != 0 {
+        return;
+    }
+    if DEGRADED_PENDING.swap(false, Ordering::SeqCst) {
+        restart_degraded_reconcile("ExplorerResponsive");
+    }
 }
 
 fn start_degraded_reconcile(reason: &str) {
     if !replacement_active() {
         return;
     }
+    // A failed pass calls this too. It must never reset its own retry budget.
     if DEGRADED_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -972,10 +1026,27 @@ fn start_degraded_reconcile(reason: &str) {
     if thread::Builder::new()
         .name("opentaskbar-degraded-reconcile".into())
         .spawn(|| {
-            let _active = WorkerActiveGuard(&DEGRADED_ACTIVE);
+            let _active = DegradedActiveGuard;
             while replacement_active() {
+                if DEGRADED_RESTART.swap(false, Ordering::SeqCst) {
+                    DEGRADED_PENDING.store(false, Ordering::SeqCst);
+                    runtime().degraded_attempts = 0;
+                    continue;
+                }
                 let decision = run_degraded_reconcile_step();
-                if !decision.should_retry || !sleep_while_active(u64::from(decision.delay_ms)) {
+                if !decision.should_retry {
+                    if decision.exhausted && replacement_active() {
+                        // Only wait for a recovery edge when Explorer was actually unavailable.
+                        // A persistent AppBar failure on a healthy shell must stay bounded.
+                        let unavailable = native_tray::try_acquire().is_none_or(|tray| {
+                            // SAFETY: read-only query for the validated Explorer window.
+                            unsafe { IsHungAppWindow(tray.hwnd as HWND) != 0 }
+                        });
+                        DEGRADED_PENDING.store(unavailable, Ordering::SeqCst);
+                    }
+                    break;
+                }
+                if !sleep_while_active(u64::from(decision.delay_ms)) {
                     break;
                 }
             }
@@ -1409,6 +1480,16 @@ pub fn uninstall_shell_hooks() {
             PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
         }
     }
+}
+
+/// A bounded worker wait can expire inside a native AppBar call. A restore
+/// started before those writers exit cannot authorize a clean shutdown.
+pub(crate) fn replacement_workers_stopped() -> bool {
+    // Intermediate teardown keeps the hook installed. During final shutdown
+    // uninstall clears the thread ID before waiting for the pump to exit.
+    (!SHELL_HOOK_RUNNING.load(Ordering::Acquire) || SHELL_HOOK_THREAD.load(Ordering::Acquire) != 0)
+        && !HIDE_RETRY_ACTIVE.load(Ordering::Acquire)
+        && !DEGRADED_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Real-shutdown hook teardown: uninstalls the watcher, drops the app

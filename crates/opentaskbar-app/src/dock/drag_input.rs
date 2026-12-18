@@ -12,6 +12,8 @@ pub(crate) const DRAG_TARGET: u32 = WM_APP + 0x72;
 pub(crate) const DRAG_COMMIT: u32 = WM_APP + 0x73;
 pub(crate) const DRAG_ABORT: u32 = WM_APP + 0x74;
 
+// Publish the generation, not the HWND: the same dock can start another drag
+// before the hook finishes posting the previous release.
 static SOURCE: AtomicUsize = AtomicUsize::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
@@ -25,15 +27,17 @@ thread_local! {
 }
 
 pub(crate) fn arm(hwnd: usize) {
-    GENERATION.fetch_add(1, Ordering::AcqRel);
+    let token = GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     OWNER.store(hwnd, Ordering::Release);
     MOVE_PENDING.store(false, Ordering::Release);
-    SOURCE.store(hwnd, Ordering::Release);
+    SOURCE.store(token, Ordering::Release);
     crate::dock::input_trace::hook("hook-arm", hwnd, generation());
 }
 
 pub(crate) fn is_armed(hwnd: usize) -> bool {
-    SOURCE.load(Ordering::Acquire) == hwnd && hwnd != 0
+    hwnd != 0
+        && OWNER.load(Ordering::Acquire) == hwnd
+        && SOURCE.load(Ordering::Acquire) == generation()
 }
 
 pub(crate) fn generation() -> usize {
@@ -52,36 +56,49 @@ pub(crate) fn cancel(hwnd: usize) {
     }
 }
 
-/// Called by the existing mouse hook. Coalesce movement and consume the
-/// matching release only when the UI message was successfully queued.
-pub(crate) fn route_mouse(message: u32, point: POINT) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_MOUSEMOVE};
-    let hwnd = SOURCE.load(Ordering::Acquire);
-    if hwnd == 0 {
-        return false;
+/// Mirror an armed gesture without suppressing the native button stream.
+pub(crate) fn route_mouse(message: u32, point: POINT) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+    let generation = SOURCE.load(Ordering::Acquire);
+    if generation == 0 {
+        return;
     }
-    let generation = GENERATION.load(Ordering::Acquire);
+    let hwnd = OWNER.load(Ordering::Acquire);
+    if hwnd == 0 || generation != GENERATION.load(Ordering::Acquire) {
+        return;
+    }
     if message == WM_MOUSEMOVE {
         if !MOVE_PENDING.swap(true, Ordering::AcqRel)
             && unsafe { PostMessageW(hwnd as HWND, DRAG_MOVE, generation, 0) } == 0
         {
             MOVE_PENDING.store(false, Ordering::Release);
         }
-    } else if message == WM_LBUTTONUP {
-        RELEASE_X.store(point.x, Ordering::Relaxed);
-        RELEASE_Y.store(point.y, Ordering::Relaxed);
-        RELEASE_GENERATION.store(generation, Ordering::Release);
-        // SAFETY: the message carries a generation identifying the stored point.
-        if unsafe { PostMessageW(hwnd as HWND, DRAG_UP, generation, 0) } != 0 {
-            let _ = SOURCE.compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Acquire);
-            MOVE_PENDING.store(false, Ordering::Release);
-            crate::dock::input_trace::hook_consumed_up(hwnd, generation);
-            return true;
+    } else if matches!(message, WM_LBUTTONDOWN | WM_LBUTTONUP)
+        && SOURCE
+            .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        // A new physical press cannot belong to a previous, stranded gesture.
+        let event = if message == WM_LBUTTONDOWN {
+            DRAG_ABORT
+        } else {
+            RELEASE_X.store(point.x, Ordering::Relaxed);
+            RELEASE_Y.store(point.y, Ordering::Relaxed);
+            RELEASE_GENERATION.store(generation, Ordering::Release);
+            DRAG_UP
+        };
+        // SAFETY: the UI validates both the generation and the owning HWND.
+        if unsafe { PostMessageW(hwnd as HWND, event, generation, 0) } == 0 {
+            RELEASE_GENERATION.store(0, Ordering::Release);
+        } else if event == DRAG_UP {
+            crate::dock::input_trace::hook_routed_up(hwnd, generation);
         }
-        // Let the native release through. Keep the source armed until its
-        // window handles that release or is destroyed.
     }
-    false
+}
+
+pub(crate) fn release_pending(hwnd: usize) -> bool {
+    OWNER.load(Ordering::Acquire) == hwnd
+        && RELEASE_GENERATION.load(Ordering::Acquire) == generation()
 }
 
 /// Resolve the final physical point on the UI thread. Queue the target's

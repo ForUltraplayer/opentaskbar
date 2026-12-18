@@ -26,7 +26,7 @@ enum HookEvent {
         y: i32,
         foreground: usize,
     },
-    ConsumedUp {
+    RoutedUp {
         hwnd: usize,
         generation: usize,
     },
@@ -95,7 +95,7 @@ pub(crate) fn drain_hook_events() {
                     ("fg", format!("{foreground:#x}")),
                 ],
             ),
-            HookEvent::ConsumedUp { hwnd, generation } => hook("hook-consume-up", hwnd, generation),
+            HookEvent::RoutedUp { hwnd, generation } => hook("hook-route-up", hwnd, generation),
         }
     }
     let dropped = queue.dropped.swap(0, Ordering::Relaxed);
@@ -104,8 +104,8 @@ pub(crate) fn drain_hook_events() {
     }
 }
 
-pub(crate) fn hook_consumed_up(hwnd: usize, generation: usize) {
-    queue_hook_event(HookEvent::ConsumedUp { hwnd, generation });
+pub(crate) fn hook_routed_up(hwnd: usize, generation: usize) {
+    queue_hook_event(HookEvent::RoutedUp { hwnd, generation });
 }
 
 /// Whether tracing was requested for this process. Read once; an unset or
@@ -240,7 +240,7 @@ pub(crate) fn hook_click(down: bool, point: POINT) {
     }
 }
 
-/// Low-level hook routing state: armed/cancelled source or a consumed event.
+/// Low-level hook routing state: armed/cancelled source or a mirrored release.
 pub(crate) fn hook(action: &str, source: usize, generation: usize) {
     event(
         action,

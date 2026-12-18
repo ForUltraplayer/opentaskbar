@@ -12,9 +12,6 @@ pub fn set_win_key_reveal_gate(settings: &DockSettings) {
 }
 
 /// Restores focus to the app that owned the foreground before Start was opened.
-/// `AllowSetForegroundWindow` + `AttachThreadInput` cover the usual foreground
-/// lock when the shell currently owns the foreground. Both fallback results are
-/// checked so a failed attach is never reported as a successful focus return.
 pub fn restore_app_foreground(hwnd: usize, start_hwnd: usize) {
     // Never hand focus back to the Start flyout itself.
     if hwnd == 0 || hwnd == start_hwnd {
@@ -35,27 +32,8 @@ pub fn restore_app_foreground(hwnd: usize, start_hwnd: usize) {
         {
             return;
         }
-        AllowSetForegroundWindow(ASFW_ANY);
-        let mut granted = SetForegroundWindow(target) != 0;
-        if !granted {
-            let foreground = GetForegroundWindow();
-            if foreground != target {
-                let target_thread = GetWindowThreadProcessId(target, std::ptr::null_mut());
-                let foreground_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
-                if target_thread != 0
-                    && foreground_thread != 0
-                    && target_thread != foreground_thread
-                    && AttachThreadInput(foreground_thread, target_thread, 1) != 0
-                {
-                    granted = SetForegroundWindow(target) != 0;
-                    let _ = AttachThreadInput(foreground_thread, target_thread, 0);
-                }
-            }
-        }
-        if GetForegroundWindow() != target {
-            opentaskbar_core::log::warn(format!(
-                "Focus return failed for {hwnd:#x} (SetForegroundWindow={granted})."
-            ));
+        if foreground != target {
+            tracker::activate_window(hwnd);
         }
     }
 }

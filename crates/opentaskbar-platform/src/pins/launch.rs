@@ -36,9 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GUI_INMOVESIZE, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
     GetGUIThreadInfo, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW,
-    PM_NOREMOVE, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, SW_SHOWNORMAL,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::{
@@ -1268,6 +1268,23 @@ fn finish_launch_window_events(hooks: [HWINEVENTHOOK; 4]) {
     }
 }
 
+/// Dispatches one message from a nested launch pump. `WM_QUIT` is put back on
+/// the queue and the pump stops: consuming it here (DispatchMessageW ignores
+/// it) would strand the dock after its taskbar was already restored.
+fn dispatch_pump_message(message: &MSG) -> bool {
+    if message.message == WM_QUIT {
+        // SAFETY: restoring the quit message on the thread that retrieved it.
+        unsafe { PostQuitMessage(message.wParam as i32) };
+        return false;
+    }
+    // SAFETY: message was retrieved from this thread's queue.
+    unsafe {
+        TranslateMessage(message);
+        DispatchMessageW(message);
+    }
+    true
+}
+
 fn pump_launch_window_events() {
     let mut message = MSG::default();
     // Brokered activation can outlive the process handle returned by Shell.
@@ -1297,9 +1314,8 @@ fn pump_launch_window_events() {
         }
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
         {
-            unsafe {
-                TranslateMessage(&raw const message);
-                DispatchMessageW(&raw const message);
+            if !dispatch_pump_message(&message) {
+                return;
             }
             if !pending() {
                 break;
@@ -1357,9 +1373,8 @@ fn pump_follow_window_events() {
         }
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
         {
-            unsafe {
-                TranslateMessage(&raw const message);
-                DispatchMessageW(&raw const message);
+            if !dispatch_pump_message(&message) {
+                return;
             }
         }
     }
@@ -1440,9 +1455,8 @@ fn wait_for_launch_placement(hwnd: usize, pid: u32, target: HMONITOR) -> &'stati
         }
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
         {
-            unsafe {
-                TranslateMessage(&raw const message);
-                DispatchMessageW(&raw const message);
+            if !dispatch_pump_message(&message) {
+                return "shutdown-requested";
             }
         }
     }

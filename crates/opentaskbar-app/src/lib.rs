@@ -660,6 +660,7 @@ pub fn run() {
         // before installing the WinEvent hooks so no initial transition is lost,
         // and covers elevated fullscreen apps whose UIPI block stops the LL hook.
         platform::start_menu_state::on_state_changed(dock::notify_start_menu_state_changed);
+        platform::start_menu_state::on_foreground(dock::notify_external_foreground);
         platform::start_menu_state::install_hook();
         platform::taskbar_pin_monitor::start_watch();
         // Only start the WinRT radio poll loop when the Quick Settings widget can

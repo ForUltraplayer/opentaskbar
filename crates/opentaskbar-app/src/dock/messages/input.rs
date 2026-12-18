@@ -293,7 +293,7 @@ impl DockState {
                     if !started {
                         self.cancel_widget_or_stack_drag();
                         self.finish_widget_pointer_capture();
-                        release_capture(CAP_LEFT);
+                        self.release_capture(CAP_LEFT);
                         self.update_visuals();
                         return;
                     }
@@ -816,8 +816,16 @@ impl DockState {
         self.hide_preview_now();
         // Remember the real app under the flyout before any modal takes focus.
         let foreground = unsafe { GetForegroundWindow() } as usize;
-        self.flyout_focus_return =
-            restore_target_for_press(foreground, 0, self.hwnd).max(self.start_restore_hwnd);
+        let target = restore_target_for_press(
+            foreground,
+            crate::platform::start_menu_state::start_window(),
+            self.hwnd,
+        );
+        self.flyout_focus_return = if target == 0 {
+            self.start_restore_hwnd
+        } else {
+            target
+        };
         self.note_external_foreground();
         acquire_capture(self.hwnd as HWND, CAP_LEFT);
         if self.edit_down(mx, my) {
@@ -986,6 +994,12 @@ impl DockState {
             restore_app_foreground(self.start_restore_hwnd, hwnd);
             return;
         }
+        // The queued refresh runs after this handler. The cached Search host
+        // needs the current button cell before the opening chord is sent.
+        let anchor = self.shell_button_screen_anchor(ShellButton::Search);
+        if anchor_is_valid(anchor) {
+            publish_shell_button_anchor(self.hwnd, FlyoutKind::Search, anchor);
+        }
         self.request_flyout_anchor(FlyoutKind::Search);
         // Pre-position the cloaked Search window (it persists between
         // opens) before the open chord uncloaks it at its resting rect —
@@ -1097,7 +1111,7 @@ impl DockState {
             widget_transfer::cancel();
             self.cancel_widget_or_stack_drag();
             self.finish_widget_pointer_capture();
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             self.update_visuals();
             return true;
         };
@@ -1120,7 +1134,7 @@ impl DockState {
         self.pressed_widget = None;
         self.cancel_content_order_drag();
         self.finish_widget_pointer_capture();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         if changed {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                 self.settings = previous_settings;
@@ -1154,7 +1168,7 @@ impl DockState {
         }
         let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
         if let Some(scrub) = self.media_scrub.take() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             self.widget_runtime
                 .finish_media_drag(Some(scrub.ratio_at(main)));
             self.refresh_widgets();
@@ -1179,7 +1193,7 @@ impl DockState {
             || self.pressed_widget.is_some()
             || self.pressed_idx.is_some();
         if self.resize_drag.take().is_some() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                 opentaskbar_core::log::error(format!("Could not save dock size: {error}"));
             }
@@ -1188,7 +1202,7 @@ impl DockState {
             return;
         }
         if let Some(is_next) = self.pressed_scroll.take() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             if self.hit_scroll_button(mx, my) == Some(is_next) {
                 self.scroll_by_step(is_next);
             }
@@ -1198,7 +1212,7 @@ impl DockState {
         // Shell buttons are resolved before widgets/tray so a trailing Start
         // button cannot be swallowed by an overlapping widget chip.
         if let Some(shell) = self.pressed_shell.take() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             if self.animations_effective() {
                 let i = shell.index();
                 self.shell_press_scales[i] = self.shell_press_scales[i].min(0.92);
@@ -1231,7 +1245,7 @@ impl DockState {
         let pressed_stack = self.pressed_stack.take();
         let wdrag = self.widget_drag.take();
         let pressed_widget = self.pressed_widget.take();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         if let Some(sdrag) = sdrag
             && sdrag.active
         {
@@ -1613,7 +1627,7 @@ impl DockState {
 
     pub(crate) fn handle_mbutton_up(&mut self, mx: f32, my: f32) {
         self.hide_preview_now();
-        release_capture(CAP_MIDDLE);
+        self.release_capture(CAP_MIDDLE);
         if let Some(path) = self.pressed_middle_tray_pin.take() {
             let tray = self.right_widget_rects_dips().0;
             if self
@@ -1871,8 +1885,9 @@ impl DockState {
         self.pressed_middle = None;
         self.pressed_shell_start_was_open = false;
         self.pressed_shell_search_was_open = false;
+        drag_input::cancel(self.hwnd);
         self.latch_escape_release();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         self.ensure_animation();
         self.update_visuals();
         self.reconcile_pointer_after_interaction();
@@ -2126,12 +2141,13 @@ impl DockState {
             self.clear_pointer_press();
         }
         self.finish_widget_pointer_capture();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
     }
 
     /// Clears any single-finger press/drag state without activating it (used
     /// when a second finger turns the gesture into a multi-finger pan).
-    fn clear_pointer_press(&mut self) {
+    pub(crate) fn clear_pointer_press(&mut self) {
+        drag_input::cancel(self.hwnd);
         let mut changed = self.cancel_widget_or_stack_drag();
         if self.resize_drag.take().is_some() {
             changed = true;
@@ -2142,14 +2158,15 @@ impl DockState {
         if self.pressed_middle.take().is_some() {
             changed = true;
         }
+        // All press fields must be cleared even when several were set.
         if self.pressed_shell.take().is_some()
-            || self.pressed_idx.take().is_some()
-            || self.pressed_stack.take().is_some()
-            || self.pressed_widget.take().is_some()
-            || self.pressed_scroll.take().is_some()
-            || self.pressed_tray_pin.take().is_some()
-            || std::mem::take(&mut self.pressed_tray)
-            || std::mem::take(&mut self.pressed_bin)
+            | self.pressed_idx.take().is_some()
+            | self.pressed_stack.take().is_some()
+            | self.pressed_widget.take().is_some()
+            | self.pressed_scroll.take().is_some()
+            | self.pressed_tray_pin.take().is_some()
+            | std::mem::take(&mut self.pressed_tray)
+            | std::mem::take(&mut self.pressed_bin)
         {
             self.pressed_shell_start_was_open = false;
             self.pressed_shell_search_was_open = false;
@@ -2157,7 +2174,7 @@ impl DockState {
         }
         // The Down handler captured the left button; dropping press state
         // without releasing would leak `SetCapture` and pin the dock open.
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         self.finish_widget_pointer_capture();
         if changed {
             self.ensure_animation();

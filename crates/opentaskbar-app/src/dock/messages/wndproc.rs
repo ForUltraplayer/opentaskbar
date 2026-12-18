@@ -29,10 +29,13 @@ fn should_activate_on_mouse_down(
 // without touching it. `HTTRANSPARENT` during a right press would let the
 // message fall through to Explorer's taskbar and reveal it.
 thread_local! {
+    // A mirrored release can finish before Windows delivers WM_LBUTTONUP.
+    // Each native down (including a double click) authorizes one completion.
+    static LEFT_PRESS_OWNER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RBUTTON_CAPTURE_OWNER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Buttons currently holding capture. Release only when the last one goes up;
     /// a chorded right+left release must not drop capture while right is still down.
-    static CAPTURED_BUTTONS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static CAPTURED_BUTTONS: std::cell::Cell<(usize, u8)> = const { std::cell::Cell::new((0, 0)) };
     static INTENTIONAL_CAPTURE_RELEASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub(crate) const CAP_LEFT: u8 = 1;
@@ -72,54 +75,66 @@ fn apply_dock_profile(settings: &mut DockSettings, profile: &settings::DockProfi
     settings.show_system_stats_widget = show_stats;
 }
 
-/// Acquires capture for one mouse button, keeping a per-button mask.
+fn captured_buttons(hwnd: HWND) -> u8 {
+    let (owner, mask) = CAPTURED_BUTTONS.get();
+    if owner == hwnd as usize { mask } else { 0 }
+}
+
 pub(crate) fn acquire_capture(hwnd: HWND, button: u8) {
-    CAPTURED_BUTTONS.with(|mask| {
-        if mask.get() == 0 {
-            unsafe {
-                SetCapture(hwnd);
-            }
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    // SetCapture can synchronously notify the previous dock of capture loss.
+    unsafe {
+        if GetCapture() != hwnd {
+            SetCapture(hwnd);
         }
-        mask.set(mask.get() | button);
-    });
-    input_trace::capture_change("acquire", CAPTURED_BUTTONS.with(std::cell::Cell::get));
+        if GetCapture() != hwnd {
+            clear_capture(hwnd);
+            return;
+        }
+    }
+    let buttons = captured_buttons(hwnd) | button;
+    CAPTURED_BUTTONS.set((hwnd as usize, buttons));
+    input_trace::capture_change("acquire", buttons);
 }
 
-/// Releases one button's claim; capture is actually released only when none remain.
-pub(crate) fn release_capture(button: u8) {
-    CAPTURED_BUTTONS.with(|mask| {
-        let next = mask.get() & !button;
-        mask.set(next);
+impl DockState {
+    pub(crate) fn release_capture(&self, button: u8) {
+        let hwnd = self.hwnd as HWND;
+        let buttons = captured_buttons(hwnd);
+        if buttons & button == 0 {
+            return;
+        }
+        let next = buttons & !button;
         if next == 0 {
-            INTENTIONAL_CAPTURE_RELEASE.with(|releasing| releasing.set(true));
-            unsafe {
-                let _ = ReleaseCapture();
-            }
-            INTENTIONAL_CAPTURE_RELEASE.with(|releasing| releasing.set(false));
+            cancel_capture_for_dock(hwnd);
+        } else {
+            CAPTURED_BUTTONS.set((self.hwnd, next));
         }
-    });
-    input_trace::capture_change("release", CAPTURED_BUTTONS.with(std::cell::Cell::get));
+        input_trace::capture_change("release", next);
+    }
 }
 
-fn clear_capture() {
-    CAPTURED_BUTTONS.with(|mask| mask.set(0));
-    RBUTTON_CAPTURE_OWNER.with(|owner| owner.set(0));
+fn clear_capture(hwnd: HWND) {
+    if LEFT_PRESS_OWNER.get() == hwnd as usize {
+        LEFT_PRESS_OWNER.set(0);
+    }
+    if CAPTURED_BUTTONS.get().0 == hwnd as usize {
+        CAPTURED_BUTTONS.set((0, 0));
+    }
+    if RBUTTON_CAPTURE_OWNER.get() == hwnd as usize {
+        RBUTTON_CAPTURE_OWNER.set(0);
+    }
 }
 
-/// Fullscreen takeover must clear capture bookkeeping explicitly: the synchronous
-/// WM_CAPTURECHANGED from ReleaseCapture can be skipped by DockWndProcGuard.
 pub(crate) fn cancel_capture_for_dock(hwnd: HWND) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
-
-    // SAFETY: querying capture on the owning UI thread; release only our HWND.
+    clear_capture(hwnd);
+    // SAFETY: capture is thread-local and may have moved to another surface.
     unsafe {
         if GetCapture() == hwnd {
-            clear_capture();
+            INTENTIONAL_CAPTURE_RELEASE.set(true);
             ReleaseCapture();
-        } else if GetCapture().is_null()
-            || RBUTTON_CAPTURE_OWNER.with(|owner| owner.get() == hwnd as usize)
-        {
-            clear_capture();
+            INTENTIONAL_CAPTURE_RELEASE.set(false);
         }
     }
 }
@@ -199,9 +214,9 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_ENDSESSION && wparam != 0 {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
+        crate::dock::run::prepare_shutdown("WM_ENDSESSION");
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
-        crate::dock::run::prepare_shutdown("WM_ENDSESSION");
         unsafe { PostQuitMessage(0) };
         return 0;
     }
@@ -210,9 +225,9 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_CLOSE {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
+        crate::dock::run::prepare_shutdown("WM_CLOSE");
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
-        crate::dock::run::prepare_shutdown("WM_CLOSE");
         unsafe { PostQuitMessage(0) };
         return 0;
     }
@@ -229,9 +244,9 @@ unsafe extern "system" fn dock_wnd_proc(
         ) {
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();
+            crate::dock::run::prepare_shutdown("external quit command");
             REBUILD_DOCKS.store(false, Ordering::SeqCst);
             opentaskbar_shell::taskbar::end_replacement();
-            crate::dock::run::prepare_shutdown("external quit command");
             unsafe { PostQuitMessage(0) };
             return 1;
         }
@@ -255,6 +270,31 @@ unsafe extern "system" fn dock_wnd_proc(
         return 0;
     }
     let Some(_guard) = DockWndProcGuard::try_enter(hwnd as usize) else {
+        // A nested dispatch cannot borrow DockState. Stop the hook immediately
+        // and let the owner unwind before clearing the rest of the gesture.
+        if matches!(
+            msg,
+            WM_CAPTURECHANGED
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE
+                | WM_LBUTTONUP
+                | drag_input::DRAG_UP
+                | drag_input::DRAG_COMMIT
+        ) && !INTENTIONAL_CAPTURE_RELEASE.get()
+            && (captured_buttons(hwnd) != 0
+                || drag_input::is_armed(hwnd as usize)
+                || drag_input::release_pending(hwnd as usize))
+            && (!matches!(msg, drag_input::DRAG_UP | drag_input::DRAG_COMMIT)
+                || wparam == drag_input::generation())
+        {
+            drag_input::cancel(hwnd as usize);
+            cancel_capture_for_dock(hwnd);
+            defer_dock_message(
+                hwnd as usize,
+                drag_input::DRAG_ABORT,
+                drag_input::generation(),
+            );
+            return 0;
+        }
         // If an external Command Palette / launcher activates while a modal flyout or
         // context menu is pumping messages on this dock, dismiss our popup immediately
         // without borrowing `DockState`.
@@ -304,6 +344,20 @@ unsafe extern "system" fn dock_wnd_proc(
             crate::ui::menu::dismiss_active_menu();
             mark_genie_action_dropped(hwnd as usize);
             return 0;
+        }
+        if matches!(
+            msg,
+            WM_REFRESH_DISPLAY
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED
+        ) {
+            let dpi = if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE {
+                0
+            } else {
+                wparam
+            };
+            defer_dock_message(hwnd as usize, WM_REFRESH_DISPLAY, dpi);
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
@@ -373,7 +427,7 @@ unsafe extern "system" fn dock_wnd_proc(
     match msg {
         drag_input::DRAG_ABORT => {
             if wparam == drag_input::generation() {
-                state.cancel_active_drag();
+                state.clear_pointer_press();
             }
             0
         }
@@ -410,7 +464,11 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.update_visuals();
                 return 0;
             }
+            if wparam != drag_input::generation() {
+                return 0;
+            }
             if msg != drag_input::DRAG_MOVE && state.consume_escaped_release() {
+                drag_input::cancel(hwnd as usize);
                 state.finish_widget_pointer_capture();
                 state.reconcile_pointer_after_interaction();
                 state.update_visuals();
@@ -418,12 +476,13 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             let point = if msg == drag_input::DRAG_MOVE {
                 drag_input::take_move(hwnd as usize, wparam)
-            } else if state.drag.is_some() || state.widget_drag.is_some() {
-                drag_input::take_up(hwnd as usize, wparam, lparam)
             } else {
-                None
+                drag_input::take_up(hwnd as usize, wparam, lparam)
             };
             if let Some(point) = point {
+                if msg != drag_input::DRAG_MOVE {
+                    LEFT_PRESS_OWNER.set(0);
+                }
                 let mut local = point;
                 // SAFETY: ScreenToClient converts the supplied local POINT in place.
                 if unsafe { ScreenToClient(hwnd, &raw mut local) } != 0 {
@@ -478,7 +537,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // even before the WS_EX_TRANSPARENT style transition lands.
             // A button gesture already captured by the dock keeps its hit.
             let capture_active = !right_capture
-                && CAPTURED_BUTTONS.with(|buttons| buttons.get() == 0)
+                && captured_buttons(hwnd) == 0
                 && crate::platform::win32::capture_overlay_present(&state.monitor);
             let over_dock = !capture_active && state.hit_test_dips(mx, my);
             if !over_dock && state.pointer_over_content {
@@ -550,6 +609,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     return 0;
                 }
                 state.clear_keyboard_navigation(true);
+                LEFT_PRESS_OWNER.set(hwnd as usize);
                 state.handle_lbutton_down(mx, my);
                 if state.drag.is_some() || state.widget_drag.is_some() {
                     drag_input::arm(hwnd as usize);
@@ -656,6 +716,7 @@ unsafe extern "system" fn dock_wnd_proc(
             state.clear_keyboard_navigation(true);
             state.last_tray_click = None;
             state.tray_double_press = false;
+            LEFT_PRESS_OWNER.set(hwnd as usize);
             state.handle_lbutton_down(mx, my);
             if state.drag.is_some() || state.widget_drag.is_some() {
                 drag_input::arm(hwnd as usize);
@@ -670,6 +731,11 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            if LEFT_PRESS_OWNER.get() != hwnd as usize || drag_input::release_pending(hwnd as usize)
+            {
+                return 0;
+            }
+            LEFT_PRESS_OWNER.set(0);
             input_trace::button("dock", "up", hwnd, lparam, None, Some(state));
             drag_input::cancel(hwnd as usize);
             if state.consume_escaped_release() {
@@ -736,49 +802,24 @@ unsafe extern "system" fn dock_wnd_proc(
             // Capture the matching up message. Without it a right release over
             // Explorer can raise the Windows taskbar context menu.
             acquire_capture(hwnd, CAP_RIGHT);
-            RBUTTON_CAPTURE_OWNER.with(|owner| owner.set(hwnd as usize));
+            if captured_buttons(hwnd) & CAP_RIGHT != 0 {
+                RBUTTON_CAPTURE_OWNER.set(hwnd as usize);
+            }
             0
         }
-        WM_CAPTURECHANGED => {
-            input_trace::capture_change(
-                "capture-changed",
-                CAPTURED_BUTTONS.with(std::cell::Cell::get),
-            );
+        WM_CAPTURECHANGED | windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE => {
+            if msg != WM_CAPTURECHANGED {
+                cancel_capture_for_dock(hwnd);
+            }
+            input_trace::capture_change("capture-changed", captured_buttons(hwnd));
             // Capture can be lost without a matching button-up (window teardown,
             // another app calling SetCapture). Never keep claiming hit-tests or
             // interaction locks that would pin auto-hide open forever.
-            clear_capture();
+            clear_capture(hwnd);
             drag_input::cancel(hwnd as usize);
             let intentional = INTENTIONAL_CAPTURE_RELEASE.with(std::cell::Cell::get);
             if !intentional {
-                let mut changed = state.cancel_widget_or_stack_drag();
-                if state.resize_drag.take().is_some() {
-                    changed = true;
-                }
-                if state.scroll_pan.take().is_some() {
-                    changed = true;
-                }
-                if state.pressed_middle.take().is_some() {
-                    changed = true;
-                }
-                if state.pressed_shell.take().is_some()
-                    || state.pressed_idx.take().is_some()
-                    || state.pressed_stack.take().is_some()
-                    || state.pressed_widget.take().is_some()
-                    || state.pressed_scroll.take().is_some()
-                    || state.pressed_tray_pin.take().is_some()
-                    || std::mem::take(&mut state.pressed_tray)
-                    || std::mem::take(&mut state.pressed_bin)
-                {
-                    state.pressed_shell_start_was_open = false;
-                    state.pressed_shell_search_was_open = false;
-                    changed = true;
-                }
-                if changed {
-                    state.ensure_animation();
-                    state.evaluate_auto_hide();
-                    state.update_visuals();
-                }
+                state.clear_pointer_press();
             }
             0
         }
@@ -792,7 +833,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 }
             });
             if owned {
-                release_capture(CAP_RIGHT);
+                state.release_capture(CAP_RIGHT);
             }
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
@@ -1168,7 +1209,8 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
-        | windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED
+        | WM_REFRESH_DISPLAY => {
             input_trace::event(
                 "display-change",
                 &[
@@ -1178,22 +1220,33 @@ unsafe extern "system" fn dock_wnd_proc(
                     ("dpi_y", ((wparam >> 16) & 0xffff).to_string()),
                 ],
             );
-            state.cancel_genie(true);
-            if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE {
+            if msg != windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED {
                 state.widget_runtime.on_display_change(&state.settings);
             }
-            // Monitor geometry and per-monitor DPI feed dock placement and AppBar sizing.
-            // Queue one rebuild; default processing applies this message before the loop exits.
-            if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
-                let reason = if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
-                {
-                    "display change"
-                } else {
-                    "DPI change"
-                };
-                opentaskbar_core::log::info(format!("Dock rebuild requested: {reason}."));
-                crate::dock::run::note_rebuild_request();
+            let dpi = (wparam & 0xffff) as u32;
+            let dpi_changed = msg != windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+                && dpi != 0
+                && state.all_monitors.iter().any(|monitor| {
+                    monitor.handle == state.monitor.handle
+                        && (monitor.dpi_scale * 96.0).round() as u32 != dpi
+                });
+            if !crate::dock::run::shutdown_requested()
+                && !REBUILD_DOCKS.load(Ordering::SeqCst)
+                && (dpi_changed
+                    || !same_display_topology(
+                        &state.all_monitors,
+                        &crate::platform::win32::enumerate_display_monitors(),
+                    ))
+                && !REBUILD_DOCKS.swap(true, Ordering::SeqCst)
+            {
+                state.cancel_genie(true);
+                opentaskbar_core::log::info(
+                    "Dock rebuild requested: display topology or DPI changed.",
+                );
                 unsafe { PostQuitMessage(0) };
+            }
+            if msg == WM_REFRESH_DISPLAY {
+                return 0;
             }
             // SAFETY: forward the original, unchanged window message to default processing.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1522,6 +1575,7 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             state.recover_shell_reservation();
             if !state.is_secondary {
+                opentaskbar_shell::session::rearm_degraded_if_pending();
                 crate::recover_pending_shell_identity();
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }
@@ -2407,18 +2461,18 @@ impl DockState {
             ContextAction::ShowDesktop => self.toggle_show_desktop(),
             ContextAction::RestoreTaskbar => {
                 crate::ui::flyout::dismiss_active_flyout();
+                crate::dock::run::prepare_shutdown("restore taskbar action");
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 opentaskbar_shell::taskbar::restore_from_journal();
-                crate::dock::run::prepare_shutdown("restore taskbar action");
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::Exit => {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::ui::menu::dismiss_active_menu();
+                crate::dock::run::prepare_shutdown("exit action");
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
-                crate::dock::run::prepare_shutdown("exit action");
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::None => {}

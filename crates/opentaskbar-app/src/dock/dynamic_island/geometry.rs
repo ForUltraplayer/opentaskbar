@@ -516,11 +516,13 @@ pub fn is_widget_visible_on_dock(
                     dock_device,
                 )
             } else {
-                let fallback_device = monitors
-                    .iter()
-                    .find(|monitor| monitor.is_primary)
-                    .or_else(|| monitors.first())
-                    .map(MonitorInfo::settings_id);
+                // Follow the user's main dock display, matching the island
+                // owner selection, rather than the Windows-primary flag.
+                let fallback_device =
+                    crate::dock::monitors::main_dock_monitor_index(monitors, settings)
+                        .and_then(|index| monitors.get(index))
+                        .or_else(|| monitors.first())
+                        .map(MonitorInfo::settings_id);
                 fallback_device.is_none_or(|device| device.eq_ignore_ascii_case(dock_device))
             }
         }

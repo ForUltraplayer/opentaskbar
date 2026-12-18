@@ -39,9 +39,9 @@ static PROTECTED_FORMATS: OnceLock<Option<ProtectedClipboardFormats>> = OnceLock
 
 impl DockState {
     pub(crate) fn sync_clipboard_history_listener(&mut self) {
-        let should_listen = self.settings.clipboard_history_enabled()
-            && !self.is_secondary
-            && self.monitor.is_primary;
+        // Clipboard history is process-wide: the main dock owns it even when the
+        // user placed that dock on a non-primary display.
+        let should_listen = self.settings.clipboard_history_enabled() && !self.is_secondary;
         self.set_clipboard_history_listener(should_listen);
     }
 
@@ -49,8 +49,8 @@ impl DockState {
         if self.clipboard_history_listener_registered == enabled {
             return;
         }
-        // SAFETY: registration is scoped to the live primary dock HWND and is removed
-        // before that window is destroyed. Only one primary dock window exists.
+        // SAFETY: registration is scoped to the live main dock HWND and is removed
+        // before that window is destroyed. Only one main dock window exists.
         let registered = unsafe {
             if enabled {
                 AddClipboardFormatListener(self.hwnd as HWND) != 0

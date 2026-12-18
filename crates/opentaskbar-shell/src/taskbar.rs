@@ -86,11 +86,15 @@ fn has_secondary_trays() -> bool {
     unsafe { GetSystemMetrics(SM_CMONITORS) > 1 }
 }
 
-fn set_secondary_trays_visible(visible: bool) {
+/// Shows or hides every secondary Explorer taskbar. Returns whether any tray
+/// actually needed the requested transition, so callers can distinguish
+/// "requested an async hide" from "everything was already hidden".
+fn set_secondary_trays_visible(visible: bool) -> bool {
     if !has_secondary_trays() {
-        return;
+        return false;
     }
     let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
+    let mut changed = false;
     for lease in native_tray::find_secondary_leases() {
         if !lease.is_valid() {
             continue;
@@ -100,11 +104,28 @@ fn set_secondary_trays_visible(visible: bool) {
         unsafe {
             if !visible && IsWindowVisible(lease.hwnd as HWND) != 0 {
                 ShowWindowAsync(lease.hwnd as HWND, cmd);
+                changed = true;
             } else if visible && IsWindowVisible(lease.hwnd as HWND) == 0 {
                 ShowWindow(lease.hwnd as HWND, cmd);
+                changed = true;
             }
         }
     }
+    changed
+}
+
+/// Whether any live secondary Explorer taskbar is currently visible. Used by
+/// hide enforcement so a hidden primary cannot settle the retry while a
+/// secondary tray is still on screen.
+fn secondary_trays_visible() -> bool {
+    if !has_secondary_trays() {
+        return false;
+    }
+    native_tray::find_secondary_leases().iter().any(|lease| {
+        lease.is_valid() &&
+        // SAFETY: lease-validated Explorer-owned secondary taskbar.
+        unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0
+    })
 }
 
 pub fn get_taskbar_state() -> u32 {
@@ -382,7 +403,7 @@ pub fn ensure_hidden() -> bool {
             }
         }
     }
-    set_secondary_trays_visible(false);
+    hid |= set_secondary_trays_visible(false);
     hid
 }
 
@@ -470,6 +491,9 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
         opentaskbar_core::log::warn(
             "Explorer did not answer the AppBar calls; keeping the taskbar replacement armed and retrying.",
         );
+        // Reconcile repairs state/registration; hide retry verifies the native
+        // trays actually stayed hidden instead of trusting an async request.
+        session::start_hide_retry(true);
         session::restart_degraded_reconcile("BeginReplacement");
         return;
     }
@@ -487,6 +511,7 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
 /// Whether Explorer drops a dead owner's registration by itself is verified
 /// at runtime by [`log_work_area_after_restore`], not assumed.
 pub fn restore_from_journal() {
+    let can_commit = session::replacement_workers_stopped();
     unregister_appbar();
     // Flyouts are hosted by long-lived shell processes, so put them back first.
     flyout_writer::restore_from_journal();
@@ -537,7 +562,7 @@ pub fn restore_from_journal() {
                     }
                     set_secondary_trays_visible(true);
                 });
-            visible_verified && state_verified && lease.is_valid_primary()
+            can_commit && visible_verified && state_verified && lease.is_valid_primary()
         }
     };
     opentaskbar_core::shell_result!("Restore", "Journal", true, verified, ms = 0);
@@ -714,7 +739,8 @@ pub fn hide_observation() -> session::HideObservation {
         return session::HideObservation::MissingTaskbar;
     };
     // SAFETY: lease-validated Explorer taskbar; `ensure_hidden` revalidates.
-    let was_visible = unsafe { IsWindowVisible(tray.hwnd as HWND) != 0 };
+    let was_visible =
+        unsafe { IsWindowVisible(tray.hwnd as HWND) != 0 } || secondary_trays_visible();
     let hid = was_visible && ensure_hidden();
     classify_hide_observation(true, was_visible, hid)
 }
@@ -1079,6 +1105,7 @@ pub fn update_appbar_height(dock_hwnd: usize, auto_hide: bool, desired_total_px:
         opentaskbar_core::log::warn(
             "Explorer did not answer the AppBar height update; keeping the taskbar replacement armed and retrying.",
         );
+        session::start_hide_retry(true);
         session::restart_degraded_reconcile("UpdateHeight");
     }
 }
