@@ -500,7 +500,7 @@ fn execute_shell_target(
         .and_then(resolve_launch_monitor)
         .unwrap_or(std::ptr::null_mut());
     let launch_hooks = (!monitor_handle.is_null())
-        .then(|| install_launch_window_events(launch_window_identity(target)))
+        .then(|| install_launch_window_events(launch_window_identity(target), monitor.cloned()))
         .flatten();
     if let Some(monitor) = monitor {
         log::info(format!(
@@ -584,7 +584,9 @@ fn execute_shell_target(
             LAUNCH_WINDOW_WATCH.with(|slot| {
                 if let Some(watch) = slot.borrow_mut().as_mut() {
                     watch.pid = pid;
-                    watch.phase = LaunchWatchPhase::Watching;
+                    if watch.phase == LaunchWatchPhase::Launching {
+                        watch.phase = LaunchWatchPhase::Watching;
+                    }
                     for (event_pid, event, hwnd) in std::mem::take(&mut watch.early_events) {
                         if has_identity || event_pid == pid {
                             observe_launch_window(watch, event_pid, event, hwnd);
@@ -611,7 +613,11 @@ fn execute_shell_target(
             pump_launch_window_events();
             let watch = LAUNCH_WINDOW_WATCH.with(|slot| slot.borrow_mut().take());
             if let Some(watch) = watch {
-                let mut result = place_new_process_window(monitor, &watch);
+                let mut result = if watch.phase == LaunchWatchPhase::Placing {
+                    "position-requested"
+                } else {
+                    place_new_process_window(monitor, &watch)
+                };
                 let events = watch.events;
                 let identity_misses = watch.identity_misses;
                 let foreground = watch.last_foreground;
@@ -740,10 +746,12 @@ enum LaunchWatchPhase {
     Placing,
 }
 
+#[derive(Clone)]
 struct LaunchWindowWatch {
     pid: u32,
     phase: LaunchWatchPhase,
     identity: Option<LaunchWindowIdentity>,
+    monitor: Option<crate::monitors::MonitorInfo>,
     baseline: Vec<usize>,
     initial_foreground: usize,
     early_events: Vec<(u32, u32, usize)>,
@@ -852,33 +860,38 @@ unsafe extern "system" fn launch_window_event(
         });
         return;
     }
-    LAUNCH_WINDOW_WATCH.with(|slot| {
+    let accepted = LAUNCH_WINDOW_WATCH.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(watch) = slot.as_mut() else {
-            return;
+            return false;
         };
         if (watch.phase != LaunchWatchPhase::Launching
             && watch.identity.is_none()
             && pid != watch.pid)
             || watch.baseline.contains(&(hwnd as usize))
         {
-            return;
+            return false;
         }
         if event != EVENT_SYSTEM_MOVESIZESTART {
             // A show/name event often describes a splash or an unfinished window.
             // Only the actual foreground window can become a placement candidate.
             if unsafe { GetForegroundWindow() != hwnd || IsIconic(hwnd) != 0 } {
-                return;
+                return false;
             }
             let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
             if style & WS_EX_APPWINDOW == 0
                 && (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
                     || !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null())
             {
-                return;
+                return false;
             }
         }
         if watch.phase == LaunchWatchPhase::Launching {
+            if event == EVENT_SYSTEM_MOVESIZESTART && watch.identity.is_some() {
+                watch.phase = LaunchWatchPhase::UserMoved;
+                watch.candidate = None;
+                return false;
+            }
             // ShellExecute can pump messages before returning the process ID.
             if watch.early_events.len() < 64 {
                 watch.early_events.push((pid, event, hwnd as usize));
@@ -886,7 +899,76 @@ unsafe extern "system" fn launch_window_event(
         } else {
             observe_launch_window(watch, pid, event, hwnd as usize);
         }
+        true
     });
+    if accepted && event != EVENT_SYSTEM_MOVESIZESTART {
+        place_warm_window_during_shell_call(hwnd as usize, pid);
+    }
+}
+
+/// Shell can dispatch WinEvents while ShellExecuteEx is still running. A new
+/// foreground window in a process with a pre-existing window is a warm launch.
+/// Request placement at that point when its Shell identity is already known.
+/// The event is asynchronous, so the window may already have been visible.
+fn place_warm_window_during_shell_call(hwnd: usize, pid: u32) {
+    let snapshot = LAUNCH_WINDOW_WATCH.with(|slot| {
+        let slot = slot.borrow();
+        let watch = slot.as_ref()?;
+        (watch.phase == LaunchWatchPhase::Launching
+            && watch.identity.is_some()
+            && !watch.baseline.contains(&hwnd))
+        .then(|| watch.clone())
+    });
+    let Some(mut snapshot) = snapshot else {
+        return;
+    };
+    // Only a process already represented in the pre-launch snapshot qualifies.
+    // A cold launch continues through the normal Shell completion path.
+    if !snapshot.baseline.iter().any(|&existing| {
+        let mut owner = 0;
+        // SAFETY: Stale HWNDs fail the query without dereferencing application memory.
+        unsafe { GetWindowThreadProcessId(existing as _, &raw mut owner) != 0 && owner == pid }
+    }) {
+        return;
+    }
+    let armed = LAUNCH_WINDOW_WATCH.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(watch) = slot.as_mut() else {
+            return false;
+        };
+        if watch.phase != LaunchWatchPhase::Launching {
+            return false;
+        }
+        watch.phase = LaunchWatchPhase::Placing;
+        watch.candidate = Some((hwnd, pid));
+        true
+    });
+    if !armed {
+        return;
+    }
+    snapshot.phase = LaunchWatchPhase::Watching;
+    snapshot.candidate = Some((hwnd, pid));
+    // Do not hold the thread-local borrow across Shell or window calls.
+    let result = snapshot
+        .monitor
+        .as_ref()
+        .map_or("target-unavailable", |monitor| {
+            place_new_process_window(monitor, &snapshot)
+        });
+    if result == "position-requested" {
+        log::info(format!(
+            "Launch monitor: warm-placement-during-shell hwnd={hwnd:#x}"
+        ));
+    } else {
+        LAUNCH_WINDOW_WATCH.with(|slot| {
+            if let Some(watch) = slot.borrow_mut().as_mut()
+                && watch.phase == LaunchWatchPhase::Placing
+            {
+                watch.phase = LaunchWatchPhase::Launching;
+                watch.candidate = None;
+            }
+        });
+    }
 }
 
 fn observe_launch_window(watch: &mut LaunchWindowWatch, pid: u32, event: u32, hwnd: usize) {
@@ -907,6 +989,7 @@ fn observe_launch_window(watch: &mut LaunchWindowWatch, pid: u32, event: u32, hw
 
 fn install_launch_window_events(
     identity: Option<LaunchWindowIdentity>,
+    monitor: Option<crate::monitors::MonitorInfo>,
 ) -> Option<[HWINEVENTHOOK; 4]> {
     let baseline = snapshot_top_level_windows();
     let initial_foreground = unsafe { GetForegroundWindow() as usize };
@@ -979,6 +1062,7 @@ fn install_launch_window_events(
             pid: 0,
             phase: LaunchWatchPhase::Launching,
             identity,
+            monitor,
             baseline,
             initial_foreground,
             early_events: Vec::new(),
