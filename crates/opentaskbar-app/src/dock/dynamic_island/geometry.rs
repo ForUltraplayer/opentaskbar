@@ -15,6 +15,41 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
+/// Change the Island destination without discarding an existing shared Dock
+/// destination. Moving back to the taskbar keeps its selected display.
+pub(crate) fn set_widget_context_placement(
+    settings: &mut DockSettings,
+    widget_id: &str,
+    island: policy::WidgetPlacementTarget,
+) {
+    use policy::WidgetPlacementTarget;
+
+    let current = settings
+        .dynamic_island_placements
+        .iter()
+        .find(|(id, _)| policy::same_widget_id(id, widget_id))
+        .map(|(_, target)| policy::widget_placement_targets(Some(target)));
+    let mut targets = current.unwrap_or_else(|| policy::widget_placement_targets(None));
+    if island == WidgetPlacementTarget::Disabled {
+        if targets.dock == WidgetPlacementTarget::Disabled {
+            targets.dock = WidgetPlacementTarget::All;
+        }
+    } else if targets.island == WidgetPlacementTarget::Disabled {
+        // The existing taskbar-only action moves the widget to the Island.
+        targets.dock = WidgetPlacementTarget::Disabled;
+    }
+    targets.island = island;
+    settings
+        .dynamic_island_placements
+        .retain(|id, _| !policy::same_widget_id(id, widget_id));
+    if let Some(target) = policy::encode_widget_placement_targets(&targets) {
+        settings.dynamic_island_placements.insert(
+            opentaskbar_core::settings::canonical_widget_setting_id(widget_id),
+            target,
+        );
+    }
+}
+
 pub const COMPACT_HEIGHT_DIPS: f32 = island_geo::COMPACT_HEIGHT_DIPS;
 #[allow(dead_code)]
 pub const EXPANDED_HEIGHT_DIPS: f32 = island_geo::EXPANDED_HEIGHT_DIPS;
@@ -447,7 +482,12 @@ pub fn is_widget_visible_on_dock(
         .map_or(dock_device, MonitorInfo::settings_id);
     match policy::dock_placement_target(&settings.dynamic_island_placements, widget_id) {
         policy::WidgetPlacementTarget::Disabled => {
-            !is_widget_placed_on_connected_display(settings, widget_id, monitors)
+            settings
+                .dynamic_island_placements
+                .iter()
+                .find(|(id, _)| policy::same_widget_id(id, widget_id))
+                .is_some_and(|(_, target)| policy::placement_includes_island(target))
+                && !is_widget_placed_on_connected_display(settings, widget_id, monitors)
         }
         policy::WidgetPlacementTarget::All => true,
         policy::WidgetPlacementTarget::Display(target) => {

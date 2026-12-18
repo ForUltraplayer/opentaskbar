@@ -260,11 +260,18 @@ fn encode_surface_target(target: &WidgetPlacementTarget) -> String {
     }
 }
 
-/// Encodes independent targets while retaining every representable legacy
-/// value, including the historical `both:<display>` meaning.
+/// Encodes independent targets while retaining legacy spellings where they do
+/// not turn an explicit Dock + All UI choice into a no-op, including the
+/// historical `both:<display>` meaning.
 pub fn encode_widget_placement_targets(targets: &WidgetPlacementTargets) -> Option<String> {
     match (&targets.dock, &targets.island) {
-        (WidgetPlacementTarget::All, WidgetPlacementTarget::Disabled) => None,
+        // A settings UI selection of Dock + All must remain an explicit
+        // placement so applying it still enables the widget and runs the AI
+        // local-consent gate. Missing map entries continue to decode as the
+        // historical all-Dock default.
+        (WidgetPlacementTarget::All, WidgetPlacementTarget::Disabled) => Some(format!(
+            "{INDEPENDENT_PLACEMENT_PREFIX}:dock=all|island=none"
+        )),
         (WidgetPlacementTarget::Display(display), WidgetPlacementTarget::Disabled) => {
             Some(format!("{DOCK_DISPLAY_PLACEMENT_PREFIX}:{display}"))
         }
@@ -290,6 +297,16 @@ pub fn encode_widget_placement_targets(targets: &WidgetPlacementTargets) -> Opti
 pub fn placement_includes_dock(target: &str) -> bool {
     !matches!(
         widget_placement_target_refs(Some(target)).dock,
+        WidgetPlacementTargetRef::Disabled
+    )
+}
+
+/// Returns whether a placement includes a Dynamic Island target. This uses
+/// the borrowed parser so the visibility hot path does not allocate, and it
+/// deliberately returns false for an explicit `none/none` pair.
+pub fn placement_includes_island(target: &str) -> bool {
+    !matches!(
+        widget_placement_target_refs(Some(target)).island,
         WidgetPlacementTargetRef::Disabled
     )
 }

@@ -1400,7 +1400,11 @@ pub(crate) fn widget_placement_surface_for_targets(
     ) {
         (true, true) => WidgetPlacementSurface::Both,
         (true, false) => WidgetPlacementSurface::Dock,
-        (false, _) => WidgetPlacementSurface::DynamicIsland,
+        // A validated profile cannot contain none/none. If an older or
+        // hand-edited profile does, keep the widget on the safe Dock default
+        // so the selector can recover it without silently enabling Island.
+        (false, false) => WidgetPlacementSurface::Dock,
+        (false, true) => WidgetPlacementSurface::DynamicIsland,
     }
 }
 

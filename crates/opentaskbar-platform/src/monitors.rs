@@ -20,6 +20,10 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
+use opentaskbar_core::dynamic_island::{
+    INDEPENDENT_PLACEMENT_PREFIX, WidgetPlacementTarget, encode_widget_placement_targets,
+    widget_placement_targets,
+};
 use opentaskbar_core::settings::DockSettings;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
@@ -1314,6 +1318,26 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
         changed = true;
     }
     for placement in settings.dynamic_island_placements.values_mut() {
+        if placement
+            .split_once(':')
+            .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(INDEPENDENT_PLACEMENT_PREFIX))
+        {
+            let mut targets = widget_placement_targets(Some(placement));
+            let mut targets_changed = false;
+            for target in [&mut targets.dock, &mut targets.island] {
+                if let WidgetPlacementTarget::Display(display) = target
+                    && let Some(id) = stable_for(display)
+                {
+                    *display = id.to_owned();
+                    targets_changed = true;
+                }
+            }
+            if targets_changed && let Some(encoded) = encode_widget_placement_targets(&targets) {
+                *placement = encoded;
+                changed = true;
+            }
+            continue;
+        }
         let (prefix, target) = placement
             .split_once(':')
             .filter(|(prefix, _)| {

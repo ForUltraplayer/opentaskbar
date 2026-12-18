@@ -1208,7 +1208,6 @@ impl DynamicIslandWindow {
             .position(|id| island_widget_matches(id, &wid));
         let can_earlier = position.is_some_and(|pos| pos > 0);
         let can_later = position.is_some_and(|pos| pos + 1 < self.page_ids.len());
-        let placement_key = settings::canonical_widget_setting_id(&wid);
 
         let action = {
             let _modal_guard = ModalFlyoutGuard::enter();
@@ -1243,31 +1242,31 @@ impl DynamicIslandWindow {
                 );
             }
             WidgetContextAction::PlaceAllDisplays => {
-                self.settings
-                    .dynamic_island_placements
-                    .retain(|k, _| !island_widget_matches(k, &wid));
-                self.settings.dynamic_island_placements.insert(
-                    placement_key,
-                    settings::DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned(),
+                crate::dock::dynamic_island::set_widget_context_placement(
+                    &mut self.settings,
+                    &wid,
+                    opentaskbar_core::dynamic_island::WidgetPlacementTarget::All,
                 );
                 self.save_and_broadcast();
             }
             WidgetContextAction::PlaceOnDisplay(idx) => {
                 if let Some(mon) = self.all_monitors.get(idx) {
-                    let device = mon.settings_id().to_owned();
-                    self.settings
-                        .dynamic_island_placements
-                        .retain(|k, _| !island_widget_matches(k, &wid));
-                    self.settings
-                        .dynamic_island_placements
-                        .insert(placement_key, device);
+                    crate::dock::dynamic_island::set_widget_context_placement(
+                        &mut self.settings,
+                        &wid,
+                        opentaskbar_core::dynamic_island::WidgetPlacementTarget::Display(
+                            mon.settings_id().to_owned(),
+                        ),
+                    );
                     self.save_and_broadcast();
                 }
             }
             WidgetContextAction::MoveToTaskbar => {
-                self.settings
-                    .dynamic_island_placements
-                    .retain(|k, _| !island_widget_matches(k, &wid));
+                crate::dock::dynamic_island::set_widget_context_placement(
+                    &mut self.settings,
+                    &wid,
+                    opentaskbar_core::dynamic_island::WidgetPlacementTarget::Disabled,
+                );
                 self.save_and_broadcast();
             }
             WidgetContextAction::MoveEarlier => self.move_widget_order(&wid, -1),

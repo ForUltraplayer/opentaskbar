@@ -11,12 +11,17 @@ pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> boo
     if reference.trim().is_empty() {
         return false;
     }
-    let id = reference
-        .split_once(':')
-        .filter(|(prefix, _)| {
-            prefix.eq_ignore_ascii_case("dock") || prefix.eq_ignore_ascii_case("both")
-        })
-        .map_or(reference, |(_, id)| id);
+    let id = match reference.split_once(':') {
+        Some((prefix, id))
+            if prefix.eq_ignore_ascii_case("dock") || prefix.eq_ignore_ascii_case("both") =>
+        {
+            if id.trim().is_empty() {
+                return false;
+            }
+            id
+        }
+        _ => reference,
+    };
     if let Some(encoded) = id.strip_prefix("monitor-") {
         return id.len() <= 512
             && !encoded.is_empty()
@@ -42,6 +47,8 @@ pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usiz
     }
     let mut dock_seen = false;
     let mut island_seen = false;
+    let mut dock_disabled = false;
+    let mut island_disabled = false;
     for part in payload.split('|') {
         let Some((surface, target)) = part.split_once('=') else {
             return false;
@@ -59,7 +66,15 @@ pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usiz
             return false;
         }
         *seen = true;
-        if target.eq_ignore_ascii_case("all") || target.eq_ignore_ascii_case("none") {
+        if target.eq_ignore_ascii_case("none") {
+            if surface.eq_ignore_ascii_case("dock") {
+                dock_disabled = true;
+            } else {
+                island_disabled = true;
+            }
+            continue;
+        }
+        if target.eq_ignore_ascii_case("all") {
             continue;
         }
         if let Some(encoded) = target.strip_prefix("monitor-") {
@@ -74,7 +89,7 @@ pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usiz
             return false;
         }
     }
-    dock_seen && island_seen
+    dock_seen && island_seen && !(dock_disabled && island_disabled)
 }
 
 /// Upper bound of Markets tickers (primary included), and so of Markets dock chips.

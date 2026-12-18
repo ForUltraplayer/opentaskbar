@@ -1696,13 +1696,10 @@ impl DockState {
                     );
                 }
                 WidgetContextAction::PlaceAllDisplays => {
-                    // One canonical key per widget: drop legacy spellings first.
-                    self.settings
-                        .dynamic_island_placements
-                        .retain(|k, _| !opentaskbar_core::dynamic_island::same_widget_id(k, owner));
-                    self.settings.dynamic_island_placements.insert(
-                        settings::canonical_widget_setting_id(owner),
-                        opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned(),
+                    crate::dock::dynamic_island::set_widget_context_placement(
+                        &mut self.settings,
+                        owner,
+                        opentaskbar_core::dynamic_island::WidgetPlacementTarget::All,
                     );
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                         opentaskbar_core::log::error(format!(
@@ -1719,13 +1716,13 @@ impl DockState {
                 }
                 WidgetContextAction::PlaceOnDisplay(idx) => {
                     if let Some(mon) = self.all_monitors.get(idx) {
-                        let device = mon.settings_id().to_owned();
-                        self.settings.dynamic_island_placements.retain(|k, _| {
-                            !opentaskbar_core::dynamic_island::same_widget_id(k, owner)
-                        });
-                        self.settings
-                            .dynamic_island_placements
-                            .insert(settings::canonical_widget_setting_id(owner), device);
+                        crate::dock::dynamic_island::set_widget_context_placement(
+                            &mut self.settings,
+                            owner,
+                            opentaskbar_core::dynamic_island::WidgetPlacementTarget::Display(
+                                mon.settings_id().to_owned(),
+                            ),
+                        );
                         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                             opentaskbar_core::log::error(format!(
                                 "Could not place widget {wid} on display: {error}"
@@ -1742,9 +1739,11 @@ impl DockState {
                     }
                 }
                 WidgetContextAction::MoveToTaskbar => {
-                    self.settings
-                        .dynamic_island_placements
-                        .retain(|k, _| !opentaskbar_core::dynamic_island::same_widget_id(k, owner));
+                    crate::dock::dynamic_island::set_widget_context_placement(
+                        &mut self.settings,
+                        owner,
+                        opentaskbar_core::dynamic_island::WidgetPlacementTarget::Disabled,
+                    );
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                         opentaskbar_core::log::error(format!(
                             "Could not move widget {wid} to the taskbar: {error}"
