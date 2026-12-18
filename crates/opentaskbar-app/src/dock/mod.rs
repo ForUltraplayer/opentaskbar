@@ -142,6 +142,7 @@ use opentaskbar_core::wide;
 
 mod autohide;
 pub(crate) mod clipboard_history;
+pub(crate) mod crash_guard;
 pub(crate) mod drag_input;
 mod drag_physics;
 mod edit_mode;
