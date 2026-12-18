@@ -211,7 +211,7 @@ impl DockState {
         {
             let mut point = POINT::default();
             let target = if unsafe { GetCursorPos(&raw mut point) } != 0 {
-                let target = widget_transfer::update_point(point);
+                let target = widget_transfer::update_point(point, Some(&self.dcomp));
                 widget_transfer::notify_target();
                 target
             } else {
@@ -275,18 +275,21 @@ impl DockState {
                         .map(|widget| widget.id.to_owned())
                 {
                     let mut point = POINT::default();
+                    let ghost = self.widget_ghost_frame(wdrag.from_index);
                     let started = unsafe { GetCursorPos(&raw mut point) } != 0
-                        && widget_transfer::begin(
-                            WidgetTransferSource {
-                                widget_id,
-                                surface: WidgetTransferSurface::Dock,
-                                hwnd: self.hwnd,
-                                display_key: self.monitor.settings_id().to_owned(),
-                            },
-                            point,
-                            self.is_dark,
-                            self.dpi,
-                        );
+                        && ghost.is_some_and(|frame| {
+                            widget_transfer::begin(
+                                WidgetTransferSource {
+                                    widget_id,
+                                    surface: WidgetTransferSurface::Dock,
+                                    hwnd: self.hwnd,
+                                    display_key: self.monitor.settings_id().to_owned(),
+                                },
+                                point,
+                                &self.dcomp,
+                                frame,
+                            )
+                        });
                     if !started {
                         self.cancel_widget_or_stack_drag();
                         self.finish_widget_pointer_capture();

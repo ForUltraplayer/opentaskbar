@@ -1122,6 +1122,39 @@ impl DynamicIslandWindow {
             .island_chip_spec(id, &self.settings, self.is_dark)
     }
 
+    /// Snapshot of island chip `index` for the cross-surface drag ghost. The
+    /// chip keeps the same width the strip laid out and the island's bare chrome.
+    pub(crate) fn widget_ghost_frame(
+        &self,
+        index: usize,
+    ) -> Option<crate::dock::widget_drag_ghost::WidgetGhostFrame> {
+        let id = self.page_ids.get(index)?;
+        let header = self.header_layout();
+        Some(crate::dock::widget_drag_ghost::WidgetGhostFrame {
+            widget_id: id.clone(),
+            spec: self.island_chip_spec(id),
+            size_dips: (
+                self.chip_widths
+                    .get(index)
+                    .copied()
+                    .unwrap_or(216.0)
+                    .max(1.0),
+                header.chip_h.max(1.0),
+            ),
+            dpi: self.dpi(),
+            is_dark: self.is_dark,
+            vertical: false,
+            chrome: ChipChrome::Bare,
+            border_rgb: self
+                .settings
+                .widget_border_color
+                .as_deref()
+                .and_then(design::parse_hex_rgb),
+            border_width_dips: self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32,
+            settings: self.settings.clone(),
+        })
+    }
+
     /// Rebuilds the expanded System & Controls card; resizes the window when its
     /// content height changed.
     pub(crate) fn refresh_system_card(&mut self) {

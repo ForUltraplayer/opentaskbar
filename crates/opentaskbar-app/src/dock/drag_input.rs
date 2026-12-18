@@ -88,7 +88,7 @@ pub(crate) fn defer_cross_surface_drop(hwnd: usize, point: POINT) -> bool {
     if widget_transfer::source().is_none_or(|source| source.hwnd != hwnd) {
         return false;
     }
-    let Some(target) = widget_transfer::update_point(point) else {
+    let Some(target) = widget_transfer::update_point(point, None) else {
         return false;
     };
     if target.hwnd == hwnd {

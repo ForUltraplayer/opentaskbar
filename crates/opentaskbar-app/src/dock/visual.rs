@@ -1226,6 +1226,39 @@ impl DockState {
         redrawn || mesh_changed
     }
 
+    /// Snapshot of widget `index` for the cross-surface drag ghost: the same
+    /// spec, size, chrome and theme inputs its live chip is painted with.
+    pub(crate) fn widget_ghost_frame(
+        &self,
+        index: usize,
+    ) -> Option<crate::dock::widget_drag_ghost::WidgetGhostFrame> {
+        let widget = self.widget_visuals.get(index)?;
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
+        let cell = self.size_profile().cell;
+        Some(crate::dock::widget_drag_ghost::WidgetGhostFrame {
+            widget_id: widget.id.to_owned(),
+            spec: self
+                .widget_runtime
+                .chip_spec(widget.id, &self.settings, self.is_dark),
+            size_dips: if vertical {
+                (cell, widget.width_dips)
+            } else {
+                (widget.width_dips, cell)
+            },
+            dpi: self.dpi,
+            is_dark: self.is_dark,
+            vertical,
+            chrome: dcomp::ChipChrome::for_dock(&self.settings),
+            border_rgb: self
+                .settings
+                .widget_border_color
+                .as_deref()
+                .and_then(design::parse_hex_rgb),
+            border_width_dips: self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32,
+            settings: self.settings.clone(),
+        })
+    }
+
     /// Live chip width before any ShrinkPriority overflow compaction.
     pub(crate) fn widget_full_width_for(&self, id: &str) -> f32 {
         let width = self.widget_runtime.widget_width_dips_for_density(

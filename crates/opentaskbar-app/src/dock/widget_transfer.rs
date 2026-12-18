@@ -14,6 +14,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsWindow, IsWindowVisible, PostMessageW,
 };
 
+use crate::dock::dcomp::DcompEngine;
+use crate::dock::widget_drag_ghost::WidgetGhostFrame;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WidgetTransferSurface {
     Dock,
@@ -79,6 +82,28 @@ fn window_rect(hwnd: usize) -> Option<RECT> {
 
 fn contains(rect: RECT, point: POINT) -> bool {
     point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
+}
+
+/// Visible bounds of one registered surface, preferring the renderer geometry
+/// over the (possibly transparent) HWND rect.
+fn surface_bounds(hwnd: usize) -> Option<(i32, i32, i32, i32)> {
+    REGISTERED_SURFACES.with(|surfaces| {
+        let surfaces = surfaces.borrow();
+        let entry = surfaces.iter().find(|entry| entry.hwnd == hwnd)?;
+        entry.visible_bounds.or_else(|| {
+            window_rect(hwnd).map(|rect| (rect.left, rect.top, rect.right, rect.bottom))
+        })
+    })
+}
+
+/// A Dock already lifts the dragged widget inside its own visual tree, so the
+/// popup ghost stays hidden while the pointer is over it. An Island chip does
+/// not follow the pointer, so its ghost remains visible there.
+fn dock_source_covers(source: &WidgetTransferSource, point: POINT) -> bool {
+    source.surface == WidgetTransferSurface::Dock
+        && surface_bounds(source.hwnd).is_some_and(|(left, top, right, bottom)| {
+            point.x >= left && point.x < right && point.y >= top && point.y < bottom
+        })
 }
 
 /// Registers one live Dock or Island HWND as a possible drop surface.
@@ -163,16 +188,23 @@ pub(crate) fn target_at(point: POINT) -> Option<WidgetTransferTarget> {
     })
 }
 
-pub(crate) fn begin(source: WidgetTransferSource, point: POINT, is_dark: bool, dpi: f32) -> bool {
+pub(crate) fn begin(
+    source: WidgetTransferSource,
+    point: POINT,
+    engine: &DcompEngine,
+    frame: WidgetGhostFrame,
+) -> bool {
     if source.widget_id.trim().is_empty() || source.hwnd == 0 {
         return false;
     }
-    let label = crate::widgets::registry::widget_name(&source.widget_id);
-    if !crate::dock::widget_drag_ghost::begin(point, &label, is_dark, dpi) {
+    if !crate::dock::widget_drag_ghost::begin(point, engine, frame) {
         crate::dock::widget_drag_ghost::end();
         opentaskbar_core::log::warn("Widget drag feedback could not be created.");
         return false;
     }
+    // While the pointer is still over a Dock source, that surface's own lifted
+    // widget is the visual; the popup takes over when the pointer leaves it.
+    crate::dock::widget_drag_ghost::set_visible(!dock_source_covers(&source, point));
     SESSION.with(|session| {
         *session.borrow_mut() = Some(WidgetTransferSession {
             target: target_at(point),
@@ -183,12 +215,16 @@ pub(crate) fn begin(source: WidgetTransferSource, point: POINT, is_dark: bool, d
     true
 }
 
-pub(crate) fn update_point(point: POINT) -> Option<WidgetTransferTarget> {
-    crate::dock::widget_drag_ghost::update(point);
+pub(crate) fn update_point(
+    point: POINT,
+    engine: Option<&DcompEngine>,
+) -> Option<WidgetTransferTarget> {
+    crate::dock::widget_drag_ghost::update(point, engine);
     SESSION.with(|session| {
         let mut session = session.borrow_mut();
         let active = session.as_mut()?;
         active.point = (point.x, point.y);
+        crate::dock::widget_drag_ghost::set_visible(!dock_source_covers(&active.source, point));
         let previous = active.target.as_ref().map(|target| target.hwnd);
         let Some(mut target) = target_at(point) else {
             // A drag leaving every registered surface must not retain the last

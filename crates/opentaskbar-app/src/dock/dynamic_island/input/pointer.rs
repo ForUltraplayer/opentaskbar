@@ -453,7 +453,7 @@ impl DynamicIslandWindow {
             let mut point = POINT::default();
             // SAFETY: GetCursorPos writes the current physical screen point to a local value.
             if unsafe { GetCursorPos(&raw mut point) } != 0 {
-                let target = widget_transfer::update_point(point);
+                let target = widget_transfer::update_point(point, Some(&self.dcomp));
                 widget_transfer::notify_target();
                 if let Some(target) = target
                     && target.surface == WidgetTransferSurface::Island
@@ -518,20 +518,23 @@ impl DynamicIslandWindow {
             let Some(widget_id) = self.page_ids.get(idx).cloned() else {
                 return;
             };
+            let ghost = self.widget_ghost_frame(idx);
             let mut point = POINT::default();
             // SAFETY: GetCursorPos writes the current physical screen point to a local value.
             if unsafe { GetCursorPos(&raw mut point) } != 0
-                && widget_transfer::begin(
-                    WidgetTransferSource {
-                        widget_id,
-                        surface: WidgetTransferSurface::Island,
-                        hwnd: self.hwnd,
-                        display_key: self.monitor.settings_id().to_owned(),
-                    },
-                    point,
-                    self.is_dark,
-                    self.dpi(),
-                )
+                && ghost.is_some_and(|frame| {
+                    widget_transfer::begin(
+                        WidgetTransferSource {
+                            widget_id,
+                            surface: WidgetTransferSurface::Island,
+                            hwnd: self.hwnd,
+                            display_key: self.monitor.settings_id().to_owned(),
+                        },
+                        point,
+                        &self.dcomp,
+                        frame,
+                    )
+                })
             {
                 self.pressed_chip = None;
                 self.hovered_chip = None;
