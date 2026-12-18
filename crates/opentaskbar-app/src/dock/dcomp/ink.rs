@@ -17,7 +17,7 @@ pub(super) type Rect = (f32, f32, f32, f32);
 /// brush however many blocks it paints.
 pub(super) struct Ink<'a> {
     pub(super) engine: &'a DcompEngine,
-    pub(super) dc: &'a ID2D1DeviceContext,
+    pub(super) dc: &'a ID2D1RenderTarget,
     pub(super) origin: (f32, f32),
     pub(super) pal: design::Palette,
     pub(super) is_dark: bool,
@@ -27,7 +27,7 @@ pub(super) struct Ink<'a> {
 impl<'a> Ink<'a> {
     pub(super) fn new(
         engine: &'a DcompEngine,
-        dc: &'a ID2D1DeviceContext,
+        dc: &'a ID2D1RenderTarget,
         origin: (f32, f32),
         is_dark: bool,
     ) -> Result<Self> {
@@ -306,14 +306,13 @@ impl<'a> Ink<'a> {
         let Some(pitch) = bgra_upload_pitch(icon.width, icon.height, icon.bgra.len()) else {
             return Ok(false);
         };
-        let props = D2D1_BITMAP_PROPERTIES1 {
+        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
             },
             dpiX: 96.0,
             dpiY: 96.0,
-            ..Default::default()
         };
         unsafe {
             let bitmap = self.dc.CreateBitmap(
@@ -329,8 +328,7 @@ impl<'a> Ink<'a> {
                 &bitmap,
                 Some(&self.d2d(r)),
                 1.0,
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                None,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
             );
         }

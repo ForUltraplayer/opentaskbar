@@ -85,7 +85,7 @@ fn smoothstep(x: f32) -> f32 {
 /// Paints the productivity drawing calls with one device context and engine.
 struct Painter<'a> {
     engine: &'a DcompEngine,
-    dc: &'a ID2D1DeviceContext,
+    dc: &'a ID2D1RenderTarget,
     ink: Theme,
 }
 
@@ -496,7 +496,7 @@ impl DcompEngine {
     /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
     pub(crate) unsafe fn draw_productivity_chip(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         chip: &ProductivityChip,
         width: f32,
         height: f32,
@@ -514,7 +514,7 @@ impl DcompEngine {
     /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
     pub(crate) unsafe fn draw_productivity_chip_with_awake_crossfade(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         chip: &ProductivityChip,
         awake_crossfade: Option<&opentaskbar_ui::chip_spec::AwakeChipCrossfade>,
         width: f32,
@@ -853,7 +853,7 @@ impl DcompEngine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn draw_productivity_detail(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         detail: &ProductivityDetail,
         title: &str,
         layout: &IslandDetailLayout,

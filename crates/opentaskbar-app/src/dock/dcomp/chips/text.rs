@@ -127,7 +127,7 @@ fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_chip_card(
     style: &ChipCardStyle,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     width_dips: f32,
     height_dips: f32,
     is_dark: bool,
@@ -512,7 +512,7 @@ pub unsafe fn draw_chip_card(
 /// `#22FFFFFF` dark / `#18000000` light hover, `#38FFFFFF` / `#2A000000` press, `WidgetRadius = 12`).
 /// Used where a widget paints its own full-card surface (the liquid Battery card).
 pub unsafe fn draw_chip_overlay(
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     width_dips: f32,
     height_dips: f32,
     is_dark: bool,

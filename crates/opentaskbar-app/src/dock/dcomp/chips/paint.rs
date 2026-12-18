@@ -673,16 +673,22 @@ fn dock_awake_width_for(mood: crate::widgets::CaffeineMood, text_width: f32, hei
     crate::widgets::awake::chip_width_for(mood, text_width, height)
 }
 
-type ChipTarget<R> =
-    fn(&DcompEngine, u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<R>;
-
 impl DcompEngine {
+    /// Rasterizes one chip through `target`. The paint callback only uses
+    /// `ID2D1RenderTarget` operations, so the same widget body can draw into a
+    /// composition surface or a DIB-backed DC render target (the drag ghost)
+    /// without a second widget design system.
     fn draw_chip_to<R>(
         &self,
-        target: ChipTarget<R>,
+        target: impl FnOnce(
+            &DcompEngine,
+            u32,
+            u32,
+            &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
+        ) -> Result<R>,
         width: u32,
         height: u32,
-        mut paint: impl FnMut(&ID2D1DeviceContext) -> Result<()>,
+        mut paint: impl FnMut(&ID2D1RenderTarget) -> Result<()>,
     ) -> Result<R> {
         target(self, width, height, &mut paint)
     }
@@ -1008,6 +1014,45 @@ impl DcompEngine {
         border_width_dips: f32,
         chrome: ChipChrome,
     ) -> Result<IDCompositionSurface> {
+        self.paint_vertical_widget_chip_surface(
+            id,
+            spec,
+            settings,
+            width_dips,
+            height_dips,
+            dpi,
+            is_dark,
+            interaction,
+            border_rgb,
+            border_width_dips,
+            chrome,
+            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
+        )
+    }
+
+    /// The body of [`Self::create_vertical_widget_chip_surface`] over an
+    /// arbitrary render target (the drag ghost paints it into a DIB).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_vertical_widget_chip_surface<R>(
+        &self,
+        id: &str,
+        spec: &WidgetChipSpec,
+        settings: &opentaskbar_core::settings::DockSettings,
+        width_dips: f32,
+        height_dips: f32,
+        dpi: f32,
+        is_dark: bool,
+        interaction: WidgetInteraction,
+        border_rgb: Option<Rgb>,
+        border_width_dips: f32,
+        chrome: ChipChrome,
+        target: impl FnOnce(
+            &DcompEngine,
+            u32,
+            u32,
+            &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
+        ) -> Result<R>,
+    ) -> Result<R> {
         let (default_icon, color, primary, secondary, ratio) =
             vertical_widget_summary(id, spec, is_dark);
         let has_figma_vertical_icon = matches!(&default_icon, WidgetIcon::Lucide { .. });
@@ -1055,7 +1100,7 @@ impl DcompEngine {
             17.0
         };
 
-        self.draw_surface(w_px, h_px, |dc, _, _| unsafe {
+        self.draw_chip_to(target, w_px, h_px, |dc| unsafe {
             let _prev = set_dpi_transform(dc, dpi);
             if spec.live_ambient().is_some() {
                 draw_live_backdrop(
@@ -1258,7 +1303,12 @@ impl DcompEngine {
         border_width_dips: f32,
         chrome: ChipChrome,
         data: &ChipPaintData,
-        target: ChipTarget<R>,
+        target: impl FnOnce(
+            &DcompEngine,
+            u32,
+            u32,
+            &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
+        ) -> Result<R>,
     ) -> Result<R> {
         let pal = design::active_palette_with_border(is_dark, border_rgb);
         let card_style = ChipCardStyle::resolve(chrome);
@@ -3561,21 +3611,20 @@ impl DcompEngine {
                     let mut drew_cover = false;
                     if let Some(decoded) = decoded_cover {
                         let (bw, bh, pixels) = &*decoded;
-                        let props = D2D1_BITMAP_PROPERTIES1 {
+                        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
                             pixelFormat: D2D1_PIXEL_FORMAT {
                                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                             },
                             dpiX: 96.0,
                             dpiY: 96.0,
-                            ..Default::default()
                         };
                         if let Some(pitch) = bgra_upload_pitch(*bw, *bh, pixels.len())
                             && let Ok(bitmap) = dc.CreateBitmap(
                                 D2D_SIZE_U { width: *bw, height: *bh },
                                 Some(pixels.as_ptr().cast()),
                                 pitch,
-                                &props,
+                                &raw const props,
                             )
                         {
                             let mask: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
@@ -3592,7 +3641,7 @@ impl DcompEngine {
                                 layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
                             };
                             let _layer = DrawingLayer::push(dc, lp);
-                            dc.DrawBitmap(&bitmap, Some(&art_rect), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                            dc.DrawBitmap(&bitmap, Some(&art_rect), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                             drop(_layer);
                             drew_cover = true;
                         }
@@ -5473,7 +5522,7 @@ impl DcompEngine {
 }
 
 fn draw_live_backdrop(
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     (width, height): (f32, f32),
     radius: f32,
     dark: bool,
@@ -5499,7 +5548,7 @@ fn draw_live_backdrop(
 }
 
 fn draw_atmospheric_chip_backdrop(
-    dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     (width_dips, height_dips): (f32, f32),
     radius: f32,
     sky: crate::widgets::media_ambient::AmbientPalette,
@@ -5768,7 +5817,9 @@ fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
                     1.0,
                     ChipChrome::Bare,
                     &ChipPaintData::Live,
-                    DcompEngine::preview_pixels,
+                    |engine, width, height, paint| {
+                        engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                    },
                 )
                 .expect("bare awake chip render"),
         )
@@ -5853,7 +5904,9 @@ fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
                         1.0,
                         ChipChrome::FrostedPill,
                         &ChipPaintData::Live,
-                        DcompEngine::preview_pixels,
+                        |engine, width, height, paint| {
+                            engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                        },
                     )
                     .expect("frosted pill awake render"),
             );
@@ -5881,7 +5934,9 @@ fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
                     1.0,
                     ChipChrome::FrostedPill,
                     &ChipPaintData::AwakeTransition(mid_cf),
-                    DcompEngine::preview_pixels,
+                    |engine, width, height, paint| {
+                        engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                    },
                 )
                 .expect("mid-transition awake render"),
         );

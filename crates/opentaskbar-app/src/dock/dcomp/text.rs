@@ -220,7 +220,7 @@ impl DcompEngine {
 
 pub unsafe fn draw_fluent_str_d2d(
     engine: &DcompEngine,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     glyph_str: &str,
     dest: D2D_RECT_F,
     font_size: f32,
@@ -288,7 +288,7 @@ pub(crate) fn text_ink_center_offset(
 
 pub unsafe fn draw_fluent_glyph_d2d(
     engine: &DcompEngine,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     icon: AppIcon,
     dest: D2D_RECT_F,
     font_size: f32,

@@ -59,7 +59,9 @@ impl ChipPreviewRenderer for DockChipPreviewRenderer {
                 border_thickness,
                 chrome,
                 data,
-                DcompEngine::preview_pixels,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
             )
         })
     }

@@ -513,7 +513,7 @@ impl DcompEngine {
     /// `dc` must be between `BeginDraw` and `EndDraw` with the DPI transform applied.
     pub(crate) unsafe fn draw_system_pill(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         pill: &SystemPill,
         width_dips: f32,
         height_dips: f32,
@@ -533,7 +533,7 @@ impl DcompEngine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn draw_period_progress_chip(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         percent: &str,
         ratio: f32,
         mode: PeriodProgressChipMode,

@@ -511,7 +511,9 @@ fn count_chips_match_exact_measured_directwrite_width_and_equal_padding() {
                 1.0,
                 ChipChrome::Bare,
                 &opentaskbar_ui::chip_spec::ChipPaintData::Live,
-                DcompEngine::preview_pixels,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
             )
             .expect("paint bare chip");
         let mut min_x = img.width();
@@ -583,7 +585,9 @@ fn count_chips_match_exact_measured_directwrite_width_and_equal_padding() {
                     1.0,
                     ChipChrome::FrostedPill,
                     &opentaskbar_ui::chip_spec::ChipPaintData::Live,
-                    DcompEngine::preview_pixels,
+                    |engine, width, height, paint| {
+                        engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                    },
                 )
                 .expect("paint frosted chip");
             let pad = 16u32;

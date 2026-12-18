@@ -6,7 +6,7 @@ pub use opentaskbar_ui::atmosphere_motif::draw_chip_crescent;
 
 /// Paints an official-style inline vector brand mark for Gmail or Outlook (or a calm mail mark for Generic).
 pub(crate) unsafe fn draw_email_provider_mark(
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     cx: f32,
     cy: f32,
     size: f32,
@@ -223,7 +223,7 @@ pub(crate) unsafe fn draw_email_provider_mark(
 pub unsafe fn draw_chip_icon(
     engine: &DcompEngine,
     factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     icon: &WidgetIcon,
     cx: f32,
     cy: f32,
@@ -273,14 +273,13 @@ pub unsafe fn draw_chip_icon(
             WidgetIcon::Asset(path) => {
                 if let Some(decoded) = crate::widgets::widget_icons::load_bgra(path) {
                     let (w, h, pixels) = &*decoded;
-                    let props = D2D1_BITMAP_PROPERTIES1 {
+                    let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
                         pixelFormat: D2D1_PIXEL_FORMAT {
                             format: DXGI_FORMAT_B8G8R8A8_UNORM,
                             alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
                         },
                         dpiX: 96.0,
                         dpiY: 96.0,
-                        ..Default::default()
                     };
                     let Some(pitch) = bgra_upload_pitch(*w, *h, pixels.len()) else {
                         // Malformed dimensions could overflow the pitch or read
@@ -296,14 +295,13 @@ pub unsafe fn draw_chip_icon(
                         },
                         Some(pixels.as_ptr().cast()),
                         pitch,
-                        &props,
+                        &raw const props,
                     )?;
                     dc.DrawBitmap(
                         &bitmap,
                         Some(&dest),
                         1.0,
-                        D2D1_INTERPOLATION_MODE_LINEAR,
-                        None,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                         None,
                     );
                     Ok(())

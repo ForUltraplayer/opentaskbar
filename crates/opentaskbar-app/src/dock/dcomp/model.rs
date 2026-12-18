@@ -658,7 +658,7 @@ pub(crate) fn group_overflow_badge_layout(extra_count: usize) -> (f32, f32, Stri
     (width, 20.0, label)
 }
 
-pub unsafe fn set_dpi_transform(dc: &ID2D1DeviceContext, dpi: f32) -> Matrix3x2 {
+pub unsafe fn set_dpi_transform(dc: &ID2D1RenderTarget, dpi: f32) -> Matrix3x2 {
     let mut prev = Matrix3x2::identity();
     unsafe {
         dc.GetTransform(&mut prev);
@@ -675,7 +675,7 @@ pub unsafe fn set_dpi_transform(dc: &ID2D1DeviceContext, dpi: f32) -> Matrix3x2 
 }
 
 pub unsafe fn linear_grad_brush(
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     start: (f32, f32),
     end: (f32, f32),
     stops: &[(f32, D2D1_COLOR_F)],
@@ -685,14 +685,7 @@ pub unsafe fn linear_grad_brush(
         .map(|&(position, color)| D2D1_GRADIENT_STOP { position, color })
         .collect();
     unsafe {
-        let coll = dc.CreateGradientStopCollection(
-            &raw,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_COLOR_SPACE_SRGB,
-            D2D1_BUFFER_PRECISION_8BPC_UNORM,
-            D2D1_EXTEND_MODE_CLAMP,
-            D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
-        )?;
+        let coll = dc.CreateGradientStopCollection(&raw, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
         dc.CreateLinearGradientBrush(
             &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: Vector2 {
@@ -709,7 +702,7 @@ pub unsafe fn linear_grad_brush(
 
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_bar(
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     l: f32,
     t: f32,
     w: f32,

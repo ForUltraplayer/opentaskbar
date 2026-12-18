@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1DeviceContext,
-    ID2D1Factory1, ID2D1PathGeometry, ID2D1StrokeStyle,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Factory1,
+    ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -809,7 +809,7 @@ unsafe fn build_outline_geometry(factory: &ID2D1Factory1, data: &str) -> Result<
 /// thread, and `dest` must describe a finite target rectangle.
 pub unsafe fn draw_brand_logo(
     factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     provider_id: &str,
     dest: D2D_RECT_F,
     color: Rgb,
@@ -829,7 +829,7 @@ pub unsafe fn draw_brand_logo(
 /// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_logo(
     factory: &ID2D1Factory1,
-    dc: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    dc: &ID2D1RenderTarget,
     data: &str,
     dest: D2D_RECT_F,
     color: Rgb,
@@ -889,7 +889,7 @@ pub unsafe fn draw_path_data_logo(
 /// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_stroke(
     factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     data: &str,
     dest: D2D_RECT_F,
     color: Rgb,
@@ -940,7 +940,7 @@ pub unsafe fn draw_path_data_stroke(
 /// thread, and dest must describe a finite target rectangle.
 pub unsafe fn draw_path_data_fill_scaled(
     factory: &ID2D1Factory1,
-    dc: &ID2D1DeviceContext,
+    dc: &ID2D1RenderTarget,
     data: &str,
     dest: D2D_RECT_F,
     color: Rgb,

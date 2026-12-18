@@ -78,7 +78,7 @@ impl DcompEngine {
     /// `dc` must be between `BeginDraw` and `EndDraw`.
     unsafe fn draw_live_text(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         text: &str,
         fmt: &IDWriteTextFormat,
         rect: D2D_RECT_F,
@@ -188,7 +188,7 @@ impl DcompEngine {
     /// `dc` must be between `BeginDraw` and `EndDraw`.
     unsafe fn draw_live_avatar(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         monogram: &str,
         fill: Rgb,
@@ -233,7 +233,7 @@ impl DcompEngine {
     /// `dc` must be between `BeginDraw` and `EndDraw`.
     pub(super) unsafe fn draw_live_thumbnail(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         dest: D2D1_ROUNDED_RECT,
         pixels: &(u32, u32, Vec<u8>),
     ) -> Result<bool> {
@@ -241,14 +241,13 @@ impl DcompEngine {
         let Some(pitch) = bgra_upload_pitch(*bw, *bh, data.len()) else {
             return Ok(false);
         };
-        let props = D2D1_BITMAP_PROPERTIES1 {
+        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
             },
             dpiX: 96.0,
             dpiY: 96.0,
-            ..Default::default()
         };
         let rc = dest.rect;
         let dest_aspect = (rc.right - rc.left) / (rc.bottom - rc.top).max(1.0);
@@ -293,9 +292,8 @@ impl DcompEngine {
                 &bitmap,
                 Some(&raw const rc),
                 1.0,
-                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 Some(&raw const source),
-                None,
             );
             drop(layer);
         }
@@ -307,7 +305,7 @@ impl DcompEngine {
     /// # Safety
     /// `dc` must be between `BeginDraw` and `EndDraw`.
     unsafe fn live_glow_brush(
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         color: Rgb,
         center: Vector2,
         radius: Vector2,
@@ -352,7 +350,7 @@ impl DcompEngine {
     #[allow(clippy::too_many_arguments)] // one cached surface: content, geometry and state
     pub(crate) unsafe fn paint_island_live_card(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         live: &IslandLiveDetail,
         layout: &IslandDetailLayout,
         live_layout: &IslandLiveLayout,
@@ -642,7 +640,7 @@ impl DcompEngine {
     #[allow(clippy::too_many_arguments)] // flat inputs of one cached chip surface
     pub(crate) unsafe fn paint_live_channel_pill(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         platform: LivePlatform,
         pill: &LiveChannelPill,
         width: f32,
@@ -750,7 +748,7 @@ impl DcompEngine {
     #[allow(clippy::too_many_arguments)] // flat inputs of one cached chip surface
     pub(crate) unsafe fn paint_video_playback_pill(
         &self,
-        dc: &ID2D1DeviceContext,
+        dc: &ID2D1RenderTarget,
         channel: &str,
         playback: Option<&VideoPlaybackPill>,
         brand: Rgb,
