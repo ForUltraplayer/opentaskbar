@@ -2,7 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless, clippy::verbose_bit_mask)]
-use super::model::{is_tray_manage_view, remap_tray_target};
+use super::model::{is_tray_manage_view, remap_flyout_target};
 use crate::flyout::*;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
@@ -226,7 +226,7 @@ pub(crate) fn tray_focus_after_update(
     if is_tray_manage_view(previous) != is_tray_manage_view(next) {
         return (keyboard && !targets.is_empty()).then_some(0);
     }
-    let id = remap_tray_target(previous, next, focused?)?;
+    let id = remap_flyout_target(previous, next, focused?)?;
     targets.iter().position(|target| target.id == id)
 }
 
@@ -618,7 +618,7 @@ impl FlyoutState<'_> {
         }
         self.scroll_y = self.scroll_y.clamp(0, self.max_scroll());
         self.strip_scroll_x = self.strip_scroll_x.clamp(0, self.max_strip_scroll_x());
-        if self.tag == "tray" {
+        if accessible::mirrors_targets(&self.tag, &self.spec) {
             // Elements must match the new targets before focus is announced.
             self.accessible
                 .sync(self.hwnd, &self.spec, &self.targets, self.scroll_y);
@@ -1236,6 +1236,32 @@ impl FlyoutState<'_> {
         true
     }
 
+    /// Runs the primary action of target `id` exactly like a pointer release:
+    /// live flyouts dispatch `LiveEvent::Click`, static ones select and close.
+    fn invoke_primary_target(&mut self, id: u32) {
+        // A pointer press commits an active editor before activating a
+        // non-text target; an AT invocation must do the same so a typed
+        // rename is not lost.
+        let is_text = self
+            .targets
+            .iter()
+            .any(|target| target.id == id && target.is_text);
+        if !is_text && self.editing.is_some() {
+            self.commit_editing();
+        }
+        if self.on_live.is_some() {
+            self.dispatch_live(LiveEvent::Click(id));
+            if self.spec.blocks.iter().any(
+                |block| matches!(block, FlyoutBlock::TextInput { id: field_id, .. } if *field_id == id),
+            ) {
+                self.begin_editing(id);
+            }
+        } else {
+            self.selected = Some(FlyoutAction::Primary(id));
+            self.begin_close();
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Pointer handlers shared by the mouse arms below and `handle_touch`.
     // Coordinates are client pixels (the units the mouse messages carry).
@@ -1415,19 +1441,9 @@ impl FlyoutState<'_> {
                 return;
             }
             if let Some(target) = hit {
-                if target.is_slider || target.is_text {
-                    // Sliders commit on drag; text fields commit on Enter/Escape.
-                } else if self.on_live.is_some() {
-                    let id = target.id;
-                    self.dispatch_live(LiveEvent::Click(id));
-                    if self.spec.blocks.iter().any(
-                        |block| matches!(block, FlyoutBlock::TextInput { id: field_id, .. } if *field_id == id),
-                    ) {
-                        self.begin_editing(id);
-                    }
-                } else {
-                    self.selected = Some(FlyoutAction::Primary(target.id));
-                    self.begin_close();
+                // Sliders commit on drag; text fields commit on Enter/Escape.
+                if !target.is_slider && !target.is_text {
+                    self.invoke_primary_target(target.id);
                 }
             } else if self.tag != "tray" && self.on_live.is_none() {
                 self.begin_close();
@@ -1621,6 +1637,8 @@ impl FlyoutState<'_> {
             self.tray_ui.keyboard_used();
             self.hovered_id = None;
             self.hover_pt = None;
+        }
+        if accessible::mirrors_targets(&self.tag, &self.spec) {
             accessible::announce_focus(self.hwnd, self.targets[index].id);
         }
         if self.targets[index].in_header() {
@@ -1684,19 +1702,23 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             state.paint();
-            if state.tag == "tray" {
+            if accessible::mirrors_targets(&state.tag, &state.spec) {
                 state
                     .accessible
                     .sync(hwnd, &state.spec, &state.targets, state.scroll_y);
             }
             0
         }
-        accessible::WM_APP_ACCESSIBLE_INVOKE if state.tag == "tray" => {
+        accessible::WM_APP_ACCESSIBLE_INVOKE
+            if accessible::mirrors_targets(&state.tag, &state.spec) =>
+        {
             if !state.closing
                 && let Some(id) = state.accessible.invocation_target(wparam, &state.spec)
             {
-                state.tray_ui.keyboard_used();
-                state.dispatch_live(LiveEvent::Click(id));
+                if state.tag == "tray" {
+                    state.tray_ui.keyboard_used();
+                }
+                state.invoke_primary_target(id);
             }
             0
         }

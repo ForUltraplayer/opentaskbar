@@ -10,21 +10,27 @@
 #![allow(clippy::struct_excessive_bools)]
 
 use crate::platform::win32_helpers::set_window_long_ptr;
+use opentaskbar_core::i18n as loc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+    ValidateRect,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
-    IDC_HAND, IsWindowVisible, LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SetCursor, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    BM_CLICK, CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_FOCUS, GWLP_USERDATA,
+    GetParent, GetWindowLongPtrW, HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, IsWindowVisible,
+    LoadCursorW, OBJID_CLIENT, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT,
+    WM_SETCURSOR, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use opentaskbar_core::settings::DockEdge;
@@ -33,11 +39,18 @@ use super::layout;
 use crate::platform::win32::MonitorInfo;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Posted by the accessible child when assistive technology invokes it.
+const WM_APP_SHOW_DESKTOP_INVOKE: u32 = WM_APP + 0x0D;
+/// Control id of the single child button mirroring the corner.
+const ACCESSIBLE_CHILD_ID: i32 = 1;
 const STRIP_W_DIPS: f32 = 10.0;
 const SIDE_STRIP_LENGTH_DIPS: f32 = 40.0;
 
 struct CornerState {
     hwnd: HWND,
+    /// Transparent `BUTTON` child exposing the corner to assistive
+    /// technology; null when its creation failed.
+    accessible: HWND,
     w_px: i32,
     h_px: i32,
     dpi: f32,
@@ -207,6 +220,7 @@ impl ShowDesktopCorner {
 
         let state = Box::into_raw(Box::new(CornerState {
             hwnd,
+            accessible: create_accessible_child(hwnd, w, h),
             w_px: w,
             h_px: h,
             dpi: monitor.dpi_scale,
@@ -235,12 +249,25 @@ impl ShowDesktopCorner {
         let (x, y, w, h) = Self::strip_rect(edge, monitor.clone(), height_dips);
         unsafe {
             if !self.state.is_null() {
-                (*self.state).w_px = w;
-                (*self.state).h_px = h;
-                (*self.state).dpi = monitor.dpi_scale;
-                (*self.state).is_dark = is_dark;
-                (*self.state).vertical_edge = edge != DockEdge::Bottom;
-                (*self.state).render();
+                let state = &mut *self.state;
+                let resized = state.w_px != w || state.h_px != h;
+                state.w_px = w;
+                state.h_px = h;
+                state.dpi = monitor.dpi_scale;
+                state.is_dark = is_dark;
+                state.vertical_edge = edge != DockEdge::Bottom;
+                state.render();
+                if resized && !state.accessible.is_null() {
+                    SetWindowPos(
+                        state.accessible,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
             }
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         }
@@ -281,6 +308,13 @@ impl ShowDesktopCorner {
 impl Drop for ShowDesktopCorner {
     fn drop(&mut self) {
         unsafe {
+            if !self.state.is_null() {
+                let state = &mut *self.state;
+                if !state.accessible.is_null() {
+                    DestroyWindow(state.accessible);
+                    state.accessible = std::ptr::null_mut();
+                }
+            }
             set_window_long_ptr(self.hwnd, GWLP_USERDATA, 0);
             DestroyWindow(self.hwnd);
             if !self.state.is_null() {
@@ -288,6 +322,92 @@ impl Drop for ShowDesktopCorner {
             }
         }
     }
+}
+
+/// Creates the single transparent `BUTTON` that mirrors the corner to
+/// assistive technology. Returns null on failure; the corner keeps working.
+fn create_accessible_child(parent: HWND, w: i32, h: i32) -> HWND {
+    let class = wide("BUTTON");
+    let name = wide(&loc::t("ShowDesktop"));
+    // SAFETY: standard child-window creation under the corner's own window;
+    // both strings are NUL-terminated and outlive the calls.
+    unsafe {
+        let child = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            name.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            w.max(1),
+            h.max(1),
+            parent,
+            ACCESSIBLE_CHILD_ID as usize as _,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
+        if child.is_null() {
+            return std::ptr::null_mut();
+        }
+        if SetWindowSubclass(child, Some(accessible_proc), 1, 0) == 0 {
+            DestroyWindow(child);
+            return std::ptr::null_mut();
+        }
+        child
+    }
+}
+
+/// Child procedure: paints nothing, is transparent to hit-testing and turns a
+/// programmatic click into an invocation posted to the corner.
+unsafe extern "system" fn accessible_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    _token: usize,
+) -> LRESULT {
+    // SAFETY: called by the system for a live child window of the corner.
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                ValidateRect(hwnd, std::ptr::null());
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            WM_SETCURSOR => {
+                SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
+                1
+            }
+            BM_CLICK => {
+                let parent = GetParent(hwnd);
+                if !parent.is_null() {
+                    PostMessageW(parent, WM_APP_SHOW_DESKTOP_INVOKE, 0, 0);
+                }
+                0
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Runs the corner's show-desktop action while the strip is still visible.
+/// Mouse and assistive-technology invocations share it so a queued AT invoke
+/// cannot toggle the desktop after the corner was hidden.
+fn invoke_show_desktop(state: &CornerState) {
+    // SAFETY: `state` owns a live HWND on this thread.
+    if unsafe { IsWindowVisible(state.hwnd) } == 0 {
+        return;
+    }
+    if !state.accessible.is_null() {
+        // The corner itself never takes focus; announce the element that
+        // was just invoked.
+        unsafe {
+            NotifyWinEvent(EVENT_OBJECT_FOCUS, state.accessible, OBJID_CLIENT, 0);
+        }
+    }
+    opentaskbar_shell::taskbar::show_desktop();
 }
 
 unsafe extern "system" fn corner_wnd_proc(
@@ -335,8 +455,12 @@ unsafe extern "system" fn corner_wnd_proc(
             }
             0
         }
+        WM_APP_SHOW_DESKTOP_INVOKE => {
+            invoke_show_desktop(state);
+            0
+        }
         WM_LBUTTONUP => {
-            opentaskbar_shell::taskbar::show_desktop();
+            invoke_show_desktop(state);
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

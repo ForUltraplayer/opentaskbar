@@ -1,13 +1,17 @@
-//! Screen-reader elements for the custom-painted Background Apps flyout.
+//! Screen-reader elements for the custom-painted flyouts.
 //!
-//! Every icon in the grid, the grid's action buttons and the header action get
-//! a real `BUTTON` child window carrying their name, so assistive technology
-//! sees a named, invokable control at the right place. The children paint
-//! nothing and are transparent to hit-testing: the flyout keeps all drawing,
-//! pointer and keyboard handling.
-use super::model::{TrayTargetKey, tray_target_id, tray_target_key};
+//! Flyout rows, tiles, icons and actions that have a name (tray icon-grid
+//! cells, header and button actions, app-group tiles and title, folder-stack
+//! rows) get a real `BUTTON` child window carrying that name, so assistive
+//! technology sees a named, invokable control at the right place. Tray list
+//! rows (`AppRow`) still get no element. The children paint nothing and are
+//! transparent to hit-testing: the flyout keeps all drawing, pointer and
+//! keyboard handling.
+use super::model::{FlyoutTargetKey, flyout_target_id, flyout_target_key};
 use crate::flyout::*;
+use opentaskbar_core::i18n as loc;
 use opentaskbar_platform::win32_helpers::set_window_long_ptr;
+use std::borrow::Cow;
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -23,7 +27,7 @@ pub(crate) const WM_APP_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0B;
 #[derive(Debug)]
 struct Item {
     token: usize,
-    key: TrayTargetKey<String>,
+    key: FlyoutTargetKey<String>,
     id: u32,
     name: String,
     rect: (i32, i32, i32, i32),
@@ -36,6 +40,22 @@ pub(crate) struct AccessibleItems {
     last_token: usize,
 }
 
+/// Whether this flyout needs the screen-reader bridge: the tray, app group
+/// and folder-stack flyouts paint every row themselves, so assistive
+/// technology would otherwise see only an empty popup.
+pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
+    tag == "tray"
+        || tag.starts_with("stack:")
+        // App group flyouts carry their id as the tag; their spec is the
+        // editable title plus the member tile grid.
+        || spec.blocks.iter().any(|block| {
+            matches!(
+                block,
+                FlyoutBlock::AppTileGrid(_) | FlyoutBlock::EditableTitle { .. }
+            )
+        })
+}
+
 /// Accessible name of the target `id`, or `None` when it gets no element.
 pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
     spec.blocks.iter().find_map(|block| match block {
@@ -45,13 +65,81 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
             .map(|cell| cell.name.as_str()),
         FlyoutBlock::HeaderAction {
             id: action, label, ..
-        } if *action == id => Some(label.as_str()),
+        } if *action == id => Some(label),
         FlyoutBlock::ButtonBar(buttons) => buttons
             .iter()
             .find(|button| button.id == id)
             .map(|button| button.label.as_str()),
+        FlyoutBlock::ActionRow { id: row, title, .. } if *row == id => Some(title),
+        FlyoutBlock::AppTileGrid(tiles) => tiles
+            .iter()
+            .find(|tile| tile.id == id)
+            .map(|tile| tile.title.as_str()),
+        FlyoutBlock::EditableTitle {
+            id: title_id,
+            title,
+            ..
+        } if *title_id == id => Some(title),
+        FlyoutBlock::TextInput {
+            id: field, label, ..
+        } if *field == id => Some(label),
         _ => None,
     })
+}
+
+/// Name of target `id` for the screen-reader bridge: the borrowed block name,
+/// plus owned names whose label comes from the catalog. `accessible_name`
+/// stays borrowed for its callers; the edit glyph is the only owned case.
+fn element_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
+    if let Some(name) = accessible_name(spec, id) {
+        return Some(Cow::Borrowed(name));
+    }
+    spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::EditableTitle { edit_id, .. } if *edit_id == id => {
+            Some(Cow::Owned(loc::t("Edit")))
+        }
+        _ => None,
+    })
+}
+
+/// Tray-host-only name for a Background Apps list row or one of its trailing
+/// actions. `accessible_name` deliberately leaves list rows alone because its
+/// borrowed contract is shared with other flyouts and pinned by tests.
+fn tray_row_accessible_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
+    for block in &spec.blocks {
+        let FlyoutBlock::AppRow {
+            id: row,
+            title,
+            pin_id,
+            pinned,
+            stop_id,
+            close_id,
+            ..
+        } = block
+        else {
+            continue;
+        };
+        if *row == id {
+            return Some(Cow::Borrowed(title.as_str()));
+        }
+        let key = if *pin_id == id {
+            Some(if *pinned {
+                "UnpinTrayIcon"
+            } else {
+                "PinTrayIcon"
+            })
+        } else if *stop_id == Some(id) {
+            Some("Terminate")
+        } else if *close_id == Some(id) {
+            Some("CloseWindow")
+        } else {
+            None
+        };
+        if let Some(key) = key {
+            return Some(Cow::Owned(loc::t(key)));
+        }
+    }
+    None
 }
 
 impl AccessibleItems {
@@ -59,7 +147,7 @@ impl AccessibleItems {
     /// `None` when its icon or button is no longer there.
     pub(crate) fn invocation_target(&self, token: usize, spec: &FlyoutSpec) -> Option<u32> {
         let item = self.items.iter().find(|item| item.token == token)?;
-        tray_target_id(spec, item.key.as_key())
+        flyout_target_id(spec, item.key.as_key())
     }
 
     /// Brings the child windows in line with the painted targets. Does nothing,
@@ -73,8 +161,9 @@ impl AccessibleItems {
     ) {
         let wanted = || {
             targets.iter().filter_map(|target| {
-                let name = accessible_name(spec, target.id)?;
-                let key = tray_target_key(spec, target.id)?;
+                let name = element_name(spec, target.id)
+                    .or_else(|| tray_row_accessible_name(spec, target.id))?;
+                let key = flyout_target_key(spec, target.id)?;
                 let scroll = if target.in_header() { 0 } else { scroll };
                 let rc = target.rect;
                 Some((
@@ -96,7 +185,7 @@ impl AccessibleItems {
                 .all(|((id, key, name, rect), item)| {
                     id == item.id
                         && key == item.key.as_key()
-                        && name == item.name
+                        && name.as_ref() == item.name.as_str()
                         && rect == item.rect
                 });
         if unchanged {
@@ -108,13 +197,13 @@ impl AccessibleItems {
                 .iter()
                 .position(|item| item.key.as_key() == key)
                 .map(|index| previous.swap_remove(index));
-            let text = wide(name);
+            let text = wide(name.as_ref());
             let (child, token) = if let Some(item) = reused {
                 let child = item.hwnd as HWND;
                 // SAFETY: `child` is a live child of this thread's flyout window and
                 // `text` is NUL-terminated for the duration of the calls.
                 unsafe {
-                    if item.name != name {
+                    if item.name.as_str() != name.as_ref() {
                         SetWindowTextW(child, text.as_ptr());
                     }
                     if item.id != id {
@@ -166,7 +255,7 @@ impl AccessibleItems {
                 token,
                 key: key.to_owned_key(),
                 id,
-                name: name.to_owned(),
+                name: name.into_owned(),
                 rect,
                 hwnd: child as usize,
             });

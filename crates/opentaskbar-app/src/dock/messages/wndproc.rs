@@ -2348,6 +2348,9 @@ impl DockState {
         }
         self.ensure_animation();
         self.update_visuals();
+        self.accessible
+            .borrow()
+            .announce_focus(self.hwnd as HWND, "tray-overflow");
     }
 
     pub(crate) fn tray_keyboard_index(&self) -> Option<usize> {
@@ -2398,6 +2401,11 @@ impl DockState {
             });
             self.ensure_animation();
             self.update_visuals();
+            if let Some(token) = self.keyboard_focus.as_deref() {
+                self.accessible
+                    .borrow()
+                    .announce_focus(self.hwnd as HWND, token);
+            }
             return true;
         }
         if matches!(vk, VK_RETURN | 0x20) {
@@ -2499,9 +2507,7 @@ impl DockState {
         self.ensure_animation();
         self.evaluate_auto_hide();
         self.update_visuals();
-        // Announce only real accessible children (app slots and shell
-        // buttons): stack, widget and tray focus has no pooled element, and
-        // clearing focus raises no event.
+        // Announce only real accessible children; clearing focus raises no event.
         if self.keyboard_focus != previous
             && let Some(key) = self.keyboard_focus.as_deref()
         {
@@ -2537,13 +2543,19 @@ impl DockState {
 
     /// Runs the default action posted by an accessible child button. The
     /// element's stable identity is re-verified against live dock state, so a
-    /// queued invocation can never activate a recycled slot or a shell button
-    /// that has since been hidden.
+    /// queued invocation can never activate a recycled slot, a reordered stack
+    /// or a background-app icon that has since been hidden.
     pub(crate) fn invoke_accessible(&mut self, token: usize) {
         // The element's last synced state may already be stale: never act
         // while the dock is hidden, mid-gesture or being edited. This is the
         // same predicate that hides the children.
         if !self.accessible_shown() {
+            return;
+        }
+        // A modal flyout owns the dock in its nested loop; a queued invocation
+        // from a child behind it must not re-enter that state. The first frame
+        // after it closes re-syncs the children.
+        if dynamic_island::is_modal_flyout_active() {
             return;
         }
         let target = self.accessible.borrow().target(token);
@@ -2565,6 +2577,51 @@ impl DockState {
                 if is_shell_button_visible(&self.settings, shell) {
                     self.invoke_shell_button(shell);
                 }
+            }
+            DockAccessibleKind::Stack => {
+                let Some(index) = self
+                    .stack_visuals
+                    .iter()
+                    .position(|stack| stack.order_token == key && !stack.path.trim().is_empty())
+                else {
+                    return;
+                };
+                self.open_stack_in_explorer(index);
+            }
+            DockAccessibleKind::Widget => {
+                let Some(index) = self
+                    .widget_visuals
+                    .iter()
+                    .position(|widget| widget.order_token == key)
+                else {
+                    return;
+                };
+                self.activate_keyboard_widget(index);
+            }
+            DockAccessibleKind::TrayPin => {
+                let Some(index) = self.active_tray_pins.iter().position(|pin| pin == &key) else {
+                    return;
+                };
+                // Only icons the painted frame still shows are invokable.
+                if index >= self.tray_pin_visuals.len() {
+                    return;
+                }
+                tray::click_pinned_app(self.hwnd, &key, false);
+            }
+            DockAccessibleKind::TrayButton => {
+                if !self.settings.show_tray_button {
+                    return;
+                }
+                let Some(rect) = self.right_widget_rects_dips().0 else {
+                    return;
+                };
+                self.open_background_apps_menu(rect);
+            }
+            DockAccessibleKind::RecycleBin => {
+                if !self.settings.show_recycle_bin {
+                    return;
+                }
+                pins::launch("shell:RecycleBinFolder".to_owned());
             }
         }
     }
