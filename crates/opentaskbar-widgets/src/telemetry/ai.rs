@@ -1209,6 +1209,12 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
 /// top-level `token` / `access_token` shape.
 fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
     fn entry_token(entry: &serde_json::Value) -> Option<String> {
+        if entry.get("type").and_then(|kind| kind.as_str()) == Some("oauth")
+            && entry.get("expires").is_some()
+            && full_unix_ms(entry, &["expires"]).is_none_or(|expiry| expiry <= unix_now_ms())
+        {
+            return None;
+        }
         ["key", "access_token", "access", "token"]
             .iter()
             .filter_map(|k| entry.get(*k).and_then(|t| t.as_str()))
@@ -1220,12 +1226,6 @@ fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
     ["opencode-go", "opencode", "opencode-zen"]
         .iter()
         .find_map(|provider| entries.get(*provider).and_then(entry_token))
-        .or_else(|| {
-            entries
-                .iter()
-                .filter(|(name, _)| name.starts_with("opencode"))
-                .find_map(|(_, entry)| entry_token(entry))
-        })
         // Legacy files kept a single token at the top level.
         .or_else(|| entry_token(v))
 }
@@ -2061,15 +2061,44 @@ pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
     Some((ratio as f32).clamp(0.0, 1.0))
 }
 
-/// Reads one OpenCode usage window. The Go endpoint reports whole percent in
-/// `percent`; older shapes report a 0–1 ratio in `usagePercent`.
-fn opencode_window_used(window: &serde_json::Value) -> Option<f32> {
-    window.get("percent").and_then(parse_pct_100).or_else(|| {
-        window
-            .get("usagePercent")
-            .or_else(|| window.get("used_percent"))
-            .or_else(|| window.get("utilization"))
-            .and_then(parse_pct_01)
+/// Keep compact and detail views on the same provider units and reset clock.
+pub(super) fn opencode_windows(root: &serde_json::Value) -> impl Iterator<Item = AiWindowData> {
+    let usage = full_obj(root, "usage").unwrap_or(root);
+    let now = now_unix_ms();
+    [
+        (
+            &["rolling", "rolling5h", "rollingUsage", "five_hour"][..],
+            "5h",
+        ),
+        (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
+        (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
+    ]
+    .into_iter()
+    .filter_map(move |(keys, label)| {
+        keys.iter().find_map(|key| {
+            let window = full_obj(usage, key)?;
+            let used = full_pct_100(window, &["percent"])
+                .or_else(|| full_pct(window, &["usagePercent", "used_percent", "utilization"]))?;
+            let keys = &["resetsAt", "reset_at", "resetTime"];
+            let reset_unix_ms = full_unix_ms(window, keys)
+                .or_else(|| {
+                    keys.iter()
+                        .find_map(|key| parse_reset_ms(window.get(*key)?.as_str()))
+                })
+                .or_else(|| {
+                    let seconds = full_num(window, "resetInSec")?;
+                    if !seconds.is_finite() || seconds < 0.0 {
+                        return None;
+                    }
+                    now.checked_add((seconds * 1000.0) as i64)
+                });
+            Some(AiWindowData {
+                label: label.to_owned(),
+                used,
+                reset_text: format_reset_from_ms_or_dash(reset_unix_ms),
+                reset_unix_ms,
+            })
+        })
     })
 }
 
@@ -2235,50 +2264,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                 &[("Authorization", &auth_hdr)],
             ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
             {
-                let usage = root.get("usage").filter(|u| u.is_object()).unwrap_or(&root);
-                for (keys, lbl) in [
-                    (
-                        &["rolling", "rolling5h", "rollingUsage", "five_hour"][..],
-                        "5h",
-                    ),
-                    (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
-                    (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
-                ] {
-                    for k in keys {
-                        if let Some(obj) = usage.get(*k)
-                            && let Some(used) = opencode_window_used(obj)
-                        {
-                            let ms = full_unix_ms(obj, &["resetsAt", "reset_at", "resetTime"])
-                                .or_else(|| {
-                                    parse_reset_ms(
-                                        obj.get("resetsAt")
-                                            .or_else(|| obj.get("reset_at"))
-                                            .and_then(|v| v.as_str()),
-                                    )
-                                })
-                                .or_else(|| {
-                                    full_num(obj, "resetInSec")
-                                        .map(|s| now_unix_ms() + (s * 1000.0) as i64)
-                                });
-                            let reset_text = if ms.is_some() {
-                                format_reset_from_ms_or_dash(ms)
-                            } else {
-                                obj.get("resetsAt")
-                                    .or_else(|| obj.get("reset_at"))
-                                    .and_then(|v| v.as_str())
-                                    .map(format_reset_iso)
-                                    .unwrap_or_else(|| "—".to_owned())
-                            };
-                            snap.windows.push(AiWindowData {
-                                label: lbl.to_owned(),
-                                used,
-                                reset_text,
-                                reset_unix_ms: ms,
-                            });
-                            break;
-                        }
-                    }
-                }
+                snap.windows.extend(opencode_windows(&root));
             }
         }
         "aiusage_copilot" => {

@@ -306,49 +306,12 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             }
         }
         "aiusage_opencode" | "opencode" => {
-            // The Go endpoint nests the windows under `usage`; older shapes
-            // keep them at the root.
-            let usage = full_obj(&root, "usage").unwrap_or(&root);
-            let mut best: Option<(f32, String, Option<i64>)> = None;
-            for (keys, label) in [
-                (
-                    &["rolling", "rolling5h", "rollingUsage", "five_hour"][..],
-                    "5h",
-                ),
-                (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
-                (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
-            ] {
-                for k in keys {
-                    if let Some(w) = full_obj(usage, k)
-                        && let Some(used) = full_pct_100(w, &["percent"]).or_else(|| {
-                            full_pct(w, &["usagePercent", "used_percent", "utilization"])
-                        })
-                    {
-                        let ms = full_unix_ms(w, &["resetsAt", "reset_at", "resetTime"])
-                            .or_else(|| {
-                                parse_reset_ms(
-                                    full_str(w, "resetsAt")
-                                        .or_else(|| full_str(w, "reset_at"))
-                                        .as_deref(),
-                                )
-                            })
-                            .or_else(|| {
-                                full_num(w, "resetInSec")
-                                    .map(|s| now_unix_ms() + (s * 1000.0) as i64)
-                            });
-                        let candidate = (used, label.to_owned(), ms);
-                        if best.as_ref().is_none_or(|b| candidate.0 >= b.0) {
-                            best = Some(candidate);
-                        }
-                        break;
-                    }
-                }
-            }
-            let (used, label, ms) = best?;
-            out.used = used;
-            out.label = label;
-            out.reset_unix_ms = ms;
-            out.reset_text = full_reset_from_ms(ms);
+            let best =
+                super::ai::opencode_windows(&root).max_by(|a, b| a.used.total_cmp(&b.used))?;
+            out.used = best.used;
+            out.label = best.label;
+            out.reset_unix_ms = best.reset_unix_ms;
+            out.reset_text = best.reset_text;
             out.plan = full_plan_label(
                 full_str(&root, "plan")
                     .or_else(|| full_str(&root, "plan_type"))
@@ -356,7 +319,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             );
             out.limit_reached = full_bool(&root, "limit_reached")
                 || full_bool(&root, "limitReached")
-                || used >= 1.0;
+                || out.used >= 1.0;
         }
         "aiusage_copilot" | "copilot" => {
             let premium = full_obj(&root, "quota_snapshots")
@@ -572,16 +535,16 @@ pub fn parse_reset_ms(text: Option<&str>) -> Option<i64> {
     if let Ok(ms) = text.trim().parse::<i64>() {
         return full_unix_ms(&serde_json::json!({ "v": ms }), &["v"]);
     }
-    // ISO-8601 (`2026-11-25T16:30:00Z`) -> unix milliseconds (seconds precision is enough for UI).
-    let date = text.get(0..10)?;
-    let mut parts = date.split('-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: i64 = parts.next()?.parse().ok()?;
-    let d: i64 = parts.next()?.parse().ok()?;
-    let time = text.get(11..16).unwrap_or("00:00");
-    let mut tp = time.split(':');
-    let hh: i64 = tp.next()?.parse().ok()?;
-    let mm: i64 = tp.next()?.parse().ok()?;
-    let days = opentaskbar_core::days_from_civil(y, m, d);
-    Some((days * 86_400 + hh * 3600 + mm * 60) * 1000)
+    // Normalize minute-precision timestamps without discarding the UTC offset.
+    let text = text.trim();
+    if text.as_bytes().get(13) == Some(&b':')
+        && matches!(
+            text.as_bytes().get(16),
+            None | Some(b'Z' | b'z' | b'+' | b'-')
+        )
+    {
+        let (minute, zone) = text.split_at_checked(16)?;
+        return parse_iso8601_unix_secs(&format!("{minute}:00{zone}"))?.checked_mul(1000);
+    }
+    parse_iso8601_unix_secs(text)?.checked_mul(1000)
 }
