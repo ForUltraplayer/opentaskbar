@@ -242,16 +242,15 @@ pub fn build_setting_row_with_icon(
     }
 }
 
-/// Makes a disabled control inert: capture-phase handlers swallow mouse and
-/// activation key events before they reach the control, so dimming alone never
-/// leaves dropdowns, inputs, toggles or sliders actionable.
+/// Pointer/activation containment for a control that was already built before
+/// its row's disabled state was known (legacy callers that cannot rebuild the
+/// control in a disabled state).
 ///
 /// Tab, Shift-Tab and Escape always pass through: a disabled row must never trap
-/// keyboard focus or block dismissing the enclosing overlay. The wrapped
-/// control's own UI Automation node is not rebuilt as disabled here (that needs
-/// the `enabled` flag at construction time); the pointer/key shield keeps it from
-/// being activated while focused.
-fn inert(element: impl IntoElement) -> Div {
+/// keyboard focus or block dismissing the enclosing overlay. New call sites use
+/// [`disabled_hint_with_state`] instead, which rebuilds the control as a real
+/// disabled control and needs no shield at all.
+fn contained(element: impl IntoElement) -> Div {
     let navigation_key = |key: &str| matches!(key, "tab" | "escape");
     div()
         .w_full()
@@ -306,6 +305,11 @@ impl From<String> for DisabledReasons {
 /// Dynamic Island above to change this"), never from a guessed cause. The tooltip
 /// shows on hover; keyboard focus renders the reasons inline, and Escape
 /// returns focus to the settings view.
+///
+/// This legacy entry point receives an already-built control, so it cannot
+/// rebuild it as a real disabled control: while the row is disabled it keeps
+/// pointer/activation containment. Prefer [`disabled_hint_with_state`], which
+/// builds the control with the row's enabled flag.
 pub fn disabled_hint(
     id: SharedString,
     theme: &UiTheme,
@@ -315,15 +319,74 @@ pub fn disabled_hint(
     hint_state: crate::DisabledHintState<'_>,
     cx: &mut Context<crate::SettingsView>,
 ) -> Div {
+    let element = element.into_any_element();
+    let control = if disabled {
+        contained(element).into_any_element()
+    } else {
+        element
+    };
+    disabled_hint_shell(
+        id,
+        theme,
+        disabled,
+        reasons.into(),
+        control,
+        true,
+        hint_state,
+        cx,
+    )
+}
+
+/// [`disabled_hint`] whose control is rebuilt from the row's enabled flag.
+///
+/// `build` runs once, with `enabled == !disabled`, and must construct every
+/// interactive child in the matching state (PlainUI `.disabled(!enabled)` and no
+/// focus handle/tab stop while disabled). Real disabled controls already carry
+/// their own pointer, keyboard and UI Automation gating, so no event shield is
+/// placed around the row and Tab, Shift-Tab and Escape stay with the window.
+/// The control's disabled palette is the only dim layer: the row adds no
+/// second opacity on top of it.
+pub fn disabled_hint_with_state(
+    id: SharedString,
+    theme: &UiTheme,
+    disabled: bool,
+    reasons: impl Into<DisabledReasons>,
+    build: impl FnOnce(bool, &mut Context<crate::SettingsView>) -> AnyElement,
+    hint_state: crate::DisabledHintState<'_>,
+    cx: &mut Context<crate::SettingsView>,
+) -> Div {
+    let control = build(!disabled, cx);
+    disabled_hint_shell(
+        id,
+        theme,
+        disabled,
+        reasons.into(),
+        control,
+        false,
+        hint_state,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn disabled_hint_shell(
+    id: SharedString,
+    theme: &UiTheme,
+    disabled: bool,
+    reasons: DisabledReasons,
+    element: AnyElement,
+    dim_control: bool,
+    hint_state: crate::DisabledHintState<'_>,
+    cx: &mut Context<crate::SettingsView>,
+) -> Div {
     if !disabled {
         return div().w_full().child(element);
     }
-    let reasons = reasons.into();
-    let dimmed = div()
-        .flex_1()
-        .min_w_0()
-        .opacity(DISABLED_OPACITY)
-        .child(inert(element));
+    let mut dimmed = div().flex_1().min_w_0();
+    if dim_control {
+        dimmed = dimmed.opacity(DISABLED_OPACITY);
+    }
+    let dimmed = dimmed.child(element);
     if reasons.0.is_empty() {
         return div().w_full().min_w_0().child(dimmed);
     }
@@ -561,6 +624,7 @@ pub fn status_banner(
 pub fn color_field<F, G>(
     id: impl Into<SharedString>,
     theme: &UiTheme,
+    enabled: bool,
     current: Option<u32>,
     label: impl Into<SharedString>,
     value: Option<SharedString>,
@@ -591,6 +655,9 @@ where
         .child(
             div()
                 .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
                 .text_size(px(fonts::scaled_size(11.5)))
                 .text_color(rgba(theme.text_primary))
                 .child(label.clone()),
@@ -618,6 +685,7 @@ where
     let trigger = Button::with_id(id.clone(), label.clone())
         .variant(plainui::components::ButtonVariant::Secondary)
         .full_width(fill)
+        .disabled(!enabled)
         .customize(|el| el.flex_col().items_stretch().min_w_0())
         .style(
             Style::new()
@@ -658,6 +726,7 @@ where
                 size,
             )
             .label(format!("{}: {label}", loc::t("ColorRemove")))
+            .disabled(!enabled)
             .style(
                 Style::new()
                     .rounded(metrics.radius)

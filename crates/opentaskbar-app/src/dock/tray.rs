@@ -13,7 +13,7 @@ use opentaskbar_core::settings::DockSettings;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
@@ -299,7 +299,8 @@ pub(super) fn warm_tray_snapshot_cache() {
         });
 }
 
-/// What the Background Apps flyout shows. It always opens as the icon grid.
+/// What the Background Apps flyout shows. The first open of a process starts
+/// on the icon grid; later opens return to the last view the user chose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum TrayView {
     #[default]
@@ -316,7 +317,22 @@ impl TrayView {
             _ => None,
         }
     }
+
+    const fn index(self) -> u8 {
+        match self {
+            Self::Grid => 0,
+            Self::Manage => 1,
+        }
+    }
+
+    const fn from_index(index: u8) -> Self {
+        if index == 1 { Self::Manage } else { Self::Grid }
+    }
 }
+
+/// Last view chosen in this process; remembering it costs one atomic byte and
+/// makes reopening the panel land on the list the user was managing.
+static LAST_TRAY_VIEW: AtomicU8 = AtomicU8::new(TrayView::Grid.index());
 
 enum TrayDiscoveryState {
     Loading,
@@ -3241,8 +3257,9 @@ pub(super) fn open_background_apps_flyout(
             .as_ref()
             .map_or_else(Vec::new, |snap| snap.rows.clone()),
     ));
+    let mut view = TrayView::from_index(LAST_TRAY_VIEW.load(Ordering::Relaxed));
     let initial_spec = build_tray_flyout_spec(
-        TrayView::default(),
+        view,
         cached.as_ref(),
         &TrayDiscoveryState::Loading,
         &initial_pins,
@@ -3445,12 +3462,12 @@ pub(super) fn open_background_apps_flyout(
         .collect();
     let mut observed_stop: Option<(String, StopOutcome)> = None;
     let mut primary_action: Option<u32> = None;
-    let mut view = TrayView::default();
     let mut handle_live_update = |ev| match ev {
         flyout::LiveEvent::Click(id) | flyout::LiveEvent::DoubleClick(id) => {
             let double_click = matches!(ev, flyout::LiveEvent::DoubleClick(_));
             if let Some(selected) = TrayView::selected_by(id) {
                 view = selected;
+                LAST_TRAY_VIEW.store(selected.index(), Ordering::Relaxed);
                 {
                     let state = live_state
                         .lock()

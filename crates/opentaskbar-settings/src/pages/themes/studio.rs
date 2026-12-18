@@ -10,24 +10,6 @@ use plainui::components::{
 };
 use plainui::style::Style;
 
-fn relative_luminance(c: TokenRgba) -> f64 {
-    let channel = |v: u8| {
-        let s = f64::from(v) / 255.0;
-        if s <= 0.03928 {
-            s / 12.92
-        } else {
-            ((s + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-}
-
-pub(crate) fn contrast_ratio(a: TokenRgba, b: TokenRgba) -> f64 {
-    let l1 = relative_luminance(a);
-    let l2 = relative_luminance(b);
-    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
-}
-
 /// Focuses the control saved when a modal layer opened and clears the slot, so
 /// a later layer captures its own opener.
 pub(crate) fn restore_overlay_focus(
@@ -45,15 +27,17 @@ pub(crate) fn restore_overlay_focus(
 const THEME_STUDIO_SESSION: &str = "ThemeStudioSession";
 const THEME_STUDIO_COPY_SOURCE: &str = "copy_source";
 const THEME_STUDIO_NAME: &str = "custom_theme_name";
-/// Undo snapshot that the studio baseline replaced when it opened.
-const THEME_STUDIO_PRIOR: &str = "prior_snapshot";
+const THEME_STUDIO_CREATE_NEW: &str = "create_new";
 
 impl SettingsView {
     /// Records the draft the studio opened on. Closing the studio restores it;
     /// saving commits it. The snapshot also carries the studio session record
-    /// (copy source, name and the undo snapshot it displaced) so no extra view
-    /// state is needed.
-    pub(crate) fn begin_theme_studio_session(&mut self, copy_source: Option<&str>) {
+    /// (copy source, name and create-new intent) so no extra view state is needed.
+    pub(crate) fn begin_theme_studio_session(
+        &mut self,
+        copy_source: Option<&str>,
+        create_new: bool,
+    ) {
         if self.theme_studio_session().is_some() {
             // An already open studio keeps its original baseline.
             return;
@@ -73,14 +57,7 @@ impl SettingsView {
             THEME_STUDIO_NAME.to_owned(),
             Value::String(self.custom_theme_name.clone()),
         );
-        // `theme_prev_snapshot` is also the one-level theme undo slot. Keep
-        // its previous value in the session so ending the studio restores it.
-        if let Some(mut prior) = self.theme_prev_snapshot.take() {
-            prior.extra.remove(THEME_STUDIO_SESSION);
-            if let Ok(value) = serde_json::to_value(&prior) {
-                session.insert(THEME_STUDIO_PRIOR.to_owned(), value);
-            }
-        }
+        session.insert(THEME_STUDIO_CREATE_NEW.to_owned(), Value::Bool(create_new));
         snapshot
             .extra
             .insert(THEME_STUDIO_SESSION.to_owned(), Value::Object(session));
@@ -101,6 +78,15 @@ impl SettingsView {
             .as_str()
     }
 
+    /// True when the studio was opened from "New theme". A create-new session
+    /// must never update the custom theme that happens to be active behind it.
+    fn theme_studio_create_new(&self) -> bool {
+        self.theme_studio_session()
+            .and_then(|session| session.get(THEME_STUDIO_CREATE_NEW))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
     /// Ends the studio session. With `restore`, the draft values the studio
     /// changed (theme pack and manual token overrides) are put back and the live
     /// theme is re-resolved; without it the session is just committed/discarded.
@@ -109,14 +95,10 @@ impl SettingsView {
             return false;
         };
         let Some(session) = snapshot.extra.get(THEME_STUDIO_SESSION) else {
-            // Not a studio session (theme undo snapshot): leave it untouched.
+            // Not a studio session: leave it untouched.
             self.theme_prev_snapshot = Some(snapshot);
             return false;
         };
-        // Put back the undo snapshot the studio displaced when it opened.
-        self.theme_prev_snapshot = session
-            .get(THEME_STUDIO_PRIOR)
-            .and_then(|value| serde_json::from_value::<DockSettings>(value.clone()).ok());
         if !restore {
             return true;
         }
@@ -156,7 +138,7 @@ impl SettingsView {
     /// next render reconciles focus. Still starts the session so closing the
     /// studio rolls its edits back.
     pub(crate) fn open_theme_studio_without_focus(&mut self) {
-        self.begin_theme_studio_session(None);
+        self.begin_theme_studio_session(None, false);
         self.theme_studio_open = true;
         self.theme_studio_scroll
             .set_offset(gpui::point(px(0.0), px(0.0)));
@@ -169,7 +151,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.open_dropdown = None;
-        self.begin_theme_studio_session(None);
+        self.begin_theme_studio_session(None, create_new);
         if create_new {
             self.custom_theme_name = loc::t("ThemePackNewDefault");
             let len = self.custom_theme_name.encode_utf16().count();
@@ -189,7 +171,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.open_dropdown = None;
-        self.begin_theme_studio_session(Some(source_id));
+        self.begin_theme_studio_session(Some(source_id), false);
         self.settings.theme_pack = source_id.to_owned();
         self.custom_theme_name = loc::t_fmt("ThemeNewEditableName", &[source_title]);
         let len = self.custom_theme_name.encode_utf16().count();
@@ -329,7 +311,6 @@ impl SettingsView {
         let accent_col = resolved_theme_token_rgba("AccentBrush", pal.accent);
         let text_col = resolved_theme_token_rgba("TextPrimary", pal.text_primary);
         let border_col = resolved_theme_token_rgba("DockBorderMaterial", pal.border_rgb);
-        let ratio = contrast_ratio(surf_col, text_col);
 
         let preview_strip = div()
             .w_full()
@@ -476,14 +457,15 @@ impl SettingsView {
             ("TextSecondary", "ThemeFieldTextSecondary"),
             ("SettingsBackground", "ThemeFieldSettingsBackground"),
         ];
-        let mut token_grid = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut token_grid = div().w_full().flex().flex_col().gap(px(spacing::LG));
         for pair in quick_tokens.chunks(2) {
-            let mut row = div().w_full().flex().gap(px(8.0));
+            let mut row = div().w_full().flex().items_stretch().gap(px(spacing::LG));
             for &(token_key, label_key) in pair {
                 let resolved = resolved_theme_token_rgba(token_key, pal.accent);
                 row = row.child(div().flex_1().min_w_0().child(color_field(
                     SharedString::from(format!("studio-pick-{token_key}")),
                     t,
+                    true,
                     Some(resolved.to_gpui()),
                     loc::t(label_key),
                     Some(SharedString::from(resolved.hex())),
@@ -497,186 +479,20 @@ impl SettingsView {
             token_grid = token_grid.child(row);
         }
 
-        // Collapsible advanced token inspector
-        let tokens_map: Map<String, Value> = self
+        let has_token_overrides = self
             .settings
             .extra
             .get("ThemeTokens")
             .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let force_open = matches!(
-            self.highlight_row.as_deref(),
-            Some("ThemeTokens" | "ThemeBrushPicker")
-        );
-        let show_advanced = self.advanced_tokens_open || force_open;
-
-        let mut adv_rows: Vec<AnyElement> = Vec::new();
-        if show_advanced {
-            let cat_opts: Vec<DropdownOption> = THEME_TOKEN_CATEGORIES
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let entity = cx.entity().downgrade();
-                    DropdownOption {
-                        label: SharedString::from(loc::t(name)),
-                        flag_path: None,
-                        glyph: None,
-                        selected: self.theme_category == i,
-                        on_select: std::rc::Rc::new(move |_win, app| {
-                            let _ = entity.update(app, |this, cx| {
-                                this.open_dropdown = None;
-                                this.theme_category = i;
-                                let keys = editor_tokens_for_category(i);
-                                if let Some(first) = keys.first() {
-                                    this.token_name = (*first).to_owned();
-                                }
-                                cx.notify();
-                            });
-                        }),
-                    }
-                })
-                .collect();
-            let category_keys = editor_tokens_for_category(self.theme_category);
-            let selected_token = if category_keys
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(&self.token_name))
-            {
-                self.token_name.clone()
-            } else {
-                category_keys
-                    .first()
-                    .copied()
-                    .unwrap_or("AccentBrush")
-                    .to_owned()
-            };
-            let token_opts: Vec<DropdownOption> = category_keys
-                .iter()
-                .map(|&key| {
-                    let entity = cx.entity().downgrade();
-                    DropdownOption {
-                        label: SharedString::from(key),
-                        flag_path: None,
-                        glyph: None,
-                        selected: selected_token.eq_ignore_ascii_case(key),
-                        on_select: std::rc::Rc::new(move |_win, app| {
-                            let _ = entity.update(app, |this, cx| {
-                                this.open_dropdown = None;
-                                this.token_name = key.to_owned();
-                                cx.notify();
-                            });
-                        }),
-                    }
-                })
-                .collect();
-
-            let active_token_color = ThemeManager::resolve(&selected_token)
-                .and_then(|val| opentaskbar_design::theme::token_rgba(&val))
-                .unwrap_or_else(|| self.brush_active_color());
-            let pick_token = selected_token.clone();
-            let brush_trigger = color_field(
-                "btn-open-brush-picker",
-                t,
-                Some(active_token_color.to_gpui()),
-                active_token_color.hex(),
-                None,
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    this.open_token_brush_picker(&pick_token, cx);
-                }),
-                None::<fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>,
-            );
-
-            adv_rows.push(
-                self.setting_row(
-                    None,
-                    t,
-                    None,
-                    loc::t("ThemeTokenCategory"),
-                    None,
-                    self.make_dropdown("token-cat", t, cat_opts, cx),
-                    SettingRowLayout::Inline,
-                )
-                .into_any_element(),
-            );
-            adv_rows.push(
-                self.setting_row(
-                    None,
-                    t,
-                    None,
-                    loc::t("ThemeTokenName"),
-                    None,
-                    self.make_dropdown("token-key", t, token_opts, cx),
-                    SettingRowLayout::Inline,
-                )
-                .into_any_element(),
-            );
-            adv_rows.push(self.setting_row(
-                Some("ThemeBrushPicker"),
-                t,
-                None,
-                loc::t("ThemeBrushPicker"),
-                None,
-                brush_trigger,
-                SettingRowLayout::Inline,
-            ));
-
-            let mut saved: Vec<(String, String)> = tokens_map
-                .iter()
-                .map(|(k, v)| {
-                    let text = match v {
-                        Value::String(s) => s.clone(),
-                        _ => v.to_string(),
-                    };
-                    (k.clone(), text)
-                })
-                .collect();
-            saved.sort_by(|a, b| a.0.cmp(&b.0));
-            for (name, value) in saved.into_iter().take(24) {
-                let sw_u32 = parse_hex_color(&value).unwrap_or(t.accent);
-                let remove_key = name.clone();
-                let edit_key = name.clone();
-                adv_rows.push(
-                    self.setting_row(
-                        None,
-                        t,
-                        None,
-                        name.clone(),
-                        None,
-                        color_field(
-                            SharedString::from(format!("tok-sw-{name}")),
-                            t,
-                            Some(sw_u32),
-                            value,
-                            None,
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_token_brush_picker(&edit_key, cx);
-                            }),
-                            Some(cx.listener(move |this, _, win, cx| {
-                                let mut map = this
-                                    .settings
-                                    .extra
-                                    .get("ThemeTokens")
-                                    .and_then(Value::as_object)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                map.remove(&remove_key);
-                                persist_theme_tokens(&mut this.settings, map);
-                                this.sync_settings_glass(win);
-                                this.auto_save(cx);
-                            })),
-                        ),
-                        SettingRowLayout::Inline,
-                    )
-                    .into_any_element(),
-                );
-            }
-        }
+            .is_some_and(|tokens| !tokens.is_empty());
 
         let is_active_custom = !self.settings.theme_pack.trim().is_empty()
             && !theme_packs::is_built_in(&self.settings.theme_pack)
             && self.theme_studio_copy_source().is_none();
+        // "New theme" opens the studio over whatever pack is active. Even when
+        // that pack is a custom one, the primary action must create a copy
+        // instead of silently overwriting it.
+        let update_existing = is_active_custom && !self.theme_studio_create_new();
 
         let body = div()
             .id("theme-studio-scroll")
@@ -697,56 +513,12 @@ impl SettingsView {
                     .gap(px(10.0))
                     .child(name_input),
             )
-            .child(token_grid)
-            .child(
-                self.highlight_target(
-                    "ThemeTokens",
-                    t,
-                    div()
-                        .w_full()
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(rgba(t.border))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(fonts::scaled_size(12.5)))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgba(t.text_primary))
-                                        .child(loc::t("ThemeAdvancedTokens")),
-                                )
-                                .child(compact_card_button(
-                                    "btn-toggle-advanced-tokens",
-                                    t,
-                                    if show_advanced {
-                                        loc::t("Close")
-                                    } else {
-                                        loc::t("Open")
-                                    },
-                                    ButtonVariant::Secondary,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.advanced_tokens_open = !this.advanced_tokens_open;
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                        .children(adv_rows),
-                ),
-            );
+            .child(self.highlight_target(
+                "ThemeBrushPicker",
+                t,
+                div().child(self.highlight_target("ThemeTokens", t, token_grid)),
+            ));
 
-        let contrast_color = if ratio >= 4.5 {
-            t.text_secondary
-        } else {
-            t.destructive
-        };
         let footer = div()
             .w_full()
             .px(px(18.0))
@@ -757,40 +529,39 @@ impl SettingsView {
             .flex_wrap()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .mr_auto()
-                    .text_size(px(fonts::scaled_size(12.0)))
-                    .text_color(rgba(contrast_color))
-                    .child(format!("{ratio:.1}:1")),
-            )
-            .child(button(
-                "btn-theme-reset-overrides",
-                t,
-                loc::t("ThemeEditorReset"),
-                ButtonVariant::Secondary,
-                cx.listener(|this, _, win, cx| {
-                    persist_theme_tokens(&mut this.settings, Map::new());
-                    this.token_apply_status = loc::t("TokenApplyHint");
-                    this.apply_theme_change(Some(win), cx);
-                }),
-            ))
-            .when(is_active_custom, |bar| {
+            .when(has_token_overrides, |bar| {
                 bar.child(button(
+                    "btn-theme-reset-overrides",
+                    t,
+                    loc::t("ThemeEditorReset"),
+                    ButtonVariant::Secondary,
+                    cx.listener(|this, _, win, cx| {
+                        persist_theme_tokens(&mut this.settings, Map::new());
+                        this.token_apply_status = loc::t("TokenApplyHint");
+                        this.apply_theme_change(Some(win), cx);
+                    }),
+                ))
+            })
+            .child(div().flex_1())
+            .child(if update_existing {
+                button(
                     "btn-theme-update-custom",
                     t,
                     loc::t("ThemeUpdateCustom"),
-                    ButtonVariant::Secondary,
+                    ButtonVariant::Primary,
                     cx.listener(|this, _, win, cx| this.save_studio_custom_theme(true, win, cx)),
-                ))
-            })
-            .child(button(
-                "btn-theme-save-new",
-                t,
-                loc::t("ThemeSaveAsNew"),
-                ButtonVariant::Primary,
-                cx.listener(|this, _, win, cx| this.save_studio_custom_theme(false, win, cx)),
-            ));
+                )
+                .into_any_element()
+            } else {
+                button(
+                    "btn-theme-save-new",
+                    t,
+                    loc::t("ThemeSaveAsNew"),
+                    ButtonVariant::Primary,
+                    cx.listener(|this, _, win, cx| this.save_studio_custom_theme(false, win, cx)),
+                )
+                .into_any_element()
+            });
 
         let dialog = self.highlight_target(
             "ThemeStudio",
@@ -804,10 +575,12 @@ impl SettingsView {
                 .on_action(cx.listener(|this, _: &CloseWidgetPanel, window, cx| {
                     if this.open_dropdown.take().is_some() {
                         cx.notify();
+                        cx.stop_propagation();
                         return;
                     }
                     if this.brush_picker_open {
                         this.close_brush_picker(window, cx);
+                        cx.stop_propagation();
                         return;
                     }
                     this.close_theme_studio(window, cx);
@@ -895,19 +668,5 @@ impl SettingsView {
                 .child(dialog)
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::contrast_ratio;
-    use opentaskbar_design::tokens::Rgba as TokenRgba;
-
-    #[test]
-    fn contrast_ratio_matches_wcag_extremes() {
-        let black = TokenRgba::from_rgb(0, 0, 0);
-        let white = TokenRgba::from_rgb(255, 255, 255);
-        assert!((contrast_ratio(black, white) - 21.0).abs() < 0.05);
-        assert!((contrast_ratio(black, black) - 1.0).abs() < 0.01);
     }
 }

@@ -177,8 +177,11 @@ impl DockState {
         loc::set_language(&self.settings.language);
         design::fonts::apply_settings(&self.settings);
         // Live theme engine: theme pack, Windows accent layer and editor
-        // token overrides are re-synced before any surface is rebuilt.
-        crate::design::theme::sync_from_settings(&self.settings);
+        // token overrides are re-synced in one atomic snapshot before any
+        // surface is rebuilt. The animated variant eases colour-source
+        // changes over the shared motion token (reduced motion applies them
+        // instantly).
+        crate::design::theme::sync_from_settings_animated(&self.settings);
         // `ui_font_family` / `ui_font_size` / `InterfaceFont` apply immediately.
         self.dcomp.clear_text_format_cache();
         self.sample_oled_inputs();
@@ -206,7 +209,16 @@ impl DockState {
             wv.last_key.clear();
         }
         self.tooltip_cache = None;
+        // An expired transition record lingers until the next commit, so the
+        // activity (not mere existence) decides whether this rebuild is final.
+        let theme_generation = design::theme::ThemeManager::generation();
+        let theme_fading = design::theme::ThemeManager::theme_transition_active();
         self.rebuild_theme_surfaces();
+        // An immediate sync left no running transition: this rebuild is final.
+        // While a fade runs, the VSync loop paints the remaining frames.
+        if !theme_fading {
+            self.theme_painted_generation = Some(theme_generation);
+        }
         self.sync_shell_reservation();
         // Preserve the user's current scroll position across widget additions/removals so
         // removing a widget never snaps the taskbar back to the leading edge; clamp safely
@@ -242,6 +254,11 @@ impl DockState {
         let _ = self.refresh_widgets();
         self.evaluate_auto_hide();
         self.update_visuals();
+        // A theme-source change may have started a transition; wake the VSync
+        // producer so its frames are actually driven (no-op when settled).
+        if design::theme::ThemeManager::theme_transition_active() {
+            self.ensure_animation();
+        }
         // The rebuild settled: reclaim the transient D2D/DComp/GDI working-set pages
         // it touched (throttled to once per WORKING_SET_TRIM_INTERVAL).
         maybe_trim_working_set();

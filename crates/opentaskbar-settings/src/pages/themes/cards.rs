@@ -71,12 +71,6 @@ pub(crate) fn theme_tool_button(
 }
 
 impl SettingsView {
-    pub(crate) fn snapshot_theme_for_undo(&mut self) {
-        if self.theme_prev_snapshot.is_none() {
-            self.theme_prev_snapshot = Some(self.settings.clone());
-        }
-    }
-
     pub(crate) fn render_theme_card(
         &self,
         t: &UiTheme,
@@ -138,7 +132,6 @@ impl SettingsView {
 
         let apply = std::rc::Rc::new(cx.listener(move |this, _: &gpui::ClickEvent, win, cx| {
             this.open_dropdown = None;
-            this.snapshot_theme_for_undo();
             this.settings.theme_pack = apply_id.clone().unwrap_or_default();
             if let Some(ref pid) = apply_id
                 && !theme_packs::is_built_in(pid)

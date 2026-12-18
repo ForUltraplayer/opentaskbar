@@ -1395,6 +1395,12 @@ pub struct DockState {
     pub(crate) win_key_reveal_until: Option<Instant>,
     pub(crate) dock_frame_due: bool,
     pub(crate) last_frame: Option<Instant>,
+    /// Theme generation whose final snapshot this dock has painted. A theme
+    /// transition bumps the generation; the dock rebuilds its theme surfaces
+    /// once at progress 1.0 (or when it becomes visible again) and records it
+    /// here. Per dock, because every dock owns its own surfaces while
+    /// `ThemeManager` is process-global.
+    pub(crate) theme_painted_generation: Option<u64>,
     pub(crate) last_window_rect: Option<(i32, i32, i32, i32)>,
     pub(crate) anim_signal: Arc<(Mutex<bool>, Condvar)>,
     pub(crate) tick_pending: Arc<AtomicBool>,
@@ -1989,6 +1995,7 @@ impl DockState {
             win_key_reveal_until: None,
             dock_frame_due: false,
             last_frame: None,
+            theme_painted_generation: None,
             last_window_rect: Some(initial_rect),
             anim_signal,
             tick_pending,
@@ -1999,6 +2006,14 @@ impl DockState {
         // pill/indicator/radius tokens); it ends with `rebuild_visual_tree`.
         state.sample_oled_inputs();
         state.rebuild_theme_surfaces();
+        // Startup painted the current snapshot: record it so the VSync loop
+        // does not schedule a redundant final theme rebuild. A transition from
+        // another dock's sync may still be running, in which case the frame
+        // loop owns the final paint.
+        let theme_generation = crate::design::theme::ThemeManager::generation();
+        state.theme_painted_generation =
+            (!crate::design::theme::ThemeManager::theme_transition_active())
+                .then_some(theme_generation);
         state.refresh_widgets();
         state.sync_window_bounds();
         state.request_missing_icons();

@@ -13,6 +13,17 @@ impl DockState {
         // the VSync path, and no exiting slots waiting for a close animation that
         // will never be ticked. Snap EVERY animated channel to target in one pass.
         if !self.animations_effective() {
+            // Motion off: a pending theme transition cannot present frames.
+            // Abort it and repaint the target once so no surface keeps the old
+            // snapshot, then record the generation so no frame keeps waking.
+            let theme_generation = design::theme::ThemeManager::generation();
+            if design::theme::ThemeManager::theme_transition_exists()
+                || self.theme_painted_generation != Some(theme_generation)
+            {
+                design::theme::ThemeManager::finish_theme_transition();
+                self.rebuild_theme_surfaces();
+                self.theme_painted_generation = Some(theme_generation);
+            }
             // Applies the last pointer move; every drag channel jumps.
             self.step_drag_physics(0.0, now);
             let previous_count = self.slots.len();
@@ -632,6 +643,25 @@ impl DockState {
 
         if !moving {
             self.last_frame = None;
+        }
+        // Theme transitions ease the shared design snapshot. This dock paints
+        // interpolated surfaces while the transition runs, then does exactly one
+        // final rebuild at progress 1.0 (deferred until it is visible again if
+        // its animation gate was closed). The global transition is never cleared
+        // from one dock's gate: it expires by time and other docks keep theirs.
+        // The rebuild cost is bounded to the transition window and only paid on
+        // theme changes; it has not been measured.
+        let theme_generation = design::theme::ThemeManager::generation();
+        if design::theme::ThemeManager::theme_transition_active() {
+            if self.widget_anim_gate_open() {
+                self.rebuild_theme_surfaces();
+                moving = true;
+            }
+        } else if self.widget_anim_gate_open()
+            && self.theme_painted_generation != Some(theme_generation)
+        {
+            self.rebuild_theme_surfaces();
+            self.theme_painted_generation = Some(theme_generation);
         }
         self.frame_scratch.hover = hover;
         // Scale and scroll can change the live cells, but the growth limit

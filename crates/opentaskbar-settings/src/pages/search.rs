@@ -75,16 +75,19 @@ impl SettingsView {
                 // Same session start as the card buttons, so closing the studio
                 // rolls back its token edits instead of leaving them live.
                 self.open_theme_studio_without_focus();
-                if matches!(entry.row_id.as_str(), "ThemeTokens" | "ThemeBrushPicker") {
-                    self.advanced_tokens_open = true;
-                }
             }
         }
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
         // A fresh anchor is attached to the target row on the next render. Prepaint records
         // that row's origin; the scroll scheduled in `render` then aligns it with the top of
         // the viewport. This works for nested rows, unlike index-based scroll APIs.
-        self.highlight_row = Some(entry.row_id.clone());
+        // The brush-picker entry and the token entry both land on the studio token grid.
+        let anchor_row = if entry.row_id == "ThemeBrushPicker" {
+            "ThemeTokens".to_owned()
+        } else {
+            entry.row_id.clone()
+        };
+        self.highlight_row = Some(anchor_row.clone());
         let handle = self
             .widget_panel
             .as_ref()
@@ -94,7 +97,7 @@ impl SettingsView {
 
         // Give GPUI a frame to lay out the new page/filter, force the frame that applies the
         // anchor offset, then let the highlight fade so it never sticks around forever.
-        let target = entry.row_id;
+        let target = anchor_row;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(50))

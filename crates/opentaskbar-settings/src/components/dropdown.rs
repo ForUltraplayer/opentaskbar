@@ -64,6 +64,7 @@ pub(super) fn accessible_trigger(
     trigger_id: SharedString,
     open: bool,
     is_action_menu: bool,
+    enabled: bool,
     label: SharedString,
     on_toggle: DropdownSelectHandler,
     button: impl FnOnce() -> Button + 'static,
@@ -72,20 +73,25 @@ pub(super) fn accessible_trigger(
     use plainui::semantic_actions::{ActionError, SemanticAction};
     let trigger_key = trigger_id.to_string();
     crate::a11y::focus_tracked(trigger_id.into(), move |scoped, focus, _, _| {
-        if open {
+        if enabled && open {
             remember_trigger_focus(&trigger_key, &focus);
         }
         let click = on_toggle.clone();
-        let element = button()
-            .accessibility(trigger_accessibility(open, is_action_menu).hidden(true))
-            .focus_handle(focus.clone())
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                click(window, cx);
-            })
-            .into_any_element();
+        let mut element = button()
+            .disabled(!enabled)
+            .accessibility(trigger_accessibility(open, is_action_menu).hidden(true));
+        if enabled {
+            element = element
+                .focus_handle(focus.clone())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    click(window, cx);
+                });
+        }
+        let element = element.into_any_element();
         let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
         info.merge_config(&trigger_accessibility(open, is_action_menu));
+        info.disabled = !enabled;
         if is_action_menu {
             info.name = Some(label);
         } else {
@@ -96,8 +102,11 @@ pub(super) fn accessible_trigger(
         wrap_accessible_with_actions(
             element,
             info,
-            Some(focus),
+            enabled.then_some(focus),
             std::rc::Rc::new(move |action, _, window, cx| {
+                if !enabled {
+                    return Err(ActionError::Disabled);
+                }
                 let toggle = match action {
                     SemanticAction::Invoke => true,
                     SemanticAction::Expand => !open,
@@ -423,7 +432,20 @@ pub fn dropdown(
     options: Vec<DropdownOption>,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
-    dropdown_labeled(id, theme, open, None, options, on_toggle)
+    dropdown_with_state(id, theme, open, true, options, on_toggle)
+}
+
+/// [`dropdown`] with an explicit enabled state: a disabled trigger is a real
+/// disabled control and its menu is never rendered.
+pub fn dropdown_with_state(
+    id: impl Into<SharedString>,
+    theme: &UiTheme,
+    open: bool,
+    enabled: bool,
+    options: Vec<DropdownOption>,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    dropdown_labeled_with_state(id, theme, open, enabled, None, options, on_toggle)
 }
 
 /// Same dropdown, but with an explicit trigger label (used by compact `...` action menus
@@ -436,7 +458,22 @@ pub fn dropdown_labeled(
     options: Vec<DropdownOption>,
     on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
+    dropdown_labeled_with_state(id, theme, open, true, trigger_label, options, on_toggle)
+}
+
+/// [`dropdown_labeled`] with an explicit enabled state.
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown_labeled_with_state(
+    id: impl Into<SharedString>,
+    theme: &UiTheme,
+    open: bool,
+    enabled: bool,
+    trigger_label: Option<SharedString>,
+    options: Vec<DropdownOption>,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
     let id: SharedString = id.into();
+    let open = open && enabled;
     let is_action_menu = trigger_label.is_some();
     let current_label = trigger_label.unwrap_or_else(|| {
         options
@@ -528,6 +565,7 @@ pub fn dropdown_labeled(
         trigger_id,
         open,
         is_action_menu,
+        enabled,
         current_label,
         on_toggle.clone(),
         move || {

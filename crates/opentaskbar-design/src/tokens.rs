@@ -151,6 +151,24 @@ impl Rgba {
         )
     }
 
+    /// Component-wise RGBA interpolation **including alpha**.
+    ///
+    /// Unlike [`Self::mix`], which is a colour mix that always returns an
+    /// opaque colour, this is the primitive for cross-fading translucent
+    /// brushes (theme transitions, hover overlays).
+    pub fn lerp(self, target: Self, t: f64) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let lerp = |a: u8, b: u8| {
+            ((f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as i64).clamp(0, 255) as u8
+        };
+        Self::new(
+            lerp(self.r, target.r),
+            lerp(self.g, target.g),
+            lerp(self.b, target.b),
+            lerp(self.a, target.a),
+        )
+    }
+
     pub fn lighten(self, amount: f64) -> Self {
         self.mix(Self::from_rgb(255, 255, 255), amount)
     }
@@ -266,10 +284,20 @@ pub struct MotionTokens;
 impl MotionTokens {
     pub const HOVER_MS: u32 = 120;
     pub const DIALOG_MS: u32 = 220;
+    /// Theme snapshot cross-fade. Long enough to read as a transition, short
+    /// enough that a theme switch never feels sluggish; retargeted, never
+    /// restarted, when another theme arrives mid-transition.
+    pub const THEME_MS: u32 = 250;
 
     pub const fn resolve_ms(base_ms: u32, reduced_motion: bool) -> u32 {
         if reduced_motion { 0 } else { base_ms }
     }
+}
+
+/// Standard ease-in-out curve (smoothstep) for time-normalized `t` in `0..=1`.
+pub fn ease_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,6 +426,19 @@ impl CornerRadius {
             _ => None,
         }
     }
+
+    /// Rounds each corner toward `target`; used by theme transitions.
+    pub fn interpolate(self, target: Self, t: f64) -> Self {
+        let lerp = |a: i32, b: i32| {
+            (f64::from(a) + (f64::from(b) - f64::from(a)) * t.clamp(0.0, 1.0)).round() as i32
+        };
+        Self {
+            top_left: lerp(self.top_left, target.top_left),
+            top_right: lerp(self.top_right, target.top_right),
+            bottom_right: lerp(self.bottom_right, target.bottom_right),
+            bottom_left: lerp(self.bottom_left, target.bottom_left),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -426,6 +467,31 @@ impl Thickness {
             right: radius.bottom_right,
             bottom: radius.bottom_left,
         })
+    }
+
+    /// Rounds each side toward `target`; used by theme transitions.
+    pub fn interpolate(self, target: Self, t: f64) -> Self {
+        let radius = CornerRadius {
+            top_left: self.left,
+            top_right: self.top,
+            bottom_right: self.right,
+            bottom_left: self.bottom,
+        }
+        .interpolate(
+            CornerRadius {
+                top_left: target.left,
+                top_right: target.top,
+                bottom_right: target.right,
+                bottom_left: target.bottom,
+            },
+            t,
+        );
+        Self {
+            left: radius.top_left,
+            top: radius.top_right,
+            right: radius.bottom_right,
+            bottom: radius.bottom_left,
+        }
     }
 }
 
@@ -476,6 +542,58 @@ impl Gradient {
                 })
                 .collect(),
             ..self
+        }
+    }
+
+    /// The same gradient geometry painted with one flat colour. Used to
+    /// cross-fade a solid brush against a gradient without dropping stops.
+    pub fn flat_like(color: Rgba, like: &Self) -> Self {
+        Self {
+            stops: like
+                .stops
+                .iter()
+                .map(|stop| GradientStop {
+                    color,
+                    position: stop.position,
+                })
+                .collect(),
+            start: like.start,
+            end: like.end,
+        }
+    }
+
+    /// Interpolates stops (colour and position) and endpoints toward `target`.
+    ///
+    /// Gradients with a different stop count cannot be paired stop by stop;
+    /// they swap at the midpoint instead of silently dropping authored stops.
+    pub fn interpolate(&self, target: &Self, t: f64) -> Self {
+        if self.stops.len() != target.stops.len() {
+            return if t < 0.5 {
+                self.clone()
+            } else {
+                target.clone()
+            };
+        }
+        let t = t.clamp(0.0, 1.0);
+        let lerp = |a: f64, b: f64| a + (b - a) * t;
+        Self {
+            stops: self
+                .stops
+                .iter()
+                .zip(&target.stops)
+                .map(|(a, b)| GradientStop {
+                    color: a.color.lerp(b.color, t),
+                    position: lerp(a.position, b.position),
+                })
+                .collect(),
+            start: (
+                lerp(self.start.0, target.start.0),
+                lerp(self.start.1, target.start.1),
+            ),
+            end: (
+                lerp(self.end.0, target.end.0),
+                lerp(self.end.1, target.end.1),
+            ),
         }
     }
 
@@ -607,6 +725,52 @@ impl RadialGradient {
             ..self
         }
     }
+
+    /// The same radial geometry painted with one flat colour, so a solid can
+    /// cross-fade against a radial brush without dropping stops.
+    pub fn flat_like(color: Rgba, like: &Self) -> Self {
+        Self {
+            stops: like
+                .stops
+                .iter()
+                .map(|stop| GradientStop {
+                    color,
+                    position: stop.position,
+                })
+                .collect(),
+            center: like.center,
+            origin: like.origin,
+            radius: like.radius,
+        }
+    }
+
+    /// Interpolates stops, center, origin and radius toward `target`.
+    /// Different stop counts swap at the midpoint (see [`Gradient::interpolate`]).
+    pub fn interpolate(&self, target: &Self, t: f64) -> Self {
+        if self.stops.len() != target.stops.len() {
+            return if t < 0.5 {
+                self.clone()
+            } else {
+                target.clone()
+            };
+        }
+        let t = t.clamp(0.0, 1.0);
+        let pair = |a: (f64, f64), b: (f64, f64)| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        Self {
+            stops: self
+                .stops
+                .iter()
+                .zip(&target.stops)
+                .map(|(a, b)| GradientStop {
+                    color: a.color.lerp(b.color, t),
+                    position: a.position + (b.position - a.position) * t,
+                })
+                .collect(),
+            center: pair(self.center, target.center),
+            origin: pair(self.origin, target.origin),
+            radius: pair(self.radius, target.radius),
+        }
+    }
 }
 
 /// Value of a resolved theme token.
@@ -680,6 +844,77 @@ impl TokenValue {
             Self::Gradient(gradient) => Some(&gradient.stops),
             Self::RadialGradient(gradient) => Some(&gradient.stops),
             _ => None,
+        }
+    }
+
+    /// True for values that carry paintable colour (and can therefore fade).
+    pub fn is_brush(&self) -> bool {
+        matches!(
+            self,
+            Self::Solid(_) | Self::Color(_) | Self::Gradient(_) | Self::RadialGradient(_)
+        )
+    }
+
+    /// Interpolates one resolved token toward `target` for a theme transition.
+    ///
+    /// Brushes interpolate colour (including alpha) and gradient stops;
+    /// numeric values interpolate; discrete values (`Mode`, `FontFamily`)
+    /// swap at the midpoint. A solid fading to a gradient is promoted to a
+    /// flat gradient over the gradient's geometry so no stops are lost.
+    pub fn interpolate(&self, target: &Self, t: f64) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return self.clone();
+        }
+        if t >= 1.0 {
+            return target.clone();
+        }
+        match (self, target) {
+            (Self::Solid(from) | Self::Color(from), Self::Solid(to) | Self::Color(to)) => {
+                let color = from.lerp(*to, t);
+                if matches!(target, Self::Color(_)) {
+                    Self::Color(color)
+                } else {
+                    Self::Solid(color)
+                }
+            }
+            (Self::Gradient(from), Self::Gradient(to)) => Self::Gradient(from.interpolate(to, t)),
+            (Self::RadialGradient(from), Self::RadialGradient(to)) => {
+                Self::RadialGradient(from.interpolate(to, t))
+            }
+            (Self::Solid(from) | Self::Color(from), Self::Gradient(to)) => {
+                Self::Gradient(Gradient::flat_like(*from, to).interpolate(to, t))
+            }
+            (Self::Gradient(from), Self::Solid(to) | Self::Color(to)) => {
+                Self::Gradient(from.interpolate(&Gradient::flat_like(*to, from), t))
+            }
+            (Self::Solid(from) | Self::Color(from), Self::RadialGradient(to)) => {
+                Self::RadialGradient(RadialGradient::flat_like(*from, to).interpolate(to, t))
+            }
+            (Self::RadialGradient(from), Self::Solid(to) | Self::Color(to)) => {
+                Self::RadialGradient(from.interpolate(&RadialGradient::flat_like(*to, from), t))
+            }
+            (Self::CornerRadius(from), Self::CornerRadius(to)) => {
+                Self::CornerRadius(from.interpolate(*to, t))
+            }
+            (Self::Thickness(from), Self::Thickness(to)) => {
+                Self::Thickness(from.interpolate(*to, t))
+            }
+            (Self::Double(from), Self::Double(to)) => {
+                let value = from + (to - from) * t;
+                if value.is_finite() {
+                    Self::Double(value)
+                } else {
+                    Self::Double(*to)
+                }
+            }
+            _ => {
+                if t < 0.5 {
+                    self.clone()
+                } else {
+                    target.clone()
+                }
+            }
         }
     }
 }

@@ -67,11 +67,23 @@ impl SettingsView {
         options: Vec<DropdownOption>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.make_dropdown_with_state(id, t, true, options, cx)
+    }
+
+    /// [`Self::make_dropdown`] with an explicit enabled state for dependent rows.
+    pub(crate) fn make_dropdown_with_state(
+        &self,
+        id: impl Into<String>,
+        t: &UiTheme,
+        enabled: bool,
+        options: Vec<DropdownOption>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let id = id.into();
         let is_open = self.open_dropdown.as_deref() == Some(id.as_str());
         let entity = cx.entity().downgrade();
         let toggle_id = id.clone();
-        dropdown(id, t, is_open, options, move |_win, app| {
+        dropdown_with_state(id, t, is_open, enabled, options, move |_win, app| {
             let _ = entity.update(app, |this, cx| {
                 if this.open_dropdown.as_deref() == Some(toggle_id.as_str()) {
                     this.open_dropdown = None;
@@ -91,14 +103,28 @@ impl SettingsView {
         options: Vec<DropdownOption>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.make_dropdown_labeled_with_state(id, label, t, true, options, cx)
+    }
+
+    /// [`Self::make_dropdown_labeled`] with an explicit enabled state for dependent rows.
+    pub(crate) fn make_dropdown_labeled_with_state(
+        &self,
+        id: impl Into<String>,
+        label: impl Into<SharedString>,
+        t: &UiTheme,
+        enabled: bool,
+        options: Vec<DropdownOption>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let id = id.into();
         let is_open = self.open_dropdown.as_deref() == Some(id.as_str());
         let entity = cx.entity().downgrade();
         let toggle_id = id.clone();
-        crate::components::dropdown_labeled(
+        crate::components::dropdown_labeled_with_state(
             id,
             t,
             is_open,
+            enabled,
             Some(label.into()),
             options,
             move |_win, app| {
@@ -120,6 +146,25 @@ impl SettingsView {
         &self,
         id: impl Into<String>,
         t: &UiTheme,
+        options: Vec<(String, T)>,
+        current: T,
+        on_select: F,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div
+    where
+        T: Copy + Eq + 'static,
+        F: Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    {
+        self.enum_dropdown_win_with_state(id, t, true, options, current, on_select, cx)
+    }
+
+    /// [`Self::enum_dropdown_win`] with an explicit enabled state for dependent rows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enum_dropdown_win_with_state<T, F>(
+        &self,
+        id: impl Into<String>,
+        t: &UiTheme,
+        enabled: bool,
         options: Vec<(String, T)>,
         current: T,
         on_select: F,
@@ -151,7 +196,7 @@ impl SettingsView {
                 }
             })
             .collect();
-        self.make_dropdown(id, t, opts, cx)
+        self.make_dropdown_with_state(id, t, enabled, opts, cx)
     }
 
     /// Builds a dropdown for a copyable enum without repeating the entity/closure boilerplate.
@@ -168,9 +213,29 @@ impl SettingsView {
         T: Copy + Eq + 'static,
         F: Fn(&mut Self, T, &mut Context<Self>) + 'static,
     {
-        self.enum_dropdown_win(
+        self.enum_dropdown_with_state(id, t, true, options, current, on_select, cx)
+    }
+
+    /// [`Self::enum_dropdown`] with an explicit enabled state for dependent rows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enum_dropdown_with_state<T, F>(
+        &self,
+        id: impl Into<String>,
+        t: &UiTheme,
+        enabled: bool,
+        options: Vec<(String, T)>,
+        current: T,
+        on_select: F,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div
+    where
+        T: Copy + Eq + 'static,
+        F: Fn(&mut Self, T, &mut Context<Self>) + 'static,
+    {
+        self.enum_dropdown_win_with_state(
             id,
             t,
+            enabled,
             options,
             current,
             move |this, value, _win, cx| on_select(this, value, cx),
@@ -191,11 +256,24 @@ impl SettingsView {
         binding: BoolSwitchBinding,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.bool_switch_with_state(id, _t, true, binding, cx)
+    }
+
+    /// [`Self::bool_switch`] with an explicit enabled state: a disabled switch is a
+    /// real disabled control with no focus handle or tab stop.
+    pub(crate) fn bool_switch_with_state(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        _t: &UiTheme,
+        enabled: bool,
+        binding: BoolSwitchBinding,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = id.into();
         match binding {
             BoolSwitchBinding::Field { checked, field } => {
                 let entity = cx.entity().downgrade();
-                self.build_switch(id, checked, cx, move |next, _win, app| {
+                self.build_switch(id, checked, enabled, cx, move |next, _win, app| {
                     let _ = entity.update(app, |this, cx| {
                         *field(&mut this.settings) = next;
                         this.auto_save(cx);
@@ -204,14 +282,14 @@ impl SettingsView {
             }
             BoolSwitchBinding::Extra { key, default } => {
                 let checked = widgets::setting_bool(&self.settings, &key, default);
-                self.extra_switch(id, key, checked, cx)
+                self.extra_switch(id, key, checked, enabled, cx)
             }
             BoolSwitchBinding::ExtraChecked { key, checked } => {
-                self.extra_switch(id, key, checked, cx)
+                self.extra_switch(id, key, checked, enabled, cx)
             }
             BoolSwitchBinding::Custom { checked, on_toggle } => {
                 let entity = cx.entity().downgrade();
-                self.build_switch(id, checked, cx, move |_next, win, app| {
+                self.build_switch(id, checked, enabled, cx, move |_next, win, app| {
                     let _ = entity.update(app, |this, cx| on_toggle(this, win, cx));
                 })
             }
@@ -225,10 +303,11 @@ impl SettingsView {
         id: gpui::ElementId,
         key: String,
         checked: bool,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().downgrade();
-        self.build_switch(id, checked, cx, move |next, _win, app| {
+        self.build_switch(id, checked, enabled, cx, move |next, _win, app| {
             let _ = entity.update(app, |this, cx| {
                 widgets::set_setting(&mut this.settings, &key, serde_json::Value::Bool(next));
                 this.auto_save(cx);
@@ -237,20 +316,24 @@ impl SettingsView {
     }
 
     /// Shared PlainUI switch builder. The cached per-id focus handle makes every
-    /// switch a stable Tab stop; GPUI turns Space/Enter on the focused switch into
-    /// the same click that toggles it with the pointer.
+    /// enabled switch a stable Tab stop; GPUI turns Space/Enter on the focused
+    /// switch into the same click that toggles it with the pointer. Disabled
+    /// switches are built by PlainUI without a focus handle or tab stop.
     fn build_switch(
         &self,
         id: gpui::ElementId,
         checked: bool,
+        enabled: bool,
         cx: &mut Context<Self>,
         on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        let focus = self.switch_focus_handle(&id, cx);
+        let focus = enabled.then(|| self.switch_focus_handle(&id, cx));
         crate::a11y::labelled(id.clone(), move |name, _, _| {
-            let switch = plainui::components::Switch::new(id, checked)
-                .focus_handle(focus)
-                .on_change(on_change);
+            let mut switch = plainui::components::Switch::new(id, checked).disabled(!enabled);
+            if let Some(focus) = focus {
+                switch = switch.focus_handle(focus);
+            }
+            switch = switch.on_change(on_change);
             match name {
                 Some(name) => switch.accessible_label(name),
                 None => switch,
@@ -300,6 +383,26 @@ impl SettingsView {
     where
         F: Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     {
+        self.setting_slider_with_state(id, t, true, ratio, steps, label, on_step, cx)
+    }
+
+    /// [`Self::setting_slider`] with an explicit enabled state: a disabled slider
+    /// is a real disabled control with no focus handle or tab stop.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn setting_slider_with_state<F>(
+        &self,
+        id: &'static str,
+        t: &UiTheme,
+        enabled: bool,
+        ratio: f32,
+        steps: usize,
+        label: impl Into<SharedString>,
+        on_step: F,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div
+    where
+        F: Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    {
         let entity = cx.entity().downgrade();
         let on_step = std::rc::Rc::new(on_step);
         let max_idx = steps.max(2) - 1;
@@ -311,26 +414,31 @@ impl SettingsView {
         };
         // Distinct map key so a slider never collides with a switch of the
         // same row id in the shared focus-handle cache.
-        let focus = self.switch_focus_handle(
-            &gpui::ElementId::from(SharedString::from(format!("{id}-slider"))),
-            cx,
-        );
+        let focus = enabled.then(|| {
+            self.switch_focus_handle(
+                &gpui::ElementId::from(SharedString::from(format!("{id}-slider"))),
+                cx,
+            )
+        });
         let label: SharedString = label.into();
         let value_text = label.clone();
         let slider_theme = crate::plainui_theme::slider_theme(t);
         // The readout beside the track is the value a screen reader announces;
         // the row title is the name.
         let slider = crate::a11y::labelled(gpui::ElementId::from(id), move |name, _, _| {
-            let slider = plainui::components::Slider::new(id, 0.0, max, clamped * max)
+            let mut slider = plainui::components::Slider::new(id, 0.0, max, clamped * max)
                 .step(1.0)
                 .theme(slider_theme)
-                .focus_handle(focus)
+                .disabled(!enabled)
                 .value_format(move |_| value_text.to_string())
                 .on_change(move |value, win, app| {
                     let index = value.round().clamp(0.0, max) as usize;
                     let on_step = on_step.clone();
                     let _ = entity.update(app, move |this, cx| on_step(this, index, win, cx));
                 });
+            if let Some(focus) = focus {
+                slider = slider.focus_handle(focus);
+            }
             match name {
                 Some(name) => slider.accessible_label(name),
                 None => slider,
@@ -381,7 +489,26 @@ impl SettingsView {
         write: impl Fn(&mut DockSettings, i32) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        self.number_stepper_with_suffix(id, t, value, "", min, max, 1, read, write, cx)
+        self.number_stepper_with_state(id, t, true, value, min, max, read, write, cx)
+    }
+
+    /// [`Self::number_stepper`] with an explicit enabled state for dependent rows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn number_stepper_with_state(
+        &self,
+        id: &'static str,
+        t: &UiTheme,
+        enabled: bool,
+        value: i32,
+        min: i32,
+        max: i32,
+        read: impl Fn(&DockSettings) -> i32 + 'static,
+        write: impl Fn(&mut DockSettings, i32) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.number_stepper_with_suffix_with_state(
+            id, t, enabled, value, "", min, max, 1, read, write, cx,
+        )
     }
 
     /// [`Self::number_stepper`] whose readout carries a unit suffix (`px` / `%`) and step increment.
@@ -399,12 +526,37 @@ impl SettingsView {
         write: impl Fn(&mut DockSettings, i32) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.number_stepper_with_suffix_with_state(
+            id, t, true, value, suffix, min, max, step, read, write, cx,
+        )
+    }
+
+    /// [`Self::number_stepper_with_suffix`] with an explicit enabled state: while
+    /// disabled the readout is not editable and both step buttons are real
+    /// disabled controls.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn number_stepper_with_suffix_with_state(
+        &self,
+        id: &'static str,
+        t: &UiTheme,
+        enabled: bool,
+        value: i32,
+        suffix: &str,
+        min: i32,
+        max: i32,
+        step: i32,
+        read: impl Fn(&DockSettings) -> i32 + 'static,
+        write: impl Fn(&mut DockSettings, i32) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let step = step.max(1);
         let read: std::rc::Rc<StepperRead> = std::rc::Rc::new(read);
         let write: std::rc::Rc<StepperWrite> = std::rc::Rc::new(write);
         let edit_write = write.clone();
         let step_read = read.clone();
-        let readout = if let Some(edit) = self.stepper_edit.as_ref().filter(|edit| edit.id == id) {
+        let readout = if enabled
+            && let Some(edit) = self.stepper_edit.as_ref().filter(|edit| edit.id == id)
+        {
             let edit_value = edit.value.clone();
             let edit_suffix = edit.suffix.clone();
             let selected = edit.selection.start != edit.selection.end;
@@ -462,36 +614,39 @@ impl SettingsView {
             TextInput::new(input, focus, cx.entity()).into_any_element()
         } else {
             let display_value = SharedString::from(format!("{value}{suffix}"));
-            let edit_suffix = suffix.to_owned();
-            let writer = edit_write.clone();
-            div()
+            let mut readout = div()
                 .id(SharedString::from(format!("{id}-value")))
                 .flex()
                 .items_center()
-                .justify_center()
-                .cursor_text()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.begin_stepper_edit(
-                        StepperEdit {
-                            id,
-                            value: value.to_string(),
-                            selection: 0..0,
-                            min,
-                            max,
-                            suffix: edit_suffix.clone(),
-                            read: read.clone(),
-                            write: writer.clone(),
-                        },
-                        window,
-                        cx,
-                    );
-                }))
-                .child(display_value)
-                .into_any_element()
+                .justify_center();
+            if enabled {
+                let edit_suffix = suffix.to_owned();
+                let writer = edit_write.clone();
+                readout =
+                    readout
+                        .cursor_text()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_stepper_edit(
+                                StepperEdit {
+                                    id,
+                                    value: value.to_string(),
+                                    selection: 0..0,
+                                    min,
+                                    max,
+                                    suffix: edit_suffix.clone(),
+                                    read: read.clone(),
+                                    write: writer.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        }));
+            }
+            readout.child(display_value).into_any_element()
         };
         let value_text = SharedString::from(format!("{value}{suffix}"));
-        self.stepper_with_readout(
-            id, t, readout, value_text, min, max, step, step_read, write, cx,
+        self.stepper_with_readout_with_state(
+            id, t, enabled, readout, value_text, min, max, step, step_read, write, cx,
         )
     }
 
@@ -518,6 +673,27 @@ impl SettingsView {
         write: std::rc::Rc<StepperWrite>,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.stepper_with_readout_with_state(
+            id, t, true, readout, value_text, min, max, step, read, write, cx,
+        )
+    }
+
+    /// [`Self::stepper_with_readout`] with an explicit enabled state for dependent rows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stepper_with_readout_with_state(
+        &self,
+        id: &'static str,
+        t: &UiTheme,
+        enabled: bool,
+        readout: impl IntoElement + 'static,
+        value_text: SharedString,
+        min: i32,
+        max: i32,
+        step: i32,
+        read: std::rc::Rc<StepperRead>,
+        write: std::rc::Rc<StepperWrite>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let readout = self.stepper_readout_accessible(
             id,
             readout,
@@ -525,6 +701,7 @@ impl SettingsView {
             [min, max, step],
             read.clone(),
             write.clone(),
+            enabled,
             cx,
         );
         let entity = cx.entity().downgrade();
@@ -539,6 +716,7 @@ impl SettingsView {
             SharedString::from(format!("{id}-minus")),
             SharedString::from(format!("{id}-plus")),
             t,
+            enabled,
             readout,
             cx.listener(move |this, kind, _, cx| {
                 this.begin_stepper_repeat(
@@ -578,6 +756,7 @@ impl SettingsView {
         [min, max, step]: [i32; 3],
         read: std::rc::Rc<StepperRead>,
         write: std::rc::Rc<StepperWrite>,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> crate::a11y::Labelled {
         use plainui::accessibility::{
@@ -594,11 +773,15 @@ impl SettingsView {
             info.value_min = Some(f64::from(min));
             info.value_max = Some(f64::from(max));
             info.value_now = Some(f64::from(now.clamp(min, max)));
+            info.disabled = !enabled;
             wrap_accessible_with_actions(
                 readout.into_any_element(),
                 info,
                 None,
                 std::rc::Rc::new(move |action, _, _, app| {
+                    if !enabled {
+                        return Err(ActionError::Disabled);
+                    }
                     enum Request {
                         Step(i32),
                         Set(i32),
@@ -925,6 +1108,19 @@ impl SettingsView {
         options: &[DropdownOption],
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.make_searchable_dropdown_with_state(id, t, true, focus, options, cx)
+    }
+
+    /// [`Self::make_searchable_dropdown`] with an explicit enabled state for dependent rows.
+    pub(crate) fn make_searchable_dropdown_with_state(
+        &self,
+        id: &'static str,
+        t: &UiTheme,
+        enabled: bool,
+        focus: &FocusHandle,
+        options: &[DropdownOption],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let entity = cx.entity().downgrade();
         let toggle_id = id.to_owned();
         let toggle_focus = focus.clone();
@@ -1009,10 +1205,11 @@ impl SettingsView {
             loc::t("DropdownSearchPlaceholder")
         };
 
-        searchable_dropdown(
+        searchable_dropdown_with_state(
             id,
             t,
             self.open_dropdown.as_deref() == Some(id),
+            enabled,
             self.picker_state(id),
             focus,
             options,

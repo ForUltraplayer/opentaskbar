@@ -215,10 +215,39 @@ pub fn searchable_dropdown(
     focus: &FocusHandle,
     options: &[DropdownOption],
     placeholder: impl Into<SharedString>,
+    empty_message: impl Into<SharedString>,
+    handlers: SearchableDropdownHandlers,
+) -> Div {
+    searchable_dropdown_with_state(
+        id,
+        theme,
+        open,
+        true,
+        state,
+        focus,
+        options,
+        placeholder,
+        empty_message,
+        handlers,
+    )
+}
+
+/// [`searchable_dropdown`] with an explicit enabled state for dependent rows.
+#[allow(clippy::too_many_arguments)]
+pub fn searchable_dropdown_with_state(
+    id: impl Into<SharedString>,
+    theme: &UiTheme,
+    open: bool,
+    enabled: bool,
+    state: &SearchableDropdownState,
+    focus: &FocusHandle,
+    options: &[DropdownOption],
+    placeholder: impl Into<SharedString>,
     _empty_message: impl Into<SharedString>,
     handlers: SearchableDropdownHandlers,
 ) -> Div {
     let id: SharedString = id.into();
+    let open = open && enabled;
     let placeholder: SharedString = placeholder.into();
     let SearchableDropdownHandlers {
         on_toggle,
@@ -290,6 +319,7 @@ pub fn searchable_dropdown(
         trigger_id,
         open,
         false,
+        enabled,
         current_label,
         on_toggle,
         move || {

@@ -91,7 +91,7 @@ pub(crate) fn island_presets(
         } else {
             t.border
         };
-        return presets
+        let mut control = presets
             .iter()
             .fold(SegmentedControl::new(index), |group, (_, label)| {
                 group.option(
@@ -108,10 +108,13 @@ pub(crate) fn island_presets(
             )
             .typeahead(false)
             .accessible_label(loc::t("DynamicIslandHorizontalPosition"))
-            .focus_handle(focus)
-            .disabled(!enabled)
-            .on_change(move |index, win, app| select(presets[index].0, win, app))
-            .into_any_element();
+            .disabled(!enabled);
+        if enabled {
+            control = control
+                .focus_handle(focus)
+                .on_change(move |index, win, app| select(presets[index].0, win, app));
+        }
+        return control.into_any_element();
     }
     // SegmentedControl requires a selection and ignores reselects. Dragged
     // positions may have no match, or need a click to snap a near match exactly.
@@ -1527,9 +1530,10 @@ impl SettingsView {
                             }),
                     )
                 })
-                .child(self.setting_slider(
+                .child(self.setting_slider_with_state(
                     "display-dock-scale",
                     t,
+                    has_dock,
                     (scale_pct - scale_min) as f32 / (scale_steps - 1) as f32,
                     scale_steps,
                     loc::t_fmt("OpacityPercent", &[&scale_pct.to_string()]),
@@ -1543,20 +1547,22 @@ impl SettingsView {
                     cx,
                 ));
             selected_rows.push(
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-0"),
                     t,
                     !has_dock,
                     loc::t("DisabledReasonDockHidden"),
-                    self.setting_row(
-                        Some("DisplayDockScale"),
-                        t,
-                        Some("\u{E8A3}"),
-                        loc::t("DisplayDockScale"),
-                        Some(loc::t("DisplayDockScaleDesc").into()),
-                        scale_controls,
-                        SettingRowLayout::Inline,
-                    ),
+                    |_enabled, _cx| {
+                        self.setting_row(
+                            Some("DisplayDockScale"),
+                            t,
+                            Some("\u{E8A3}"),
+                            loc::t("DisplayDockScale"),
+                            Some(loc::t("DisplayDockScaleDesc").into()),
+                            scale_controls,
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
@@ -1686,7 +1692,7 @@ impl SettingsView {
                 );
 
             selected_rows.push(
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-8"),
                     t,
                     !dock_pos_enabled,
@@ -1699,15 +1705,17 @@ impl SettingsView {
                         .into_iter()
                         .flatten(),
                     ),
-                    self.setting_row(
-                        Some("DisplayDockHorizontalPosition"),
-                        t,
-                        Some("\u{E8E3}"),
-                        loc::t("DisplayDockHorizontalPosition"),
-                        Some(loc::t("DisplayDockPositionDesc").into()),
-                        dock_pos_controls,
-                        SettingRowLayout::Inline,
-                    ),
+                    |_enabled, _cx| {
+                        self.setting_row(
+                            Some("DisplayDockHorizontalPosition"),
+                            t,
+                            Some("\u{E8E3}"),
+                            loc::t("DisplayDockHorizontalPosition"),
+                            Some(loc::t("DisplayDockPositionDesc").into()),
+                            dock_pos_controls,
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
@@ -1718,7 +1726,7 @@ impl SettingsView {
             // per-display toggle and position below are inert while it is on.
             let follow_mouse_enabled = !di_disabled && !single_monitor;
             selected_rows.push(
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-1"),
                     t,
                     !follow_mouse_enabled,
@@ -1735,30 +1743,33 @@ impl SettingsView {
                         .into_iter()
                         .flatten(),
                     ),
-                    self.setting_row(
-                        Some("DynamicIslandFollowMouse"),
-                        t,
-                        Some("\u{E962}"),
-                        loc::t("DynamicIslandFollowMouse"),
-                        None,
-                        self.bool_switch(
-                            "di-follow-mouse",
+                    |enabled, cx| {
+                        self.setting_row(
+                            Some("DynamicIslandFollowMouse"),
                             t,
-                            BoolSwitchBinding::Custom {
-                                checked: follow_mouse,
-                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                    if !follow_mouse_enabled {
-                                        return;
-                                    }
-                                    let next = !this.settings.dynamic_island_follow_mouse();
-                                    this.settings.set_dynamic_island_follow_mouse(next);
-                                    this.auto_save(cx);
-                                }),
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
+                            Some("\u{E962}"),
+                            loc::t("DynamicIslandFollowMouse"),
+                            None,
+                            self.bool_switch_with_state(
+                                "di-follow-mouse",
+                                t,
+                                enabled,
+                                BoolSwitchBinding::Custom {
+                                    checked: follow_mouse,
+                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                        if !follow_mouse_enabled {
+                                            return;
+                                        }
+                                        let next = !this.settings.dynamic_island_follow_mouse();
+                                        this.settings.set_dynamic_island_follow_mouse(next);
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
@@ -1793,9 +1804,10 @@ impl SettingsView {
                         }),
                 );
             }
-            island_toggle_controls = island_toggle_controls.child(self.bool_switch(
+            island_toggle_controls = island_toggle_controls.child(self.bool_switch_with_state(
                 "display-island-enabled",
                 t,
+                island_toggle_enabled,
                 BoolSwitchBinding::Custom {
                     checked: sel_island_active,
                     on_toggle: std::rc::Rc::new(move |this, _win, cx| {
@@ -1813,7 +1825,7 @@ impl SettingsView {
                 cx,
             ));
             selected_rows.push(
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-2"),
                     t,
                     !island_toggle_enabled,
@@ -1835,15 +1847,17 @@ impl SettingsView {
                         .into_iter()
                         .flatten(),
                     ),
-                    self.setting_row(
-                        Some("DisplayIslandEnabled"),
-                        t,
-                        Some("\u{E8A1}"),
-                        loc::t("DisplayIslandEnabled"),
-                        Some(loc::t("DisplayIslandEnabledDesc").into()),
-                        island_toggle_controls,
-                        SettingRowLayout::Inline,
-                    ),
+                    |_enabled, _cx| {
+                        self.setting_row(
+                            Some("DisplayIslandEnabled"),
+                            t,
+                            Some("\u{E8A1}"),
+                            loc::t("DisplayIslandEnabled"),
+                            Some(loc::t("DisplayIslandEnabledDesc").into()),
+                            island_toggle_controls,
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
@@ -1901,7 +1915,7 @@ impl SettingsView {
                 );
 
             selected_rows.push(
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-3"),
                     t,
                     !pos_enabled,
@@ -1925,22 +1939,24 @@ impl SettingsView {
                         .into_iter()
                         .flatten(),
                     ),
-                    self.setting_row(
-                        Some("DynamicIslandHorizontalPosition"),
-                        t,
-                        Some("\u{E745}"),
-                        loc::t("DynamicIslandHorizontalPosition"),
-                        Some(
-                            if follow_mouse {
-                                loc::t("SettingDescDynamicIslandFollowMouse")
-                            } else {
-                                loc::t("DisplayIslandPositionDesc")
-                            }
-                            .into(),
-                        ),
-                        pos_controls,
-                        SettingRowLayout::Inline,
-                    ),
+                    |_enabled, _cx| {
+                        self.setting_row(
+                            Some("DynamicIslandHorizontalPosition"),
+                            t,
+                            Some("\u{E745}"),
+                            loc::t("DynamicIslandHorizontalPosition"),
+                            Some(
+                                if follow_mouse {
+                                    loc::t("SettingDescDynamicIslandFollowMouse")
+                                } else {
+                                    loc::t("DisplayIslandPositionDesc")
+                                }
+                                .into(),
+                            ),
+                            pos_controls,
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
@@ -1956,9 +1972,10 @@ impl SettingsView {
         // Section 3: General Dock Display Behavior (moved from Dock page).
         let multi_dock_enabled = !single_monitor && self.settings.show_on_all_monitors;
         let secondary_controls_enabled = multi_dock_enabled && !self.settings.mirror_main_dock;
-        let secondary_apps_dd = self.enum_dropdown(
+        let secondary_apps_dd = self.enum_dropdown_with_state(
             "dock-secondary-apps",
             t,
+            secondary_controls_enabled,
             vec![
                 (
                     loc::t("SecondaryAppsCurrent"),
@@ -1980,73 +1997,79 @@ impl SettingsView {
         cards.push(setting_section(
             loc::t("DisplayDockBehaviorHeading"),
             vec![
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-4"),
                     t,
                     single_monitor,
                     loc::t("DisabledReasonSingleDisplay"),
-                    self.setting_row(
-                        Some("AllMonitors"),
-                        t,
-                        Some("\u{E7F4}"),
-                        loc::t("AllMonitors"),
-                        Some(loc::t("AllMonitorsDescription").into()),
-                        self.bool_switch(
-                            "sw-allmon",
+                    |enabled, cx| {
+                        self.setting_row(
+                            Some("AllMonitors"),
                             t,
-                            BoolSwitchBinding::Custom {
-                                checked: self.settings.show_on_all_monitors,
-                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                    if single_monitor {
-                                        return;
-                                    }
-                                    this.settings.show_on_all_monitors =
-                                        !this.settings.show_on_all_monitors;
-                                    this.auto_save(cx);
-                                }),
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
+                            Some("\u{E7F4}"),
+                            loc::t("AllMonitors"),
+                            Some(loc::t("AllMonitorsDescription").into()),
+                            self.bool_switch_with_state(
+                                "sw-allmon",
+                                t,
+                                enabled,
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.show_on_all_monitors,
+                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                        if single_monitor {
+                                            return;
+                                        }
+                                        this.settings.show_on_all_monitors =
+                                            !this.settings.show_on_all_monitors;
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
                 .into_any_element(),
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-5"),
                     t,
                     !multi_dock_enabled,
                     loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("AllMonitors")]),
-                    self.setting_row(
-                        Some("MirrorMainDock"),
-                        t,
-                        Some("\u{E7F4}"),
-                        loc::t("MirrorMainDock"),
-                        Some(loc::t("MirrorMainDockDescription").into()),
-                        self.bool_switch(
-                            "sw-mirror-dock",
+                    |enabled, cx| {
+                        self.setting_row(
+                            Some("MirrorMainDock"),
                             t,
-                            BoolSwitchBinding::Custom {
-                                checked: self.settings.mirror_main_dock,
-                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                    if !multi_dock_enabled {
-                                        return;
-                                    }
-                                    this.settings.mirror_main_dock =
-                                        !this.settings.mirror_main_dock;
-                                    this.auto_save(cx);
-                                }),
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
+                            Some("\u{E7F4}"),
+                            loc::t("MirrorMainDock"),
+                            Some(loc::t("MirrorMainDockDescription").into()),
+                            self.bool_switch_with_state(
+                                "sw-mirror-dock",
+                                t,
+                                enabled,
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.mirror_main_dock,
+                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                        if !multi_dock_enabled {
+                                            return;
+                                        }
+                                        this.settings.mirror_main_dock =
+                                            !this.settings.mirror_main_dock;
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
                 .into_any_element(),
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-6"),
                     t,
                     !secondary_controls_enabled,
@@ -2065,20 +2088,22 @@ impl SettingsView {
                         .into_iter()
                         .flatten(),
                     ),
-                    self.setting_row(
-                        Some("SecondaryApps"),
-                        t,
-                        Some("\u{E7C4}"),
-                        loc::t("SecondaryApps"),
-                        Some(loc::t("SecondaryAppsDescription").into()),
-                        secondary_apps_dd,
-                        SettingRowLayout::Inline,
-                    ),
+                    |_enabled, _cx| {
+                        self.setting_row(
+                            Some("SecondaryApps"),
+                            t,
+                            Some("\u{E7C4}"),
+                            loc::t("SecondaryApps"),
+                            Some(loc::t("SecondaryAppsDescription").into()),
+                            secondary_apps_dd,
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )
                 .into_any_element(),
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from("hint-displays-7"),
                     t,
                     !secondary_controls_enabled,
@@ -2097,30 +2122,33 @@ impl SettingsView {
                         .into_iter()
                         .flatten(),
                     ),
-                    self.setting_row(
-                        Some("SecondaryWidgets"),
-                        t,
-                        Some("\u{E74C}"),
-                        loc::t("SecondaryWidgets"),
-                        Some(loc::t("SecondaryWidgetsDescription").into()),
-                        self.bool_switch(
-                            "sw-secondary-widgets",
+                    |enabled, cx| {
+                        self.setting_row(
+                            Some("SecondaryWidgets"),
                             t,
-                            BoolSwitchBinding::Custom {
-                                checked: self.settings.secondary_widgets,
-                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                    if !secondary_controls_enabled {
-                                        return;
-                                    }
-                                    this.settings.secondary_widgets =
-                                        !this.settings.secondary_widgets;
-                                    this.auto_save(cx);
-                                }),
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
-                    ),
+                            Some("\u{E74C}"),
+                            loc::t("SecondaryWidgets"),
+                            Some(loc::t("SecondaryWidgetsDescription").into()),
+                            self.bool_switch_with_state(
+                                "sw-secondary-widgets",
+                                t,
+                                enabled,
+                                BoolSwitchBinding::Custom {
+                                    checked: self.settings.secondary_widgets,
+                                    on_toggle: std::rc::Rc::new(move |this, _win, cx| {
+                                        if !secondary_controls_enabled {
+                                            return;
+                                        }
+                                        this.settings.secondary_widgets =
+                                            !this.settings.secondary_widgets;
+                                        this.auto_save(cx);
+                                    }),
+                                },
+                                cx,
+                            ),
+                            SettingRowLayout::Inline,
+                        )
+                    },
                     self.disabled_hint_state(),
                     cx,
                 )

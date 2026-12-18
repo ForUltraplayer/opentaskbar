@@ -583,11 +583,15 @@ fn stepper_shell_content(
 /// while the mouse button stays down. Shift/Ctrl select the fine/coarse increment and
 /// `on_release` is called on mouse up, mouse out and window focus loss so the owner can
 /// stop its repeat task and persist one debounced save.
+///
+/// With `enabled == false` both buttons render in the real disabled state: no focus
+/// handle or tab stop, no pointer/key handlers and a disabled UI Automation node.
 #[allow(clippy::too_many_arguments)]
 pub fn hold_stepper(
     id_minus: impl Into<gpui::ElementId>,
     id_plus: impl Into<gpui::ElementId>,
     theme: &UiTheme,
+    enabled: bool,
     value_text: impl IntoElement,
     on_minus: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
     on_plus: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -602,6 +606,7 @@ pub fn hold_stepper(
         hold_stepper_button(
             id_minus.into(),
             theme,
+            enabled,
             "-",
             loc::t("StepperDecrease").into(),
             {
@@ -613,6 +618,7 @@ pub fn hold_stepper(
         hold_stepper_button(
             id_plus.into(),
             theme,
+            enabled,
             "+",
             loc::t("StepperIncrease").into(),
             move |kind, window, app| on_plus(kind, window, app),
@@ -623,9 +629,11 @@ pub fn hold_stepper(
 
 /// One -/+ stepper button: a tab stop exposed as a named button whose Invoke
 /// applies one normal step, exactly like a Space/Enter press and release.
+#[allow(clippy::too_many_arguments)]
 fn hold_stepper_button(
     id: gpui::ElementId,
     theme: &UiTheme,
+    enabled: bool,
     label: &'static str,
     name: SharedString,
     on_step: impl Fn(&StepKind, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -643,60 +651,68 @@ fn hold_stepper_button(
         let release_mouse = on_release.clone();
         let release_out = on_release.clone();
         let release_keys = on_release.clone();
-        let element = apply_focus_ring(
-            div()
-                .id(id)
-                .track_focus(&focus)
-                .w(px(STEPPER_BUTTON_W))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(CONTROL_INNER_RADIUS))
-                .border_1()
-                .border_color(rgba(0))
-                .tab_index(0),
-            theme,
-            FocusPolicy::FocusVisible,
-        )
-        .text_size(px(fonts::scaled_size(13.0)))
-        .text_color(rgba(theme.text_primary))
-        .cursor_pointer()
-        .hover(move |s| s.bg(rgba(hover)))
-        .active(|s| s.opacity(0.82))
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            move |event: &gpui::MouseDownEvent, window, app| {
-                let kind = StepKind::from_modifiers(event.modifiers.shift, event.modifiers.control);
-                step_mouse(&kind, window, app);
-            },
-        )
-        .on_mouse_up(
-            gpui::MouseButton::Left,
-            move |_: &gpui::MouseUpEvent, window, app| release_mouse(window, app),
-        )
-        .on_mouse_up_out(
-            gpui::MouseButton::Left,
-            move |_: &gpui::MouseUpEvent, window, app| release_out(window, app),
-        )
-        .on_key_down(move |event: &gpui::KeyDownEvent, window, app| {
-            if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                step_keys(&StepKind::Normal, window, app);
-            }
-        })
-        .on_key_up(move |event: &gpui::KeyUpEvent, window, app| {
-            if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                release_keys(window, app);
-            }
-        })
-        .child(label);
+        let mut element = div()
+            .id(id)
+            .w(px(STEPPER_BUTTON_W))
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(CONTROL_INNER_RADIUS))
+            .border_1()
+            .border_color(rgba(0))
+            .text_size(px(fonts::scaled_size(13.0)))
+            .text_color(rgba(theme.text_primary))
+            .child(label);
+        if enabled {
+            element = apply_focus_ring(
+                element.track_focus(&focus).tab_index(0),
+                theme,
+                FocusPolicy::FocusVisible,
+            )
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgba(hover)))
+            .active(|s| s.opacity(0.82))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                move |event: &gpui::MouseDownEvent, window, app| {
+                    let kind =
+                        StepKind::from_modifiers(event.modifiers.shift, event.modifiers.control);
+                    step_mouse(&kind, window, app);
+                },
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                move |_: &gpui::MouseUpEvent, window, app| release_mouse(window, app),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                move |_: &gpui::MouseUpEvent, window, app| release_out(window, app),
+            )
+            .on_key_down(move |event: &gpui::KeyDownEvent, window, app| {
+                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                    step_keys(&StepKind::Normal, window, app);
+                }
+            })
+            .on_key_up(move |event: &gpui::KeyUpEvent, window, app| {
+                if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                    release_keys(window, app);
+                }
+            });
+        } else {
+            element = element.opacity(DISABLED_OPACITY);
+        }
         let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
         info.name = Some(name);
+        info.disabled = !enabled;
         wrap_accessible_with_actions(
             element.into_any_element(),
             info,
-            Some(focus),
+            enabled.then_some(focus),
             std::rc::Rc::new(move |action, _, window, app| {
+                if !enabled {
+                    return Err(ActionError::Disabled);
+                }
                 if action != SemanticAction::Invoke {
                     return Err(ActionError::Unsupported);
                 }

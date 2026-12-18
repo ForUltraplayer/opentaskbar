@@ -7,10 +7,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::Hsla;
 use opentaskbar_design::fonts;
-use opentaskbar_design::tokens::TypeRole;
+use opentaskbar_design::tokens::{MotionTokens, TypeRole, ease_in_out};
 use plainui::components::ButtonStyleOverride;
 use plainui::semantic::SemanticColors;
 use plainui::theme::{self, Theme, ThemeMode};
@@ -42,6 +43,20 @@ impl ThemeSyncKey {
 
 thread_local! {
     static LAST_SYNCED_THEME: RefCell<Option<ThemeSyncKey>> = const { RefCell::new(None) };
+    /// Running colour cross-fade, if any. Bounded: at most one blend.
+    static THEME_BLEND: RefCell<Option<ThemeBlend>> = const { RefCell::new(None) };
+    /// Theme currently pushed into PlainUI's global slot (for retargeting).
+    static LAST_PRESENTED_THEME: RefCell<Option<Theme>> = const { RefCell::new(None) };
+}
+
+/// One ease-in-out colour cross-fade between two complete PlainUI themes.
+struct ThemeBlend {
+    from: Theme,
+    to: Theme,
+    /// Identity of the target theme; a blend keeps running only while it
+    /// matches the requested theme.
+    key: ThemeSyncKey,
+    started: Instant,
 }
 
 /// Converts OpenTaskbar's packed `0xRRGGBBAA` color to GPUI [`Hsla`].
@@ -208,10 +223,10 @@ fn sync_global_theme_if_changed(t: &UiTheme, is_dark: bool) -> bool {
     if unchanged {
         return false;
     }
-    theme::set_global_theme(from_ui_theme(t, is_dark));
-    LAST_SYNCED_THEME.with(|cell| {
-        *cell.borrow_mut() = Some(key);
-    });
+    // An immediate sync supersedes any in-flight fade.
+    THEME_BLEND.with(|cell| *cell.borrow_mut() = None);
+    set_presented(from_ui_theme(t, is_dark));
+    remember_synced(key);
     true
 }
 
@@ -219,6 +234,197 @@ fn sync_global_theme_if_changed(t: &UiTheme, is_dark: bool) -> bool {
 /// visibility, polarity, or font scale has changed on the current thread.
 pub(crate) fn sync_global_theme(t: &UiTheme, is_dark: bool) {
     let _ = sync_global_theme_if_changed(t, is_dark);
+}
+
+fn set_presented(theme: Theme) {
+    theme::set_global_theme(theme.clone());
+    LAST_PRESENTED_THEME.with(|cell| *cell.borrow_mut() = Some(theme));
+}
+
+fn remember_synced(key: ThemeSyncKey) {
+    LAST_SYNCED_THEME.with(|cell| *cell.borrow_mut() = Some(key));
+}
+
+/// Animated variant of [`sync_global_theme`]: colour changes ease over
+/// [`MotionTokens::THEME_MS`] when `animate` is set, retargeting from the value
+/// currently on screen when another theme arrives mid-fade.
+///
+/// Returns `true` while another frame is needed, so the caller can request
+/// one; once settled it returns `false` and nothing keeps scheduling frames.
+pub(crate) fn sync_global_theme_animated(t: &UiTheme, is_dark: bool, animate: bool) -> bool {
+    let now = Instant::now();
+    let key = ThemeSyncKey::capture(t, is_dark);
+
+    if let Some(blend) = THEME_BLEND.with(|cell| cell.borrow_mut().take()) {
+        if blend.key == key {
+            // Steady target while the fade runs: reuse the stored theme instead
+            // of rebuilding the token maps on every frame.
+            let progress = if animate {
+                blend_progress(&blend, now)
+            } else {
+                1.0
+            };
+            set_presented(blend_theme(&blend.from, &blend.to, progress));
+            if progress < 1.0 {
+                THEME_BLEND.with(|cell| *cell.borrow_mut() = Some(blend));
+                return true;
+            }
+            remember_synced(key);
+            return false;
+        }
+        let target = from_ui_theme(t, is_dark);
+        if !animate {
+            // Motion was just disabled: land on the target immediately.
+            set_presented(target);
+            remember_synced(key);
+            return false;
+        }
+        // A newer theme arrived mid-fade: retarget from what is on screen.
+        let current = blend_theme(&blend.from, &blend.to, blend_progress(&blend, now));
+        if current.colors == target.colors {
+            // Only non-colour tokens (typography, spacing) changed.
+            set_presented(target);
+            remember_synced(key);
+            return false;
+        }
+        set_presented(current.clone());
+        THEME_BLEND.with(|cell| {
+            *cell.borrow_mut() = Some(ThemeBlend {
+                from: current,
+                to: target,
+                key,
+                started: now,
+            });
+        });
+        return true;
+    }
+
+    if LAST_SYNCED_THEME.with(|cell| *cell.borrow() == Some(key)) {
+        return false;
+    }
+    let target = from_ui_theme(t, is_dark);
+    let previous = LAST_PRESENTED_THEME.with(|cell| cell.borrow().clone());
+    if animate && let Some(from) = previous {
+        if from.colors == target.colors {
+            // Non-colour change only: tokens can jump without a fade.
+            set_presented(target);
+            remember_synced(key);
+            return false;
+        }
+        THEME_BLEND.with(|cell| {
+            *cell.borrow_mut() = Some(ThemeBlend {
+                from,
+                to: target,
+                key,
+                started: now,
+            });
+        });
+        return true;
+    }
+    set_presented(target);
+    remember_synced(key);
+    false
+}
+
+/// Eased progress of a blend in `0..=1`.
+fn blend_progress(blend: &ThemeBlend, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(blend.started).as_secs_f32();
+    let raw = elapsed / (MotionTokens::THEME_MS as f32 / 1000.0);
+    ease_in_out(f64::from(raw.clamp(0.0, 1.0))) as f32
+}
+
+/// Blends two complete themes: semantic colours interpolate; tokens and
+/// identity are discrete and come from the target immediately.
+fn blend_theme(from: &Theme, to: &Theme, t: f32) -> Theme {
+    if t >= 1.0 {
+        return to.clone();
+    }
+    Theme {
+        name: to.name.clone(),
+        mode: to.mode,
+        tokens: to.tokens.clone(),
+        colors: blend_semantic_colors(&from.colors, &to.colors, t),
+    }
+}
+
+/// Hue interpolation on the shortest arc; keeps the opaque side's hue when
+/// one endpoint is fully transparent so a fade never spins around the wheel.
+fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let (from_h, to_h) = if from.a <= 0.0 {
+        (to.h, to.h)
+    } else if to.a <= 0.0 {
+        (from.h, from.h)
+    } else {
+        (from.h, to.h)
+    };
+    let mut delta = to_h - from_h;
+    if delta > 0.5 {
+        delta -= 1.0;
+    } else if delta < -0.5 {
+        delta += 1.0;
+    }
+    Hsla {
+        h: (from_h + delta * t).rem_euclid(1.0),
+        s: from.s + (to.s - from.s) * t,
+        l: from.l + (to.l - from.l) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
+}
+
+macro_rules! blend_colors {
+    ($from:expr, $to:expr, $t:expr, $($field:ident),+ $(,)?) => {
+        SemanticColors {
+            $($field: lerp_hsla($from.$field, $to.$field, $t),)+
+            custom: $to.custom.clone(),
+        }
+    };
+}
+
+fn blend_semantic_colors(from: &SemanticColors, to: &SemanticColors, t: f32) -> SemanticColors {
+    blend_colors!(
+        from,
+        to,
+        t,
+        background,
+        foreground,
+        surface,
+        surface_foreground,
+        surface_elevated,
+        surface_elevated_foreground,
+        surface_sunken,
+        primary,
+        primary_foreground,
+        secondary,
+        secondary_foreground,
+        accent,
+        accent_foreground,
+        muted,
+        muted_foreground,
+        border,
+        divider,
+        input,
+        input_foreground,
+        input_border,
+        focus_ring,
+        selection,
+        selection_foreground,
+        overlay,
+        destructive,
+        destructive_foreground,
+        success,
+        success_foreground,
+        warning,
+        warning_foreground,
+        info,
+        info_foreground,
+        disabled,
+        disabled_foreground,
+        hover,
+        pressed,
+        link,
+        shadow,
+    )
 }
 
 /// Restores OpenTaskbar's exact 1 px border and hover fill for secondary PlainUI

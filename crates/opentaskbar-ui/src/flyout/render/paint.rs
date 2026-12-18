@@ -391,16 +391,19 @@ impl FlyoutState<'_> {
             if let Some((id, glyph, _)) = header_action {
                 let rect = header_action_rect(w, pad, dpi);
                 let active = hovered_id.or(focused_id) == Some(id);
-                if active {
-                    d2d.fill_rrect(
-                        rect.left as f32,
-                        rect.top as f32,
-                        rect.right as f32,
-                        rect.bottom as f32,
-                        sf(7.0),
-                        hover_bg,
-                    );
-                }
+                // A resting chip keeps the header action (e.g. the grid/list
+                // switch) visible as a control instead of appearing only on
+                // hover; hovering or focusing deepens it.
+                d2d.fill_rrect_bordered(
+                    rect.left as f32,
+                    rect.top as f32,
+                    rect.right as f32,
+                    rect.bottom as f32,
+                    sf(7.0),
+                    if active { hover_bg } else { card_bg },
+                    if active { subtle_border } else { border_col },
+                    sf(1.0),
+                );
                 if let Some(glyph) = char::from_u32(u32::from(glyph)) {
                     d2d.draw_glyph(
                         glyph,
