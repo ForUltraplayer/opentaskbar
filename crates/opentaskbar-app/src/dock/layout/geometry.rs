@@ -10,6 +10,7 @@ pub const MIN_CELL_SIZE_DIPS: f32 = 24.0;
 pub const HOVER_SCALE: f32 = 1.5;
 pub const INFLUENCE_RADIUS_DIPS: f32 = 135.0;
 pub const PREVIEW_GAP_DIPS: f32 = 18.0;
+pub const PREVIEW_BASE_GAP_DIPS: f32 = 10.0;
 
 // Motion / gesture timings in milliseconds (`DockMetrics`, `WidgetHoverCoordinator`,
 // `WindowThumbnailPreview`, `MainWindow.DragDrop`).

@@ -367,7 +367,9 @@ pub fn compute_preview_clearance(icon_size: f32, effective_max_scale: f32) -> f3
         return 0.0;
     }
     let peak_growth = icon_size * (effective_max_scale - 1.0) + MAX_LIFT_DIPS;
-    (peak_growth + 10.0 - PREVIEW_GAP_DIPS).max(0.0).ceil()
+    (peak_growth + PREVIEW_BASE_GAP_DIPS - PREVIEW_GAP_DIPS)
+        .max(0.0)
+        .ceil()
 }
 
 #[derive(Clone, Copy, Debug)]

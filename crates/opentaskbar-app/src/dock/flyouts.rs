@@ -2127,7 +2127,8 @@ impl DockState {
             preview::PreviewAnchor::AboveCenter {
                 center_x_px: win_x + center_px,
                 bottom_y_px: win_y
-                    + ((pill_top - clearance - layout::PREVIEW_GAP_DIPS) * self.dpi).round() as i32,
+                    + ((pill_top - clearance - layout::PREVIEW_BASE_GAP_DIPS) * self.dpi).round()
+                        as i32,
             }
         })
     }

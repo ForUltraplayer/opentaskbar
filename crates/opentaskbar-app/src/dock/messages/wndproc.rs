@@ -1369,6 +1369,7 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             state.recover_shell_reservation();
             if !state.is_secondary {
+                crate::recover_pending_shell_identity();
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }
             // Track the user's real target app for the Keyboard Layout widget.

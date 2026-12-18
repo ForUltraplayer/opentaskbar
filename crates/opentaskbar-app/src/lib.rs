@@ -249,18 +249,32 @@ fn on_shell_change() {
 }
 
 #[cfg(windows)]
+static SHELL_IDENTITY_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
 fn shell_identity_changed() -> bool {
     static IDENTITY: std::sync::Mutex<Option<(usize, u32)>> = std::sync::Mutex::new(None);
     let Some(tray) = opentaskbar_shell::native_tray::try_acquire() else {
+        SHELL_IDENTITY_PENDING.store(true, std::sync::atomic::Ordering::Release);
         return false;
     };
     let Ok(mut identity) = IDENTITY.lock() else {
         return false;
     };
     let current = (tray.hwnd, tray.pid);
-    let changed = identity.is_some_and(|previous| previous != current);
+    let pending = SHELL_IDENTITY_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel);
+    let changed = identity.is_some_and(|previous| previous != current) || pending;
     *identity = Some(current);
     changed
+}
+
+#[cfg(windows)]
+pub(crate) fn recover_pending_shell_identity() {
+    if SHELL_IDENTITY_PENDING.load(std::sync::atomic::Ordering::Acquire) && shell_identity_changed()
+    {
+        dock::notify_shell_restarted();
+    }
 }
 
 /// Wires the native Search and Control Center flyouts to the same per-monitor
