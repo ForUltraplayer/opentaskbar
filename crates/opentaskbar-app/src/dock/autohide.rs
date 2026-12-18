@@ -1151,6 +1151,9 @@ impl DockState {
             SetWindowPos(self.hwnd as HWND, HWND_TOPMOST, 0, 0, 0, 0, flags);
             SetWindowPos(self.hwnd as HWND, HWND_TOP, 0, 0, 0, 0, flags);
         }
+        if let Some(corner) = &self.show_desktop_corner {
+            corner.raise_above_dock();
+        }
     }
 
     /// Updates `self.target_hidden` while keeping `HIDDEN_DOCK_COUNT` synchronized.

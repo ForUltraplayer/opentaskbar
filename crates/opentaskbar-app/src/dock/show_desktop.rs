@@ -293,6 +293,28 @@ impl ShowDesktopCorner {
         }
     }
 
+    /// Keep the input strip above its dock when the dock is raised.
+    pub(crate) fn raise_above_dock(&self) {
+        // SAFETY: this window belongs to the dock UI thread and is only raised
+        // while visible, so hidden/fullscreen docks retain their input policy.
+        unsafe {
+            if IsWindowVisible(self.hwnd) != 0 {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                        | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOOWNERZORDER,
+                );
+            }
+        }
+    }
+
     fn strip_rect(edge: DockEdge, monitor: MonitorInfo, height_dips: f32) -> (i32, i32, i32, i32) {
         let dpi = monitor.dpi_scale;
         let (thick, length) = if edge == DockEdge::Bottom {
