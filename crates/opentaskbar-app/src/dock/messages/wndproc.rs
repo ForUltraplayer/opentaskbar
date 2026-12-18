@@ -1230,21 +1230,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     monitor.handle == state.monitor.handle
                         && (monitor.dpi_scale * 96.0).round() as u32 != dpi
                 });
-            if !crate::dock::run::shutdown_requested()
-                && !REBUILD_DOCKS.load(Ordering::SeqCst)
-                && (dpi_changed
-                    || !same_display_topology(
-                        &state.all_monitors,
-                        &crate::platform::win32::enumerate_display_monitors(),
-                    ))
-                && !REBUILD_DOCKS.swap(true, Ordering::SeqCst)
-            {
-                state.cancel_genie(true);
-                opentaskbar_core::log::info(
-                    "Dock rebuild requested: display topology or DPI changed.",
-                );
-                unsafe { PostQuitMessage(0) };
-            }
+            state.check_display_change(dpi_changed);
             if msg == WM_REFRESH_DISPLAY {
                 return 0;
             }
@@ -1575,6 +1561,7 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             state.recover_shell_reservation();
             if !state.is_secondary {
+                state.retry_display_change();
                 opentaskbar_shell::session::rearm_degraded_if_pending();
                 crate::recover_pending_shell_identity();
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();

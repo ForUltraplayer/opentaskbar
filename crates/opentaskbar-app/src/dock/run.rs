@@ -2598,7 +2598,13 @@ pub fn run(mut settings: DockSettings) {
             break;
         }
         opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");
-        all_monitors = win32::enumerate_display_monitors();
+        if let Some(current) = monitors::refresh_monitors() {
+            all_monitors = current;
+        } else {
+            opentaskbar_core::log::warn(
+                "Display enumeration incomplete during rebuild; keeping the last monitor snapshot.",
+            );
+        }
         monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
         // Refresh the rejection flag with the rebuild's reload: re-applying the
         // startup value would mark a file repaired since then unreadable again.

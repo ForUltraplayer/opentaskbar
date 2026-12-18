@@ -1,7 +1,58 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
+const DISPLAY_REFRESH_RETRIES: u8 = 3;
+thread_local! {
+    static DISPLAY_RETRIES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// The handle-less startup fallback cannot replace a live monitor snapshot.
+/// Retry a transient enumeration failure on the existing primary poll timer.
+pub(super) fn refresh_monitors() -> Option<Vec<MonitorInfo>> {
+    DISPLAY_RETRIES.set(DISPLAY_REFRESH_RETRIES);
+    read_monitors()
+}
+
+fn read_monitors() -> Option<Vec<MonitorInfo>> {
+    let monitors = win32::enumerate_display_monitors();
+    if !monitors.iter().any(|m| m.is_primary) || monitors.iter().any(|m| m.handle == 0) {
+        return None;
+    }
+    DISPLAY_RETRIES.set(0);
+    Some(monitors)
+}
+
 impl DockState {
+    pub(super) fn check_display_change(&mut self, dpi_changed: bool) {
+        DISPLAY_RETRIES.set(DISPLAY_REFRESH_RETRIES);
+        self.compare_displays(dpi_changed);
+    }
+
+    fn compare_displays(&mut self, dpi_changed: bool) {
+        if run::shutdown_requested() || REBUILD_DOCKS.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(current) = read_monitors() else {
+            return;
+        };
+        if (dpi_changed || !same_display_topology(&self.all_monitors, &current))
+            && !REBUILD_DOCKS.swap(true, Ordering::SeqCst)
+        {
+            self.cancel_genie(true);
+            opentaskbar_core::log::info("Dock rebuild requested: display topology or DPI changed.");
+            // SAFETY: posts to this UI thread, whose loop handles the rebuild.
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+
+    pub(super) fn retry_display_change(&mut self) {
+        let remaining = DISPLAY_RETRIES.get();
+        if remaining > 0 {
+            DISPLAY_RETRIES.set(remaining - 1);
+            self.compare_displays(false);
+        }
+    }
+
     /// A pinned app can be running outside this dock's filtered window list.
     /// Resolve it with the same pin identity rules as the visible slots before
     /// treating a normal click as a new launch. Shift+click still launches.

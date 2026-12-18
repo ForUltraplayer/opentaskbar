@@ -295,8 +295,16 @@ pub fn verify_restored_with(
         }
         // Every secondary seen at takeover must be back. Comparing only against
         // the trays that exist now would accept a missing one.
-        let secondaries_ok =
-            presented_secondaries >= SECONDARY_TRAYS_AT_BEGIN.load(Ordering::SeqCst);
+        // A disconnected display cannot present a tray. Keep the original
+        // expectation if Windows cannot currently report the display count.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
+        // SAFETY: read-only system metric with no pointer arguments.
+        let displays = unsafe { GetSystemMetrics(SM_CMONITORS) };
+        let mut expected = SECONDARY_TRAYS_AT_BEGIN.load(Ordering::SeqCst);
+        if displays > 0 {
+            expected = expected.min(displays as usize - 1);
+        }
+        let secondaries_ok = presented_secondaries >= expected;
         // SAFETY: checking the window we just revealed; `tray_is_presented`
         // also rejects a cloaked or off-monitor taskbar.
         let visible = secondaries_ok && native_tray::tray_is_presented(&tray);
@@ -740,11 +748,13 @@ pub fn configure_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px
     state.hide_clean = 0;
     state.degraded_attempts = 0;
     drop(state);
-    if dock_hwnd != 0 && !replacement_active() {
-        // Capture the full set once per session; a later begin while a session
-        // is still live must not lower the expectation.
-        SECONDARY_TRAYS_AT_BEGIN
-            .store(native_tray::find_secondary_leases().len(), Ordering::SeqCst);
+    if dock_hwnd != 0 {
+        let observed = native_tray::find_secondary_leases().len();
+        if replacement_active() {
+            SECONDARY_TRAYS_AT_BEGIN.fetch_max(observed, Ordering::SeqCst);
+        } else {
+            SECONDARY_TRAYS_AT_BEGIN.store(observed, Ordering::SeqCst);
+        }
     }
     REPLACEMENT_ACTIVE.store(dock_hwnd != 0, Ordering::SeqCst);
 }
@@ -906,7 +916,8 @@ fn start_hide_retry_now(require_stable_settle: bool) {
 }
 
 fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Option<u32>) {
-    if !replacement_active() {
+    // Only the worker that acquires ownership may reset the attempt budget.
+    if !replacement_active() || HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
     {
@@ -914,9 +925,6 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
         state.hide_attempts = 0;
         state.hide_clean = 0;
         state.hide_stable_settle = require_stable_settle;
-    }
-    if HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
-        return;
     }
     if thread::Builder::new()
         .name("opentaskbar-hide-retry".into())
@@ -1000,15 +1008,21 @@ pub fn rearm_degraded_if_pending() {
     if !DEGRADED_PENDING.load(Ordering::SeqCst) || !replacement_active() {
         return;
     }
-    let Some(tray) = native_tray::try_acquire() else {
-        return;
-    };
-    // SAFETY: read-only responsiveness query for the validated shell tray.
-    if unsafe { IsHungAppWindow(tray.hwnd as HWND) } != 0 {
-        return;
-    }
-    if DEGRADED_PENDING.swap(false, Ordering::SeqCst) {
+    if explorer_trays_responding() && DEGRADED_PENDING.swap(false, Ordering::SeqCst) {
         restart_degraded_reconcile("ExplorerResponsive");
+    }
+}
+
+fn explorer_trays_responding() -> bool {
+    let Some(primary) = native_tray::try_acquire() else {
+        return false;
+    };
+    // SAFETY: read-only responsiveness queries for validated Explorer windows.
+    unsafe {
+        IsHungAppWindow(primary.hwnd as HWND) == 0
+            && native_tray::find_secondary_leases()
+                .iter()
+                .all(|tray| IsHungAppWindow(tray.hwnd as HWND) == 0)
     }
 }
 
@@ -1038,11 +1052,7 @@ fn start_degraded_reconcile(reason: &str) {
                     if decision.exhausted && replacement_active() {
                         // Only wait for a recovery edge when Explorer was actually unavailable.
                         // A persistent AppBar failure on a healthy shell must stay bounded.
-                        let unavailable = native_tray::try_acquire().is_none_or(|tray| {
-                            // SAFETY: read-only query for the validated Explorer window.
-                            unsafe { IsHungAppWindow(tray.hwnd as HWND) != 0 }
-                        });
-                        DEGRADED_PENDING.store(unavailable, Ordering::SeqCst);
+                        DEGRADED_PENDING.store(!explorer_trays_responding(), Ordering::SeqCst);
                     }
                     break;
                 }
