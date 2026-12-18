@@ -98,6 +98,67 @@ pub(crate) fn current_user_sid() -> Option<String> {
     }
 }
 
+/// Result of querying the current process token's elevation.
+///
+/// `Unknown` is a real failure state (token open or query failed), not a
+/// synonym for `NotElevated`: privileged work must treat it as untrusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessElevation {
+    Elevated,
+    NotElevated,
+    Unknown,
+}
+
+/// Returns the elevation of the current process token.
+///
+/// This is the single authoritative elevation check for the workspace: an
+/// elevated OpenTaskbar instance is a security boundary, and user-writable
+/// configuration must not be trusted with its token. The result is cached
+/// because a process token's elevation cannot change during the process
+/// lifetime.
+pub fn process_elevation() -> ProcessElevation {
+    static ELEVATION: std::sync::OnceLock<ProcessElevation> = std::sync::OnceLock::new();
+    *ELEVATION.get_or_init(query_process_elevation)
+}
+
+fn query_process_elevation() -> ProcessElevation {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = std::ptr::null_mut();
+    // SAFETY: read-only elevation query against the current process token; the
+    // token is closed exactly once below.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0
+            || token.is_null()
+        {
+            return ProcessElevation::Unknown;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut returned = 0u32;
+        // SAFETY: `elevation` is a correctly sized TOKEN_ELEVATION and outlives
+        // the call; `returned` is a valid out-parameter.
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &raw mut returned,
+        );
+        let _ = CloseHandle(token);
+        if ok == 0 {
+            ProcessElevation::Unknown
+        } else if elevation.TokenIsElevated != 0 {
+            ProcessElevation::Elevated
+        } else {
+            ProcessElevation::NotElevated
+        }
+    }
+}
+
 /// Half-open hit test (`[left, right) x [top, bottom)`) for Win32 `RECT`s.
 #[inline]
 pub fn pt_in_rect(r: &windows_sys::Win32::Foundation::RECT, x: i32, y: i32) -> bool {

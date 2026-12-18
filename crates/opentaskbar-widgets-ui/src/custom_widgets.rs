@@ -20,6 +20,29 @@
 //! The host never learns HTTP, JSONPath or credentials: the widget owns its data
 //! source. A sidecar runs in a kill-on-close Job Object, is approved once by the
 //! user (manifest hash pinned), and can never block the UI thread.
+//!
+//! # Elevated security boundary
+//!
+//! The widget root (`%LOCALAPPDATA%\OpenTaskbar\Widgets`), the sidecar
+//! executables inside it, and the `CustomWidgetConsent` entry in
+//! `settings.json` are all writable by the same user's unelevated processes.
+//! Production trust is explicit: the app sets it once at startup via
+//! [`set_user_content_trusted`], and an elevated production instance is
+//! untrusted. Unit tests run trusted (`cfg!(test)`) so they can exercise the
+//! sidecar machinery without an elevated CI token changing behavior. While
+//! untrusted, manifests are not scanned, consent is ignored, sidecars are
+//! invalidated, and no sidecar is launched.
+//!
+//! This is a bounded isolation fix, not full closure of OTB-051: the elevated
+//! instance still reads other user-writable configuration from
+//! `%LOCALAPPDATA%` (notably `settings.json`, theme packs, and widget icon
+//! paths). Those remain residual trust-boundary inputs; only custom-widget
+//! manifests, sidecar executables and `CustomWidgetConsent` are refused here.
+//!
+//! In the elevated UI, custom widgets are simply absent from the widget list;
+//! Settings shows the generic unavailable status and does not offer the
+//! Approve action, because approval cannot take effect there. One warning line
+//! is written to the log explaining the refusal.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
@@ -344,6 +367,58 @@ pub fn root_dir() -> PathBuf {
     paths::shared_app_data_dir().join("Widgets")
 }
 
+/// Process-wide trust decision for user-writable widget content. Set once at
+/// startup; see [`set_user_content_trusted`].
+static USER_CONTENT_TRUSTED: OnceLock<bool> = OnceLock::new();
+
+/// Records whether user-writable custom-widget content is trusted.
+///
+/// The first call wins; later calls are no-ops so no widget path can widen
+/// trust after startup. Production callers pass `true` only for a confirmed
+/// [`ProcessElevation::NotElevated`] token.
+pub fn set_user_content_trusted(trusted: bool) {
+    let _ = USER_CONTENT_TRUSTED.set(trusted);
+}
+
+/// True when user-writable custom-widget content may be used.
+///
+/// This is the UI-facing half of [`user_widgets_untrusted`]: Settings uses it
+/// to hide the Approve action and show an unavailable status instead of
+/// offering an approval that cannot take effect.
+pub fn user_content_trusted() -> bool {
+    !user_widgets_untrusted()
+}
+
+/// True when the elevated instance must refuse all user-writable custom-widget
+/// input (manifests, sidecar executables and `CustomWidgetConsent`).
+///
+/// Elevation is a security boundary: `%LOCALAPPDATA%` is writable by the same
+/// user's medium-integrity processes, so trusting it would let those processes
+/// run code with the administrator token. When no caller configured trust,
+/// unit tests default to trusted (to exercise the sidecar machinery) and a
+/// production process defaults to untrusted unless the token is confirmed
+/// non-elevated. `Unknown` is never trusted. The refusal is logged once per
+/// process to keep the 1 Hz widget tick quiet.
+fn user_widgets_untrusted() -> bool {
+    let trusted = *USER_CONTENT_TRUSTED.get_or_init(|| {
+        cfg!(test)
+            || opentaskbar_platform::win32_helpers::process_elevation()
+                == opentaskbar_platform::win32_helpers::ProcessElevation::NotElevated
+    });
+    if trusted {
+        return false;
+    }
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        opentaskbar_core::log::warn(
+            "Custom widgets are refused while OpenTaskbar runs elevated: user-writable \
+             manifests, sidecar executables and saved consent are not trusted with the \
+             administrator token.",
+        );
+    }
+    true
+}
+
 /// Absolute folder of a widget, exposed for the Settings "open/edit/remove" actions.
 pub fn widget_dir(id: &str) -> Option<PathBuf> {
     spec(id).map(|s| s.root)
@@ -625,6 +700,11 @@ fn descriptor_for(spec: &CustomWidgetSpec) -> WidgetDescriptor {
 
 /// Manifest hash the user approved for this widget, if any.
 pub fn approved_hash(settings: &DockSettings, id: &str) -> Option<String> {
+    // Saved consent lives in user-writable settings.json; it is meaningless
+    // while the process holding the administrator token is elevated.
+    if user_widgets_untrusted() {
+        return None;
+    }
     setting_value(settings, "CustomWidgetConsent")?
         .as_object()?
         .iter()
@@ -642,6 +722,9 @@ pub fn is_approved(id: &str, settings: &DockSettings) -> bool {
 
 /// Records approval for the widget's current manifest hash.
 pub fn approve(settings: &mut DockSettings, id: &str) -> bool {
+    if user_widgets_untrusted() {
+        return false;
+    }
     let Some(spec) = spec(id) else {
         return false;
     };
@@ -684,6 +767,22 @@ fn read_bounded_utf8<R: Read>(reader: R, max_bytes: u64) -> Option<String> {
 }
 
 pub fn reload() -> usize {
+    if user_widgets_untrusted() {
+        // Do not even enumerate the user-writable folder: names and manifests
+        // are attacker-controlled input. Drop loaded specs and kill sidecars.
+        *write_recover(&*REGISTRY) = CustomRegistry {
+            descriptors: Arc::new(Vec::new()),
+            specs: HashMap::new(),
+            loaded: true,
+        };
+        if let Ok(mut sidecars) = SIDECARS.lock() {
+            for sidecar in sidecars.values() {
+                sidecar.invalidate();
+            }
+            sidecars.clear();
+        }
+        return 0;
+    }
     let mut specs = HashMap::new();
     let mut descriptors = Vec::new();
     let old = REGISTRY.read().map(|r| r.specs.clone()).unwrap_or_default();
@@ -954,6 +1053,9 @@ fn ensure_child_with_stderr_spawner(
     state: &mut SidecarState,
     spawn_stderr: impl FnOnce(&str, std::process::ChildStderr) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    if user_widgets_untrusted() {
+        return Err(loc::t("SystemDataUnavailable"));
+    }
     if let Some(child) = state.child.as_mut()
         && child.try_wait().ok().flatten().is_none()
     {

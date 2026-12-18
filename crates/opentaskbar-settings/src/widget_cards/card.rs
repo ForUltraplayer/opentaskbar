@@ -233,10 +233,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut meta = div().w_full().py(px(12.0)).flex().flex_col().gap(px(8.0));
+        let widgets_trusted = widgets::custom_widgets::user_content_trusted();
         let custom_actions = if widgets::custom_widgets::is_custom(wid) {
             let approved = widgets::custom_widgets::is_approved(wid, &self.settings);
             let mut row = div().flex().flex_wrap().items_center().gap(px(spacing::MD));
-            if !approved {
+            if !approved && widgets_trusted {
                 row = row.child(compact_card_button(
                     SharedString::from(format!("wapprove-{wid}")),
                     t,
@@ -352,7 +353,9 @@ impl SettingsView {
             .map(|(_, msg)| msg.clone());
         let is_action_error = action_error.is_some();
         let status = action_error.or_else(|| {
-            if !widgets::custom_widgets::is_approved(wid, &self.settings) {
+            if widgets::custom_widgets::is_custom(wid) && !widgets_trusted {
+                Some(loc::t("SystemDataUnavailable"))
+            } else if !widgets::custom_widgets::is_approved(wid, &self.settings) {
                 Some(loc::t("ApprovalRequired"))
             } else {
                 widgets::custom_widgets::error(wid)
