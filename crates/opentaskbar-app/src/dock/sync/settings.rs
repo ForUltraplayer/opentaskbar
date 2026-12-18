@@ -395,15 +395,7 @@ impl DockState {
     fn sync_shell_reservation(&mut self) {
         let corner_visible = self.desired_show_desktop_visible();
         if let Some(ref corner) = self.show_desktop_corner {
-            let corner_h = self
-                .effective
-                .height_dips
-                .unwrap_or_else(|| pill_height_dips(&self.settings))
-                + if self.settings.dock_height_mode == DockHeightMode::Fill {
-                    0.0
-                } else {
-                    self.settings.dock_bottom_gap_pixels.max(0) as f32
-                };
+            let corner_h = self.effective.corner_height_dips(&self.settings);
             if corner.update_for_edge(
                 effective_edge(&self.settings),
                 self.monitor.clone(),
@@ -470,26 +462,7 @@ impl DockState {
         }
         let edge = effective_edge(&self.settings);
         let (_, _, width, _) = self.window_rect_for_layout();
-        let requested = match edge {
-            DockEdge::Left => RECT {
-                left: self.monitor.left,
-                top: self.monitor.top,
-                right: self.monitor.left + width,
-                bottom: self.monitor.bottom,
-            },
-            DockEdge::Right => RECT {
-                left: self.monitor.right - width,
-                top: self.monitor.top,
-                right: self.monitor.right,
-                bottom: self.monitor.bottom,
-            },
-            DockEdge::Bottom | DockEdge::Unknown => RECT {
-                left: self.monitor.left,
-                top: (self.monitor.bottom - strip_px).max(self.monitor.top),
-                right: self.monitor.right,
-                bottom: self.monitor.bottom,
-            },
-        };
+        let requested = monitor_appbar_rect(edge, &self.monitor, width, strip_px);
         opentaskbar_shell::appbar::set_position_pinned(
             self.hwnd,
             layout::appbar_position_flags(edge),
@@ -498,36 +471,60 @@ impl DockState {
         );
     }
 
-    /// Resizes the strip of a bottom dock that holds its own per-monitor
-    /// `AppBar` (a mirror dock, or the main dock on a non-primary display).
+    /// Resizes the per-monitor `AppBar` of every owner that reserves its own
+    /// edge (mirror dock, main dock on a target display, secondary light
+    /// strip) so the work area follows the dock's current edge and thickness
+    /// without a restart.
     fn sync_monitor_appbar(&mut self, strip_px: i32) {
         if !self.appbar_registered
-            || !matches!(
-                self.appbar_reason,
-                "secondary-mirror-dock" | "main-target-display"
-            )
+            || !is_monitor_appbar_reason(self.appbar_reason)
             || self.settings.auto_hide != AutoHideMode::Disabled
-            || effective_edge(&self.settings) != DockEdge::Bottom
         {
             return;
         }
-        let edge = layout::appbar_position_flags(DockEdge::Bottom);
-        let requested = windows_sys::Win32::Foundation::RECT {
-            left: self.monitor.left,
-            top: (self.monitor.bottom - strip_px).max(self.monitor.top),
-            right: self.monitor.right,
-            bottom: self.monitor.bottom,
+        let edge_kind = effective_edge(&self.settings);
+        let edge = layout::appbar_position_flags(edge_kind);
+        let window = self.window_rect_for_layout();
+        let requested = if self.appbar_reason == SECONDARY_LIGHT_STRIP_APPBAR {
+            let shelf_dips = layout::size_profile(&self.settings).secondary_shelf;
+            let existing_px = if self.monitor.is_primary {
+                opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
+            } else {
+                0
+            };
+            let missing = layout::missing_shelf_pixels(shelf_dips, existing_px, self.dpi);
+            light_strip_appbar_rect(edge_kind, window, missing)
+        } else {
+            monitor_appbar_rect(edge_kind, &self.monitor, window.2, strip_px)
         };
         if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
             return;
         }
-        if opentaskbar_shell::appbar::set_position_bottom_exact(
-            self.hwnd,
-            requested,
-            self.appbar_reason,
-        )
-        .is_some()
-        {
+        let committed = if self.appbar_reason == SECONDARY_LIGHT_STRIP_APPBAR {
+            opentaskbar_shell::appbar::set_position_pinned(
+                self.hwnd,
+                edge,
+                requested,
+                self.appbar_reason,
+            )
+        } else {
+            match edge_kind {
+                DockEdge::Bottom | DockEdge::Unknown => {
+                    opentaskbar_shell::appbar::set_position_bottom_exact(
+                        self.hwnd,
+                        requested,
+                        self.appbar_reason,
+                    )
+                }
+                DockEdge::Left | DockEdge::Right => opentaskbar_shell::appbar::set_position_pinned(
+                    self.hwnd,
+                    edge,
+                    requested,
+                    self.appbar_reason,
+                ),
+            }
+        };
+        if committed.is_some() {
             self.last_monitor_appbar = Some((edge, requested));
         }
     }

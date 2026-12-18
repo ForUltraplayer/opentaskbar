@@ -1671,7 +1671,7 @@ impl DockState {
         let folder_fallback_surf = icon_cache::extract_default_folder_icon()
             .and_then(|raw| dcomp.create_app_icon_surface(&raw).ok());
 
-        let corner_h = pill_h + settings.dock_bottom_gap_pixels.max(0) as f32;
+        let corner_h = effective.corner_height_dips(&settings);
         let mut widget_runtime = Box::new(WidgetRuntime::with_shared_telemetry(&settings));
         widget_runtime.install_host_callbacks(
             std::sync::Arc::new(crate::dock::spawn_settings_for_widget),

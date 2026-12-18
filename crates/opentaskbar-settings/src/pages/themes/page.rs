@@ -219,37 +219,10 @@ impl SettingsView {
             .into_iter()
             .partition(|pack| theme_packs::is_built_in(&pack.id));
 
-        let stock_pal = opentaskbar_design::palette(is_dark);
-        let win_accent = opentaskbar_design::windows_palette::read_for(is_dark)
-            .tokens()
-            .get("AccentBrush")
-            .and_then(opentaskbar_design::theme::token_rgba)
-            .unwrap_or_else(|| {
-                TokenRgba::from_rgb(stock_pal.accent.0, stock_pal.accent.1, stock_pal.accent.2)
-            });
-        let win_default_swatches = ThemePreviewSwatches {
-            surface: TokenRgba::from_rgb(
-                stock_pal.dock_pill.0,
-                stock_pal.dock_pill.1,
-                stock_pal.dock_pill.2,
-            ),
-            card: TokenRgba::from_rgb(
-                stock_pal.elevated.0,
-                stock_pal.elevated.1,
-                stock_pal.elevated.2,
-            ),
-            accent: win_accent,
-            text: TokenRgba::from_rgb(
-                stock_pal.text_primary.0,
-                stock_pal.text_primary.1,
-                stock_pal.text_primary.2,
-            ),
-            border: TokenRgba::from_rgb(
-                stock_pal.border_rgb.0,
-                stock_pal.border_rgb.1,
-                stock_pal.border_rgb.2,
-            ),
-        };
+        // One Windows palette read and one base layer for the whole gallery;
+        // each card only resolves its own pack on top.
+        let preview = theme_packs::ThemePreviewLayers::new(effective_theme);
+        let win_default_swatches = preview.windows_swatches();
 
         let mut specs: Vec<ThemeCardSpec> =
             Vec::with_capacity(built_in_packs.len() + custom_packs.len() + 1);
@@ -260,7 +233,7 @@ impl SettingsView {
             swatches: win_default_swatches,
         });
         for pack in built_in_packs {
-            let swatches = theme_packs::preview_swatches(&pack, effective_theme);
+            let swatches = preview.swatches(&pack);
             let title = pack.display_name().to_owned();
             specs.push(ThemeCardSpec {
                 id: Some(pack.id),
@@ -270,7 +243,7 @@ impl SettingsView {
             });
         }
         for pack in custom_packs {
-            let swatches = theme_packs::preview_swatches(&pack, effective_theme);
+            let swatches = preview.swatches(&pack);
             let title = pack.display_name().to_owned();
             specs.push(ThemeCardSpec {
                 id: Some(pack.id),
@@ -322,19 +295,22 @@ impl SettingsView {
         // SECTION 1: Theme Pack Gallery (served from memory cache; zero scroll I/O)
         // ---------------------------------------------------------------------
         if show_packs {
-            let mut specs: Vec<ThemeCardSpec> = self
+            // Borrow the cached specs: only the cheap per-card fields are
+            // cloned while rendering, never the gradient-carrying swatches.
+            let cached = self
                 .theme_packs_cache
                 .as_ref()
-                .map(|(_, cached)| cached.clone())
+                .map(|(_, cached)| cached.as_slice())
                 .unwrap_or_default();
-            match self.theme_nav_filter {
-                ThemeNavFilter::BuiltIn => specs.retain(|spec| spec.is_built_in),
-                ThemeNavFilter::Custom => specs.retain(|spec| !spec.is_built_in),
-                _ => {}
-            }
-            if !query.is_empty() {
-                specs.retain(|spec| spec.title.to_lowercase().contains(&query));
-            }
+            let specs: Vec<&ThemeCardSpec> = cached
+                .iter()
+                .filter(|spec| match self.theme_nav_filter {
+                    ThemeNavFilter::BuiltIn => spec.is_built_in,
+                    ThemeNavFilter::Custom => !spec.is_built_in,
+                    _ => true,
+                })
+                .filter(|spec| query.is_empty() || spec.title.to_lowercase().contains(&query))
+                .collect();
 
             let columns = theme_grid_columns(available_width);
             let mut pack_head = div()

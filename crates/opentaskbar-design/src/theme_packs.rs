@@ -21,10 +21,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 use zip::write::SimpleFileOptions;
 
-use opentaskbar_core::json::{json_get_ci, relaxed_json, string_ci};
+use opentaskbar_core::json::{json_get_ci, parse_json_lenient, relaxed_json, string_ci};
+use opentaskbar_core::settings::AppTheme;
 
 use crate::fonts::{BUNDLED_THEME_IDS, embedded_asset_bytes, embedded_asset_paths};
-use crate::tokens::{Rgba as TokenRgba, TokenMap};
+use crate::tokens::{Gradient, RadialGradient, Rgba as TokenRgba, TokenMap, TokenValue};
 use crate::widget_pack::{WidgetPackManifest, WidgetTokenResolution};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -34,6 +35,9 @@ pub const MANIFEST_FILE_NAME: &str = "theme.json";
 pub const WIDGET_FOLDER: &str = "widgets";
 pub const MAX_AUTHOR_LEN: usize = 200;
 pub const MAX_DESCRIPTION_LEN: usize = 1000;
+
+/// Top-level keys modeled in `theme.json`.
+const THEME_MANIFEST_FIELDS: &[&str] = &["name", "author", "description", "version"];
 
 const MAX_FILE_COUNT: usize = 512;
 const MAX_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
@@ -490,6 +494,14 @@ fn find_theme_dir(staging: &Path) -> Option<PathBuf> {
 
 /// Validates the manifests the same way `ThemePackTransfer.Validate` does.
 fn validate_theme(directory: &Path) -> Result<(), String> {
+    let manifest_value = read_json_object(&directory.join(MANIFEST_FILE_NAME), MAX_MANIFEST_BYTES)
+        .ok_or("ErrorThemeInvalid")?;
+    crate::widget_pack::check_manifest_compatibility(
+        &manifest_value,
+        "theme.json",
+        THEME_MANIFEST_FIELDS,
+    )
+    .map_err(|error| format!("ErrorThemeInvalid: {error}"))?;
     let manifest = load_manifest(directory).ok_or("ErrorThemeInvalid")?;
     if manifest.author.chars().count() > MAX_AUTHOR_LEN
         || manifest.description.chars().count() > MAX_DESCRIPTION_LEN
@@ -501,6 +513,12 @@ fn validate_theme(directory: &Path) -> Result<(), String> {
     if widgets.is_file() {
         let value = read_json_object(&widgets, MAX_WIDGET_BYTES)
             .ok_or_else(|| "ErrorThemeInvalid: widgets/pack.json".to_string())?;
+        crate::widget_pack::check_manifest_compatibility(
+            &value,
+            "widgets/pack.json",
+            crate::widget_pack::WIDGET_PACK_FIELDS,
+        )
+        .map_err(|error| format!("ErrorThemeInvalid: {error}"))?;
         for key in ["tokens", "dark", "light"] {
             if json_get_ci(&value, key)
                 .and_then(Value::as_object)
@@ -596,10 +614,14 @@ pub struct ThemePackManifest {
 impl ThemePackManifest {
     pub(crate) fn from_str(text: &str) -> Result<Self, String> {
         let value = crate::widget_pack::parse_json_lenient(text)?;
-        let Some(object) = value.as_object() else {
+        if value.as_object().is_none() {
             return Err("theme.json must be an object".into());
+        }
+        let string = |key: &str| {
+            json_get_ci(&value, key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         };
-        let string = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
         Ok(Self {
             name: string("name"),
             author: string("author"),
@@ -631,6 +653,16 @@ impl ThemePack {
         let manifest_path = directory.join(MANIFEST_FILE_NAME);
         let text = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        // Version gate: a manifest authored for a newer schema is rejected as
+        // a whole instead of applying only the fields this build understands.
+        if let Ok(value) = parse_json_lenient(text.trim_start_matches('\u{feff}')) {
+            crate::widget_pack::check_manifest_compatibility(
+                &value,
+                "theme.json",
+                THEME_MANIFEST_FIELDS,
+            )
+            .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
+        }
         // The strict parser is tried first. WIP manifests allow block comments and
         // case-insensitive keys, so fall back to the lenient reader when needed.
         let manifest = ThemePackManifest::from_str(&text)
@@ -821,64 +853,286 @@ pub fn resolve_widget_tokens(
 }
 
 /// Applies a selected theme pack's widget tokens as a layered `TokenMap` for `ThemeManager`.
+///
+/// This is the runtime bridge, so resolution problems (unknown token, wrong
+/// type, too many tokens) are published to the diagnostic log here instead of
+/// being discarded. Unknown keys are still rejected and never applied.
 pub fn widgets_override(pack: &ThemePack, theme: opentaskbar_core::settings::AppTheme) -> TokenMap {
-    pack.resolve_widgets(theme).tokens
+    let resolution = pack.resolve_widgets(theme);
+    if !resolution.problems.is_empty() {
+        resolution.report_problems(&format!("Theme '{}'", pack.id));
+    }
+    resolution.tokens
 }
 
 /// Five representative swatches extracted from a theme pack for settings cards and pickers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The `Rgba` fields are the compact summary contract: a gradient is flattened
+/// to its first stop and an authored transparent value stays transparent
+/// (alpha 0) instead of being replaced with a stock colour. `detail` keeps the
+/// full resolved brushes for consumers that can render gradients and
+/// transparency faithfully.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThemePreviewSwatches {
-    pub surface: crate::tokens::Rgba,
-    pub card: crate::tokens::Rgba,
-    pub accent: crate::tokens::Rgba,
-    pub text: crate::tokens::Rgba,
-    pub border: crate::tokens::Rgba,
+    pub surface: TokenRgba,
+    pub card: TokenRgba,
+    pub accent: TokenRgba,
+    pub text: TokenRgba,
+    pub border: TokenRgba,
+    pub detail: ThemePreviewDetail,
 }
 
-/// Resolves five representative preview swatches from `pack`'s widget tokens for `theme`,
-/// falling back cleanly to `design::palette` for any unset token.
-pub fn preview_swatches(
-    pack: &ThemePack,
-    theme: opentaskbar_core::settings::AppTheme,
-) -> ThemePreviewSwatches {
-    let effective = match theme {
-        opentaskbar_core::settings::AppTheme::Dark => opentaskbar_core::settings::AppTheme::Dark,
-        opentaskbar_core::settings::AppTheme::Light => opentaskbar_core::settings::AppTheme::Light,
-        opentaskbar_core::settings::AppTheme::System
-        | opentaskbar_core::settings::AppTheme::Unknown => {
+impl ThemePreviewSwatches {
+    fn from_detail(detail: ThemePreviewDetail) -> Self {
+        Self {
+            surface: detail.surface.summary_rgba(),
+            card: detail.card.summary_rgba(),
+            accent: detail.accent.summary_rgba(),
+            text: detail.text.summary_rgba(),
+            border: detail.border.summary_rgba(),
+            detail,
+        }
+    }
+}
+
+/// One resolved preview brush. Unlike a flat summary colour it keeps the
+/// authored gradient stops and an explicit transparent value, so a card can
+/// show what the theme would actually paint.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreviewSwatch {
+    Solid(TokenRgba),
+    Gradient(Gradient),
+    Radial(RadialGradient),
+}
+
+impl Default for PreviewSwatch {
+    fn default() -> Self {
+        Self::Solid(TokenRgba::new(0, 0, 0, 0))
+    }
+}
+
+impl PreviewSwatch {
+    /// Lossy single-colour summary: a solid colour as authored (alpha
+    /// included), or a gradient's first stop. Gradients keep their full stops
+    /// in the variant; transparent is never replaced with a stock colour.
+    pub fn summary_rgba(&self) -> TokenRgba {
+        match self {
+            Self::Solid(color) => *color,
+            Self::Gradient(gradient) => gradient
+                .stops
+                .first()
+                .map_or(TokenRgba::default(), |stop| stop.color),
+            Self::Radial(gradient) => gradient
+                .stops
+                .first()
+                .map_or(TokenRgba::default(), |stop| stop.color),
+        }
+    }
+
+    /// Fully transparent paint (every stop has alpha 0).
+    pub fn is_transparent(&self) -> bool {
+        match self {
+            Self::Solid(color) => color.a == 0,
+            Self::Gradient(gradient) => gradient.stops.iter().all(|stop| stop.color.a == 0),
+            Self::Radial(gradient) => gradient.stops.iter().all(|stop| stop.color.a == 0),
+        }
+    }
+
+    /// CSS/GPUI angle for a linear gradient (`0` = up, clockwise). `None` for
+    /// other swatches. Derived from the resolved endpoints so `direction`-based
+    /// packs and angle-based packs behave the same.
+    pub fn linear_angle_deg(&self) -> Option<f32> {
+        let Self::Gradient(gradient) = self else {
+            return None;
+        };
+        let dx = gradient.end.0 - gradient.start.0;
+        let dy = gradient.end.1 - gradient.start.1;
+        Some(dx.atan2(-dy).to_degrees().rem_euclid(360.0) as f32)
+    }
+}
+
+/// Full resolved brushes behind a theme card's compact swatch summary.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemePreviewDetail {
+    pub surface: PreviewSwatch,
+    pub card: PreviewSwatch,
+    pub accent: PreviewSwatch,
+    pub text: PreviewSwatch,
+    pub border: PreviewSwatch,
+}
+
+fn effective_preview_theme(theme: AppTheme) -> AppTheme {
+    match theme {
+        AppTheme::Dark | AppTheme::Light => theme,
+        AppTheme::System | AppTheme::Unknown => {
             if crate::windows_palette::system_is_dark() {
-                opentaskbar_core::settings::AppTheme::Dark
+                AppTheme::Dark
             } else {
-                opentaskbar_core::settings::AppTheme::Light
+                AppTheme::Light
             }
         }
-    };
-    let is_dark = effective == opentaskbar_core::settings::AppTheme::Dark;
-    let fallback = crate::palette(is_dark);
-    let tokens = widgets_override(pack, effective);
-    let pick = |keys: &[&str], default_rgb: crate::Rgb| -> TokenRgba {
-        keys.iter()
-            .find_map(|key| {
-                tokens
-                    .get(*key)
-                    .and_then(crate::theme::token_rgba)
-                    .filter(|color| color.a > 0)
-            })
-            .unwrap_or_else(|| TokenRgba::from_rgb(default_rgb.0, default_rgb.1, default_rgb.2))
-    };
-    ThemePreviewSwatches {
-        surface: pick(&["DockMaterial"], fallback.dock_pill),
-        card: pick(
-            &["SettingsControl", "WidgetCard", "SettingsBackground"],
-            fallback.elevated,
-        ),
-        accent: pick(&["AccentBrush", "WidgetAccent"], fallback.accent),
-        text: pick(&["TextPrimary"], fallback.text_primary),
-        border: pick(
-            &["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"],
-            fallback.border_rgb,
-        ),
     }
+}
+
+/// Stock palette layer for the preview. It mirrors the roles
+/// `theme::default_palette` seeds from `palette()`; that full reference default
+/// map is private to `theme`, so this layer covers the keys a card summarizes.
+fn preview_base_tokens(is_dark: bool) -> TokenMap {
+    let palette = crate::palette(is_dark);
+    let solid =
+        |color: crate::Rgb| TokenValue::Solid(TokenRgba::from_rgb(color.0, color.1, color.2));
+    let mut tokens = TokenMap::new();
+    let dock = TokenRgba::from_rgb(
+        palette.dock_pill.0,
+        palette.dock_pill.1,
+        palette.dock_pill.2,
+    );
+    let canvas = TokenRgba::from_rgb(palette.canvas.0, palette.canvas.1, palette.canvas.2);
+    tokens.insert(
+        "DockMaterial".to_owned(),
+        TokenValue::Gradient(Gradient::vertical(dock, canvas)),
+    );
+    for (key, color) in [
+        ("SettingsBackground", palette.canvas),
+        ("SettingsControl", palette.elevated),
+        ("WidgetCard", palette.elevated),
+        ("AccentBrush", palette.accent),
+        ("WidgetAccent", palette.widget_accent),
+        ("TextPrimary", palette.text_primary),
+        ("DockBorderMaterial", palette.border_rgb),
+        ("StrokeSubtle", palette.border_rgb),
+        ("WidgetCardStroke", palette.border_rgb),
+    ] {
+        tokens.insert(key.to_owned(), solid(color));
+    }
+    tokens
+}
+
+/// Dock chrome keys hidden when `DockBackgroundMode = None`.
+const PREVIEW_DOCK_CHROME_KEYS: [&str; 2] = ["DockBorderMaterial", "DockHighlight"];
+
+/// Reusable preview inputs for one theme polarity: the stock palette layer and
+/// the Windows personalization layer. Build it once per gallery fill and
+/// resolve any number of candidate packs without re-reading the registry or
+/// touching global theme state.
+#[derive(Clone, Debug)]
+pub struct ThemePreviewLayers {
+    theme: AppTheme,
+    base: TokenMap,
+    windows: TokenMap,
+}
+
+impl ThemePreviewLayers {
+    /// Resolves the polarity once and reads the Windows palette once.
+    pub fn new(theme: AppTheme) -> Self {
+        let theme = effective_preview_theme(theme);
+        let is_dark = theme == AppTheme::Dark;
+        Self {
+            theme,
+            base: preview_base_tokens(is_dark),
+            windows: crate::windows_palette::read_for(is_dark).tokens().clone(),
+        }
+    }
+
+    /// Full preview detail for `pack` (gradients and transparency preserved).
+    ///
+    /// This is the render-side resolver: it never reports token problems and
+    /// never writes diagnostics. Only the runtime bridge
+    /// [`widgets_override`] reports them.
+    pub fn detail(&self, pack: &ThemePack) -> ThemePreviewDetail {
+        let pack_tokens = pack.resolve_widgets(self.theme).tokens;
+        self.resolve(&pack_tokens)
+    }
+
+    /// Compact swatches for `pack`.
+    pub fn swatches(&self, pack: &ThemePack) -> ThemePreviewSwatches {
+        ThemePreviewSwatches::from_detail(self.detail(pack))
+    }
+
+    /// Swatches for the "Windows appearance" card: no theme pack applied.
+    pub fn windows_swatches(&self) -> ThemePreviewSwatches {
+        ThemePreviewSwatches::from_detail(self.resolve(&TokenMap::new()))
+    }
+
+    fn resolve(&self, pack: &TokenMap) -> ThemePreviewDetail {
+        let layers = [&self.base, &self.windows, pack];
+        ThemePreviewDetail {
+            surface: resolve_preview_swatch(&layers, &["DockMaterial"], false),
+            card: resolve_preview_swatch(
+                &layers,
+                &["SettingsControl", "WidgetCard", "SettingsBackground"],
+                false,
+            ),
+            accent: resolve_preview_swatch(&layers, &["AccentBrush", "WidgetAccent"], true),
+            text: resolve_preview_swatch(&layers, &["TextPrimary"], true),
+            border: resolve_preview_swatch(
+                &layers,
+                &["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"],
+                false,
+            ),
+        }
+    }
+}
+
+fn preview_layer_value<'a>(layers: &[&'a TokenMap], key: &str) -> Option<&'a TokenValue> {
+    layers.iter().rev().find_map(|layer| layer.get(key))
+}
+
+fn resolve_preview_swatch(layers: &[&TokenMap], keys: &[&str], visible: bool) -> PreviewSwatch {
+    // Mirrors `ThemeState::dock_chrome_suppressed`: `DockBackgroundMode = None`
+    // removes dock chrome whichever layer authored it.
+    let dock_chrome_suppressed = matches!(
+        preview_layer_value(layers, "DockBackgroundMode"),
+        Some(TokenValue::Mode(mode)) if mode == "None"
+    );
+    let mut suppressed = false;
+    for layer in layers.iter().rev() {
+        for key in keys {
+            if dock_chrome_suppressed && PREVIEW_DOCK_CHROME_KEYS.contains(key) {
+                suppressed = true;
+                continue;
+            }
+            let Some(value) = layer.get(*key) else {
+                continue;
+            };
+            let swatch = match value {
+                TokenValue::Solid(color) | TokenValue::Color(color) => PreviewSwatch::Solid(*color),
+                TokenValue::Gradient(gradient) => PreviewSwatch::Gradient(gradient.clone()),
+                TokenValue::RadialGradient(gradient) => PreviewSwatch::Radial(gradient.clone()),
+                _ => continue,
+            };
+            // Ink roles (accent/text) cannot render alpha 0. The live resolver
+            // decides that from `token_rgba`, i.e. a gradient's first stop, so
+            // use the same summary here instead of inspecting every stop.
+            if visible && swatch.summary_rgba().a == 0 {
+                continue;
+            }
+            return swatch;
+        }
+    }
+    if suppressed {
+        PreviewSwatch::Solid(TokenRgba::new(0, 0, 0, 0))
+    } else {
+        PreviewSwatch::default()
+    }
+}
+
+/// Full preview detail for `pack` (gradients and transparency preserved).
+pub fn preview_detail(pack: &ThemePack, theme: AppTheme) -> ThemePreviewDetail {
+    ThemePreviewLayers::new(theme).detail(pack)
+}
+
+/// Resolves five representative preview swatches from `pack` for `theme`
+/// through the real layer chain (stock palette, Windows personalization,
+/// candidate pack) without mutating global state.
+pub fn preview_swatches(pack: &ThemePack, theme: AppTheme) -> ThemePreviewSwatches {
+    ThemePreviewLayers::new(theme).swatches(pack)
+}
+
+/// Swatches for the "Windows appearance" card: stock palette plus Windows
+/// personalization, with no theme pack applied.
+pub fn preview_windows_swatches(theme: AppTheme) -> ThemePreviewSwatches {
+    ThemePreviewLayers::new(theme).windows_swatches()
 }
 
 /// Moves a freshly written temporary file onto `destination`, replacing it

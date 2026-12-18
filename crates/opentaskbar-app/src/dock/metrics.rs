@@ -162,12 +162,100 @@ impl EffectiveMetrics {
         ((height + self.bottom_inset_dips()) * dpi_scale).ceil() as i32
     }
 
+    /// Height of the Show-Desktop corner strip: the visible shelf plus the
+    /// resolved external bottom gap (0 in Fill mode). Percent/unit gap variants
+    /// come from `bottom_gap_dips`, never from the raw pixel field, so the
+    /// startup and reload paths agree.
+    pub(crate) fn corner_height_dips(&self, settings: &DockSettings) -> f32 {
+        self.size_profile(settings).shelf + self.bottom_inset_dips()
+    }
+
     pub(crate) fn widget_density(&self, id: &str) -> f32 {
         self.widget_densities
             .get(id)
             .copied()
             .unwrap_or(1.0)
             .clamp(0.45, 1.35)
+    }
+}
+
+/// AppBar reason tags of the per-monitor reservations a dock can own.
+pub(crate) const SECONDARY_LIGHT_STRIP_APPBAR: &str = "secondary-light-strip";
+pub(crate) const SECONDARY_MIRROR_APPBAR: &str = "secondary-mirror-dock";
+pub(crate) const MAIN_TARGET_APPBAR: &str = "main-target-display";
+
+/// True for the per-monitor AppBar owners whose reservation follows the dock's
+/// edge and thickness. The main dock's standalone reservation has its own
+/// sync path (`sync_standalone_appbar`).
+pub(crate) fn is_monitor_appbar_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        SECONDARY_LIGHT_STRIP_APPBAR | SECONDARY_MIRROR_APPBAR | MAIN_TARGET_APPBAR
+    )
+}
+
+/// Requested AppBar rectangle of the secondary light strip: only the missing
+/// secondary shelf is reserved, anchored to the visible strip at the dock edge.
+/// The dock window height also contains tooltip/magnification headroom and the
+/// bottom inset, which must not be reserved.
+pub(crate) fn light_strip_appbar_rect(
+    edge: DockEdge,
+    window: (i32, i32, i32, i32),
+    missing_shelf_px: i32,
+) -> RECT {
+    let (x, y, w, h) = window;
+    match edge {
+        DockEdge::Left | DockEdge::Right => RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
+        DockEdge::Bottom | DockEdge::Unknown => {
+            let bottom = y + h;
+            RECT {
+                left: x,
+                top: (bottom - missing_shelf_px.max(0)).max(y),
+                right: x + w,
+                bottom,
+            }
+        }
+    }
+}
+
+/// Requested AppBar rectangle spanning the dock's monitor edge. Bottom/unknown
+/// edges reserve `strip_px` of height; side edges reserve the dock window's
+/// cross-axis width (`window_width`).
+pub(crate) fn monitor_appbar_rect(
+    edge: DockEdge,
+    monitor: &MonitorInfo,
+    window_width: i32,
+    strip_px: i32,
+) -> RECT {
+    let thickness = if layout::is_vertical(edge) {
+        window_width.max(1)
+    } else {
+        strip_px.max(1)
+    };
+    match edge {
+        DockEdge::Left => RECT {
+            left: monitor.left,
+            top: monitor.top,
+            right: monitor.left + thickness,
+            bottom: monitor.bottom,
+        },
+        DockEdge::Right => RECT {
+            left: monitor.right - thickness,
+            top: monitor.top,
+            right: monitor.right,
+            bottom: monitor.bottom,
+        },
+        DockEdge::Bottom | DockEdge::Unknown => RECT {
+            left: monitor.left,
+            top: (monitor.bottom - thickness).max(monitor.top),
+            right: monitor.right,
+            bottom: monitor.bottom,
+        },
     }
 }
 
