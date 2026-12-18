@@ -1994,8 +1994,8 @@ pub fn format_reset_iso(iso: &str) -> String {
     }
     if let Some((date_part, time_part)) = iso.split_once('T') {
         let hm: String = time_part.chars().take(5).collect();
-        if date_part.len() >= 10 {
-            return format!("{} {hm}", &date_part[5..10]);
+        if let Some(month_day) = date_part.get(5..10) {
+            return format!("{month_day} {hm}");
         }
         return hm;
     }
