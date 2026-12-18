@@ -2933,7 +2933,7 @@ impl DockState {
             self.open_group_flyout(gidx, &launch_path);
             return;
         }
-        if shift || hwnds.is_empty() {
+        if shift {
             self.launch_app_on_dock(launch_path, hwnds.first().copied(), false);
         } else if hwnds.len() > 1 && is_foreground {
             let _ = self.cycle_dock_windows_with_genie(idx, &identities, false);

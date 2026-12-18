@@ -2,6 +2,49 @@
 use crate::dock::*;
 
 impl DockState {
+    /// A pinned app can be running outside this dock's filtered window list.
+    /// Resolve it with the same pin identity rules as the visible slots before
+    /// treating a normal click as a new launch. Shift+click still launches.
+    pub(super) fn activate_existing_on_other_monitor(&mut self, index: usize) -> bool {
+        let Some(slot) = self.slots.get(index) else {
+            return false;
+        };
+        if self.all_monitors.len() < 2
+            || self.monitor.handle == 0
+            || !slot.pinned
+            || slot.group_index.is_some()
+            || !slot.windows.is_empty()
+        {
+            return false;
+        }
+        let mut running = self.window_inventory.clone();
+        if self.settings.current_desktop_only {
+            running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
+        }
+        let global_slots = build_slot_list(&self.pins, &running, None, &self.settings);
+        let target = global_slots
+            .iter()
+            .find(|global| global.pinned && global.key == slot.key)
+            .and_then(|global| {
+                global.windows.iter().find(|window| {
+                    tracker::window_identity_matches(window.hwnd, window.pid)
+                        && tracked_window_is_visible(window.hwnd)
+                        && !win32::is_window_on_monitor(window.hwnd, self.monitor.handle)
+                })
+            })
+            .map(|window| window.hwnd);
+        let Some(hwnd) = target else {
+            return false;
+        };
+        self.cancel_genie(true);
+        tracker::activate_window(hwnd);
+        self.note_external_foreground();
+        opentaskbar_core::log::info(format!(
+            "Dock click: action=activate-existing-other-monitor hwnd={hwnd:#x}"
+        ));
+        true
+    }
+
     /// Preserve the originating display for new Shell launches. Activating an
     /// existing window continues through the normal activation path.
     pub(crate) fn launch_app_on_dock(&self, path: String, window: Option<usize>, elevated: bool) {

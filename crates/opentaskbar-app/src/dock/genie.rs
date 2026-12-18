@@ -2740,6 +2740,9 @@ impl DockState {
     }
 
     pub(super) fn activate_dock_windows(&mut self, index: usize, windows: &[(usize, u32)]) -> bool {
+        if windows.is_empty() && self.activate_existing_on_other_monitor(index) {
+            return true;
+        }
         if let [(hwnd, pid)] = windows
             && self.genie_enabled()
             && let Some((point, edge)) = self.genie_target(index)
