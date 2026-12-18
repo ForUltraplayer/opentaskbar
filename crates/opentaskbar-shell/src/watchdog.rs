@@ -870,16 +870,13 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         let program_data = program_data_dir()?;
         let root = program_data.join(opentaskbar_core::paths::APP_DATA_FOLDER_NAME);
         let dir = root.join("Watchdog");
-        let mut guards = Vec::new();
-        let Some(program_data_guard) = verify_trusted_directory(&program_data, DaclScope::Ancestry)
-        else {
+        let Some(mut guards) = verify_ancestor_chain(&program_data, DaclScope::Ancestry) else {
             log::warn(format!(
                 "ProgramData {} failed trusted-ancestry verification; watchdog launch is skipped.",
                 program_data.display()
             ));
             return None;
         };
-        guards.push(program_data_guard);
         for candidate in [&root, &dir] {
             if !create_admin_directory(candidate) {
                 log::warn(format!(
