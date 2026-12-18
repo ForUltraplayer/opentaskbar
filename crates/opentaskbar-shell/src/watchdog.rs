@@ -34,6 +34,12 @@
 //! until `CreateProcess` returns. If any component fails verification, the
 //! watchdog is not armed (fail closed).
 //!
+//! Operational consequence: a pre-existing permissive `%ProgramData%`
+//! directory (or any other failed ancestry check) disables watchdog crash
+//! recovery for that run and logs one warning. It does not disable the dock;
+//! manual recovery remains available through the taskbar recovery journal
+//! (`--restore`).
+//!
 //! In every case the spawned image is opened once, read-only, with a share mode
 //! that denies write/delete, and that handle is held until `CreateProcess`
 //! returns. Reparse points are rejected, the embedded PE bytes are verified
@@ -347,8 +353,9 @@ enum DaclScope {
     Ancestry,
     /// A dedicated component we own: no non-administrator write at all.
     Dedicated,
-    /// An OS-identified package location: ownership is anchored by package
-    /// identity, but the DACL must still be restrictive.
+    /// An OS-identified package location. Ownership is still checked: an
+    /// owner implicitly holds WRITE_DAC, so only Administrators, SYSTEM or
+    /// TrustedInstaller is acceptable.
     Package,
 }
 
@@ -358,12 +365,6 @@ impl DaclScope {
             Self::Ancestry | Self::Package => ANCESTRY_DANGEROUS_RIGHTS,
             Self::Dedicated => DEDICATED_DANGEROUS_RIGHTS,
         }
-    }
-
-    /// Whether the owner must be an administrative principal. Package
-    /// locations are trusted by OS package identity, not by owner SID.
-    fn requires_admin_owner(self) -> bool {
-        !matches!(self, Self::Package)
     }
 
     /// TrustedInstaller owns most OS install roots; it is acceptable only for
@@ -427,8 +428,7 @@ fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
     if status != 0 {
         return None;
     }
-    let owner_ok = !scope.requires_admin_owner()
-        || sid_is_admin_principal(owner, scope.allows_trusted_installer());
+    let owner_ok = sid_is_admin_principal(owner, scope.allows_trusted_installer());
     let trusted = owner_ok && dacl_is_restrictive(dacl, scope);
     // SAFETY: `descriptor` came from GetSecurityInfo and is freed exactly once.
     unsafe {
@@ -537,9 +537,10 @@ fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
     use windows_sys::Win32::Security::{INHERIT_ONLY_ACE, SECURITY_MAX_SID_SIZE};
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_ALLOWED_COMPOUND_ACE_TYPE: u8 = 4;
     const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
     const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
-    const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 10;
+    const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 0x0B;
     const ACE_HEADER_SIZE: usize = 4;
     const ACE_MASK_OFFSET: usize = 4;
     const ACE_SID_OFFSET: usize = 8;
@@ -636,12 +637,15 @@ fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
                 }
                 continue;
             }
-            ACCESS_ALLOWED_CALLBACK_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
-                // Callback allow ACEs are not evaluated here; fail closed.
+            ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+            | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE
+            | ACCESS_ALLOWED_COMPOUND_ACE_TYPE => {
+                // Allow-like ACE types we cannot fully evaluate: fail closed.
                 return false;
             }
-            // Deny/audit/alarm and system label/policy ACEs cannot widen access.
-            1..=4 | 6..=8 | 11..=16 | 0x11..=0x15 => continue,
+            // Deny/audit/alarm, label/resource-attribute/policy ACEs only:
+            // these cannot widen access. Every other type is rejected above.
+            1..=3 | 6..=8 | 10 | 12..=16 | 0x11..=0x15 => continue,
             _ => return false,
         }
         if ace.len() < ACE_SID_OFFSET {
@@ -970,7 +974,7 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         let mut length = 0u32;
         // SAFETY: length query with a null output buffer; kernel32 writes the
         // required length only and never dereferences the null pointer.
-        let probe = unsafe { GetCurrentPackagePath(&mut length, std::ptr::null_mut()) };
+        let probe = unsafe { GetCurrentPackagePath(&raw mut length, std::ptr::null_mut()) };
         if (probe != ERROR_SUCCESS && probe != ERROR_INSUFFICIENT_BUFFER)
             || length == 0
             || length > 32_768
@@ -979,7 +983,7 @@ fn ensure_watchdog_exe() -> Option<WatchdogImage> {
         }
         let mut buffer = vec![0u16; length as usize];
         // SAFETY: `buffer` has exactly `length` code units as reported above.
-        if unsafe { GetCurrentPackagePath(&mut length, buffer.as_mut_ptr()) } != ERROR_SUCCESS {
+        if unsafe { GetCurrentPackagePath(&raw mut length, buffer.as_mut_ptr()) } != ERROR_SUCCESS {
             return None;
         }
         let used = buffer

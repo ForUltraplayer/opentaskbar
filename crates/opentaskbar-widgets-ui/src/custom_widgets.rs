@@ -31,8 +31,13 @@
 //! untrusted. Unit tests run trusted (`cfg!(test)`) so they can exercise the
 //! sidecar machinery without an elevated CI token changing behavior. While
 //! untrusted, manifests are not scanned, consent is ignored, sidecars are
-//! invalidated, and no sidecar is launched. Only the administrator-owned
-//! installation and the embedded/bundled code are trusted in that mode.
+//! invalidated, and no sidecar is launched.
+//!
+//! This is a bounded isolation fix, not full closure of OTB-051: the elevated
+//! instance still reads other user-writable configuration from
+//! `%LOCALAPPDATA%` (notably `settings.json`, theme packs, and widget icon
+//! paths). Those remain residual trust-boundary inputs; only custom-widget
+//! manifests, sidecar executables and `CustomWidgetConsent` are refused here.
 //!
 //! In the elevated UI, custom widgets are simply absent from the widget list;
 //! Settings shows the generic unavailable status and does not offer the
@@ -1049,7 +1054,7 @@ fn ensure_child_with_stderr_spawner(
     spawn_stderr: impl FnOnce(&str, std::process::ChildStderr) -> std::io::Result<()>,
 ) -> Result<(), String> {
     if user_widgets_untrusted() {
-        return Err("Custom widgets cannot run while OpenTaskbar is elevated.".to_owned());
+        return Err(loc::t("SystemDataUnavailable"));
     }
     if let Some(child) = state.child.as_mut()
         && child.try_wait().ok().flatten().is_none()
