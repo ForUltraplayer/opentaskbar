@@ -8,6 +8,80 @@ use crate::dock::*;
 /// Explorer's native taskbar is still enabled.
 pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 
+/// Find a visible maximized application on this monitor, even when another
+/// monitor owns the foreground. Used only for explicit geometry diagnostics.
+fn maximized_monitor_frame(monitor: usize) -> Option<(usize, RECT)> {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, IsZoomed, WS_EX_TOOLWINDOW,
+    };
+
+    struct Search {
+        monitor: usize,
+        process: u32,
+        frame: Option<(usize, RECT)>,
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        // SAFETY: EnumWindows invokes this callback synchronously with the live Search pointer.
+        let search = unsafe { &mut *(data as *mut Search) };
+        // SAFETY: Win32 queries accept enumerated HWNDs, including windows destroyed mid-scan.
+        unsafe {
+            let mut process = 0;
+            GetWindowThreadProcessId(hwnd, &raw mut process);
+            if process == search.process
+                || IsWindowVisible(hwnd) == 0
+                || IsIconic(hwnd) != 0
+                || IsZoomed(hwnd) == 0
+                || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+                || MonitorFromWindow(hwnd, 0) as usize != search.monitor
+            {
+                return 1;
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                std::mem::size_of_val(&cloaked) as u32,
+            ) != 0
+                || cloaked != 0
+            {
+                return 1;
+            }
+            let mut frame = RECT::default();
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&raw mut frame).cast(),
+                std::mem::size_of_val(&frame) as u32,
+            ) == 0
+                && frame.right > frame.left
+                && frame.bottom > frame.top
+            {
+                search.frame = Some((hwnd as usize, frame));
+                return 0;
+            }
+        }
+        1
+    }
+
+    // SAFETY: Search remains live until the synchronous enumeration returns.
+    unsafe {
+        let mut search = Search {
+            monitor,
+            process: GetCurrentProcessId(),
+            frame: None,
+        };
+        EnumWindows(Some(visit), (&raw mut search) as LPARAM);
+        search.frame
+    }
+}
+
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         if self.settings != next {
@@ -554,10 +628,11 @@ impl DockState {
         }
         use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
         use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowRect, IsZoomed,
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+        use windows_sys::Win32::UI::HiDpi::{
+            GetAwarenessFromDpiAwarenessContext, GetDpiForWindow, GetThreadDpiAwarenessContext,
         };
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
         let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
         let mut monitor = MONITORINFO {
@@ -569,11 +644,8 @@ impl DockState {
         let mut dock = RECT::default();
         let dock_rect =
             (unsafe { GetWindowRect(self.hwnd as _, &raw mut dock) } != 0).then_some(rect(dock));
-        let foreground = unsafe { GetForegroundWindow() };
-        let maximized = !foreground.is_null()
-            && unsafe { IsZoomed(foreground) } != 0
-            && unsafe { MonitorFromWindow(foreground, 0) } as usize == self.monitor.handle;
-        if phase == "activation" && !maximized {
+        let maximized = maximized_monitor_frame(self.monitor.handle);
+        if phase == "activation" && maximized.is_none() {
             return;
         }
         let dwm_bounds = |hwnd| {
@@ -590,12 +662,24 @@ impl DockState {
             status.is_ok().then_some(rect(bounds))
         };
         let dock_frame = dwm_bounds(self.hwnd as windows_sys::Win32::Foundation::HWND);
-        let frame = maximized.then(|| dwm_bounds(foreground)).flatten();
+        let frame = maximized.map(|(_, bounds)| rect(bounds));
         let pill = self
             .visible_pill_screen_rect()
             .map(|r| (r.left, r.top, r.right, r.bottom));
+        // SAFETY: the dock HWND is live and the DPI context query has no pointer outputs.
+        let (window_dpi, awareness) = unsafe {
+            (
+                GetDpiForWindow(self.hwnd as _),
+                GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()),
+            )
+        };
+        let visible_gap_px = frame.zip(pill).map(|(frame, pill)| pill.1 - frame.3);
+        let work_gap_px = (monitor_info != 0)
+            .then_some(monitor.rcWork.bottom)
+            .zip(pill)
+            .map(|(bottom, pill)| pill.1 - bottom);
         opentaskbar_core::log::debug(format!(
-            "MonitorGeometry phase={phase} monitor={:#x} dpi={} bounds={:?} work={:?} dock={dock_rect:?} dock_frame={dock_frame:?} pill={pill:?} maximized_frame={frame:?} height_dips={:?} top_gap_dips={:?} bottom_gap_dips={:?} appbar={}",
+            "MonitorGeometry phase={phase} monitor={:#x} dock_scale={} window_dpi={window_dpi} thread_awareness={awareness} bounds={:?} work={:?} dock={dock_rect:?} dock_frame={dock_frame:?} pill={pill:?} maximized_hwnd={:?} maximized_frame={frame:?} visible_gap_px={visible_gap_px:?} work_gap_px={work_gap_px:?} height_dips={:?} top_gap_dips={:?} bottom_gap_dips={:?} appbar={}",
             self.monitor.handle,
             self.dpi,
             (
@@ -605,6 +689,7 @@ impl DockState {
                 self.monitor.bottom
             ),
             (monitor_info != 0).then_some(rect(monitor.rcWork)),
+            maximized.map(|(hwnd, _)| hwnd),
             self.effective.height_dips,
             self.effective.top_gap_dips,
             self.effective.bottom_gap_dips,
@@ -612,8 +697,19 @@ impl DockState {
         ));
     }
 
+    /// Resolve the light strip from the same physical geometry used for painting.
+    pub(crate) fn light_strip_requested_rect(&self) -> Option<RECT> {
+        let pill = self.visible_pill_screen_rect()?;
+        Some(light_strip_appbar_rect(
+            effective_edge(&self.settings),
+            self.window_rect_for_layout(),
+            &self.monitor,
+            pill.top,
+        ))
+    }
+
     /// Resize each monitor's reservation when its dock geometry changes.
-    fn sync_monitor_appbar(&mut self, strip_px: i32) {
+    pub(crate) fn sync_monitor_appbar(&mut self, strip_px: i32) {
         if !self.appbar_registered
             || !is_monitor_appbar_reason(self.appbar_reason)
             || self.settings.auto_hide != AutoHideMode::Disabled
@@ -624,43 +720,30 @@ impl DockState {
         let edge = layout::appbar_position_flags(edge_kind);
         let window = self.window_rect_for_layout();
         let requested = if self.appbar_reason == SECONDARY_LIGHT_STRIP_APPBAR {
-            let shelf_dips = layout::size_profile(&self.settings).secondary_shelf;
-            let existing_px = if self.monitor.is_primary {
-                opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
-            } else {
-                0
+            let Some(requested) = self.light_strip_requested_rect() else {
+                return;
             };
-            let missing = layout::missing_shelf_pixels(shelf_dips, existing_px, self.dpi);
-            light_strip_appbar_rect(edge_kind, window, missing)
+            requested
         } else {
             monitor_appbar_rect(edge_kind, &self.monitor, window.2, strip_px)
         };
         if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
             return;
         }
-        let committed = if self.appbar_reason == SECONDARY_LIGHT_STRIP_APPBAR {
-            opentaskbar_shell::appbar::set_position_pinned(
+        let committed = match edge_kind {
+            DockEdge::Bottom | DockEdge::Unknown => {
+                opentaskbar_shell::appbar::set_position_bottom_exact(
+                    self.hwnd,
+                    requested,
+                    self.appbar_reason,
+                )
+            }
+            DockEdge::Left | DockEdge::Right => opentaskbar_shell::appbar::set_position_pinned(
                 self.hwnd,
                 edge,
                 requested,
                 self.appbar_reason,
-            )
-        } else {
-            match edge_kind {
-                DockEdge::Bottom | DockEdge::Unknown => {
-                    opentaskbar_shell::appbar::set_position_bottom_exact(
-                        self.hwnd,
-                        requested,
-                        self.appbar_reason,
-                    )
-                }
-                DockEdge::Left | DockEdge::Right => opentaskbar_shell::appbar::set_position_pinned(
-                    self.hwnd,
-                    edge,
-                    requested,
-                    self.appbar_reason,
-                ),
-            }
+            ),
         };
         if committed.is_some() {
             self.last_monitor_appbar = Some((edge, requested));

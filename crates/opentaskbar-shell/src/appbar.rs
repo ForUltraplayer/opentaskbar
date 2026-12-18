@@ -435,11 +435,19 @@ pub fn set_and_verify_state(state: u32, reason: &str) -> bool {
     verified
 }
 
-fn log_reservation_rects(reason: &str, requested: RECT, committed: Option<RECT>) {
+fn log_reservation_rects(
+    reason: &str,
+    requested: RECT,
+    queried: RECT,
+    submitted: RECT,
+    committed: Option<RECT>,
+) {
     let coordinates = |rect: RECT| (rect.left, rect.top, rect.right, rect.bottom);
     log::debug(format!(
-        "AppBarReservation reason={reason} requested={:?} committed={:?}",
+        "AppBarReservation reason={reason} requested={:?} queried={:?} submitted={:?} committed={:?}",
         coordinates(requested),
+        coordinates(queried),
+        coordinates(submitted),
         committed.map(coordinates),
     ));
 }
@@ -465,12 +473,14 @@ pub fn set_position(
         );
         return None;
     }
+    let queried = data.rc;
     if pin_edge {
         data.rc = pin_rect_to_edge(data.rc, edge, requested);
     }
+    let submitted = data.rc;
     let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
     let assigned = (committed != 0).then_some(data.rc);
-    log_reservation_rects(reason, requested, assigned);
+    log_reservation_rects(reason, requested, queried, submitted, assigned);
     assigned
 }
 
@@ -527,9 +537,10 @@ pub fn set_position_bottom_exact(hwnd: usize, requested: RECT, reason: &str) -> 
         right: requested.right,
         bottom,
     });
+    let submitted = data.rc;
     let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
     let assigned = (committed != 0).then_some(data.rc);
-    log_reservation_rects(reason, requested, assigned);
+    log_reservation_rects(reason, requested, query, submitted, assigned);
     assigned
 }
 

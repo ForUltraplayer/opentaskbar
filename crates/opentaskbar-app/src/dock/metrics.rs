@@ -194,14 +194,14 @@ pub(crate) fn is_monitor_appbar_reason(reason: &str) -> bool {
     )
 }
 
-/// Requested AppBar rectangle of the secondary light strip: only the missing
-/// secondary shelf is reserved, anchored to the visible strip at the dock edge.
-/// The dock window height also contains tooltip/magnification headroom and the
-/// bottom inset, which must not be reserved.
+/// The bottom reservation starts at the painted pill, including any configured
+/// bottom inset. Window headroom and the separate secondary shelf profile do
+/// not describe the visible pill's top edge.
 pub(crate) fn light_strip_appbar_rect(
     edge: DockEdge,
     window: (i32, i32, i32, i32),
-    missing_shelf_px: i32,
+    monitor: &MonitorInfo,
+    pill_top: i32,
 ) -> RECT {
     let (x, y, w, h) = window;
     match edge {
@@ -211,15 +211,12 @@ pub(crate) fn light_strip_appbar_rect(
             right: x + w,
             bottom: y + h,
         },
-        DockEdge::Bottom | DockEdge::Unknown => {
-            let bottom = y + h;
-            RECT {
-                left: x,
-                top: (bottom - missing_shelf_px.max(0)).max(y),
-                right: x + w,
-                bottom,
-            }
-        }
+        DockEdge::Bottom | DockEdge::Unknown => RECT {
+            left: monitor.left,
+            top: pill_top.clamp(monitor.top, monitor.bottom - 1),
+            right: monitor.right,
+            bottom: monitor.bottom,
+        },
     }
 }
 

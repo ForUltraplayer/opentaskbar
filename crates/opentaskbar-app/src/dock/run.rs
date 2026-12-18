@@ -2212,38 +2212,28 @@ pub fn run(mut settings: DockSettings) {
                     let strip_px = state.effective.reserved_strip_px(&settings, state.dpi);
                     let main_desired_total_px = if is_main { strip_px } else { 0 };
                     if light_strip && !auto_hide {
-                        // Reuse Explorer's existing shelf when it is tall enough;
-                        // otherwise register an AppBar for the profile's secondary
-                        // shelf (52/60/68 DIP) and let Explorer trim the rect.
-                        let shelf_dips = layout::size_profile(&settings).secondary_shelf;
-                        let existing_px = if monitor_is_primary {
-                            opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
-                        } else {
-                            0
-                        };
-                        if layout::needs_own_shelf(existing_px, dpi_scale, shelf_dips) {
+                        // The painted pill determines the reservation, including at startup.
+                        let edge_kind = layout::effective_edge(&settings);
+                        let needs_reservation =
+                            state.light_strip_requested_rect().is_none_or(|rc| {
+                                let existing = if monitor_is_primary
+                                    && matches!(edge_kind, DockEdge::Bottom | DockEdge::Unknown)
+                                {
+                                    opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
+                                } else {
+                                    0
+                                };
+                                rc.bottom - rc.top > existing
+                            });
+                        if needs_reservation {
                             let reason = SECONDARY_LIGHT_STRIP_APPBAR;
-                            let edge_kind = layout::effective_edge(&settings);
-                            let edge = layout::appbar_position_flags(edge_kind);
                             let registered =
                                 opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
                             state.appbar_reason = reason;
                             state.appbar_recovery_pending = registered == 0;
-                            // Reserve the shelf Explorer does not already own,
-                            // anchored to the visible strip instead of the whole
-                            // window height (headroom + bottom inset included).
-                            let missing =
-                                layout::missing_shelf_pixels(shelf_dips, existing_px, dpi_scale);
-                            let requested = light_strip_appbar_rect(edge_kind, rect, missing);
                             if registered != 0 {
-                                let committed = opentaskbar_shell::appbar::set_position_pinned(
-                                    hwnd_val, edge, requested, reason,
-                                );
                                 state.appbar_registered = true;
-                                state.appbar_reason = reason;
-                                if committed.is_some() {
-                                    state.last_monitor_appbar = Some((edge, requested));
-                                }
+                                state.sync_monitor_appbar(strip_px);
                             }
                         }
                     } else if !is_main && !light_strip && !auto_hide {

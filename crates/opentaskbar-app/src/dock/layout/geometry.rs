@@ -759,16 +759,18 @@ pub fn is_full_screen_on_monitor(
         && y + h >= monitor.bottom - tolerance_px
 }
 
-/// Whether the secondary monitor needs its own AppBar shelf (`SecondaryDockWindow.NeedsOwnShelf`).
+#[cfg(test)]
 pub fn needs_own_shelf(existing_shelf_px: i32, dpi: f32, shelf_dips: f32) -> bool {
     needed_shelf_px(shelf_dips, dpi) > existing_shelf_px
 }
 
+#[cfg(test)]
 pub fn needed_shelf_px(shelf_dips: f32, dpi: f32) -> i32 {
     (shelf_dips * dpi.max(0.01)).round() as i32
 }
 
 /// Missing shelf pixels the secondary dock must reserve.
+#[cfg(test)]
 pub fn missing_shelf_pixels(shelf_dips: f32, existing_shelf_px: i32, dpi: f32) -> i32 {
     (needed_shelf_px(shelf_dips, dpi) - existing_shelf_px).max(0)
 }
