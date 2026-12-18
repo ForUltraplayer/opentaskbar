@@ -27,6 +27,39 @@ const BAR_TRACK_W: f32 = BAR_W - 2.0 * TRACK_BORDER_DIP;
 const SV_TRACK_W: f32 = SV_FIELD_W - 2.0 * TRACK_BORDER_DIP;
 const SV_TRACK_H: f32 = SV_FIELD_H - 2.0 * TRACK_BORDER_DIP;
 
+/// Scrim alpha of the brush-picker layer. The per-layer scrim policy (Theme
+/// Studio `0xc0`, widget/email editors `0x99`, brush picker `0x78`) lives in
+/// [`opentaskbar_design::tokens::ModalScrim`] and is recorded in
+/// DESIGN_SYSTEM.md; the picker is the lightest layer because it can open on
+/// top of the Theme Studio scrim.
+const BRUSH_PICKER_SCRIM_ALPHA: u8 = opentaskbar_design::tokens::ModalScrim::Picker.alpha();
+
+/// A modal may use a translucent background material, but the composite of
+/// that material over its scrim must stay at least this opaque.
+const MODAL_MIN_COMPOSITE_ALPHA: f32 =
+    opentaskbar_design::tokens::ModalScrim::MIN_MATERIAL_COMPOSITE_ALPHA;
+
+/// Keeps a modal's background material separate from its scrim.
+///
+/// `fill` is the material the modal would paint (colour and alpha from the
+/// theme/menu policy) and `scrim` is the dimming layer behind it. When the
+/// composite is already at [`MODAL_MIN_COMPOSITE_ALPHA`] the material is
+/// unchanged; otherwise its alpha is raised - never the scrim's - so the card
+/// keeps its hue and the glass look while opaque ink stays legible. A fully
+/// transparent material still becomes a surface: a modal is never see-through.
+fn modal_material(fill: TokenRgba, scrim: TokenRgba) -> TokenRgba {
+    let scrim_alpha = f32::from(scrim.a) / 255.0;
+    let fill_alpha = f32::from(fill.a) / 255.0;
+    let composite_alpha = 1.0 - (1.0 - scrim_alpha) * (1.0 - fill_alpha);
+    if composite_alpha >= MODAL_MIN_COMPOSITE_ALPHA {
+        return fill;
+    }
+    let needed = ((MODAL_MIN_COMPOSITE_ALPHA - scrim_alpha)
+        / (1.0 - scrim_alpha).max(f32::EPSILON))
+    .clamp(0.0, 1.0);
+    fill.with_alpha((needed * 255.0).round() as u8)
+}
+
 #[cfg(test)]
 pub(crate) const BRUSH_HUE_MAX: f32 = 359.0;
 #[cfg(test)]
@@ -235,10 +268,8 @@ impl SettingsView {
         // gradient must never be flattened on apply). `brush_support` is the
         // single policy for which roles render the complete brush; the others
         // draw the representative first stop through `theme::token_rgba`.
-        let renders_gradient = matches!(
-            opentaskbar_design::tokens::brush_support(&self.token_name),
-            opentaskbar_design::tokens::BrushSupport::FullGradient
-        );
+        let renders_gradient =
+            opentaskbar_design::tokens::brush_support(&self.token_name).renders_full_gradient();
         let has_gradient_data = self.brush_mode == BrushMode::Gradient
             || self.brush_stops.len() > 2
             || self.brush_stops.windows(2).any(|pair| pair[0] != pair[1]);
@@ -413,24 +444,32 @@ impl SettingsView {
         // Match the popup menus: their surface token at the configured menu
         // opacity, the menu border settings and a soft elevation shadow, so the
         // card reads as the same glass material instead of a solid panel.
+        // The material stays translucent, but it is resolved against the modal
+        // scrim (see `modal_material`) so the card never becomes a transparent
+        // sheet over the page; ink and focus colours inside stay opaque.
         let is_dark = self.is_dark();
         let pal = opentaskbar_design::active_palette(is_dark);
         let menu_base =
             crate::pages::themes::resolved_theme_token_rgba("MenuMaterial", pal.surface);
-        let menu_fill = match self.settings.menu_background {
-            SurfaceBackground::None => 0x0000_0000,
-            SurfaceBackground::TrueBlack => 0x0000_00ff,
-            SurfaceBackground::Solid => {
-                TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 255).to_gpui()
-            }
+        let scrim_packed = crate::components::modal_scrim(t, BRUSH_PICKER_SCRIM_ALPHA);
+        let scrim = TokenRgba::new(
+            (scrim_packed >> 24) as u8,
+            (scrim_packed >> 16) as u8,
+            (scrim_packed >> 8) as u8,
+            scrim_packed as u8,
+        );
+        let material = match self.settings.menu_background {
+            SurfaceBackground::None => TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 0),
+            SurfaceBackground::TrueBlack => TokenRgba::new(0, 0, 0, 255),
+            SurfaceBackground::Solid => TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 255),
             SurfaceBackground::Glass | SurfaceBackground::Unknown => TokenRgba::new(
                 menu_base.r,
                 menu_base.g,
                 menu_base.b,
                 ((self.settings.menu_opacity.clamp(0.25, 1.0)) * 255.0).round() as u8,
-            )
-            .to_gpui(),
+            ),
         };
+        let menu_fill = modal_material(material, scrim).to_gpui();
         let menu_border = self
             .settings
             .menu_border_color
@@ -981,7 +1020,10 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(crate::components::modal_scrim(t, 0x78)))
+                .bg(rgba(crate::components::modal_scrim(
+                    t,
+                    BRUSH_PICKER_SCRIM_ALPHA,
+                )))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {

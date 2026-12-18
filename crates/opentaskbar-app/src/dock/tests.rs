@@ -438,6 +438,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dcomp/model.rs"),
         include_str!("dcomp/surfaces.rs"),
         include_str!("dcomp/text.rs"),
+        include_str!("dynamic_island/accessible.rs"),
         include_str!("dynamic_island/atmosphere.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("dynamic_island/detail_model.rs"),

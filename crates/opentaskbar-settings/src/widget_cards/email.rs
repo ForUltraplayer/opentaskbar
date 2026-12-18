@@ -1,4 +1,4 @@
-use opentaskbar_design::tokens::TypeRole;
+use opentaskbar_design::tokens::{ModalScrim, TypeRole};
 use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonStyleOverride,
     ButtonVariant as PlainButtonVariant, Typography,
@@ -689,7 +689,10 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(crate::components::modal_scrim(t, 0x99)))
+                .bg(rgba(crate::components::modal_scrim(
+                    t,
+                    ModalScrim::Panel.alpha(),
+                )))
                 .child(modal)
                 .into_any_element(),
         )

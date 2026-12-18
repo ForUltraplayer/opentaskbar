@@ -763,7 +763,10 @@ pub fn clamp_opacity(opacity: f64) -> f64 {
 /// consume the full [`TokenValue`] instead of calling this helper (see
 /// [`TokenValue::gradient_stops`]), and the theme editor should not discard
 /// stops it cannot preview. [`super::tokens::brush_support`] is the per-role
-/// policy for which consumers render a full gradient.
+/// policy for which consumers render a full gradient; today only
+/// `WindowsLogoBrush` does, while the dock pill/chrome, widget chips,
+/// menu/flyout chrome, Settings bridge and palette aliases all take this
+/// representative colour.
 ///
 /// # Transparency policy
 ///
@@ -1547,6 +1550,10 @@ impl ThemeManager {
     }
 
     /// Concentric radius value for a reference radius key (`DockRadius`, `PopupRadius`, …).
+    ///
+    /// This is the uniform representative (top-left corner) consumed by
+    /// Direct2D rounded rectangles. Corner-capable consumers must use
+    /// [`Self::radii`] so an asymmetric token is not silently flattened.
     pub fn radius(key: &str) -> Option<i32> {
         let now = std::time::Instant::now();
         lock().presented(now, |from, to, t| match t {
@@ -1567,6 +1574,11 @@ impl ThemeManager {
     }
 
     /// Full radius hierarchy including the top-corner-only `DockSheenRadius`.
+    ///
+    /// Every corner is preserved for corner-capable geometry (DirectComposition
+    /// rectangle clips). Uniform-radius renderers (Direct2D rounded rectangles)
+    /// take [`Self::radius`] instead; see DESIGN_SYSTEM.md §5 for the capability
+    /// matrix.
     pub fn radii() -> BTreeMap<String, CornerRadius> {
         let now = std::time::Instant::now();
         lock().presented(now, |from, to, t| match t {

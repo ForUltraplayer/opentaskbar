@@ -535,6 +535,8 @@ pub struct DynamicIslandWindow {
     /// Active expanded page/slot transition `(start, direction)`: the detail
     /// card slides in from the navigation direction while fading in.
     pub(crate) detail_transition: Option<(Instant, i32)>,
+    /// MSAA/UIA child elements mirroring the painted controls.
+    pub(crate) accessible: AccessibleElements,
 }
 
 /// A parked details visual must stay parked for the whole morph: `hide()`

@@ -152,19 +152,39 @@ pub fn custom_token_rgba(keys: &[&str]) -> Option<design::tokens::Rgba> {
 
 /// Uniform corner radius (DIP) carried by a theme-pack / editor override token.
 ///
-/// The renderer only supports a uniform radius, so asymmetric corners still
-/// collapse to the top-left value; alias precedence matches [`custom_token_rgba`].
+/// Direct2D rounded rectangles (chip cards, pill fills, icon bubbles) carry one
+/// radius only, so an asymmetric `CornerRadius` collapses to its documented
+/// representative (top-left). Consumers with per-corner geometry -
+/// DirectComposition rectangle clips - must use [`custom_token_corner_radius`]
+/// instead of treating this as fully supported. Alias precedence matches
+/// [`custom_token_rgba`].
 pub fn custom_token_radius(keys: &[&str]) -> Option<f32> {
-    let value = match design::theme::resolve_custom_token_alias(keys)? {
-        design::tokens::TokenValue::CornerRadius(corner) => corner.top_left as f32,
-        design::tokens::TokenValue::Double(value) => value as f32,
-        _ => return None,
-    };
-    (value.is_finite() && value >= 0.0).then_some(value.min(64.0))
+    custom_token_corner_radius(keys)
+        .map(|corner| corner.representative() as f32)
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| value.min(64.0))
+}
+
+/// Full per-corner radius carried by a theme-pack / editor override token.
+///
+/// Only geometry with independent corners (DirectComposition rectangle clips)
+/// can draw this; Direct2D rounded rectangles must use [`custom_token_radius`].
+pub fn custom_token_corner_radius(keys: &[&str]) -> Option<design::tokens::CornerRadius> {
+    match design::theme::resolve_custom_token_alias(keys)? {
+        design::tokens::TokenValue::CornerRadius(corner) => Some(corner),
+        design::tokens::TokenValue::Double(value) if value.is_finite() && value >= 0.0 => {
+            Some(design::tokens::CornerRadius::uniform(value.round() as i32))
+        }
+        _ => None,
+    }
 }
 
 /// Gradient stops for the Start button Windows logo when a theme pack or editor
 /// override defines `WindowsLogoBrush`; `None` keeps the stock sky-to-azure logo.
+///
+/// Only the stops are consumed: the logo paints them through its own fixed
+/// linear diagonal geometry, so a radial brush is linearized and the authored
+/// gradient endpoints/angle are not applied.
 pub fn themed_windows_logo_stops() -> Option<Vec<D2D1_GRADIENT_STOP>> {
     if !design::theme::has_active_theme_customization() {
         return None;

@@ -20,7 +20,45 @@ impl DynamicIslandWindow {
     /// `Ctrl+P` toggles the pin, `Esc` dismisses an overlay / collapses / unpins / closes,
     /// `Tab`/`Shift+Tab` traverses actions/slots, `Enter`/`Space` activates or expands,
     /// `Home`/`End` jumps to first/last page, and plain `Left/Right` pages.
+    ///
+    /// Announces the mirrored accessible element whenever a key changes the page,
+    /// the expanded state or the pin, so a screen reader follows keyboard use of
+    /// the no-activate island.
     pub(crate) fn handle_key(&mut self, vk: u16) {
+        let page = self.current_page;
+        let expanded = self.island.expanded;
+        let pinned = self.pinned;
+        let overlay_button = self.hovered_action;
+        self.handle_key_inner(vk);
+        if self.current_page != page
+            && let Ok(page) = u8::try_from(self.current_page)
+        {
+            self.accessible.announce_focus(
+                self.hwnd as HWND,
+                AccessibleTarget::Header(IslandButton::Dot(page)),
+            );
+        }
+        if self.island.expanded != expanded {
+            self.accessible.announce_focus(
+                self.hwnd as HWND,
+                AccessibleTarget::Header(IslandButton::Expand),
+            );
+        }
+        if self.pinned != pinned {
+            self.accessible.announce_focus(
+                self.hwnd as HWND,
+                AccessibleTarget::Header(IslandButton::Pin),
+            );
+        }
+        if self.hovered_action != overlay_button
+            && let Some(button) = self.hovered_overlay_button()
+        {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::Overlay(button));
+        }
+    }
+
+    fn handle_key_inner(&mut self, vk: u16) {
         if self.clock_note_input_focused {
             if vk == VK_ESCAPE {
                 self.close_clock_notes_drawer();
@@ -190,7 +228,7 @@ impl DynamicIslandWindow {
         }
     }
 
-    pub(crate) fn destroy(self) {
+    pub(crate) fn destroy(mut self) {
         crate::dock::unregister_island_wheel_hwnd(self.hwnd);
         unsafe {
             KillTimer(self.hwnd as HWND, TIMER_TRANSITION);
@@ -204,6 +242,11 @@ impl DynamicIslandWindow {
             KillTimer(self.hwnd as HWND, TIMER_WAVEFORM);
             KillTimer(self.hwnd as HWND, TIMER_ATMOSPHERE);
             set_window_long_ptr(self.hwnd as HWND, GWLP_USERDATA, 0);
+        }
+        // With USERDATA cleared, child teardown notifications can no longer
+        // re-enter the island window procedure with a borrowed state.
+        self.accessible.clear();
+        unsafe {
             DestroyWindow(self.hwnd as HWND);
         }
     }
@@ -407,6 +450,10 @@ pub unsafe extern "system" fn island_wnd_proc(
                 return 0;
             }
             state.handle_char(wparam as u32);
+            0
+        }
+        WM_APP_ISLAND_ACCESSIBLE_INVOKE => {
+            state.invoke_accessible(wparam);
             0
         }
         WM_KILLFOCUS => {

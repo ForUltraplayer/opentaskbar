@@ -95,6 +95,7 @@ thread_local! {
     static PRIVACY_BITS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
+mod accessible;
 mod atmosphere;
 pub(crate) mod card_kit;
 mod detail_model;
@@ -107,6 +108,7 @@ mod strip;
 mod suspension;
 mod tooltip;
 
+pub(crate) use self::accessible::*;
 pub use self::atmosphere::*;
 pub(crate) use self::detail_model::*;
 pub use self::geometry::*;

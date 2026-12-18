@@ -4,6 +4,7 @@
 use crate::*;
 
 use crate::pages::themes::resolved_theme_token_rgba;
+use opentaskbar_design::tokens::ModalScrim;
 use plainui::components::{
     ButtonSize as PlainButtonSize, ButtonStyleOverride, ButtonVariant as PlainButtonVariant,
     IconButton,
@@ -656,7 +657,10 @@ impl SettingsView {
                 .id("theme-studio-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(rgba(crate::components::modal_scrim(t, 0xc0)))
+                .bg(rgba(crate::components::modal_scrim(
+                    t,
+                    ModalScrim::Studio.alpha(),
+                )))
                 .flex()
                 .items_center()
                 .justify_center()

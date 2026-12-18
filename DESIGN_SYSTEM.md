@@ -42,6 +42,7 @@ used as decoration instead of meaning.
 | Window chrome, layout breakpoints | `crates/opentaskbar-settings/src/model/helpers.rs` |
 | Theme packs | `resources/themes/*` |
 | Brush model | `crates/opentaskbar-design/src/brush.rs` |
+| Dock render snapshot (initial setup and live rebuild) | `crates/opentaskbar-app/src/dock/visual.rs` |
 
 ## 3. Typography
 
@@ -123,6 +124,31 @@ dock-widget 12, dock-widget action 5, widget field 7, widget quick action 18), w
 the dock radius clamped to 0..48. A theme pack may supply its own reference values;
 the concentric formula stays authoritative (see `radius.rs`).
 
+Explicit user choices win over theme radius data: `Capsule` / `Squircle` /
+`Subtle` corner styles and an explicit `dock_corner_radius` bypass the theme-pack
+`DockRadius` (the `Theme` style without an explicit radius is the only path that
+reads it).
+
+### Radius capability
+
+A `CornerRadius` token carries four independent corners, and the theme layer
+keeps them: `ThemeManager::radii()` returns the full `CornerRadius`, and
+`DockSheenRadius` is deliberately asymmetric (top corners only).
+
+What can draw them is not uniform:
+
+| Consumer | Capability |
+| --- | --- |
+| DirectComposition rectangle clips | All four corners (X and Y each) |
+| Direct2D rounded rectangles: dock pill fill, widget chip cards, icon bubbles, indicator dots | One radius only |
+| `RadiusManager` concentric derivation | One uniform value per reference key; asymmetry is preserved only for `DockSheenRadius` |
+
+A uniform consumer uses `CornerRadius::representative()` (top-left, the
+historical dock value) and must not claim an asymmetric token is fully drawn.
+The theme format and editor may accept `"x,y"` or four-value radius syntax
+because the data is preserved for corner-capable geometry; this is a data
+capability, not a promise that every renderer draws it.
+
 ## 6. Iconography
 
 - Family: Segoe Fluent Icons (`opentaskbar_design::icons::icon_font_family()`).
@@ -164,8 +190,24 @@ Surface order, from back to front:
 
 Elevation is expressed by surface tint and order first, shadow second. `shadow_lg`
 is reserved for genuinely floating elements (the save pill); ordinary cards have a
-1 DIP border and no shadow. Modal scrims use `modal_scrim` with a per-layer
-alpha: Theme Studio `0xc0`, Brush Picker `0x78`, widget and email editors `0x99`.
+1 DIP border and no shadow.
+
+### Modal layers
+
+A modal keeps three roles separate; they are never the same token:
+
+| Role | Rule |
+| --- | --- |
+| Scrim | `modal_scrim(t, layer)`: the dimming layer between the page and the dialog. Isolates only - never used as the dialog fill or as a text background. |
+| Background material | The dialog's own fill may stay translucent in Glass mode, but the composite of material over scrim must reach at least 0.75 alpha. If it does not, raise the material's alpha - never the scrim's - so the card keeps its hue and the glass look. A modal is never fully transparent, even when the menu/surface token is `None`. |
+| Control ink | Text, icons, carets and focus rings stay opaque. They are never alpha-scaled with the background material or the scrim. |
+
+Per-layer scrim alphas come from `tokens::ModalScrim`: Theme Studio `0xc0`,
+widget and email editors `0x99`, Brush Picker `0x78` (it can open on top of the
+Theme Studio). Each layer's value is fixed, but stacked layers still composite -
+a picker over the studio dims more than either alone. The scrim takes the active
+canvas hue (a neutral black when the glass canvas is transparent); the dialog
+material follows its own surface role.
 
 ## 9. Glass and materials
 
@@ -220,6 +262,23 @@ Colour rules:
   the accent. Graph series and weather colours are data, not status.
 - Accent is one flow: `AccentBrush` is edited in Theme Studio; there is no second
   standalone accent picker writing a different token set.
+
+### Brush capability
+
+Theme data stores complete brushes (solid, linear and radial gradients) for every
+role. What a renderer draws is a separate, explicit policy
+(`tokens::brush_support`):
+
+| Consumer | Support |
+| --- | --- |
+| Dock Windows logo (`WindowsLogoBrush`, Direct2D gradient brush) | Every stop; logo geometry fixed (linear diagonal), so a radial brush is linearized and authored endpoints/angle are not applied |
+| Dock pill/chrome, widget chips, menu/flyout/popup chrome, Settings `UiTheme`/PlainUI bridge, palette aliases | Representative colour: the first authored stop (`theme::token_rgba`) |
+| Theme editor previews | Every stored stop colour as a gradient swatch (the picker also keeps the linear angle); radial geometry is not kept |
+
+The representative colour is a documented, lossy fallback - not an average, a
+midpoint sample or an alpha blend. Stops are never discarded when a role is
+edited or saved: a role that only paints one colour still keeps the authored
+gradient for a later gradient-capable consumer.
 
 ## 11. Interaction states
 
