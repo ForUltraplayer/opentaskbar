@@ -288,11 +288,12 @@ pub fn verify_restored_with(
             unsafe {
                 ShowWindow(secondary.hwnd as HWND, SW_SHOW);
             }
-            secondaries_ok &= unsafe { IsWindowVisible(secondary.hwnd as HWND) != 0 };
+            // Visible and actually on its monitor, not merely WS_VISIBLE.
+            secondaries_ok &= native_tray::tray_is_presented(&secondary);
         }
-        // SAFETY: checking the windows we just revealed (reference IsNativeTaskbarVisible).
-        let visible =
-            tray.is_valid_primary() && secondaries_ok && unsafe { IsWindowVisible(tray_hwnd) != 0 };
+        // SAFETY: checking the window we just revealed; `tray_is_presented`
+        // also rejects a cloaked or off-monitor taskbar.
+        let visible = secondaries_ok && native_tray::tray_is_presented(&tray);
         let (next, verified) = restore_observation(visible, consecutive);
         consecutive = next;
         if verified {

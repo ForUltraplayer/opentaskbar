@@ -9,10 +9,14 @@
 //! this module only *finds and leases* windows, it never creates one.
 #![allow(clippy::borrow_as_ptr)] // windows-rs out-params intentionally take `&mut`/`&` receivers
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
+    EnumWindows, FindWindowExW, GetClassNameW, GetShellWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible,
 };
 
 const TRAY_WINDOW_CLASS: &str = "Shell_TrayWnd";
@@ -103,6 +107,54 @@ impl TaskbarLease {
             pid,
         };
         lease.is_valid().then_some(lease)
+    }
+}
+
+/// Whether a leased tray is actually presented to the user.
+///
+/// `IsWindowVisible` alone reports a taskbar that is DWM-cloaked (fullscreen
+/// app, virtual desktop) or parked off its monitor as restored. Restore
+/// verification uses this stronger observation so a visible-but-unusable
+/// taskbar never authorizes deleting the journal or disarming the watchdog.
+pub fn tray_is_presented(lease: &TaskbarLease) -> bool {
+    if !lease.is_valid() {
+        return false;
+    }
+    let hwnd = lease.hwnd as HWND;
+    let mut rect = RECT::default();
+    let mut cloaked = 0u32;
+    // SAFETY: the lease was just revalidated; each call only writes to local values.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || GetWindowRect(hwnd, &raw mut rect) == 0 {
+            return false;
+        }
+        let cloak_query = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        );
+        if cloak_query == 0 && cloaked != 0 {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if monitor.is_null() {
+            return false;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &raw mut info) == 0 {
+            return false;
+        }
+        let bounds = info.rcMonitor;
+        // A non-empty rect must still intersect the display it belongs to:
+        // Explorer sometimes parks a hidden tray outside every monitor.
+        rect.right > rect.left
+            && rect.bottom > rect.top
+            && rect.right > bounds.left
+            && rect.left < bounds.right
+            && rect.bottom > bounds.top
+            && rect.top < bounds.bottom
     }
 }
 

@@ -117,11 +117,7 @@ fn native_taskbar_is_visible() -> bool {
     let Some(tray) = native_tray::try_acquire() else {
         return false;
     };
-    if !tray.is_valid_primary() {
-        return false;
-    }
-    // SAFETY: lease-validated Explorer taskbar.
-    if unsafe { IsWindowVisible(tray.hwnd as HWND) } == 0 {
+    if !native_tray::tray_is_presented(&tray) {
         return false;
     }
     if !has_secondary_trays() {
@@ -129,7 +125,7 @@ fn native_taskbar_is_visible() -> bool {
     }
     native_tray::find_secondary_leases()
         .iter()
-        .all(|lease| !lease.is_valid() || unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0)
+        .all(|lease| !lease.is_valid() || native_tray::tray_is_presented(lease))
 }
 
 /// Journal + live shell state, applying stale-journal detection. This replaces
@@ -538,9 +534,11 @@ pub fn restore_from_journal() {
         }
     };
     opentaskbar_core::shell_result!("Restore", "Journal", true, verified, ms = 0);
-    if verified {
-        log_work_area_after_restore(prev);
-    }
+    // Always publish the post-restore numbers: a verified restore can still be
+    // followed by a wrong work area, and the old verified-only log made that
+    // look healthy. This stays diagnostic - other AppBars may legitimately
+    // reserve space, so it cannot be the success gate.
+    log_work_area_after_restore(prev);
     LAST_RESTORE_VERIFIED.store(verified, Ordering::SeqCst);
     // Never publish a clean-exit authorization here: a live "Restore taskbar"
     // action uses this same function, and must leave the watchdog armed. Only
@@ -620,13 +618,19 @@ fn log_work_area_after_restore(restored_state: u32) {
         own
     };
     let extra = (reserved - expected).max(0);
+    let presented = native_tray::find().is_some_and(|lease| native_tray::tray_is_presented(&lease));
     opentaskbar_core::shell_event!(
         "WorkAreaAfterRestore",
         edge = edge,
         reserved = reserved,
         taskbar = own,
         extra = extra,
-        state = restored_state
+        state = restored_state,
+        rect = format!(
+            "{},{},{},{}",
+            taskbar.left, taskbar.top, taskbar.right, taskbar.bottom
+        ),
+        presented = presented
     );
     if extra > 2 {
         log::warn(format!(
