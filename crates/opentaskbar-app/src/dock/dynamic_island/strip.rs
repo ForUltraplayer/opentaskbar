@@ -94,6 +94,27 @@ pub fn island_button_click_action(button: IslandButton) -> IslandClickAction {
     }
 }
 
+impl DynamicIslandWindow {
+    /// Dispatches one header control activation, shared by pointer clicks and the
+    /// accessible child buttons so both always run the same action table.
+    pub(crate) fn activate_island_button(&mut self, button: IslandButton) {
+        match island_button_click_action(button) {
+            IslandClickAction::PrevPage => self.move_page(-1),
+            IslandClickAction::NextPage => self.move_page(1),
+            IslandClickAction::GoToPage(page) => {
+                if page != self.current_page {
+                    self.set_current_page(page, true);
+                }
+            }
+            IslandClickAction::ToggleDetails => {
+                let expanded = self.island.expanded;
+                self.set_expanded(!expanded);
+            }
+            IslandClickAction::TogglePin => self.toggle_pin(),
+        }
+    }
+}
+
 /// Widest Strip pill for a monitor of `monitor_dips` width.
 pub fn strip_max_width_dips(monitor_dips: f32) -> f32 {
     let monitor = if monitor_dips.is_finite() && monitor_dips > 0.0 {

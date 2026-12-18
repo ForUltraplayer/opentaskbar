@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use opentaskbar_core::json::object_get_ci;
 use opentaskbar_core::settings::AppTheme;
 use serde_json::{Map, Value};
 
@@ -19,6 +20,122 @@ const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
 const MAX_TOKENS: usize = 256;
 pub const MAX_DIMENSION: f64 = 2048.0;
 const MAX_FONT_FAMILY: usize = 128;
+
+/// Manifest schema version understood by this build. A manifest without a
+/// `Version` field is version 1, so every pack written before the field
+/// existed keeps loading unchanged.
+pub const MANIFEST_VERSION: u32 = 1;
+/// Newest manifest `Version` this build applies. A newer pack is rejected as
+/// a whole instead of being partially applied with the fields we happen to
+/// understand.
+pub const MAX_SUPPORTED_MANIFEST_VERSION: u32 = MANIFEST_VERSION;
+
+/// Top-level keys modeled in `widgets/pack.json`.
+pub(crate) const WIDGET_PACK_FIELDS: &[&str] = &["name", "tokens", "dark", "light", "version"];
+
+/// Logs a diagnostic at most once per distinct message per process. The
+/// remembered set is capped so a stream of changing messages stays bounded.
+pub(crate) fn warn_once(message: &str) {
+    use std::collections::BTreeSet;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::sync::Mutex;
+
+    const MAX_REMEMBERED: usize = 128;
+
+    static SEEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+    let mut hasher = DefaultHasher::new();
+    message.hash(&mut hasher);
+    let fingerprint = hasher.finish();
+    {
+        let mut seen = SEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen.len() >= MAX_REMEMBERED || !seen.insert(fingerprint) {
+            return;
+        }
+    }
+    opentaskbar_core::log::warn(message);
+}
+
+/// Applies the shared manifest compatibility policy to a parsed theme or
+/// widget manifest and returns its schema version.
+///
+/// - A missing `Version` means version 1, so existing packs keep working.
+/// - `Version` is normalized to its major integer: `2`, `2.0` and `"2.0"` are
+///   all major 2. A major newer than [`MAX_SUPPORTED_MANIFEST_VERSION`] is
+///   rejected instead of being partially applied.
+/// - Values without a numeric major, and version 0, are reported once and
+///   treated as version 1 rather than rejecting a previously working pack.
+/// - Unknown top-level fields are kept (forward compatibility) but reported
+///   once to the diagnostic log.
+pub(crate) fn check_manifest_compatibility(
+    value: &Value,
+    label: &str,
+    known_fields: &[&str],
+) -> Result<u32, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{label} must contain a JSON object."))?;
+    let version = match object_get_ci(object, "version") {
+        None => u64::from(MANIFEST_VERSION),
+        Some(raw) => {
+            if let Some(version) = major_version(raw) {
+                version
+            } else {
+                warn_once(&format!(
+                    "{label}: Version {raw} has no numeric major; treating it as {MANIFEST_VERSION}."
+                ));
+                u64::from(MANIFEST_VERSION)
+            }
+        }
+    };
+    let version = if version == 0 {
+        warn_once(&format!(
+            "{label}: Version 0 is not meaningful; treating it as {MANIFEST_VERSION}."
+        ));
+        u64::from(MANIFEST_VERSION)
+    } else {
+        version
+    };
+    if version > u64::from(MAX_SUPPORTED_MANIFEST_VERSION) {
+        let error = format!(
+            "{label}: Version {version} is newer than this build supports (up to \
+             {MAX_SUPPORTED_MANIFEST_VERSION}); update OpenTaskbar or use an older pack."
+        );
+        warn_once(&error);
+        return Err(error);
+    }
+    for key in object.keys() {
+        if !known_fields
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(key))
+        {
+            warn_once(&format!(
+                "{label}: ignoring unrecognized field '{key}' (kept on save)."
+            ));
+        }
+    }
+    // The gate above proves the value fits in `u32`.
+    Ok(u32::try_from(version).unwrap_or(MAX_SUPPORTED_MANIFEST_VERSION))
+}
+
+/// Major component of a manifest `Version`. JSON numbers (`2`, `2.0`) and
+/// strings (`"2"`, `"2.0"`, `"2.1.3"`) are normalized to the integer before
+/// the first `.`; anything else has no numeric major.
+fn major_version(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => {
+            if let Some(version) = number.as_u64() {
+                return Some(version);
+            }
+            let version = number.as_f64()?;
+            (version.is_finite() && version >= 0.0).then(|| version.trunc() as u64)
+        }
+        Value::String(text) => text.trim().split('.').next()?.trim().parse().ok(),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct WidgetPackManifest {
@@ -49,16 +166,15 @@ impl WidgetPackManifest {
         let Some(object) = value.as_object() else {
             return Err("widget pack manifest must be an object".into());
         };
+        check_manifest_compatibility(value, "widgets/pack.json", WIDGET_PACK_FIELDS)?;
         let map = |key: &str| -> BTreeMap<String, Value> {
-            object
-                .get(key)
+            object_get_ci(object, key)
                 .and_then(Value::as_object)
                 .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default()
         };
         Ok(Self {
-            name: object
-                .get("name")
+            name: object_get_ci(object, "name")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             tokens: map("tokens"),
@@ -90,6 +206,27 @@ impl WidgetPackManifest {
 pub struct WidgetTokenResolution {
     pub tokens: TokenMap,
     pub problems: Vec<String>,
+}
+
+impl WidgetTokenResolution {
+    /// Maximum number of problem lines written per resolution; the rest are
+    /// summarized so a pack with hundreds of bad keys stays bounded.
+    const MAX_REPORTED: usize = 8;
+
+    /// Publishes the problems to the diagnostic log. Unknown keys are still
+    /// rejected (never applied); this only makes the rejection visible instead
+    /// of silently dropping it at the runtime bridge.
+    pub fn report_problems(&self, context: &str) {
+        for problem in self.problems.iter().take(Self::MAX_REPORTED) {
+            warn_once(&format!("{context}: {problem}"));
+        }
+        if self.problems.len() > Self::MAX_REPORTED {
+            warn_once(&format!(
+                "{context}: {} more token problem(s) not shown.",
+                self.problems.len() - Self::MAX_REPORTED
+            ));
+        }
+    }
 }
 
 impl WidgetPackManifest {

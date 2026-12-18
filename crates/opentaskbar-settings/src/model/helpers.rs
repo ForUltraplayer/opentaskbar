@@ -966,6 +966,39 @@ pub(crate) struct SettingsScrollDrag {
     pub start_offset: f32,
 }
 
+/// Presentation a cached PlainUI text input was last configured with.
+///
+/// `TextInputState` keeps its style, placeholder, masking and accessible name
+/// in private fields, so the cache compares the complete resolved
+/// [`plainui::theme::Theme`] (it derives `PartialEq`) together with the
+/// placeholder and masking instead of a hand-picked subset of tokens.
+#[derive(Clone, PartialEq)]
+pub(crate) struct PlainInputSpec {
+    pub(crate) placeholder: String,
+    pub(crate) password: bool,
+    pub(crate) theme: plainui::theme::Theme,
+}
+
+impl PlainInputSpec {
+    pub(crate) fn new(
+        placeholder: &str,
+        password: bool,
+        theme: plainui::theme::Theme,
+    ) -> PlainInputSpec {
+        PlainInputSpec {
+            placeholder: placeholder.to_owned(),
+            password,
+            theme,
+        }
+    }
+}
+
+/// Cached PlainUI input entity together with the presentation it renders with.
+pub(crate) struct PlainInput {
+    pub(crate) entity: gpui::Entity<plainui::components::TextInputState>,
+    pub(crate) spec: PlainInputSpec,
+}
+
 pub struct SettingsView {
     pub page: SettingsPage,
     pub(crate) selected_account_provider: &'static str,
@@ -979,6 +1012,7 @@ pub struct SettingsView {
     pub(crate) theme_studio_open: bool,
     pub(crate) theme_studio_focus: FocusHandle,
     pub(crate) theme_studio_scroll: ScrollHandle,
+    /// Draft baseline for the open Theme Studio session; closing the studio restores it.
     pub(crate) theme_prev_snapshot: Option<DockSettings>,
     /// Tracks floating Save/Cancel pill visibility transitions for enter/exit animation.
     pub(crate) save_bar_visible: bool,
@@ -991,8 +1025,7 @@ pub struct SettingsView {
     /// One stable focus handle per rendered toggle switch, keyed by element id, so
     /// Tab order and keyboard focus survive re-renders of the `&self` page builders.
     pub(crate) switch_focus: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
-    pub(crate) plain_inputs:
-        std::cell::RefCell<HashMap<String, gpui::Entity<plainui::components::TextInputState>>>,
+    pub(crate) plain_inputs: std::cell::RefCell<HashMap<String, PlainInput>>,
     pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
     /// rendered caret in agreement even for non-ASCII (e.g. Turkish) text.
@@ -1022,8 +1055,6 @@ pub struct SettingsView {
     pub custom_theme_name: String,
     pub custom_theme_name_selection: Range<usize>,
     pub custom_theme_name_focus: FocusHandle,
-    /// Collapsible advanced token inspector in Theme Studio.
-    pub advanced_tokens_open: bool,
     /// Per-provider API key/token and widget input buffers & focus handles (secrets are masked
     /// in UI and never persisted to settings.json — written only to Windows DPAPI and cleared).
     pub widget_input_buffers: HashMap<&'static str, String>,
@@ -1195,7 +1226,6 @@ pub struct SettingsView {
     /// picker so background country-list refreshes never flip the displayed country
     /// mid-session (never persisted to `settings.prayer_country` without user action).
     pub prayer_default_country: Option<String>,
-    pub theme_category: usize,
     pub token_name: String,
     pub token_apply_status: String,
     // Shared Figma-style color & gradient brush picker modal state.
@@ -1219,6 +1249,8 @@ pub struct SettingsView {
     pub brush_stops: Vec<opentaskbar_design::tokens::Rgba>,
     pub brush_selected_stop: usize,
     pub brush_hex: String,
+    /// UTF-16 caret/selection of the HEX field, edited by the shared text primitives.
+    pub brush_hex_selection: Range<usize>,
     /// Clear Crystal optical glass host (`topmost = false`) underneath GPUI's DComp swapchain.
     pub spatial_glass: Option<SpatialGlassHost>,
     pub last_glass_hwnd_state: Option<(bool, bool, bool)>,
@@ -1243,12 +1275,11 @@ pub struct DisabledHintState<'a> {
     pub(crate) active_hint: Option<&'a str>,
 }
 
-/// One channel of the brush colour driven by a picker bar.
+/// One channel of the brush colour driven by a picker bar. Saturation and
+/// value are edited on the 2D SV field, not on a separate bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrushComponent {
     Hue,
-    Saturation,
-    Value,
     Alpha,
 }
 

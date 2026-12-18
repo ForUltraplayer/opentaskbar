@@ -872,7 +872,9 @@ impl IslandCardState<'_> {
             );
         }
         match scene {
-            Some(scene) => self.render_sky(scene, false),
+            Some(scene) => {
+                self.render_sky(scene, false);
+            }
             None if self.sky_key.take().is_some() => {
                 self.visuals.sky.set_content(None);
                 self.visuals.sky.hide();
@@ -901,16 +903,17 @@ impl IslandCardState<'_> {
     }
 
     /// Draws the sky when its inputs changed, or always for a new animation frame.
-    fn render_sky(&mut self, scene: AtmosphereScene, next_frame: bool) {
+    /// Returns whether the surface was actually redrawn.
+    fn render_sky(&mut self, scene: AtmosphereScene, next_frame: bool) -> bool {
         let (w, h) = self.size_px();
         let dark_family =
             self.is_dark || self.settings.dynamic_island_background == SurfaceBackground::TrueBlack;
         let key = (scene, w, h, dark_family);
         if !next_frame && self.sky_key == Some(key) {
-            return;
+            return false;
         }
         let Some(dcomp) = self.dcomp.as_ref() else {
-            return;
+            return false;
         };
         let inset = self.clip_inset_px();
         let radius_px = (FLOATING_EXPANDED_RADIUS_DIPS * self.dpi - inset).max(0.0);
@@ -935,7 +938,9 @@ impl IslandCardState<'_> {
             self.visuals.sky.set_opacity(1.0);
             self.visuals.sky.set_transform(1.0, 1.0, 0.0, 0.0);
             self.sky_key = Some(key);
+            return true;
         }
+        false
     }
 
     /// One `TIMER_SKY` frame.
@@ -944,8 +949,9 @@ impl IslandCardState<'_> {
             return;
         };
         self.sky.step(scene, self.width_dips, self.height_dips);
-        self.render_sky(scene, true);
-        if let Some(dcomp) = self.dcomp.as_mut() {
+        if self.render_sky(scene, true)
+            && let Some(dcomp) = self.dcomp.as_mut()
+        {
             // The surface is redrawn in place, which no node setter reports as a change.
             dcomp.commit();
         }
@@ -2252,13 +2258,18 @@ impl IslandCardState<'_> {
             self.hover_left_since = None;
             return;
         }
+        let buttons = mouse_buttons_mask();
+        let newly_pressed = buttons & !self.prev_buttons_mask;
+        self.prev_buttons_mask = buttons;
+        // Without a new press, a file drag or a hover grace period there is
+        // nothing this poll could act on: skip the Win32 geometry queries.
+        if newly_pressed == 0 && self.canonical() != "filedrop" && self.hover_anchor.is_none() {
+            return;
+        }
         let mut pt = POINT::default();
         let mut rc = RECT::default();
         let have_geom =
             unsafe { GetCursorPos(&raw mut pt) != 0 && GetWindowRect(self.hwnd, &raw mut rc) != 0 };
-        let buttons = mouse_buttons_mask();
-        let newly_pressed = buttons & !self.prev_buttons_mask;
-        self.prev_buttons_mask = buttons;
         if !have_geom {
             return;
         }

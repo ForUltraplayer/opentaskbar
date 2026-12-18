@@ -66,6 +66,11 @@ const MENU_GROUP_EDIT_MAX: u32 = 5999;
 const MENU_PROFILE_APPLY_BASE: u32 = 6000;
 const MENU_PROFILE_APPLY_MAX: u32 = 6199;
 const MENU_PROFILE_SAVE_NEW: u32 = 6201;
+const MENU_PROFILE_DELETE_BASE: u32 = 6500;
+const MENU_PROFILE_DELETE_MAX: u32 = 6699;
+/// Profiles listed per submenu: one slot per id in the apply range. Longer lists keep the
+/// first 200 profiles; the rest stay stored but are not shown.
+const MENU_PROFILE_LIMIT: usize = (MENU_PROFILE_APPLY_MAX - MENU_PROFILE_APPLY_BASE + 1) as usize;
 const MENU_STACK_ADD_DOWNLOADS: u32 = 6301;
 const MENU_STACK_ADD_DESKTOP: u32 = 6302;
 const MENU_STACK_ADD_DOCUMENTS: u32 = 6303;
@@ -154,7 +159,7 @@ const MENU_ISLAND_DISPLAY_MAX: u32 = 5299;
 /// Group member tile right-click menu (group flyout).
 const GROUP_MEMBER_MENU_REMOVE: u32 = 4200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetContextAction {
     None,
     OpenSettings,
@@ -387,12 +392,18 @@ pub fn show_widget_context_menu(
     map_widget_context_action(chosen)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContextAction {
     None,
     Search,
     ApplyProfile(usize),
     SaveNewProfile,
+    /// Deletes the profile named `name`; `index` is only the menu-time position and is
+    /// re-verified against the name before anything is removed.
+    DeleteProfile {
+        index: usize,
+        name: String,
+    },
     AddStack(&'static str),
     AddCustomFolderStack,
     RemoveStack(usize),
@@ -429,7 +440,7 @@ pub enum ContextAction {
     Exit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppContextAction {
     None,
     Open,
@@ -475,6 +486,9 @@ fn map_context_action(id: u32) -> ContextAction {
             ContextAction::ApplyProfile((id - MENU_PROFILE_APPLY_BASE) as usize)
         }
         MENU_PROFILE_SAVE_NEW => ContextAction::SaveNewProfile,
+        // Profile deletion carries the profile name, which this id-only mapper does not
+        // know; `show_dock_context_menu_with_entries` resolves it from the displayed snapshot.
+        MENU_PROFILE_DELETE_BASE..=MENU_PROFILE_DELETE_MAX => ContextAction::None,
         MENU_STACK_ADD_DOWNLOADS => ContextAction::AddStack("Downloads"),
         MENU_STACK_ADD_DESKTOP => ContextAction::AddStack("Desktop"),
         MENU_STACK_ADD_DOCUMENTS => ContextAction::AddStack("Documents"),
@@ -519,8 +533,8 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
     let mut profile_items: Vec<MenuEntry> = settings
         .profiles
         .iter()
+        .take(MENU_PROFILE_LIMIT)
         .enumerate()
-        .take(20)
         .map(|(i, p)| {
             let active = settings
                 .active_profile
@@ -550,6 +564,33 @@ fn build_dock_menu_entries(settings: &DockSettings, extra: Vec<MenuEntry>) -> Ve
         MenuIcon::Plus,
         loc::t("ProfileNew"),
     ));
+    if !settings.profiles.is_empty() {
+        let delete_items = settings
+            .profiles
+            .iter()
+            .take(MENU_PROFILE_LIMIT)
+            .enumerate()
+            .map(|(i, p)| {
+                let active = settings
+                    .active_profile
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&p.name));
+                MenuEntry::Item {
+                    id: MENU_PROFILE_DELETE_BASE + i as u32,
+                    icon: MenuIcon::Trash,
+                    image: None,
+                    label: p.name.clone(),
+                    shortcut: active.then(|| loc::t("Active")),
+                    destructive: true,
+                }
+            })
+            .collect();
+        profile_items.push(MenuEntry::submenu(
+            MenuIcon::Trash,
+            loc::t("ProfileDelete"),
+            delete_items,
+        ));
+    }
 
     let mut stack_items: Vec<MenuEntry> = settings
         .stack_folders
@@ -817,6 +858,14 @@ pub fn show_dock_context_menu_with_entries(
     anchor: Option<crate::menu::MenuAnchor>,
 ) -> (u32, ContextAction) {
     let entries = build_dock_menu_entries(settings, extra);
+    // The modal menu pumps messages, so a reload can change `settings.profiles`
+    // before it returns. Snapshot the names the delete submenu displays first.
+    let delete_names: Vec<String> = settings
+        .profiles
+        .iter()
+        .take(MENU_PROFILE_LIMIT)
+        .map(|profile| profile.name.clone())
+        .collect();
     let chosen = menu::show_popup_menu_with_anchor(
         hwnd,
         is_dark,
@@ -825,7 +874,24 @@ pub fn show_dock_context_menu_with_entries(
         anchor,
     )
     .unwrap_or(0);
-    (chosen, map_context_action(chosen))
+    let action =
+        profile_delete_action(chosen, &delete_names).unwrap_or_else(|| map_context_action(chosen));
+    (chosen, action)
+}
+
+/// Resolves a profile-delete menu id against the names the delete submenu displayed
+/// (snapshotted before the modal). A reload during the menu can therefore only make the
+/// action fail safely as `NotFound`, never delete a shifted neighbour; the confirmation
+/// dialog's reload is covered by `remove_profile`'s name re-resolution.
+fn profile_delete_action(id: u32, names: &[String]) -> Option<ContextAction> {
+    let index = id.checked_sub(MENU_PROFILE_DELETE_BASE)? as usize;
+    if index > (MENU_PROFILE_DELETE_MAX - MENU_PROFILE_DELETE_BASE) as usize {
+        return None;
+    }
+    names.get(index).map(|name| ContextAction::DeleteProfile {
+        index,
+        name: name.clone(),
+    })
 }
 
 /// Outcome of [`show_app_jump_list_menu`].

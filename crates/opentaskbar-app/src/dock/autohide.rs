@@ -1,6 +1,7 @@
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::fn_params_excessive_bools)]
+use crate::dock::flyouts::hide_dock_tooltip;
 use crate::dock::*;
 
 use opentaskbar_ui::motion::{Curve, MotionChannel};
@@ -737,6 +738,9 @@ impl DockState {
             }
         }
         self.sync_window_input_and_visibility();
+        // A theme change while tucked deferred its repaint, and this settle
+        // path never requests a producer frame on its own.
+        self.sync_deferred_theme_repaint();
         if !self.is_suspended() {
             // One final static frame: pixel-snapped rest offsets, the settled
             // opacity, and a fresh input region. No producer frame follows it.
@@ -878,6 +882,9 @@ impl DockState {
         // Back on screen (revealed, or the fullscreen app left this monitor): give
         // the first visible frame fresh widget content and resume their animation.
         self.resume_widgets_if_unparked();
+        // A theme change while hidden defers its final repaint; the reveal above
+        // may have just opened the animation gate without requesting a frame.
+        self.sync_deferred_theme_repaint();
         // 200 ms revealed guard: catches missed WM_MOUSELEAVE and foreground shifts.
         // A dock revealed over a fullscreen app with auto-hide `Disabled` also
         // arms, so the guard re-hides it once Start closes and the grace expires.
@@ -1005,6 +1012,7 @@ impl DockState {
         self.pressed_tray_pin = None;
         self.pressed_bin = false;
         self.hide_preview_now();
+        hide_dock_tooltip(hwnd as usize);
         self.disarm_hover_intent();
         self.hover_flyout_pending = None;
         self.tracking_mouse = false;

@@ -136,8 +136,71 @@ pub fn searchable_row(
         accent,
         SEARCH_ROW_H_PX,
         10.0,
+        plainui::accessibility::SemanticRole::ListItem,
         Some(close),
     )
+}
+
+/// Caret built at layout time: the render pass has no `Window`, so the blink
+/// state can only be resolved from the live focus when the element is laid out.
+struct FocusCaret {
+    id: SharedString,
+    focus: FocusHandle,
+    color: u32,
+}
+
+impl gpui::Element for FocusCaret {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, AnyElement) {
+        let mut caret = opentaskbar_ui::text_input::blinking_caret(
+            self.id.clone(),
+            self.color,
+            self.focus.is_focused(window),
+        );
+        let layout = caret.request_layout(window, cx);
+        (layout, caret)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        child: &mut AnyElement,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: gpui::Bounds<gpui::Pixels>,
+        child: &mut AnyElement,
+        _prepaint: &mut (),
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        child.paint(window, cx);
+    }
 }
 
 /// Dropdown with a text field pinned above the option list. Filtering is pure
@@ -152,10 +215,39 @@ pub fn searchable_dropdown(
     focus: &FocusHandle,
     options: &[DropdownOption],
     placeholder: impl Into<SharedString>,
+    empty_message: impl Into<SharedString>,
+    handlers: SearchableDropdownHandlers,
+) -> Div {
+    searchable_dropdown_with_state(
+        id,
+        theme,
+        open,
+        true,
+        state,
+        focus,
+        options,
+        placeholder,
+        empty_message,
+        handlers,
+    )
+}
+
+/// [`searchable_dropdown`] with an explicit enabled state for dependent rows.
+#[allow(clippy::too_many_arguments)]
+pub fn searchable_dropdown_with_state(
+    id: impl Into<SharedString>,
+    theme: &UiTheme,
+    open: bool,
+    enabled: bool,
+    state: &SearchableDropdownState,
+    focus: &FocusHandle,
+    options: &[DropdownOption],
+    placeholder: impl Into<SharedString>,
     _empty_message: impl Into<SharedString>,
     handlers: SearchableDropdownHandlers,
 ) -> Div {
     let id: SharedString = id.into();
+    let open = open && enabled;
     let placeholder: SharedString = placeholder.into();
     let SearchableDropdownHandlers {
         on_toggle,
@@ -227,6 +319,7 @@ pub fn searchable_dropdown(
         trigger_id,
         open,
         false,
+        enabled,
         current_label,
         on_toggle,
         move || {
@@ -237,7 +330,7 @@ pub fn searchable_dropdown(
                 .style(
                     Style::new()
                         .min_w(CONTROL_RAIL_WIDTH)
-                        .h(32.0)
+                        .h(CONTROL_HEIGHT)
                         .px(11.0)
                         .py(0.0)
                         .rounded(CONTROL_RADIUS)
@@ -352,11 +445,11 @@ pub fn searchable_dropdown(
                 }
             };
 
-        let caret = opentaskbar_ui::text_input::blinking_caret(
-            SharedString::from(format!("sdd-caret-{id}")),
-            theme.text_primary,
-            true,
-        );
+        let caret = FocusCaret {
+            id: SharedString::from(format!("sdd-caret-{id}")),
+            focus: focus.clone(),
+            color: theme.text_primary,
+        };
         let mut input_info = plainui::accessibility::AccessibilityInfo::for_role(
             plainui::accessibility::SemanticRole::TextInput,
         );
@@ -394,7 +487,7 @@ pub fn searchable_dropdown(
 
         let menu_base = div()
             .relative()
-            .w(px(240.0))
+            .w(px(super::dropdown::MENU_WIDTH))
             // Fixed viewport: only the virtualized slice exists in the tree.
             .h(px(SEARCH_MENU_H))
             .overflow_hidden()
@@ -507,7 +600,7 @@ pub fn searchable_dropdown(
                     .bg(rgba(theme.scrollbar_thumb)),
             );
         }
-        wrap = wrap.child(dropdown_popover(menu_list, 32.0));
+        wrap = wrap.child(dropdown_popover(menu_list, CONTROL_HEIGHT));
     }
 
     wrap

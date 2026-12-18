@@ -4,6 +4,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::wireless_battery::*;
+use std::sync::atomic::AtomicUsize;
 
 pub struct Budget {
     pub(crate) deadline: Instant,
@@ -820,6 +821,75 @@ pub fn claim_epoch() -> u64 {
     start.elapsed().as_millis().min(u128::from(u64::MAX - 1)) as u64 + 1
 }
 
+/// Hard cap on probe threads alive at once, independent of per-source claims.
+/// A wedged provider's claim is reclaimed after [`STUCK_CLAIM_MS`] while its
+/// thread may still be inside a non-cancellable OS call, so claims alone do not
+/// bound threads; every live thread holds HID/WinRT objects and a COM apartment.
+/// One full poll of every source fits, plus headroom for a few abandoned threads.
+const MAX_ABANDONED_PROBE_THREADS: usize = 4;
+const MAX_LIVE_PROBE_THREADS: usize = ALL_SOURCES.len() + MAX_ABANDONED_PROBE_THREADS;
+
+/// Threads that hold a [`LiveProbeGuard`] and have not exited yet. Unlike
+/// [`SOURCE_IN_FLIGHT`], this is never reclaimed: a wedged thread keeps its slot
+/// until it really exits, so it is a true live-thread bound.
+static LIVE_PROBE_THREADS: AtomicUsize = AtomicUsize::new(0);
+/// Spawns refused because [`LIVE_PROBE_THREADS`] was at the hard cap (diagnostics).
+static PROBE_LIMIT_HITS: AtomicU64 = AtomicU64::new(0);
+/// Probes still running after the grace window whose `JoinHandle` was detached
+/// (diagnostics). They keep counting as live until they really exit.
+static PROBES_ABANDONED: AtomicU64 = AtomicU64::new(0);
+
+/// One live probe thread slot, released on drop (normal exit, panic or a failed
+/// spawn). Spawned probes hold it until the thread really exits.
+struct LiveProbeGuard;
+
+impl LiveProbeGuard {
+    fn try_acquire() -> Option<Self> {
+        LIVE_PROBE_THREADS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+                (live < MAX_LIVE_PROBE_THREADS).then_some(live + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for LiveProbeGuard {
+    fn drop(&mut self) {
+        LIVE_PROBE_THREADS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Probe worker diagnostics: `(live_threads, hard_limit_refusals, abandoned_threads)`.
+/// Abandoned threads are wedged providers whose claim was reclaimed but that never
+/// exited; they stay counted in `live_threads` until they really return.
+pub fn probe_thread_diagnostics() -> (usize, u64, u64) {
+    (
+        LIVE_PROBE_THREADS.load(Ordering::Relaxed),
+        PROBE_LIMIT_HITS.load(Ordering::Relaxed),
+        PROBES_ABANDONED.load(Ordering::Relaxed),
+    )
+}
+
+/// Logs the first few lifecycle anomalies and then powers of two so a wedged
+/// device cannot flood the log while still leaving a trail of how many occurred.
+fn note_probe_thread_event(counter: &AtomicU64, event: &str, source: BatterySource) {
+    let total = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    if total <= 4 || total.is_power_of_two() {
+        opentaskbar_core::log::event(
+            event,
+            &[
+                ("source", format!("{source:?}")),
+                ("total", total.to_string()),
+                (
+                    "live",
+                    LIVE_PROBE_THREADS.load(Ordering::Relaxed).to_string(),
+                ),
+            ],
+        );
+    }
+}
+
 /// Counts probe threads that have not exited yet; replaces sleep-polling `is_finished`.
 #[derive(Default)]
 pub struct ProbeCompletion {
@@ -937,6 +1007,13 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
         let Some(in_flight_guard) = try_claim_source(source) else {
             continue;
         };
+        let Some(live) = LiveProbeGuard::try_acquire() else {
+            // The hard thread bound is reached (wedged probes whose claim was
+            // reclaimed are still alive): skip this source instead of stacking
+            // another thread on top. `in_flight_guard` releases the claim.
+            note_probe_thread_event(&PROBE_LIMIT_HITS, "WirelessProbeLimit", source);
+            continue;
+        };
         let sender = sender.clone();
         let devices = Arc::clone(&devices);
         let policy = Arc::clone(&policy);
@@ -947,8 +1024,9 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
         if let Ok(handle) = std::thread::Builder::new()
             .name(format!("ot-wb-{source:?}"))
             .spawn(move || {
-                // Dropped last (declared first): the source claim is released before the
-                // coordinator is told this probe exited, so a claim outlives its probe.
+                // Drop order (reverse declaration): source claim, then the coordinator
+                // notification, then the live-thread slot, so a claim outlives its probe.
+                let _live = live;
                 let _done = done;
                 let _in_flight_guard = in_flight_guard;
                 let emit = |item: WirelessReading| {
@@ -963,7 +1041,7 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
                 }
             })
         {
-            threads.push(handle);
+            threads.push((source, handle));
         }
     }
     drop(sender);
@@ -987,10 +1065,12 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     while let Ok(items) = receiver.try_recv() {
         fresh.extend(items);
     }
-    for handle in threads {
+    for (source, handle) in threads {
         // Once every probe signalled exit the remaining thread teardown is instantaneous.
         if all_exited || handle.is_finished() {
             let _ = handle.join();
+        } else {
+            note_probe_thread_event(&PROBES_ABANDONED, "WirelessProbeAbandoned", source);
         }
     }
 

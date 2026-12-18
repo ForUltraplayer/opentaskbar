@@ -108,11 +108,15 @@ impl SettingsView {
             secret_key,
             widgets::telemetry::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET,
         ];
-        let is_saved = credential_keys
-            .iter()
-            .any(|key| widgets::telemetry::has_dpapi_secret(key));
+        let pending = self.settings.github_activity_credential_revision()
+            != self.saved_settings.github_activity_credential_revision();
         let raw_buf = self.github_activity_secret_buffer.as_str();
         let has_input = !raw_buf.trim().is_empty();
+        // A staged clear hides the stored token immediately without touching DPAPI.
+        let is_saved = credential_keys
+            .iter()
+            .any(|key| widgets::telemetry::has_dpapi_secret(key))
+            && (!pending || has_input);
         let settings_writable = self.settings_unreadable.is_none();
         let focus_handle = self.github_activity_secret_focus.clone();
         let placeholder = if is_saved {
@@ -161,24 +165,20 @@ impl SettingsView {
                         cx.notify();
                         return;
                     }
-                    let had_saved_key = widgets::telemetry::has_dpapi_secret(secret_key);
-                    let previous_key = widgets::telemetry::read_dpapi_secret(secret_key);
-                    if had_saved_key && previous_key.is_none() {
+                    // Never replace a stored credential that cannot be read.
+                    if widgets::telemetry::has_dpapi_secret(secret_key)
+                        && widgets::telemetry::read_dpapi_secret(secret_key).is_none()
+                    {
                         this.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
                         cx.notify();
                         return;
                     }
-                    if !widgets::telemetry::save_dpapi_secret(secret_key, &secret) {
-                        this.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                        cx.notify();
-                        return;
-                    }
+                    // Staged only: the DPAPI file is written by the footer Save.
                     this.settings.mark_github_activity_credentials_changed();
+                    let len = this.github_activity_secret_buffer.encode_utf16().count();
+                    this.github_activity_secret_selection = len..len;
+                    this.github_activity_key_status = Some(loc::t("SettingsUnsavedChanges"));
                     this.auto_save(cx);
-                    this.github_activity_secret_buffer.clear();
-                    this.github_activity_secret_selection = 0..0;
-                    this.github_activity_key_status = Some(loc::t("GitHubActivityTokenStored"));
-                    cx.notify();
                 }),
             ))
             .child(button_with_state(
@@ -195,45 +195,12 @@ impl SettingsView {
                     {
                         return;
                     }
-                    let mut previous_keys = Vec::new();
-                    for key in credential_keys {
-                        if widgets::telemetry::has_dpapi_secret(key) {
-                            let Some(previous_key) = widgets::telemetry::read_dpapi_secret(key)
-                            else {
-                                this.github_activity_key_status =
-                                    Some(loc::t("ErrorAiUsageApiKey"));
-                                cx.notify();
-                                return;
-                            };
-                            previous_keys.push((key, previous_key));
-                        }
-                    }
-                    let mut cleared_keys: Vec<(&'static str, String)> = Vec::new();
-                    for (key, previous_key) in &previous_keys {
-                        if !widgets::telemetry::clear_dpapi_secret(key) {
-                            for (restored_key, value) in &cleared_keys {
-                                widgets::telemetry::save_dpapi_secret(restored_key, value);
-                            }
-                            this.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
-                            cx.notify();
-                            return;
-                        }
-                        cleared_keys.push((*key, previous_key.clone()));
-                    }
-                    if !cleared_keys.is_empty() {
-                        this.settings.mark_github_activity_credentials_changed();
-                        this.auto_save(cx);
-                    }
-                    if credential_keys
-                        .iter()
-                        .all(|key| !widgets::telemetry::has_dpapi_secret(key))
-                    {
-                        this.github_activity_secret_buffer.clear();
-                        this.github_activity_secret_selection = 0..0;
-                        this.github_activity_key_status =
-                            Some(loc::t("GitHubActivityDisconnected"));
-                        cx.notify();
-                    }
+                    // Staged only: the DPAPI files are removed by the footer Save.
+                    this.github_activity_secret_buffer.clear();
+                    this.github_activity_secret_selection = 0..0;
+                    this.settings.mark_github_activity_credentials_changed();
+                    this.github_activity_key_status = Some(loc::t("SettingsUnsavedChanges"));
+                    this.auto_save(cx);
                 }),
             ));
         let description = self

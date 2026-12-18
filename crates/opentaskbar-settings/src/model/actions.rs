@@ -337,8 +337,14 @@ impl SettingsView {
     }
 
     // ---- Theme brush picker value helpers -----------------------------------
-    // The visual picker edits HSV directly; these helpers keep the preview hex, the
-    // selected gradient stop and `opentaskbar_design::brush` state in sync.
+    // One authoritative brush model: in Gradient mode the selected stop
+    // (`brush_stops[brush_selected_stop]`) is the colour; in Solid mode it is
+    // `brush_hsv` + `brush_alpha`. `brush_hex` is only the HEX input's text
+    // buffer, and `brush_hsv` keeps the hue when the colour is achromatic
+    // (HSV hue is undefined for gray/black/white). Every mutation goes through
+    // these helpers so the stop, HSV, alpha and HEX never disagree.
+
+    /// Canonical colour of the brush being edited.
     pub(crate) fn brush_active_color(&self) -> opentaskbar_design::tokens::Rgba {
         if self.brush_mode == BrushMode::Gradient
             && let Some(stop) = self.brush_stops.get(self.brush_selected_stop)
@@ -353,15 +359,52 @@ impl SettingsView {
         Hsv::from(self.brush_active_color())
     }
 
-    pub(crate) fn set_brush_hsv(&mut self, hsv: Hsv, cx: &mut Context<Self>) {
-        self.brush_hsv = hsv;
-        let color = hsv.to_rgba(self.brush_alpha);
+    /// HSV for `color`, keeping the current hue when the colour is achromatic.
+    fn hsv_for(&self, color: opentaskbar_design::tokens::Rgba) -> Hsv {
+        let mut hsv = Hsv::from(color);
+        if color.r == color.g && color.g == color.b {
+            hsv.h = self.brush_hsv.h;
+        }
+        hsv
+    }
+
+    /// Publishes one canonical colour to every derived field and to the selected
+    /// gradient stop. `sync_hex` is false while the user edits the HEX buffer.
+    fn publish_brush_color(&mut self, color: opentaskbar_design::tokens::Rgba, sync_hex: bool) {
+        self.brush_hsv = self.hsv_for(color);
+        self.brush_alpha = color.a;
+        if sync_hex {
+            self.brush_hex = color.hex();
+        }
         if self.brush_mode == BrushMode::Gradient
             && let Some(stop) = self.brush_stops.get_mut(self.brush_selected_stop)
         {
             *stop = color;
         }
+    }
+
+    /// Applies a parsed HEX value without replacing the text the user typed.
+    pub(crate) fn apply_typed_brush_hex(
+        &mut self,
+        color: opentaskbar_design::tokens::Rgba,
+        cx: &mut Context<Self>,
+    ) {
+        self.publish_brush_color(color, false);
+        cx.notify();
+    }
+
+    /// Sets HSV explicitly: the SV field already preserves hue for achromatic
+    /// cells, so it must not be re-derived from the rounded RGB value.
+    pub(crate) fn set_brush_hsv(&mut self, hsv: Hsv, cx: &mut Context<Self>) {
+        self.brush_hsv = hsv;
+        let color = hsv.to_rgba(self.brush_alpha);
+        self.brush_alpha = color.a;
         self.brush_hex = color.hex();
+        if self.brush_mode == BrushMode::Gradient
+            && let Some(stop) = self.brush_stops.get_mut(self.brush_selected_stop)
+        {
+            *stop = color;
+        }
         cx.notify();
     }
 
@@ -378,23 +421,51 @@ impl SettingsView {
                 let cur = self.brush_active_hsv();
                 self.set_brush_hsv(Hsv::new(f64::from(f) * 359.0, cur.s, cur.v), cx);
             }
-            BrushComponent::Saturation => {
-                let cur = self.brush_active_hsv();
-                self.set_brush_hsv(Hsv::new(cur.h, f64::from(f), cur.v), cx);
-            }
-            BrushComponent::Value => {
-                let cur = self.brush_active_hsv();
-                self.set_brush_hsv(Hsv::new(cur.h, cur.s, f64::from(f)), cx);
-            }
             BrushComponent::Alpha => {
                 self.set_brush_alpha((f * 255.0).round() as u8, cx);
             }
         }
     }
 
+    /// Sets the alpha of the active colour (solid value or selected stop).
     pub(crate) fn set_brush_alpha(&mut self, alpha: u8, cx: &mut Context<Self>) {
-        self.brush_alpha = alpha;
-        self.brush_hex = self.brush_hsv.to_rgba(alpha).hex();
+        let color = self.brush_hsv.to_rgba(alpha);
+        self.publish_brush_color(color, true);
+        cx.notify();
+    }
+
+    /// Selects a gradient stop and makes it the active colour.
+    pub(crate) fn select_brush_stop(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(stop) = self.brush_stops.get(index).copied() else {
+            return;
+        };
+        self.brush_selected_stop = index;
+        self.publish_brush_color(stop, true);
+        cx.notify();
+    }
+
+    /// Switches between solid and gradient editing without losing either side
+    /// of the model: entering Gradient seeds the selected stop with the solid
+    /// colour; entering Solid adopts the selected stop.
+    pub(crate) fn set_brush_mode(&mut self, mode: BrushMode, cx: &mut Context<Self>) {
+        if self.brush_mode == mode {
+            return;
+        }
+        let current = self.brush_active_color();
+        self.brush_mode = mode;
+        match mode {
+            BrushMode::Solid => self.publish_brush_color(current, true),
+            BrushMode::Gradient => {
+                if self.brush_stops.len() < 2 {
+                    self.brush_stops = vec![current, current];
+                }
+                self.brush_selected_stop = self.brush_selected_stop.min(self.brush_stops.len() - 1);
+                if let Some(stop) = self.brush_stops.get_mut(self.brush_selected_stop) {
+                    *stop = current;
+                }
+                self.publish_brush_color(current, true);
+            }
+        }
         cx.notify();
     }
 
@@ -402,8 +473,7 @@ impl SettingsView {
         let target = reorder_gradient_stop(&mut self.brush_stops, from, to);
         self.brush_selected_stop = target;
         if let Some(stop) = self.brush_stops.get(target).copied() {
-            self.brush_hsv = Hsv::from(stop);
-            self.brush_hex = stop.hex();
+            self.publish_brush_color(stop, true);
         }
         cx.notify();
     }
@@ -412,10 +482,11 @@ impl SettingsView {
         if self.brush_stops.len() >= MAX_GRADIENT_STOPS {
             return;
         }
-        let color = self.brush_hsv.to_rgba(self.brush_alpha);
+        let color = self.brush_active_color();
         let at = (self.brush_selected_stop + 1).min(self.brush_stops.len());
         self.brush_stops.insert(at, color);
         self.brush_selected_stop = at;
+        self.publish_brush_color(color, true);
         cx.notify();
     }
 
@@ -426,10 +497,121 @@ impl SettingsView {
         let at = self.brush_selected_stop.min(self.brush_stops.len() - 1);
         self.brush_stops.remove(at);
         self.brush_selected_stop = at.saturating_sub(1);
-        if let Some(stop) = self.brush_stops.get(self.brush_selected_stop) {
-            self.brush_hsv = Hsv::from(*stop);
+        if let Some(stop) = self.brush_stops.get(self.brush_selected_stop).copied() {
+            self.publish_brush_color(stop, true);
         }
         cx.notify();
+    }
+
+    /// Loads a complete token brush into the picker. Gradients keep every stop
+    /// (up to the shared cap) and their direction, converted from the theme
+    /// angle convention to the picker's. The picker's even-spacing format has
+    /// no per-stop positions, so authored positions are not carried through
+    /// it; the theme-pack layer itself is never rewritten.
+    pub(crate) fn load_brush_token(
+        &mut self,
+        value: Option<&opentaskbar_design::tokens::TokenValue>,
+    ) {
+        use opentaskbar_design::tokens::{TokenValue, theme_to_picker_angle};
+        let fallback = {
+            let accent = opentaskbar_design::active_palette(self.is_dark()).accent;
+            TokenRgba::from_rgb(accent.0, accent.1, accent.2)
+        };
+        // Theme angle → picker angle at the single load boundary.
+        let gradient_angle = value
+            .and_then(opentaskbar_design::theme::token_gradient_angle)
+            .map(theme_to_picker_angle);
+        let (color, stops, mode, angle) = match value {
+            Some(TokenValue::Solid(color) | TokenValue::Color(color)) => (
+                *color,
+                vec![*color, *color],
+                BrushMode::Solid,
+                self.brush_angle,
+            ),
+            Some(TokenValue::Gradient(gradient)) => {
+                let mut stops: Vec<_> = gradient
+                    .stops
+                    .iter()
+                    .take(MAX_GRADIENT_STOPS)
+                    .map(|stop| stop.color)
+                    .collect();
+                let first = stops.first().copied().unwrap_or(fallback);
+                while stops.len() < 2 {
+                    stops.push(first);
+                }
+                let angle = gradient_angle.unwrap_or(self.brush_angle);
+                (first, stops, BrushMode::Gradient, angle)
+            }
+            Some(TokenValue::RadialGradient(gradient)) => {
+                // The picker edits linear brushes only: edit the representative
+                // first stop as a solid brush; the radial value stays in its layer.
+                let first = gradient.stops.first().map_or(fallback, |stop| stop.color);
+                (
+                    first,
+                    vec![first, first],
+                    BrushMode::Solid,
+                    self.brush_angle,
+                )
+            }
+            _ => (
+                fallback,
+                vec![fallback, fallback],
+                BrushMode::Solid,
+                self.brush_angle,
+            ),
+        };
+        self.brush_mode = mode;
+        self.brush_angle = angle;
+        self.brush_stops = stops;
+        self.brush_selected_stop = 0;
+        self.brush_hsv = Hsv::from(color);
+        self.brush_alpha = color.a;
+        self.brush_hex = color.hex();
+    }
+
+    /// JSON override for the current picker brush.
+    ///
+    /// A radial token keeps its kind and geometry instead of becoming a solid
+    /// override; `None` means the picker only displayed its representative
+    /// colour and nothing changed, so no override should shadow the pack.
+    pub(crate) fn brush_token_override(
+        &self,
+        current: Option<&opentaskbar_design::tokens::TokenValue>,
+    ) -> Option<Value> {
+        if let Some(opentaskbar_design::tokens::TokenValue::RadialGradient(gradient)) = current {
+            let representative = gradient
+                .stops
+                .first()
+                .map_or_else(|| self.brush_active_color(), |stop| stop.color);
+            // `load_brush_token` seeds HSV/alpha from the representative stop, so
+            // identical values mean the picker displayed the radial without an edit.
+            if self.brush_mode == BrushMode::Solid
+                && self.brush_alpha == representative.a
+                && self.brush_hsv == Hsv::from(representative)
+            {
+                return None;
+            }
+            let stops: Vec<opentaskbar_design::tokens::Rgba> =
+                if self.brush_mode == BrushMode::Gradient {
+                    self.brush_stops.clone()
+                } else {
+                    let mut stops: Vec<_> = gradient.stops.iter().map(|stop| stop.color).collect();
+                    if stops.is_empty() {
+                        stops.push(self.brush_active_color());
+                    } else {
+                        stops[0] = self.brush_active_color();
+                    }
+                    stops
+                };
+            return Some(radial_brush_to_json(gradient, &stops));
+        }
+        Some(brush_to_json(&build_brush(
+            self.brush_mode,
+            self.brush_hsv,
+            self.brush_alpha,
+            self.brush_angle,
+            &self.brush_stops,
+        )))
     }
 
     pub(crate) fn edit_border_color(&mut self, surface: usize, cx: &mut Context<Self>) {
@@ -452,6 +634,7 @@ impl SettingsView {
         color_field(
             shell_color_key(kind),
             t,
+            true,
             color.map(TokenRgba::to_gpui),
             label,
             None,
@@ -472,13 +655,15 @@ impl SettingsView {
         cx: &mut Context<Self>,
         id: &str,
         row_id: &'static str,
+        enabled: bool,
         label: String,
         current: SurfaceBackground,
         apply: fn(&mut DockSettings, SurfaceBackground),
     ) -> AnyElement {
-        let dd = self.enum_dropdown_win(
+        let dd = self.enum_dropdown_win_with_state(
             id,
             t,
+            enabled,
             vec![
                 (loc::t("SurfaceGlass"), SurfaceBackground::Glass),
                 (loc::t("SurfaceSolid"), SurfaceBackground::Solid),
@@ -524,6 +709,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
         row_id: &'static str,
         slider_id: &'static str,
+        enabled: bool,
         kind: SurfaceKind,
         label: String,
         background: SurfaceBackground,
@@ -541,9 +727,10 @@ impl SettingsView {
             Some(glyph),
             label,
             None,
-            self.setting_slider(
+            self.setting_slider_with_state(
                 slider_id,
                 t,
+                enabled,
                 ((current as f32) - 0.2) / 0.8,
                 17,
                 {

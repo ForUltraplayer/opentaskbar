@@ -7,10 +7,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::Hsla;
 use opentaskbar_design::fonts;
-use opentaskbar_design::tokens::TypeRole;
+use opentaskbar_design::tokens::{MotionTokens, TypeRole, ease_in_out};
 use plainui::components::ButtonStyleOverride;
 use plainui::semantic::SemanticColors;
 use plainui::theme::{self, Theme, ThemeMode};
@@ -18,53 +19,22 @@ use plainui::tokens::{Tokens, TypographyTokens};
 
 use crate::components::{CONTROL_HEIGHT, CONTROL_RADIUS, DISABLED_OPACITY, UiTheme};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 struct ThemeSyncKey {
-    canvas_bg: u32,
-    sidebar_bg: u32,
-    surface: u32,
-    surface_muted: u32,
-    popover_bg: u32,
-    border: u32,
-    border_width_bits: u32,
-    separator: u32,
-    focus_indicator: u32,
-    focus_visible: bool,
-    text_primary: u32,
-    text_secondary: u32,
-    accent: u32,
-    accent_soft: u32,
-    accent_fg: u32,
-    destructive: u32,
-    destructive_fg: u32,
-    warning: u32,
-    warning_fg: u32,
+    /// The whole `UiTheme` participates in the cache key, so a new field can
+    /// never be omitted from invalidation by accident.
+    theme: UiTheme,
+    /// Polarity is kept because it is also the fallback when the painted ink
+    /// is invisible: it can change without any `UiTheme` field changing.
     is_dark: bool,
+    /// Global UI font scale is not part of `UiTheme` but changes every token.
     font_size_bits: u32,
 }
 
 impl ThemeSyncKey {
-    fn from_ui_theme(t: &UiTheme, is_dark: bool) -> Self {
+    fn capture(t: &UiTheme, is_dark: bool) -> Self {
         Self {
-            canvas_bg: t.canvas_bg,
-            sidebar_bg: t.sidebar_bg,
-            surface: t.surface,
-            surface_muted: t.surface_muted,
-            popover_bg: t.popover_bg,
-            border: t.border,
-            border_width_bits: t.border_width.to_bits(),
-            separator: t.separator,
-            focus_indicator: t.focus_indicator,
-            focus_visible: t.focus_visible,
-            text_primary: t.text_primary,
-            text_secondary: t.text_secondary,
-            accent: t.accent,
-            accent_soft: t.accent_soft,
-            accent_fg: t.accent_fg,
-            destructive: t.destructive,
-            destructive_fg: t.destructive_fg,
-            warning: t.warning,
-            warning_fg: t.warning_fg,
+            theme: *t,
             is_dark,
             font_size_bits: fonts::font_size().to_bits(),
         }
@@ -73,6 +43,20 @@ impl ThemeSyncKey {
 
 thread_local! {
     static LAST_SYNCED_THEME: RefCell<Option<ThemeSyncKey>> = const { RefCell::new(None) };
+    /// Running colour cross-fade, if any. Bounded: at most one blend.
+    static THEME_BLEND: RefCell<Option<ThemeBlend>> = const { RefCell::new(None) };
+    /// Theme currently pushed into PlainUI's global slot (for retargeting).
+    static LAST_PRESENTED_THEME: RefCell<Option<Theme>> = const { RefCell::new(None) };
+}
+
+/// One ease-in-out colour cross-fade between two complete PlainUI themes.
+struct ThemeBlend {
+    from: Theme,
+    to: Theme,
+    /// Identity of the target theme; a blend keeps running only while it
+    /// matches the requested theme.
+    key: ThemeSyncKey,
+    started: Instant,
 }
 
 /// Converts OpenTaskbar's packed `0xRRGGBBAA` color to GPUI [`Hsla`].
@@ -140,8 +124,11 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
         primary_foreground: rgba_u32_to_hsla(t.accent_fg),
         secondary: rgba_u32_to_hsla(t.surface_muted),
         secondary_foreground: rgba_u32_to_hsla(t.text_primary),
-        accent: rgba_u32_to_hsla(t.surface_hover),
-        accent_foreground: rgba_u32_to_hsla(t.text_primary),
+        // `Accent` is the decorative/interaction accent (avatar fallbacks,
+        // chart series), not a hover overlay: it follows the theme accent and
+        // its contrast-checked foreground.
+        accent: rgba_u32_to_hsla(t.accent),
+        accent_foreground: rgba_u32_to_hsla(t.accent_fg),
         muted: rgba_u32_to_hsla(t.surface_muted),
         muted_foreground: rgba_u32_to_hsla(t.text_secondary),
         border: rgba_u32_to_hsla(t.border),
@@ -180,18 +167,40 @@ fn build_tokens(t: &UiTheme) -> Tokens {
         radius_xl: 14.0,
         border_thin: t.border_width,
         opacity_disabled: DISABLED_OPACITY,
+        // Map the whole OpenTaskbar type ramp, not just the three smallest
+        // steps: PlainUI section and group headings read Md/Lg and must follow
+        // the user's UI font size like the rest of Settings. Sizes
+        // already aligned with an OpenTaskbar role use that role; the rest
+        // scale their existing default so appearance is unchanged at 100%.
         typography: TypographyTokens {
             size_xs: fonts::scaled_role_size(TypeRole::Metadata),
-            size_sm: fonts::scaled_size(12.0),
+            size_sm: fonts::scaled_role_size(TypeRole::Compact),
             size_base: fonts::scaled_role_size(TypeRole::Control),
+            size_md: fonts::scaled_size(16.0),
+            size_lg: fonts::scaled_role_size(TypeRole::SectionTitle),
+            size_xl: fonts::scaled_size(20.0),
+            size_2xl: fonts::scaled_role_size(TypeRole::PageTitle),
+            size_3xl: fonts::scaled_size(30.0),
             ..TypographyTokens::default()
         },
         ..Tokens::default()
     }
 }
 
+/// Effective polarity of the colours that will actually be painted.
+///
+/// `UiTheme::for_settings_background` may return a dark OLED palette even when
+/// the app theme flag says light, so the caller's flag can disagree with the
+/// colours it passes. Text ink is always opaque and its lightness is the
+/// authoritative signal; `fallback` is used only for invisible ink.
+fn effective_is_dark(t: &UiTheme, fallback: bool) -> bool {
+    let ink = rgba_u32_to_hsla(t.text_primary);
+    if ink.a > 0.0 { ink.l > 0.5 } else { fallback }
+}
+
 /// Builds a complete PlainUI [`Theme`] from OpenTaskbar's live [`UiTheme`].
 pub(crate) fn from_ui_theme(t: &UiTheme, is_dark: bool) -> Theme {
+    let is_dark = effective_is_dark(t, is_dark);
     Theme {
         name: if is_dark {
             "OpenTaskBar Dark".to_owned()
@@ -209,15 +218,15 @@ pub(crate) fn from_ui_theme(t: &UiTheme, is_dark: bool) -> Theme {
 }
 
 fn sync_global_theme_if_changed(t: &UiTheme, is_dark: bool) -> bool {
-    let key = ThemeSyncKey::from_ui_theme(t, is_dark);
+    let key = ThemeSyncKey::capture(t, is_dark);
     let unchanged = LAST_SYNCED_THEME.with(|cell| *cell.borrow() == Some(key));
     if unchanged {
         return false;
     }
-    theme::set_global_theme(from_ui_theme(t, is_dark));
-    LAST_SYNCED_THEME.with(|cell| {
-        *cell.borrow_mut() = Some(key);
-    });
+    // An immediate sync supersedes any in-flight fade.
+    THEME_BLEND.with(|cell| *cell.borrow_mut() = None);
+    set_presented(from_ui_theme(t, is_dark));
+    remember_synced(key);
     true
 }
 
@@ -225,6 +234,197 @@ fn sync_global_theme_if_changed(t: &UiTheme, is_dark: bool) -> bool {
 /// visibility, polarity, or font scale has changed on the current thread.
 pub(crate) fn sync_global_theme(t: &UiTheme, is_dark: bool) {
     let _ = sync_global_theme_if_changed(t, is_dark);
+}
+
+fn set_presented(theme: Theme) {
+    theme::set_global_theme(theme.clone());
+    LAST_PRESENTED_THEME.with(|cell| *cell.borrow_mut() = Some(theme));
+}
+
+fn remember_synced(key: ThemeSyncKey) {
+    LAST_SYNCED_THEME.with(|cell| *cell.borrow_mut() = Some(key));
+}
+
+/// Animated variant of [`sync_global_theme`]: colour changes ease over
+/// [`MotionTokens::THEME_MS`] when `animate` is set, retargeting from the value
+/// currently on screen when another theme arrives mid-fade.
+///
+/// Returns `true` while another frame is needed, so the caller can request
+/// one; once settled it returns `false` and nothing keeps scheduling frames.
+pub(crate) fn sync_global_theme_animated(t: &UiTheme, is_dark: bool, animate: bool) -> bool {
+    let now = Instant::now();
+    let key = ThemeSyncKey::capture(t, is_dark);
+
+    if let Some(blend) = THEME_BLEND.with(|cell| cell.borrow_mut().take()) {
+        if blend.key == key {
+            // Steady target while the fade runs: reuse the stored theme instead
+            // of rebuilding the token maps on every frame.
+            let progress = if animate {
+                blend_progress(&blend, now)
+            } else {
+                1.0
+            };
+            set_presented(blend_theme(&blend.from, &blend.to, progress));
+            if progress < 1.0 {
+                THEME_BLEND.with(|cell| *cell.borrow_mut() = Some(blend));
+                return true;
+            }
+            remember_synced(key);
+            return false;
+        }
+        let target = from_ui_theme(t, is_dark);
+        if !animate {
+            // Motion was just disabled: land on the target immediately.
+            set_presented(target);
+            remember_synced(key);
+            return false;
+        }
+        // A newer theme arrived mid-fade: retarget from what is on screen.
+        let current = blend_theme(&blend.from, &blend.to, blend_progress(&blend, now));
+        if current.colors == target.colors {
+            // Only non-colour tokens (typography, spacing) changed.
+            set_presented(target);
+            remember_synced(key);
+            return false;
+        }
+        set_presented(current.clone());
+        THEME_BLEND.with(|cell| {
+            *cell.borrow_mut() = Some(ThemeBlend {
+                from: current,
+                to: target,
+                key,
+                started: now,
+            });
+        });
+        return true;
+    }
+
+    if LAST_SYNCED_THEME.with(|cell| *cell.borrow() == Some(key)) {
+        return false;
+    }
+    let target = from_ui_theme(t, is_dark);
+    let previous = LAST_PRESENTED_THEME.with(|cell| cell.borrow().clone());
+    if animate && let Some(from) = previous {
+        if from.colors == target.colors {
+            // Non-colour change only: tokens can jump without a fade.
+            set_presented(target);
+            remember_synced(key);
+            return false;
+        }
+        THEME_BLEND.with(|cell| {
+            *cell.borrow_mut() = Some(ThemeBlend {
+                from,
+                to: target,
+                key,
+                started: now,
+            });
+        });
+        return true;
+    }
+    set_presented(target);
+    remember_synced(key);
+    false
+}
+
+/// Eased progress of a blend in `0..=1`.
+fn blend_progress(blend: &ThemeBlend, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(blend.started).as_secs_f32();
+    let raw = elapsed / (MotionTokens::THEME_MS as f32 / 1000.0);
+    ease_in_out(f64::from(raw.clamp(0.0, 1.0))) as f32
+}
+
+/// Blends two complete themes: semantic colours interpolate; tokens and
+/// identity are discrete and come from the target immediately.
+fn blend_theme(from: &Theme, to: &Theme, t: f32) -> Theme {
+    if t >= 1.0 {
+        return to.clone();
+    }
+    Theme {
+        name: to.name.clone(),
+        mode: to.mode,
+        tokens: to.tokens.clone(),
+        colors: blend_semantic_colors(&from.colors, &to.colors, t),
+    }
+}
+
+/// Hue interpolation on the shortest arc; keeps the opaque side's hue when
+/// one endpoint is fully transparent so a fade never spins around the wheel.
+fn lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let (from_h, to_h) = if from.a <= 0.0 {
+        (to.h, to.h)
+    } else if to.a <= 0.0 {
+        (from.h, from.h)
+    } else {
+        (from.h, to.h)
+    };
+    let mut delta = to_h - from_h;
+    if delta > 0.5 {
+        delta -= 1.0;
+    } else if delta < -0.5 {
+        delta += 1.0;
+    }
+    Hsla {
+        h: (from_h + delta * t).rem_euclid(1.0),
+        s: from.s + (to.s - from.s) * t,
+        l: from.l + (to.l - from.l) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
+}
+
+macro_rules! blend_colors {
+    ($from:expr, $to:expr, $t:expr, $($field:ident),+ $(,)?) => {
+        SemanticColors {
+            $($field: lerp_hsla($from.$field, $to.$field, $t),)+
+            custom: $to.custom.clone(),
+        }
+    };
+}
+
+fn blend_semantic_colors(from: &SemanticColors, to: &SemanticColors, t: f32) -> SemanticColors {
+    blend_colors!(
+        from,
+        to,
+        t,
+        background,
+        foreground,
+        surface,
+        surface_foreground,
+        surface_elevated,
+        surface_elevated_foreground,
+        surface_sunken,
+        primary,
+        primary_foreground,
+        secondary,
+        secondary_foreground,
+        accent,
+        accent_foreground,
+        muted,
+        muted_foreground,
+        border,
+        divider,
+        input,
+        input_foreground,
+        input_border,
+        focus_ring,
+        selection,
+        selection_foreground,
+        overlay,
+        destructive,
+        destructive_foreground,
+        success,
+        success_foreground,
+        warning,
+        warning_foreground,
+        info,
+        info_foreground,
+        disabled,
+        disabled_foreground,
+        hover,
+        pressed,
+        link,
+        shadow,
+    )
 }
 
 /// Restores OpenTaskbar's exact 1 px border and hover fill for secondary PlainUI
@@ -237,14 +437,24 @@ pub(crate) fn secondary_button_override(t: &UiTheme) -> ButtonStyleOverride {
     }
 }
 
-/// Slider theme for settings rows. PlainUI paints the trough with
-/// `SemanticColor::Muted`, which our palette maps to the card surface, so the
-/// track disappears inside cards. Use the border tone so the trough reads.
+/// Slider theme for settings rows.
+///
+/// PlainUI paints the trough with `SemanticColor::Muted`, which our palette
+/// maps to the card surface, so the track disappears inside cards. Use the
+/// border tone so the trough reads. The thumb is painted with
+/// `SemanticColor::Surface`, which is a translucent *material* in Glass mode;
+/// keep its hue but make the thumb opaque so the track cannot show through it
+///.
 pub(crate) fn slider_theme(t: &UiTheme) -> plainui::theme::Theme {
     let mut theme = plainui::theme::global_theme().unwrap_or_default();
     theme.colors.set(
         plainui::semantic::SemanticColor::Muted,
         rgba_u32_to_hsla(t.border),
+    );
+    let surface = rgba_u32_to_hsla(t.surface);
+    theme.colors.set(
+        plainui::semantic::SemanticColor::Surface,
+        Hsla { a: 1.0, ..surface },
     );
     theme
 }

@@ -152,14 +152,6 @@ pub fn parse_hex_rgb(value: &str) -> Option<Rgb> {
     Some((color.r, color.g, color.b))
 }
 
-pub fn palette_with_border(is_dark: bool, border: Option<Rgb>) -> Palette {
-    let mut p = palette(is_dark);
-    if let Some(rgb) = border {
-        p.border_rgb = rgb;
-    }
-    p
-}
-
 fn blend_over(fg: tokens::Rgba, bg: Rgb) -> Rgb {
     if fg.a == 255 {
         return (fg.r, fg.g, fg.b);
@@ -176,56 +168,60 @@ fn blend_over(fg: tokens::Rgba, bg: Rgb) -> Rgb {
 
 /// Resolves the live palette for `is_dark`, overlaying the active Windows accent
 /// and any loaded theme pack / manual editor token overrides from `ThemeManager`.
+///
+/// Surface fields follow the role ladder documented on
+/// [`theme::SurfaceRole`]: an alias group resolves the highest layer first, so a
+/// manual override of a later alias is not shadowed by a pack value of an
+/// earlier one. `surface` is the general popup fallback; renderers with a
+/// specific role should resolve it instead of assuming every surface is equal.
 pub fn active_palette(is_dark: bool) -> Palette {
     let mut p = palette(is_dark);
 
-    let windows_rgb = |key: &str| -> Option<Rgb> {
-        let value = theme::resolve_windows_token(key)?;
-        let rgba = theme::token_rgba(&value)?;
-        (rgba.a > 0).then_some((rgba.r, rgba.g, rgba.b))
+    let windows_visible = |key: &str| -> Option<tokens::Rgba> {
+        theme::resolve_windows_token(key)
+            .as_ref()
+            .and_then(theme::visible_rgba)
     };
-    if let Some(accent) = windows_rgb("AccentBrush") {
-        p.accent = accent;
+    if let Some(accent) = windows_visible("AccentBrush") {
+        p.accent = (accent.r, accent.g, accent.b);
     }
-    if let Some(widget_accent) = windows_rgb("WidgetAccent") {
-        p.widget_accent = widget_accent;
+    if let Some(widget_accent) = windows_visible("WidgetAccent") {
+        p.widget_accent = (widget_accent.r, widget_accent.g, widget_accent.b);
     }
 
     if !theme::has_active_theme_customization() {
         return p;
     }
 
-    let custom_rgba = |key: &str| -> Option<tokens::Rgba> {
-        let value = theme::resolve_custom_token(key)?;
-        let rgba = theme::token_rgba(&value)?;
-        (rgba.a > 0).then_some(rgba)
+    // Authored layers only: the stock base/Windows values must not shadow an
+    // explicit role token, and layer precedence beats alias order.
+    let custom = |keys: &[&str]| -> Option<tokens::Rgba> {
+        theme::resolve_custom_token_alias(keys).and_then(|value| theme::token_rgba(&value))
     };
-    let custom_rgb = |keys: &[&str]| -> Option<Rgb> {
-        keys.iter()
-            .copied()
-            .find_map(custom_rgba)
-            .map(|c| (c.r, c.g, c.b))
-    };
-    let custom_surface = |keys: &[&str], bg: Rgb| -> Option<Rgb> {
-        keys.iter()
-            .copied()
-            .find_map(custom_rgba)
-            .map(|c| blend_over(c, bg))
-    };
+    // Ink, accent and border roles cannot render an explicit transparent
+    // value, so alpha 0 is treated as unset there.
+    let custom_visible = |keys: &[&str]| custom(keys).filter(|color| color.a > 0);
+    let custom_rgb = |keys: &[&str]| custom_visible(keys).map(|color| (color.r, color.g, color.b));
+    // Surface roles honour an explicit transparent brush: compositing it over
+    // the backdrop yields the backdrop instead of a stock fallback colour.
+    let custom_surface =
+        |keys: &[&str], backdrop: Rgb| custom(keys).map(|color| blend_over(color, backdrop));
 
     if let Some(c) = custom_surface(&["SettingsBackground"], p.canvas) {
         p.canvas = c;
     }
     if let Some(c) = custom_surface(&["SettingsSidebarOverlay"], p.canvas) {
         p.sidebar = c;
-    } else if custom_rgba("SettingsBackground").is_some() {
+    } else if custom_visible(&["SettingsBackground"]).is_some() {
         let darkened = tokens::Rgba::from_rgb(p.canvas.0, p.canvas.1, p.canvas.2).darken(0.14);
         p.sidebar = (darkened.r, darkened.g, darkened.b);
     }
-    if let Some(c) = custom_surface(
-        &["SurfacePopup", "MenuMaterial", "SettingsControl"],
-        p.canvas,
-    ) {
+    // General popup surface. Settings control and menu fills have their own
+    // roles and must not bleed into every popup.
+    if let Some(c) = theme::resolve_custom_surface(theme::SurfaceRole::Popup)
+        .and_then(|value| theme::token_rgba(&value))
+        .map(|color| blend_over(color, p.canvas))
+    {
         p.surface = c;
     }
     if let Some(c) = custom_surface(&["SettingsControl"], p.surface) {
@@ -237,7 +233,10 @@ pub fn active_palette(is_dark: bool) -> Palette {
     if let Some(c) = custom_surface(&["DockMaterial"], p.canvas) {
         p.dock_pill = c;
     }
-    if let Some(c) = custom_rgb(&["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"]) {
+    // General border role. The dock's own `DockBorderMaterial` is resolved by
+    // the dock role/material snapshot and must not repaint menu or settings
+    // chrome through the shared palette.
+    if let Some(c) = custom_rgb(&["StrokeSubtle", "WidgetCardStroke"]) {
         p.border_rgb = c;
     }
     if let Some(c) = custom_rgb(&["DockHighlight"]) {
@@ -255,10 +254,12 @@ pub fn active_palette(is_dark: bool) -> Palette {
     if let Some(c) = custom_rgb(&["AccentBrush"]) {
         p.accent = c;
     }
-    if let Some(c) = custom_rgb(&["WidgetAccent"]) {
+    // Simple accent is the shared source for decorative/interaction roles;
+    // an explicitly authored advanced token still wins.
+    if let Some(c) = custom_rgb(&["WidgetAccent", "AccentBrush"]) {
         p.widget_accent = c;
     }
-    if let Some(c) = custom_rgb(&["WidgetBlue", "WidgetAccent"]) {
+    if let Some(c) = custom_rgb(&["WidgetBlue", "WidgetAccent", "AccentBrush"]) {
         p.widget_blue = c;
     }
     if let Some(c) = custom_surface(&["WidgetSelectedFill", "SurfaceSelected"], p.surface) {
@@ -292,10 +293,8 @@ pub fn active_palette(is_dark: bool) -> Palette {
 /// if present and non-transparent. Callers should validate its contrast via
 /// [`tokens::Rgba::best_foreground`].
 pub fn active_accent_text() -> Option<tokens::Rgba> {
-    let resolve = |val: Option<tokens::TokenValue>| -> Option<tokens::Rgba> {
-        let rgba = theme::token_rgba(&val?)?;
-        (rgba.a > 0).then_some(rgba)
-    };
+    let resolve =
+        |val: Option<tokens::TokenValue>| -> Option<tokens::Rgba> { theme::visible_rgba(&val?) };
     if theme::has_active_theme_customization()
         && let Some(c) = resolve(theme::resolve_custom_token("AccentText"))
     {

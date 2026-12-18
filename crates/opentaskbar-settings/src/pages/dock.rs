@@ -7,7 +7,6 @@ use crate::*;
 use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
 use opentaskbar_ui::layout;
 
-/// `(first percent, step count)` of a one-percent-per-step slider over a ratio range.
 /// Configured end padding, clamped to `0..=CONTENT_EDGE_PAD_MAX_DIPS`;
 /// [`CONTENT_EDGE_PAD_DIPS`] when unset (mirrors the dock layout helper).
 fn configured_edge_pad(settings: &DockSettings) -> i64 {
@@ -19,6 +18,7 @@ fn configured_edge_pad(settings: &DockSettings) -> i64 {
     .clamp(0, opentaskbar_ui::layout::CONTENT_EDGE_PAD_MAX_DIPS)
 }
 
+/// `(first percent, step count)` of a one-percent-per-step slider over a ratio range.
 pub(super) fn percent_slider_range(min: f64, max: f64) -> (i32, usize) {
     let first = (min * 100.0).round() as i32;
     let last = (max * 100.0).round() as i32;
@@ -398,7 +398,7 @@ impl SettingsView {
                     t,
                     (scale_pct - scale_min) as f32 / (scale_steps - 1) as f32,
                     scale_steps,
-                    loc::t_fmt("OpacityPercent", &[&scale_pct.to_string()]),
+                    loc::t_fmt("Percent", &[&scale_pct.to_string()]),
                     move |this, i, _, cx| {
                         let next = f64::from(scale_min + i as i32) / 100.0;
                         if (this.settings.dock_scale - next).abs() > 0.001 {
@@ -422,7 +422,7 @@ impl SettingsView {
                     t,
                     (icon_scale_pct - icon_min) as f32 / (icon_steps - 1) as f32,
                     icon_steps,
-                    loc::t_fmt("OpacityPercent", &[&icon_scale_pct.to_string()]),
+                    loc::t_fmt("Percent", &[&icon_scale_pct.to_string()]),
                     move |this, i, _, cx| {
                         let next = f64::from(icon_min + i as i32) / 100.0;
                         if (this.settings.dock_icon_scale - next).abs() > 0.001 {

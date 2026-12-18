@@ -7,6 +7,29 @@ use plainui::style::{Style, StyleColor};
 
 use crate::pages::themes::ThemeCardSpec;
 
+/// Background for one resolved preview brush. Linear gradients keep their
+/// direction and alpha; GPUI only supports two stops, so a multi-stop gradient
+/// is drawn from its first to its last stop (all stops stay available in
+/// `PreviewSwatch::Gradient`). Radial gradients use the documented summary,
+/// and a brush that is fully transparent (every stop at alpha 0) renders as a
+/// hatch instead of an invisible fill.
+fn swatch_background(swatch: &theme_packs::PreviewSwatch) -> gpui::Background {
+    if swatch.is_transparent() {
+        return gpui::pattern_slash(rgba(0x80_80_80_40), 1.0, 4.0);
+    }
+    if let theme_packs::PreviewSwatch::Gradient(gradient) = swatch
+        && let (Some(first), Some(last)) = (gradient.stops.first(), gradient.stops.last())
+        && let Some(angle) = swatch.linear_angle_deg()
+    {
+        return gpui::linear_gradient(
+            angle,
+            gpui::linear_color_stop(rgba(first.color.to_gpui()), first.position as f32),
+            gpui::linear_color_stop(rgba(last.color.to_gpui()), last.position as f32),
+        );
+    }
+    gpui::solid_background(rgba(swatch.summary_rgba().to_gpui()))
+}
+
 /// Theme-card tool button: PlainUI `IconButton` with its small control height
 /// set to the card's 26 px, so the toolbar keeps its size.
 pub(crate) fn theme_tool_button(
@@ -48,16 +71,10 @@ pub(crate) fn theme_tool_button(
 }
 
 impl SettingsView {
-    pub(crate) fn snapshot_theme_for_undo(&mut self) {
-        if self.theme_prev_snapshot.is_none() {
-            self.theme_prev_snapshot = Some(self.settings.clone());
-        }
-    }
-
     pub(crate) fn render_theme_card(
         &self,
         t: &UiTheme,
-        spec: ThemeCardSpec,
+        spec: &ThemeCardSpec,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ThemeCardSpec {
@@ -66,7 +83,7 @@ impl SettingsView {
             is_built_in,
             swatches,
         } = spec;
-        let active = match &id {
+        let active = match id {
             None => self.settings.theme_pack.trim().is_empty(),
             Some(pack_id) => self.settings.theme_pack.eq_ignore_ascii_case(pack_id),
         };
@@ -74,7 +91,7 @@ impl SettingsView {
         let active_border = if active { t.accent } else { t.border };
 
         let apply_id = id.clone();
-        let apply_title = title.clone();
+        let apply_title = title.to_owned();
         let mini_dock = div()
             .flex()
             .items_center()
@@ -82,40 +99,39 @@ impl SettingsView {
             .px(px(9.0))
             .py(px(6.0))
             .rounded(px(9.0))
-            .bg(rgba(swatches.surface.to_gpui()))
+            .bg(swatch_background(&swatches.detail.surface))
             .border_1()
             .border_color(rgba(swatches.border.to_gpui()))
             .child(
                 div()
                     .size(px(13.0))
                     .rounded(px(4.0))
-                    .bg(rgba(swatches.accent.to_gpui())),
+                    .bg(swatch_background(&swatches.detail.accent)),
             )
             .child(
                 div()
                     .size(px(13.0))
                     .rounded(px(4.0))
-                    .bg(rgba(swatches.card.to_gpui())),
+                    .bg(swatch_background(&swatches.detail.card)),
             )
             .child(
                 div()
                     .size(px(13.0))
                     .rounded(px(4.0))
-                    .bg(rgba(swatches.card.to_gpui())),
+                    .bg(swatch_background(&swatches.detail.card)),
             )
             .child(
                 div()
                     .w(px(30.0))
                     .h(px(13.0))
                     .rounded(px(5.0))
-                    .bg(rgba(swatches.card.to_gpui()))
+                    .bg(swatch_background(&swatches.detail.card))
                     .border_1()
                     .border_color(rgba(swatches.border.to_gpui())),
             );
 
         let apply = std::rc::Rc::new(cx.listener(move |this, _: &gpui::ClickEvent, win, cx| {
             this.open_dropdown = None;
-            this.snapshot_theme_for_undo();
             this.settings.theme_pack = apply_id.clone().unwrap_or_default();
             if let Some(ref pid) = apply_id
                 && !theme_packs::is_built_in(pid)
@@ -155,7 +171,7 @@ impl SettingsView {
         let mut stage_info = plainui::accessibility::AccessibilityInfo::for_role(
             plainui::accessibility::SemanticRole::ListItem,
         );
-        stage_info.name = Some(title.clone().into());
+        stage_info.name = Some(title.to_owned().into());
         stage_info.selected = Some(active);
         let stage = crate::a11y::focus_tracked(stage_id, move |_, focus, _, _| {
             use plainui::semantic_actions::{ActionError, SemanticAction};
@@ -182,8 +198,8 @@ impl SettingsView {
 
         let mut tools = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
         if let Some(pack_id) = id {
-            let dup_id = pack_id.clone();
-            let dup_title = title.clone();
+            let dup_id = pack_id.to_owned();
+            let dup_title = title.to_owned();
             tools = tools.child(theme_tool_button(
                 t,
                 format!("theme-dup-{pack_id}"),
@@ -192,34 +208,18 @@ impl SettingsView {
                 loc::t("ThemePackDuplicate"),
                 cx.listener(move |this, _, win, cx| {
                     this.open_dropdown = None;
-                    let clone_name = loc::t_fmt("ThemeNewEditableName", &[&dup_title]);
-                    match theme_packs::create_theme_named(&clone_name, None, Some(&dup_id)) {
-                        Ok(cloned) => {
-                            this.theme_packs_cache = None;
-                            this.snapshot_theme_for_undo();
-                            this.settings.theme_pack = cloned.id.clone();
-                            this.custom_theme_name = cloned.display_name().to_owned();
-                            let len = this.custom_theme_name.encode_utf16().count();
-                            this.custom_theme_name_selection = len..len;
-                            this.theme_status = loc::t("ThemePackDuplicated");
-                            this.apply_theme_change(Some(win), cx);
-                            this.open_theme_studio(false, win, cx);
-                        }
-                        Err(err) => {
-                            this.theme_status =
-                                loc::t_fmt("ThemeCreationFailed", &[&localize_theme_error(&err)]);
-                            cx.notify();
-                        }
-                    }
+                    // A duplicate is only a draft until it is saved: no folder
+                    // is created and closing the studio keeps the old theme.
+                    this.open_theme_studio_for_copy(&dup_id, &dup_title, win, cx);
                 }),
             ));
 
-            if !is_built_in {
-                let exp_id = pack_id.clone();
-                let edit_id = pack_id.clone();
-                let edit_title = title.clone();
-                let del_id = pack_id.clone();
-                let del_title = title.clone();
+            if !*is_built_in {
+                let exp_id = pack_id.to_owned();
+                let edit_id = pack_id.to_owned();
+                let edit_title = title.to_owned();
+                let del_id = pack_id.to_owned();
+                let del_title = title.to_owned();
 
                 tools = tools
                     .child(theme_tool_button(
@@ -318,7 +318,7 @@ impl SettingsView {
                                         gpui::FontWeight::MEDIUM
                                     })
                                     .text_color(rgba(t.text_primary))
-                                    .child(title),
+                                    .child(title.to_owned()),
                             )
                             .child(tools),
                     ),

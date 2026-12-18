@@ -369,6 +369,40 @@ fn draw_menu_icon_glyph(
     }
 }
 
+/// Hue-preserving readable ink for destructive text painted at `alpha` over
+/// `fill`. Keeps `danger_fg` when the painted result clears 4.5:1; otherwise
+/// walks it toward the endpoint (black or white) that can actually reach the
+/// target, so the direction is chosen by achievable contrast rather than by a
+/// luminance heuristic. The contract is total: if no hue-preserving mix
+/// passes, the best achievable endpoint is returned.
+fn danger_ink_on(fill: opentaskbar_design::tokens::Rgba, base: Rgb, alpha: f32) -> Rgb {
+    use opentaskbar_design::tokens::Rgba;
+    let paint = |ink: Rgba| {
+        ink.with_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .composite_over(fill)
+    };
+    let base = Rgba::from_rgb(base.0, base.1, base.2);
+    if fill.contrast_ratio(paint(base)) >= 4.5 {
+        return (base.r, base.g, base.b);
+    }
+    let black = Rgba::from_rgb(0, 0, 0);
+    let white = Rgba::from_rgb(255, 255, 255);
+    let target = if fill.contrast_ratio(paint(black)) >= fill.contrast_ratio(paint(white)) {
+        black
+    } else {
+        white
+    };
+    let mut ink = target;
+    for step in 1..=50 {
+        let candidate = base.mix(target, f64::from(step) / 50.0);
+        ink = candidate;
+        if fill.contrast_ratio(paint(candidate)) >= 4.5 {
+            break;
+        }
+    }
+    (ink.r, ink.g, ink.b)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_menu_entries_rt(
     rt: &ID2D1RenderTarget,
@@ -422,17 +456,24 @@ pub fn draw_menu_entries_rt(
     } else {
         col(pal.hover, if transparent_glass_bg { 0.62 } else { 0.95 })
     };
-    let danger_hover_col = col(pal.danger, if is_dark { 0.26 } else { 0.18 });
+    let danger_hover_alpha = if is_dark { 0.26 } else { 0.18 };
+    let danger_hover_col = col(pal.danger, danger_hover_alpha);
     let danger_hover_border_col = col(pal.danger_fg, if is_dark { 0.35 } else { 0.28 });
     let text_col = col(pal.text_primary, if is_dark { 0.99 } else { 0.98 });
     let icon_col = col(pal.text_primary, if is_dark { 0.86 } else { 0.84 });
     let hint_col = col(pal.text_secondary, 0.92);
-    let danger_col = if is_dark {
-        rgba_f(0xfc, 0xa5, 0xa5, 1.0)
-    } else {
-        rgba_f(0xb9, 0x1c, 0x1c, 1.0)
-    };
-    let danger_idle_col = col(pal.danger_fg, 0.86);
+    // Destructive ink is resolved against the surface it is painted on: the
+    // idle row uses the plain menu material at 0.86 alpha, the hovered row the
+    // composited danger tint at full alpha. Both polarities keep >= 4.5:1 while
+    // the danger hue is preserved.
+    let menu_fill =
+        opentaskbar_design::tokens::Rgba::from_rgb(pal.surface.0, pal.surface.1, pal.surface.2);
+    let danger_hover_fill =
+        opentaskbar_design::tokens::Rgba::from_rgb(pal.danger.0, pal.danger.1, pal.danger.2)
+            .with_alpha((danger_hover_alpha * 255.0).round() as u8)
+            .composite_over(menu_fill);
+    let danger_idle_col = col(danger_ink_on(menu_fill, pal.danger_fg, 0.86), 0.86);
+    let danger_col = col(danger_ink_on(danger_hover_fill, pal.danger_fg, 1.0), 1.0);
     let sep_col = col(pal.sep_rgb, if transparent_glass_bg { 0.85 } else { 1.0 });
     let accent_col = col(pal.accent, 1.0);
 

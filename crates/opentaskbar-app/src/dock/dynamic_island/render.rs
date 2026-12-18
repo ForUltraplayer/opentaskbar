@@ -247,6 +247,7 @@ impl DynamicIslandWindow {
             minimal_is_lyric: false,
             morph_anim: None,
             detail_transition: None,
+            accessible: AccessibleElements::default(),
         });
 
         let ptr = (&mut *boxed as *mut Self) as isize;
@@ -1477,6 +1478,8 @@ impl DynamicIslandWindow {
                 self.render_overlay();
             }
         }
+        // Mirrors the just-painted controls; shares their geometry snapshot.
+        self.sync_accessible();
         self.dcomp.commit_if_dirty();
     }
 }

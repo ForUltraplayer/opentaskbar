@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
+use crate::dock::flyouts::hide_dock_tooltip;
 use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -47,15 +48,9 @@ fn apply_dock_profile(settings: &mut DockSettings, profile: &settings::DockProfi
     if profile.enabled_widgets.is_empty() {
         settings.enabled_widgets.clear();
     }
-    // The schema defaults missing lists to empty. Full snapshots always include
-    // these optional settings, so their empty lists represent explicit clears.
-    let full_snapshot = profile.dock_width_mode.is_some()
-        && profile.dock_width_pixels.is_some()
-        && profile.dock_width_percent.is_some()
-        && profile.theme.is_some()
-        && profile.theme_pack.is_some()
-        && profile.launcher_hotkey.is_some()
-        && profile.dock_hotkey.is_some();
+    // The schema defaults missing lists to empty. A full snapshot always includes
+    // these optional settings, so its empty lists represent explicit clears.
+    let full_snapshot = profile.is_full_snapshot();
     if full_snapshot {
         if profile.installed_widgets.is_empty() {
             settings.installed_widgets.clear();
@@ -705,6 +700,10 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.dismiss_edit_mode() || state.cancel_active_drag() {
                 state.evaluate_auto_hide();
             }
+            0
+        }
+        WM_APP_DOCK_ACCESSIBLE_INVOKE => {
+            state.invoke_accessible(wparam);
             0
         }
         WM_APP_WINDOW_SNAPSHOT => {
@@ -1389,7 +1388,11 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_DESTROY => {
+            // The accessible children outlive the paint loop that owns their
+            // geometry; tear them down while the dock still exists.
+            state.accessible.borrow_mut().clear(hwnd);
             external_drop::unregister(hwnd as usize);
+            hide_dock_tooltip(hwnd as usize);
             state.cancel_genie(false);
             crate::ui::flyout::dismiss_active_flyout();
             sync_escape_hook_for_drag(hwnd as usize, false);
@@ -1473,8 +1476,7 @@ impl DockState {
         {
             let cell = tray_pin_cell(self.size_profile().cell);
             let count = self.tray_pin_visuals.len();
-            let (left, _, right, _) =
-                tray_pin_rect(tray, cell, widget_gap(&self.settings), count, index);
+            let (left, _, right, _) = tray_pin_rect(tray, cell, self.widget_gap(), count, index);
             let (pill_left, _, _, _) = self.live_pill_geometry();
             return Some(crate::ui::menu::MenuAnchor {
                 visible_rect: windows::Win32::Foundation::RECT {
@@ -2042,6 +2044,53 @@ impl DockState {
                     self.reload_settings_live();
                 }
             }
+            ContextAction::DeleteProfile { index, name } => {
+                let title = loc::t("ProfileDeleteConfirmTitle");
+                let message = loc::t_fmt("ProfileDeleteConfirmMessage", &[&name]);
+                let confirmed = crate::ui::prompt::confirm_replace(&title, &message);
+                self.reassert_taskbar_hidden_after_modal();
+                if !confirmed {
+                    return;
+                }
+                match self.settings.remove_profile(index, &name) {
+                    // The menu was stale (the profile vanished or was renamed): drop it from
+                    // this dock too instead of keeping a name that no longer exists on disk.
+                    settings::ProfileRemoval::NotFound => self.reload_settings_live(),
+                    removal => {
+                        if let settings::ProfileRemoval::Activate(profile) = &removal {
+                            // The core policy only switched the name; finish with the dock's
+                            // full apply path (hidden apps, extra keys, legacy flags).
+                            apply_dock_profile(&mut self.settings, profile);
+                        }
+                        match self.save_settings_change(&settings::settings_path()) {
+                            Ok(_) => {
+                                self.reload_settings_live();
+                                if self.reload_msg != 0 {
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND_BROADCAST,
+                                            self.reload_msg,
+                                            self.hwnd,
+                                            0,
+                                        );
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                opentaskbar_core::log::error(format!(
+                                    "Could not delete profile: {error}"
+                                ));
+                                let _ = crate::platform::toast::show_info_toast(&loc::t(
+                                    "ProfileDeleteFailed",
+                                ));
+                                // Reload even after a failed save so the menu and the dock
+                                // agree with disk.
+                                self.reload_settings_live();
+                            }
+                        }
+                    }
+                }
+            }
             ContextAction::AddStack(folder) => {
                 if let Some(base) = std::env::var_os("USERPROFILE") {
                     let path = std::path::PathBuf::from(base).join(folder);
@@ -2324,7 +2373,7 @@ impl DockState {
             layout::axis_for_edge(effective_edge(&self.settings)),
             tray,
             tray_pin_cell(self.size_profile().cell),
-            widget_gap(&self.settings),
+            self.widget_gap(),
             count,
             index,
         ))
@@ -2423,6 +2472,7 @@ impl DockState {
     }
 
     fn set_keyboard_focus_cell(&mut self, cell: Option<layout::ContentCell>, reveal: bool) {
+        let previous = self.keyboard_focus.clone();
         if let Some(index) = self.keyboard_hovered_app.take()
             && self.hovered_idx == Some(index)
         {
@@ -2449,6 +2499,16 @@ impl DockState {
         self.ensure_animation();
         self.evaluate_auto_hide();
         self.update_visuals();
+        // Announce only real accessible children (app slots and shell
+        // buttons): stack, widget and tray focus has no pooled element, and
+        // clearing focus raises no event.
+        if self.keyboard_focus != previous
+            && let Some(key) = self.keyboard_focus.as_deref()
+        {
+            self.accessible
+                .borrow()
+                .announce_focus(self.hwnd as HWND, key);
+        }
     }
 
     pub(crate) fn start_keyboard_navigation(&mut self) {
@@ -2472,6 +2532,40 @@ impl DockState {
             layout::ContentItem::Stack(index) => self.open_stack_in_explorer(index),
             layout::ContentItem::Widget(index) => self.activate_keyboard_widget(index),
             layout::ContentItem::Start | layout::ContentItem::Tray => {}
+        }
+    }
+
+    /// Runs the default action posted by an accessible child button. The
+    /// element's stable identity is re-verified against live dock state, so a
+    /// queued invocation can never activate a recycled slot or a shell button
+    /// that has since been hidden.
+    pub(crate) fn invoke_accessible(&mut self, token: usize) {
+        // The element's last synced state may already be stale: never act
+        // while the dock is hidden, mid-gesture or being edited. This is the
+        // same predicate that hides the children.
+        if !self.accessible_shown() {
+            return;
+        }
+        let target = self.accessible.borrow().target(token);
+        let Some((kind, key)) = target else {
+            return;
+        };
+        match kind {
+            DockAccessibleKind::Slot => {
+                let Some(index) = self
+                    .slots
+                    .iter()
+                    .position(|slot| slot.key == key && !slot.is_exiting())
+                else {
+                    return;
+                };
+                self.activate_keyboard_app(index);
+            }
+            DockAccessibleKind::Shell(shell) => {
+                if is_shell_button_visible(&self.settings, shell) {
+                    self.invoke_shell_button(shell);
+                }
+            }
         }
     }
 

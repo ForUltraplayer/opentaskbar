@@ -489,43 +489,18 @@ impl WidgetRuntime {
         if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
             return;
         }
-        let elapsed = elapsed_secs.floor() as u64;
-        let fractional = elapsed_secs.fract();
-        if self.stopwatch_running {
-            self.stopwatch_debt_secs += fractional;
-            let sw_whole = self.stopwatch_debt_secs.trunc() as u64;
-            self.stopwatch_debt_secs -= sw_whole as f64;
-            self.stopwatch_secs = self
-                .stopwatch_secs
-                .saturating_add(elapsed)
-                .saturating_add(sw_whole);
-            self.stopwatch_cs = ((self.stopwatch_debt_secs * 100.0).floor() as u32).min(99);
-        }
-        self.tick_debt_secs += fractional;
-        let carried = self.tick_debt_secs.trunc() as u64;
-        self.tick_debt_secs -= carried as f64;
-        let whole_secs = elapsed.saturating_add(carried);
-        if whole_secs == 0 {
-            return;
-        }
-        if self.countdown_running {
-            let was_positive = self.countdown_remaining_secs > 0;
-            self.countdown_remaining_secs =
-                self.countdown_remaining_secs.saturating_sub(whole_secs);
-            if self.countdown_remaining_secs == 0 {
-                self.countdown_running = false;
-                if was_positive {
-                    play_break_chime();
-                    let _ = toast::show_info_toast(&loc::t("CountdownFinished"));
-                }
-            }
+        let now = Instant::now();
+        let (snapshot, whole_secs, countdown_finished) =
+            self.timer_sync
+                .advance(self.timers_snapshot(), elapsed_secs, now);
+        self.apply_timers(snapshot);
+        if countdown_finished {
+            play_break_chime();
+            let _ = toast::show_info_toast(&loc::t("CountdownFinished"));
         }
         // Shared focus/break session: crossing a phase boundary plays the Asterisk chime.
         if settings.is_widget_enabled("focus") || self.focus.snapshot().running {
-            let event = self
-                .focus
-                .with_mut(|s| advance_focus(s, whole_secs))
-                .unwrap_or(FocusEvent::None);
+            let event = self.focus.advance(whole_secs, now);
             match event {
                 FocusEvent::PhaseEnded(FocusPhase::Focus) | FocusEvent::CycleCompleted => {
                     play_break_chime()
@@ -534,6 +509,38 @@ impl WidgetRuntime {
             }
             self.sync_focus_mirrors();
         }
+    }
+
+    /// This runtime's stopwatch/countdown mirrors as one snapshot.
+    fn timers_snapshot(&self) -> TimersSnapshot {
+        TimersSnapshot {
+            stopwatch_running: self.stopwatch_running,
+            stopwatch_secs: self.stopwatch_secs,
+            stopwatch_debt_secs: self.stopwatch_debt_secs,
+            stopwatch_cs: self.stopwatch_cs,
+            stopwatch_laps: self.stopwatch_laps.clone(),
+            countdown_running: self.countdown_running,
+            countdown_total_secs: self.countdown_total_secs,
+            countdown_remaining_secs: self.countdown_remaining_secs,
+            countdown_duration_draft: self.countdown_duration_draft.clone(),
+            countdown_duration_invalid: self.countdown_duration_invalid,
+            tick_debt_secs: self.tick_debt_secs,
+        }
+    }
+
+    /// Writes the agreed stopwatch/countdown snapshot back into the mirror fields.
+    pub(crate) fn apply_timers(&mut self, snapshot: TimersSnapshot) {
+        self.stopwatch_running = snapshot.stopwatch_running;
+        self.stopwatch_secs = snapshot.stopwatch_secs;
+        self.stopwatch_debt_secs = snapshot.stopwatch_debt_secs;
+        self.stopwatch_cs = snapshot.stopwatch_cs;
+        self.stopwatch_laps = snapshot.stopwatch_laps;
+        self.countdown_running = snapshot.countdown_running;
+        self.countdown_total_secs = snapshot.countdown_total_secs;
+        self.countdown_remaining_secs = snapshot.countdown_remaining_secs;
+        self.countdown_duration_draft = snapshot.countdown_duration_draft;
+        self.countdown_duration_invalid = snapshot.countdown_duration_invalid;
+        self.tick_debt_secs = snapshot.tick_debt_secs;
     }
 
     /// Lightweight timer-only advance (stopwatch, countdown, focus) with zero disk/COM/network
@@ -812,7 +819,10 @@ impl WidgetRuntime {
                 *cached = None;
             }
             self.notified_low_bt = HashSet::new();
-            self.last_wb_poll = None;
+            *self
+                .last_wb_poll
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             self.bt_width = bluetooth_width_dips(0);
             // The platform-level rows, tombstones, and Bluetooth event watchers belong to
             // the same widget; drop them so a disabled chip retains nothing.
@@ -832,9 +842,9 @@ impl WidgetRuntime {
             self.stats_cpu_baseline = Arc::default();
             self.stats_island_seen = None;
             self.last_stats_top = None;
-            // Sparkline histories plus their CPU baseline; a fresh sampler reads 0 % for one
-            // sample after re-enabling instead of a stale delta.
-            self.stats = telemetry::SystemStatsSampler::default();
+            // Sparkline histories plus their CPU baseline; the next sample reads 0 %
+            // instead of a stale delta.
+            self.stats.reset();
             icon_cache::release_process_icon_cache();
             self.cpu_pct = 0;
             self.ram_pct = 0;
@@ -871,9 +881,8 @@ impl WidgetRuntime {
             self.keyboard_layouts_cache = None;
         }
         if released & REL_PRAYER != 0 {
-            {
-                let mut guard = self
-                    .prayer
+            if let Some(prayer) = std::sync::LazyLock::get(&self.prayer) {
+                let mut guard = prayer
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.release();
@@ -882,15 +891,17 @@ impl WidgetRuntime {
                 guard.generation = guard.generation.wrapping_add(1);
                 guard.reset_reminder_baseline();
             }
-            if let Ok(mut slot) = self.prayer_live_update.lock() {
+            if let Some(slot) = std::sync::LazyLock::get(&self.prayer_live_update)
+                && let Ok(mut slot) = slot.lock()
+            {
                 *slot = None;
             }
-            if let Ok(mut map) = self.prayer_extra.lock() {
+            if let Some(extra) = std::sync::LazyLock::get(&self.prayer_extra)
+                && let Ok(mut map) = extra.lock()
+            {
                 map.clear();
             }
             self.prayer_extra_retry.clear();
-            self.prayer = std::sync::LazyLock::new(Default::default);
-            self.prayer_live_update = std::sync::LazyLock::new(Default::default);
             self.prayer_last_key = None;
             self.pending_prayer_reminder = None;
             self.prayer_retry_at = None;
@@ -909,7 +920,10 @@ impl WidgetRuntime {
                 *slot = None;
             }
             self.brightness_wheel_remainder = 0;
-            self.last_brightness_poll = None;
+            *self
+                .last_brightness_poll
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             self.brightness_width = brightness_width_dips(true);
         }
         if released & REL_MARKETS != 0 {
@@ -920,11 +934,11 @@ impl WidgetRuntime {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.release();
             }
-            if let Ok(mut slot) = self.markets_live_update.lock() {
+            if let Some(slot) = std::sync::LazyLock::get(&self.markets_live_update)
+                && let Ok(mut slot) = slot.lock()
+            {
                 *slot = None;
             }
-            self.markets = std::sync::LazyLock::new(Default::default);
-            self.markets_live_update = std::sync::LazyLock::new(Default::default);
         }
         if released & REL_KICK != 0 {
             if let Ok(mut slot) = self.kick_live_update.lock() {
@@ -1157,7 +1171,7 @@ impl WidgetRuntime {
             self.gpu_pct = pct;
             self.gpu_temp_c = temp;
             self.gpu_engine_name = telemetry::sample_gpu_engine_name().unwrap_or_default();
-            self.stats.gpu_history.push(pct as f32 / 100.0);
+            self.stats.push_gpu_history(pct as f32 / 100.0);
             self.gpu_samples = self.gpu_samples.saturating_add(1);
             self.gpu_misses = 0;
         } else if show_gpu || show_gpu_temp {
@@ -1166,7 +1180,7 @@ impl WidgetRuntime {
                 self.gpu_samples = 0;
                 self.gpu_temp_c = None;
                 self.gpu_pct = 0;
-                self.stats.gpu_history.push(0.0);
+                self.stats.push_gpu_history(0.0);
             }
         }
         self.update_gpu_thermal(self.gpu_temp_c);
@@ -1359,14 +1373,17 @@ impl WidgetRuntime {
         {
             (self.audio_vol, self.audio_muted) = get_audio_state();
         }
-        if settings.is_widget_enabled("brightness")
-            && self
+        if settings.is_widget_enabled("brightness") {
+            let mut last_poll = self
                 .last_brightness_poll
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
-        {
-            self.last_brightness_poll = Some(now);
-            self.brightness
-                .refresh_async(false, Some(self.brightness_live_notify_cb()));
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if last_poll.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30)) {
+                *last_poll = Some(now);
+                drop(last_poll);
+                self.brightness
+                    .refresh_async(false, Some(self.brightness_live_notify_cb()));
+            }
         }
         if need_media {
             telemetry::refresh_media_session(&self.media_session, false);
@@ -1695,20 +1712,30 @@ impl WidgetRuntime {
             // Wireless HID/GATT probes can take up to PROVIDER_TIMEOUT (1.2 s), so keep polling
             // strictly off the UI thread. This tick is the single refresh clock: the worker
             // always performs a real poll (the platform aggregate reuse window is bypassed).
+            // The poll timestamp is process-wide so two docks do not each poll every interval.
             let poll_secs = wireless_poll_secs(settings);
-            let periodic_due = self
+            let mut last_poll = self
                 .last_wb_poll
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(poll_secs));
-            let event_due = self
-                .last_wb_poll
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let periodic_due =
+                last_poll.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(poll_secs));
+            let event_due = last_poll
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2))
                 && wireless_battery::take_bluetooth_change_pending();
-            if periodic_due {
-                self.last_wb_poll = Some(now);
-                self.refresh_bluetooth_devices(settings);
+            let refresh = if periodic_due {
+                Some(false)
             } else if event_due {
-                self.last_wb_poll = Some(now);
-                self.refresh_bluetooth_devices_forced(settings);
+                Some(true)
+            } else {
+                None
+            };
+            if refresh.is_some() {
+                *last_poll = Some(now);
+            }
+            drop(last_poll);
+            if let Some(force) = refresh {
+                self.spawn_wireless_refresh(settings, force);
             }
             let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
             let visible_count = self.bt_battery.lock().ok().map_or(0, |cache| {
@@ -2493,7 +2520,10 @@ impl WidgetRuntime {
 
     /// Forces a fresh DDC/CI + WMI display scan off the UI thread.
     pub fn refresh_brightness_forced(&mut self) {
-        self.last_brightness_poll = Some(Instant::now());
+        *self
+            .last_brightness_poll
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
         self.tooltip_text = None;
         self.brightness
             .refresh_async(true, Some(self.brightness_live_notify_cb()));
@@ -2596,7 +2626,23 @@ impl WidgetRuntime {
     /// from the widget tick, and from the open NetSpeed flyout while that tick
     /// is paused behind it.
     pub fn sample_net_speed(&mut self) {
-        let sample = self.net.sample();
+        let sample = if let Some(shared) = self.net_shared.clone() {
+            // Two docks read one sampler: the adapter is sampled at most once per second
+            // and every dock mirrors the same reading.
+            let mut guard = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let sample = guard.sample_shared(Duration::from_secs(1));
+            self.net.rx_bps = guard.rx_bps;
+            self.net.tx_bps = guard.tx_bps;
+            self.net.session_rx = guard.session_rx;
+            self.net.session_tx = guard.session_tx;
+            self.net.adapter_name.clone_from(&guard.adapter_name);
+            drop(guard);
+            sample
+        } else {
+            self.net.sample()
+        };
         self.net_session_since = match (self.net.session_rx, self.net_session_since) {
             (None, _) => None,
             (Some(_), None) => Some(telemetry::local_minutes_of_day()),

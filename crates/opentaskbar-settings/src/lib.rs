@@ -55,7 +55,7 @@ use opentaskbar_design::theme::{
     token_overrides_from_json,
 };
 use opentaskbar_design::theme_packs::{self, ThemePackManifest, ThemePreviewSwatches};
-use opentaskbar_design::tokens::{EDITOR_TOKENS, Rgba as TokenRgba, TokenKind};
+use opentaskbar_design::tokens::Rgba as TokenRgba;
 use opentaskbar_design::widget_pack::WidgetPackManifest;
 use opentaskbar_platform::cursor_auth;
 use opentaskbar_platform::{country_city, pins, startup_registration, toast, update};
@@ -69,14 +69,15 @@ use crate::components::{
     INPUT_HEIGHT, InputModality, SearchableDropdownHandlers, SearchableDropdownState,
     SettingRowLayout, StatusBannerKind, UiTheme, apply_focus_ring, badge, button,
     button_with_state, card_button, color_field, compact_card_button, current_focus_modality,
-    disabled_hint, dropdown, icon_glyph, icon_glyph_owned, remove_window_focus_modality,
-    searchable_dropdown, segmented_item, segmented_track, set_window_focus_modality,
-    sidebar_nav_item, spacing, status_banner, widget_card, window_id_u64,
+    disabled_hint_with_state, dropdown_with_state, icon_glyph, icon_glyph_owned,
+    remove_window_focus_modality, searchable_dropdown_with_state, segmented_item, segmented_track,
+    set_window_focus_modality, sidebar_nav_item, spacing, status_banner, widget_card,
+    window_id_u64,
 };
 use opentaskbar_ui::hotkey_capture::{self, CaptureEvent};
 use opentaskbar_ui::prompt;
 use opentaskbar_ui::settings_search::{self, SettingsSearchEntry};
-use opentaskbar_ui::text_input::{TextInput, apply_keystroke, blinking_caret};
+use opentaskbar_ui::text_input::{TextInput, apply_keystroke_event, blinking_caret};
 use opentaskbar_widgets::telemetry::AiAuthSource;
 use opentaskbar_widgets_ui as widgets;
 
@@ -351,6 +352,9 @@ pub fn run_settings_window() {
                 KeyBinding::new("shift-tab", TabPrevious, None),
                 KeyBinding::new("escape", CloseWidgetPanel, None),
             ]);
+            // PlainUI text inputs dispatch editing through key-context actions;
+            // register them once for the whole Settings process.
+            plainui::components::text_input::bind_keys(cx);
             // Size Settings proportionally to the active (cursor) monitor's work area
             // and center it on that monitor for full multi-monitor support.
             let display_bounds: Vec<gpui::Bounds<gpui::Pixels>> =

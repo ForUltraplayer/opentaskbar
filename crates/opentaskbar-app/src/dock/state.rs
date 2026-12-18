@@ -542,9 +542,8 @@ pub fn pill_viewport(pill_left: f32, pill_w: f32) -> (f32, f32) {
     (vp_left, vp_right)
 }
 
-pub fn scroll_min_pill_width(settings: &DockSettings) -> f32 {
-    let base = layout::size_profile(settings).cell;
-    (base * 2.5 + 36.0).max(160.0)
+pub fn scroll_min_pill_width_with(profile: layout::SizeProfile) -> f32 {
+    (profile.cell * 2.5 + 36.0).max(160.0)
 }
 
 /// DIPs to exclude from the content clip on the left/right edge while the
@@ -998,10 +997,47 @@ impl FrameScratch {
     }
 }
 
+/// Identity of the layout state a cached hit-test frame was computed from.
+/// `revision` changes whenever layout-affecting state is touched; the counts
+/// and scroll values catch structural changes that arrive without a redraw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HitTestKey {
+    pub(crate) revision: u64,
+    pub(crate) slots: usize,
+    pub(crate) stacks: usize,
+    pub(crate) widgets: usize,
+    pub(crate) scroll_offset: u32,
+    pub(crate) scroll_target: u32,
+}
+
+/// Reusable working set for read-only hit tests. Kept apart from
+/// [`DockState::frame_scratch`], which the VSync draw path takes by value.
+#[derive(Default)]
+pub(crate) struct HitTestCache {
+    pub(crate) scratch: FrameScratch,
+    pub(crate) frame: Option<crate::dock::sync::FrameGeometry>,
+    pub(crate) key: Option<HitTestKey>,
+    /// Folder-stack placement for `hit_stack`, kept apart from the cached
+    /// frame's cells so the two never overwrite each other.
+    pub(crate) stack_cells: Vec<layout::PlacedCell>,
+    pub(crate) stack_rects: Vec<DipRect>,
+}
+
 pub struct DockState {
     pub(crate) content_order_cache: RefCell<layout::ContentOrderCache>,
     pub(crate) tray_order_cache: RefCell<Option<(Vec<String>, bool)>>,
     pub(crate) frame_scratch: FrameScratch,
+    /// Reusable scratch and last frame for read-only hit tests.
+    pub(crate) hit_test: RefCell<HitTestCache>,
+    /// Bounded child BUTTON windows exposing visible app slots and shell
+    /// buttons to MSAA/UIA; synced from the shared frame placement.
+    pub(crate) accessible: RefCell<DockAccessibleElements>,
+    /// Bumped whenever layout-affecting state changes; a cached hit-test frame
+    /// is only reused while this is unchanged.
+    pub(crate) layout_revision: std::cell::Cell<u64>,
+    /// Reusable fisheye-target scratch for the settled-motion query, so
+    /// `has_dock_motion` never allocates.
+    pub(crate) hover_scratch: RefCell<HoverScratch>,
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
     pub(crate) all_monitors: Vec<MonitorInfo>,
@@ -1020,7 +1056,8 @@ pub struct DockState {
     pub(crate) icon_animations: opentaskbar_core::settings::IconAnimationSettings,
     pub(super) genie: Option<super::genie::Transition>,
     /// Reusable per-dock Genie overlay (swap chain + DComp visual) to avoid
-    /// allocating/destroying a full-screen surface on every click.
+    /// allocating/destroying a full-screen surface on every click. Released
+    /// after an idle period, on suspension and when Genie is disabled.
     pub(super) genie_overlay: Option<super::genie::PooledOverlay>,
     /// Cached effective geometry/density for this monitor.
     pub(crate) effective: EffectiveMetrics,
@@ -1142,7 +1179,7 @@ pub struct DockState {
     pub(crate) icon_surfaces: HashMap<String, LoadedIconSurface>,
     pub(crate) next_icon_surface_gen: u64,
     pub(crate) icon_retries: HashMap<String, IconRetryState>,
-    pub(crate) fallback_surfaces: HashMap<String, IDCompositionSurface>,
+    pub(crate) fallback_surfaces: HashMap<String, (u64, IDCompositionSurface)>,
     pub(crate) in_flight_icons: HashSet<String>,
     pub(crate) pending_icons: IconBatchQueue,
     pub(crate) slot_visuals: Vec<SlotVisuals>,
@@ -1361,6 +1398,12 @@ pub struct DockState {
     pub(crate) win_key_reveal_until: Option<Instant>,
     pub(crate) dock_frame_due: bool,
     pub(crate) last_frame: Option<Instant>,
+    /// Theme generation whose final snapshot this dock has painted. A theme
+    /// transition bumps the generation; the dock rebuilds its theme surfaces
+    /// once at progress 1.0 (or when it becomes visible again) and records it
+    /// here. Per dock, because every dock owns its own surfaces while
+    /// `ThemeManager` is process-global.
+    pub(crate) theme_painted_generation: Option<u64>,
     pub(crate) last_window_rect: Option<(i32, i32, i32, i32)>,
     pub(crate) anim_signal: Arc<(Mutex<bool>, Condvar)>,
     pub(crate) tick_pending: Arc<AtomicBool>,
@@ -1394,38 +1437,41 @@ impl DockState {
         sync_replace_volume_osd(&settings);
         let dcomp = DcompEngine::new(hwnd)?;
         super::genie::update_renderer(&settings);
-        let profile = layout::size_profile(&settings);
+        // One effective profile for the whole window: the per-monitor height
+        // (Fill/Pixels/Percent) must drive the initial surfaces exactly like a
+        // later settings reload does.
+        let effective = EffectiveMetrics::for_monitor(&settings, monitor.width() as f32 / dpi, dpi);
+        let profile = effective.size_profile(&settings);
         let base = profile.cell;
-        let pill_h = pill_height_dips(&settings);
-        // The dock corner radius defaults to 16/19/22 per size profile; an
-        // explicit user override in settings still wins.
-        let radius =
-            design::shell_style::resolve_dock_corner_radius(&settings, pill_h).min(pill_h * 0.5);
-
-        let pal = design::active_palette(is_dark);
-        let (pill_rgb, bd_rgb, hover_rgb, press_rgb, div_rgb, dot_act_rgb) = if is_dark {
-            (
-                pal.dock_pill,
-                (0xff, 0xff, 0xff, 0.11),
-                (0xff, 0xff, 0xff, 0.10),
-                (0xff, 0xff, 0xff, 0.16),
-                (0xff, 0xff, 0xff, 0.14),
-                (0xff, 0xff, 0xff, 1.0),
-            )
+        let pill_h = profile.shelf;
+        // The dock corner radius resolves through the same snapshot as a live
+        // rebuild: explicit user style/radius first, theme-pack `DockRadius`
+        // only for `Theme` without an explicit radius, then the size profile.
+        let dock_background = if settings.dock_shell_style == DockShellStyle::Bare {
+            SurfaceBackground::None
         } else {
-            (
-                pal.dock_pill,
-                (0x18, 0x18, 0x1b, 0.11),
-                (0x18, 0x18, 0x1b, 0.07),
-                (0x18, 0x18, 0x1b, 0.13),
-                (0x18, 0x18, 0x1b, 0.14),
-                (0x18, 0x18, 0x1b, 0.95),
-            )
+            effective_dock_background(&settings, false, false)
         };
+        let materials = design::theme::ThemeManager::materials(design::theme::SurfaceKind::Dock);
+        let snapshot = super::visual::DockRenderSnapshot::resolve(
+            &settings,
+            is_dark,
+            pill_h,
+            &materials,
+            dock_background,
+        );
+        let radius = snapshot.radius;
+        let (pill_rgb, hover_rgb, press_rgb, div_rgb, dot_act_rgb) = (
+            snapshot.pill_rgb,
+            snapshot.hover_rgba,
+            snapshot.press_rgba,
+            snapshot.div_rgba,
+            snapshot.dot_act_rgba,
+        );
 
         let glass_cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
             &settings,
-            settings.dock_background,
+            dock_background,
             settings.dock_opacity,
             is_dark,
             false,
@@ -1439,39 +1485,14 @@ impl DockState {
         let glass_host_active = spatial_glass
             .as_ref()
             .is_some_and(design::spatial_glass::SpatialGlassHost::is_enabled);
-        let has_custom_border = settings.dock_border_color.is_some()
-            || (settings.dock_border_thickness - 1.0).abs() > 0.05;
-
-        let true_black = settings.dock_background == SurfaceBackground::TrueBlack;
-        let bg_alpha = match settings.dock_background {
-            SurfaceBackground::None => 0.0_f32,
-            SurfaceBackground::Solid => settings.dock_opacity.clamp(0.0, 1.0) as f32,
-            SurfaceBackground::Glass | SurfaceBackground::Unknown if glass_host_active => 0.0_f32,
-            SurfaceBackground::Glass | SurfaceBackground::Unknown => {
-                (settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32
-            }
-            // OLED care: a black capsule with no tint, rim or shadow; its
-            // alpha follows the general surface opacity like Solid's.
-            SurfaceBackground::TrueBlack => settings.dock_opacity.clamp(0.0, 1.0) as f32,
-        };
-        let bd_alpha = if settings.dock_background == SurfaceBackground::None
-            || true_black
-            || (glass_host_active && !has_custom_border)
-        {
-            0.0
-        } else {
-            bd_rgb.3
-        };
-        let user_bd = settings
-            .dock_border_color
-            .as_deref()
-            .and_then(design::parse_hex_rgb)
-            .unwrap_or((bd_rgb.0, bd_rgb.1, bd_rgb.2));
-        let pill_bg = if true_black {
-            (0_u8, 0_u8, 0_u8)
-        } else {
-            (pill_rgb.0, pill_rgb.1, pill_rgb.2)
-        };
+        // One paint policy for the pill, shared with the live rebuild: no
+        // second copy of the background/border alpha rules can drift here.
+        let paint = snapshot.paint(&settings, glass_host_active);
+        let true_black = paint.true_black;
+        let bg_alpha = paint.bg_alpha;
+        let bd_alpha = paint.bd_alpha;
+        let user_bd = paint.user_bd;
+        let pill_bg = paint.pill_bg;
         let pill = dcomp.create_pill_nodes(
             radius * dpi,
             pill_h * dpi,
@@ -1480,7 +1501,7 @@ impl DockState {
             dpi,
             settings.dock_border_thickness.clamp(0.0, 8.0) as f32,
             true_black
-                || settings.dock_background == SurfaceBackground::Solid
+                || snapshot.effective_background == SurfaceBackground::Solid
                 || settings.glass_rim_style == GlassRimStyle::None,
         )?;
 
@@ -1556,7 +1577,7 @@ impl DockState {
             radius * dpi,
             pill_rgb,
             settings.dock_shell_style != DockShellStyle::Bare
-                && settings.dock_background != SurfaceBackground::None,
+                && dock_background != SurfaceBackground::None,
             is_dark,
             false,
             dpi,
@@ -1568,7 +1589,7 @@ impl DockState {
             radius * dpi,
             pill_rgb,
             settings.dock_shell_style != DockShellStyle::Bare
-                && settings.dock_background != SurfaceBackground::None,
+                && dock_background != SurfaceBackground::None,
             is_dark,
             true,
             dpi,
@@ -1580,7 +1601,7 @@ impl DockState {
             radius * dpi,
             pill_rgb,
             settings.dock_shell_style != DockShellStyle::Bare
-                && settings.dock_background != SurfaceBackground::None,
+                && dock_background != SurfaceBackground::None,
             is_dark,
             false,
             dpi,
@@ -1592,7 +1613,7 @@ impl DockState {
             radius * dpi,
             pill_rgb,
             settings.dock_shell_style != DockShellStyle::Bare
-                && settings.dock_background != SurfaceBackground::None,
+                && dock_background != SurfaceBackground::None,
             is_dark,
             true,
             dpi,
@@ -1633,7 +1654,7 @@ impl DockState {
         let folder_fallback_surf = icon_cache::extract_default_folder_icon()
             .and_then(|raw| dcomp.create_app_icon_surface(&raw).ok());
 
-        let corner_h = pill_h + settings.dock_bottom_gap_pixels.max(0) as f32;
+        let corner_h = effective.corner_height_dips(&settings);
         let mut widget_runtime = Box::new(WidgetRuntime::with_shared_telemetry(&settings));
         widget_runtime.install_host_callbacks(
             std::sync::Arc::new(crate::dock::spawn_settings_for_widget),
@@ -1711,7 +1732,6 @@ impl DockState {
             initial_fps,
         );
         let target_fps = Arc::new(AtomicU32::new(initial_fps));
-        let effective = EffectiveMetrics::for_monitor(&settings, monitor.width() as f32 / dpi, dpi);
         let initial_corner_visible = show_desktop_corner.is_some() && settings.show_desktop_button;
         let mut state = Self {
             hwnd,
@@ -1786,6 +1806,10 @@ impl DockState {
             widget_visuals: Vec::new(),
             widget_key_scratch: String::new(),
             frame_scratch: FrameScratch::default(),
+            hit_test: RefCell::default(),
+            accessible: RefCell::default(),
+            layout_revision: std::cell::Cell::new(0),
+            hover_scratch: RefCell::default(),
             content_order_cache: RefCell::default(),
             tray_order_cache: RefCell::default(),
             stack_visuals: Vec::new(),
@@ -1949,6 +1973,7 @@ impl DockState {
             win_key_reveal_until: None,
             dock_frame_due: false,
             last_frame: None,
+            theme_painted_generation: None,
             last_window_rect: Some(initial_rect),
             anim_signal,
             tick_pending,
@@ -1959,12 +1984,27 @@ impl DockState {
         // pill/indicator/radius tokens); it ends with `rebuild_visual_tree`.
         state.sample_oled_inputs();
         state.rebuild_theme_surfaces();
+        // Startup painted the current snapshot: record it so the VSync loop
+        // does not schedule a redundant final theme rebuild. A transition from
+        // another dock's sync may still be running, in which case the frame
+        // loop owns the final paint.
+        let theme_generation = crate::design::theme::ThemeManager::generation();
+        state.theme_painted_generation =
+            (!crate::design::theme::ThemeManager::theme_transition_active())
+                .then_some(theme_generation);
         state.refresh_widgets();
         state.sync_window_bounds();
         state.request_missing_icons();
         state.update_visuals();
         state.spawn_vsync_thread();
         Ok(state)
+    }
+
+    /// Invalidates any cached hit-test frame. Call after changing state that
+    /// can move the pill, its cells or the scroll viewport.
+    pub(crate) fn bump_layout_revision(&self) {
+        self.layout_revision
+            .set(self.layout_revision.get().wrapping_add(1));
     }
 
     pub(crate) fn dock_icon_target_px(&self) -> u32 {
@@ -2045,7 +2085,9 @@ pub(crate) fn dock_icon_surface_px(icon_dips: f32, dpi: f32, max_scale: f32) -> 
 /// near 1.5x its resting size keeps resting (~0.67x) and magnified (~1.0x)
 /// rendering smooth without blurry upscaling.
 pub(crate) fn recycle_bin_surface_px(icon_dips: f32, dpi: f32) -> u32 {
-    let desired = (icon_dips.max(1.0) * dpi.max(1.0) * 1.5).ceil() as u32;
+    // 0.5 floor matches the other DPI consumers; the clamp below already keeps
+    // the surface at least one stock icon edge.
+    let desired = (icon_dips.max(1.0) * dpi.max(0.5) * 1.5).ceil() as u32;
     desired.clamp(icon_cache::ICON_PX, icon_cache::RECYCLE_BIN_ICON_PX)
 }
 
@@ -2095,8 +2137,7 @@ pub(crate) fn shell_glyph_surface_px(cell: f32, pill_h: f32, dpi: f32, in_bubble
     (dips * dpi).round().max(1.0) as u32
 }
 
-pub(crate) fn icon_container_size_dips(settings: &DockSettings) -> f32 {
-    let profile = layout::size_profile(settings);
+pub(crate) fn icon_container_size_dips_with(profile: layout::SizeProfile) -> f32 {
     (profile.icon + 8.0).min(profile.cell)
 }
 

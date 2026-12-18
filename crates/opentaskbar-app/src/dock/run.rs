@@ -1812,10 +1812,10 @@ pub fn run(mut settings: DockSettings) {
     REBUILD_DOCKS.store(false, Ordering::SeqCst);
     // The snapshot `run` was started with is the dock's merge baseline until the first
     // write; reconcile it with the file once so startup writes never clobber a newer edit.
-    // A rejected file keeps the dock on its defaults for the session and flags writes
-    // as blocked, so the recoverable original is never replaced.
+    // A rejected file keeps the dock on its defaults and flags writes as blocked, so the
+    // recoverable original is never replaced; a later readable reload clears the flag.
     let startup_load = settings::load_with_recovery(&settings::settings_path());
-    let settings_unreadable = startup_load.unreadable;
+    let mut settings_unreadable = startup_load.unreadable;
     let mut settings_baseline = if settings_unreadable.is_some() {
         startup_load.settings
     } else {
@@ -2019,58 +2019,36 @@ pub fn run(mut settings: DockSettings) {
                             0
                         };
                         if layout::needs_own_shelf(existing_px, dpi_scale, shelf_dips) {
-                            let edge =
-                                layout::appbar_position_flags(layout::effective_edge(&settings));
-                            opentaskbar_shell::appbar::register(
-                                hwnd_val,
-                                0,
-                                "secondary-light-strip",
-                            );
+                            let reason = SECONDARY_LIGHT_STRIP_APPBAR;
+                            let edge_kind = layout::effective_edge(&settings);
+                            let edge = layout::appbar_position_flags(edge_kind);
+                            opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                            // Reserve the shelf Explorer does not already own,
+                            // anchored to the visible strip instead of the whole
+                            // window height (headroom + bottom inset included).
                             let missing =
                                 layout::missing_shelf_pixels(shelf_dips, existing_px, dpi_scale);
-                            let top = rect.1 - missing.min(rect.3.max(0));
-                            let requested = RECT {
-                                left: rect.0,
-                                top,
-                                right: rect.0 + rect.2,
-                                bottom: rect.1 + rect.3,
-                            };
-                            opentaskbar_shell::appbar::set_position(
-                                hwnd_val,
-                                edge,
-                                requested,
-                                true,
-                                "secondary-light-strip",
+                            let requested = light_strip_appbar_rect(edge_kind, rect, missing);
+                            let committed = opentaskbar_shell::appbar::set_position_pinned(
+                                hwnd_val, edge, requested, reason,
                             );
                             state.appbar_registered = true;
+                            state.appbar_reason = reason;
+                            if committed.is_some() {
+                                state.last_monitor_appbar = Some((edge, requested));
+                            }
                         }
                     } else if !is_main && settings.mirror_main_dock && !auto_hide {
                         // #178: a mirror dock is a full-size secondary taskbar, so
                         // Explorer must reserve its edge too. Without this the
                         // mirrored strip overlaps maximised windows on that monitor.
-                        let reason = "secondary-mirror-dock";
+                        let reason = SECONDARY_MIRROR_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
                         if registered != 0 {
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
-                            // A bottom mirror dock reserves the full bottom edge of
-                            // its monitor (matching `sync_monitor_appbar`), not just
-                            // the centered pill window width.
-                            let requested = if edge_kind == DockEdge::Bottom {
-                                RECT {
-                                    left: state.monitor.left,
-                                    top: (state.monitor.bottom - strip_px).max(state.monitor.top),
-                                    right: state.monitor.right,
-                                    bottom: state.monitor.bottom,
-                                }
-                            } else {
-                                RECT {
-                                    left: rect.0,
-                                    top: rect.1,
-                                    right: rect.0 + rect.2,
-                                    bottom: rect.1 + rect.3,
-                                }
-                            };
+                            let requested =
+                                monitor_appbar_rect(edge_kind, &state.monitor, rect.2, strip_px);
                             let committed = if edge_kind == DockEdge::Bottom {
                                 opentaskbar_shell::appbar::set_position_bottom_exact(
                                     hwnd_val, requested, reason,
@@ -2089,32 +2067,17 @@ pub fn run(mut settings: DockSettings) {
                     } else if is_main && !monitor_is_primary && !auto_hide {
                         // Main dock placed on a non-primary target display: reserve a
                         // per-monitor AppBar on that display's edge instead of Monitor 1.
-                        let reason = "main-target-display";
+                        let reason = MAIN_TARGET_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
                         if registered != 0 {
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
-                            let requested = match edge_kind {
-                                DockEdge::Left => RECT {
-                                    left: state.monitor.left,
-                                    top: state.monitor.top,
-                                    right: state.monitor.left + rect.2,
-                                    bottom: state.monitor.bottom,
-                                },
-                                DockEdge::Right => RECT {
-                                    left: state.monitor.right - rect.2,
-                                    top: state.monitor.top,
-                                    right: state.monitor.right,
-                                    bottom: state.monitor.bottom,
-                                },
-                                DockEdge::Bottom | DockEdge::Unknown => RECT {
-                                    left: state.monitor.left,
-                                    top: (state.monitor.bottom - main_desired_total_px)
-                                        .max(state.monitor.top),
-                                    right: state.monitor.right,
-                                    bottom: state.monitor.bottom,
-                                },
-                            };
+                            let requested = monitor_appbar_rect(
+                                edge_kind,
+                                &state.monitor,
+                                rect.2,
+                                main_desired_total_px,
+                            );
                             let committed = if edge_kind == DockEdge::Bottom {
                                 opentaskbar_shell::appbar::set_position_bottom_exact(
                                     hwnd_val, requested, reason,
@@ -2310,6 +2273,10 @@ pub fn run(mut settings: DockSettings) {
                     (*ptr).shell_hook_registered = false;
                 }
                 WTSUnRegisterSessionNotification(hwnd);
+                // User data is cleared before DestroyWindow, so WM_DESTROY can
+                // no longer reach DockState: release the accessible children
+                // while the dock and its state still exist.
+                (*ptr).accessible.borrow_mut().clear(hwnd);
                 set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(hwnd);
                 drop(Box::from_raw(ptr));
@@ -2322,7 +2289,11 @@ pub fn run(mut settings: DockSettings) {
         opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");
         all_monitors = win32::enumerate_display_monitors();
         monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
-        settings = settings::load_from(&settings::settings_path());
+        // Refresh the rejection flag with the rebuild's reload: re-applying the
+        // startup value would mark a file repaired since then unreadable again.
+        let reloaded = settings::load_with_recovery(&settings::settings_path());
+        settings = reloaded.settings;
+        settings_unreadable = reloaded.unreadable;
         settings_baseline = settings.clone();
         loc::set_language(&settings.language);
         design::fonts::apply_settings(&settings);

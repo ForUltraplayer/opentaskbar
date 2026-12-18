@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use opentaskbar_core::log;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -18,8 +21,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
-    ABE_BOTTOM, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+    SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetShellWindow, GetSystemMetrics, HWND_BROADCAST, IsWindow, IsWindowVisible,
@@ -465,6 +468,11 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
 /// `end_replacement` and is deliberately not returned: the existing app call
 /// sites (startup heal, panic path and the live "Restore taskbar" action) use
 /// this as a statement. A manual restore never signals the watchdog.
+///
+/// A dead process's AppBar registration cannot be removed here: the tracking
+/// HWND is process-local and the native watchdog never sends `ABM_REMOVE`.
+/// Whether Explorer drops a dead owner's registration by itself is verified
+/// at runtime by [`log_work_area_after_restore`], not assumed.
 pub fn restore_from_journal() {
     unregister_appbar();
     // Flyouts are hosted by long-lived shell processes, so put them back first.
@@ -520,6 +528,9 @@ pub fn restore_from_journal() {
         }
     };
     opentaskbar_core::shell_result!("Restore", "Journal", true, verified, ms = 0);
+    if verified {
+        log_work_area_after_restore(prev);
+    }
     LAST_RESTORE_VERIFIED.store(verified, Ordering::SeqCst);
     // Never publish a clean-exit authorization here: a live "Restore taskbar"
     // action uses this same function, and must leave the watchdog armed. Only
@@ -547,6 +558,72 @@ fn broadcast_taskbar_created(source: &str) {
                 sequence as isize,
             );
         }
+    }
+}
+
+/// Records what the work area still reserves after a verified restore.
+///
+/// A previous process's AppBar registration cannot be removed from here:
+/// `REGISTERED_APPBAR` is process-local and the native watchdog never sends
+/// `ABM_REMOVE`. Whether Explorer drops a dead owner's registration is an
+/// unverified platform assumption, so this event publishes the numbers a live
+/// run needs (reserved vs. the taskbar's own thickness) instead of silently
+/// treating the work area as released.
+fn log_work_area_after_restore(restored_state: u32) {
+    let mut data = appbar::create_data(0);
+    // SAFETY: properly sized APPBARDATA for a read-only ABM_GETTASKBARPOS
+    // through the hung-probe choke point.
+    if appbar::send(
+        appbar::ABM_GETTASKBARPOS,
+        &mut data,
+        "Restore/GetTaskbarPos",
+    ) == 0
+    {
+        return;
+    }
+    let taskbar = data.rc;
+    let edge = data.uEdge;
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    // SAFETY: `taskbar` is a screen rect filled by the shell and `info` is
+    // sized for the call; both out-params are valid for this scope.
+    let monitor = unsafe { MonitorFromRect(&taskbar, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_null()
+        || unsafe { GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast()) } == 0
+    {
+        return;
+    }
+    let (work, bounds) = (info.rcWork, info.rcMonitor);
+    let (reserved, own) = match edge {
+        ABE_TOP => (work.top - bounds.top, taskbar.bottom - taskbar.top),
+        ABE_LEFT => (work.left - bounds.left, taskbar.right - taskbar.left),
+        ABE_RIGHT => (bounds.right - work.right, taskbar.right - taskbar.left),
+        _ => (bounds.bottom - work.bottom, taskbar.bottom - taskbar.top),
+    };
+    let reserved = reserved.max(0);
+    let own = own.max(0);
+    // Auto-hide leaves only the activation strip reserved; anything beyond it
+    // is either another app's AppBar or a registration whose owner died.
+    let expected = if restored_state & ABS_AUTOHIDE != 0 {
+        2
+    } else {
+        own
+    };
+    let extra = (reserved - expected).max(0);
+    opentaskbar_core::shell_event!(
+        "WorkAreaAfterRestore",
+        edge = edge,
+        reserved = reserved,
+        taskbar = own,
+        extra = extra,
+        state = restored_state
+    );
+    if extra > 2 {
+        log::warn(format!(
+            "Work area still reserves {extra} px beyond the taskbar at edge {edge} after a \
+             restore; a dead owner's AppBar may still be registered and only an Explorer \
+             restart drops it."
+        ));
     }
 }
 

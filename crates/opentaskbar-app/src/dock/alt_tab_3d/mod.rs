@@ -48,10 +48,17 @@ const FRAME: usize = 1;
 const FRAME_MS: u32 = 10;
 const LIVE_CAPTURE_MS: u64 = 40;
 const FADE_IN_MS: f32 = 90.0;
+/// Liveness re-check cadence while the switcher is open. Enumeration already
+/// paid for the initial snapshot; a dead window only has to disappear from the
+/// list within a few frames.
+const LIVENESS_MS: u64 = 200;
 
 /// Shared across the dedicated keyboard hook thread, WGC callbacks, and the dock UI thread.
 static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// True while a [`Session`] exists. The hook consults it to keep Windows'
+/// own Alt+Tab switcher from opening on top of the custom overlay.
+static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
 static FRAME_NOTIFY_PENDING: AtomicBool = AtomicBool::new(false);
 
 struct HookThread {
@@ -337,9 +344,19 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             if active && matches!(key, VK_LMENU | VK_RMENU | VK_MENU) && post(FINISH, 1) {
                 ACTIVE.store(false, Ordering::Release);
             }
-        } else if event.flags & LLKHF_INJECTED == 0 {
+        } else {
+            let injected = event.flags & LLKHF_INJECTED != 0;
             let alt = event.flags & LLKHF_ALTDOWN != 0;
-            if alt && (active || key == VK_TAB) {
+            if alt && key == VK_TAB && SESSION_OPEN.load(Ordering::Acquire) {
+                // The custom overlay already owns Alt+Tab: consume every
+                // variant (auto-repeat, Ctrl/Win-modified, injected) so the
+                // Windows switcher can never open on top of it.
+                let direction = if down(VK_SHIFT) { VK_LEFT } else { VK_RIGHT };
+                if post(NAVIGATE, usize::from(direction)) {
+                    ACTIVE.store(true, Ordering::Release);
+                    return 1;
+                }
+            } else if !injected && alt && (active || key == VK_TAB) {
                 let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
                 if let Some(action) = navigation(key, active, event.flags, down(VK_SHIFT), blocked)
                 {
@@ -409,6 +426,7 @@ struct Session {
     spring: Spring,
     last: Instant,
     next_capture: Instant,
+    next_liveness: Instant,
     shown_at: Option<Instant>,
     fade_done: bool,
     wheel: HHOOK,
@@ -416,6 +434,7 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        SESSION_OPEN.store(false, Ordering::Release);
         FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
         unhook(self.wheel);
         // SAFETY: the owning popup is destroyed only after the session ends.
@@ -463,12 +482,14 @@ impl Session {
             spring: Spring::default(),
             last: now,
             next_capture: now,
+            next_liveness: now,
             shown_at: None,
             fade_done: false,
             wheel: null_mut(),
         };
         // A fast tap can commit straight from the snapshot, before allocating surfaces.
         session.timer(10)?;
+        SESSION_OPEN.store(true, Ordering::Release);
         Ok(Some(session))
     }
 
@@ -641,6 +662,95 @@ impl Session {
         Ok(())
     }
 
+    /// The HWND/PID pair of the selected entry, used to keep the same window
+    /// selected when the list is rebuilt.
+    fn selected_key(&self) -> Option<(usize, u32)> {
+        self.windows
+            .get(self.selected)
+            .map(|window| (window.hwnd, window.pid))
+    }
+
+    /// Drops entries whose HWND was destroyed or recycled by another process,
+    /// keeping the session, the selected window and the overlay alive.
+    /// Returns true when only the desktop entry is left and the session must end.
+    fn prune_closed(&mut self) -> Result<bool> {
+        let now = Instant::now();
+        if now < self.next_liveness {
+            return Ok(false);
+        }
+        self.next_liveness = now + Duration::from_millis(LIVENESS_MS);
+        let selected = self.selected_key();
+        let mut removed = Vec::new();
+        self.windows.retain(|window| {
+            let alive = window.hwnd == 0 || capture::live(window);
+            if !alive {
+                removed.push(PreviewKey::new(window.hwnd, window.pid));
+            }
+            alive
+        });
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        for key in removed {
+            evict_cached_preview(key);
+        }
+        self.after_windows_removed(selected)
+    }
+
+    /// Restores the selection after entries were removed and rebuilds the scene.
+    /// Returns true when no real window is left, so the caller ends the session.
+    fn after_windows_removed(&mut self, selected: Option<(usize, u32)>) -> Result<bool> {
+        if !self.windows.iter().any(|window| window.hwnd != 0) {
+            return Ok(true);
+        }
+        self.selected = selected
+            .and_then(|(hwnd, pid)| {
+                self.windows
+                    .iter()
+                    .position(|window| window.hwnd == hwnd && window.pid == pid)
+            })
+            .unwrap_or_else(|| self.selected.min(self.windows.len() - 1));
+        self.spring = Spring::default();
+        self.rebuild_scene()?;
+        Ok(false)
+    }
+
+    /// Recreates the DComp scene for the current window list. A no-op before
+    /// the scene exists: the next tick builds it from the updated list.
+    fn rebuild_scene(&mut self) -> Result<()> {
+        if self.scene.is_none() {
+            return Ok(());
+        }
+        let monitor = super::foreground_monitor_or_cursor_fallback();
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: initialized output buffer for monitor query.
+        unsafe {
+            if GetMonitorInfoW(monitor as _, &raw mut info) == 0 {
+                return Err(Error::from_thread());
+            }
+            let r = info.rcMonitor;
+            let (width, height) = (r.right - r.left, r.bottom - r.top);
+            let mut scene = Scene::new(
+                self.hwnd as usize,
+                width as f32,
+                height as f32,
+                &self.windows,
+                self.style,
+                self.is_dark,
+            )?;
+            scene.focus(self.selected, &self.windows[self.selected])?;
+            scene.arrange(self.selected, 0.0)?;
+            if self.style.uses_live_capture() {
+                drop(scene.refresh(&self.windows, self.selected, false, false, cache_allowed()));
+            }
+            self.scene = Some(scene);
+        }
+        Ok(())
+    }
+
     /// Sends `WM_CLOSE` to the window at `index` and rebuilds the scene without
     /// dismissing the switcher unless it was the last remaining real window.
     fn close_window(&mut self, index: usize) -> Result<bool> {
@@ -651,54 +761,14 @@ impl Session {
             // The Desktop entry cannot be closed.
             return Ok(false);
         }
+        let selected = self.selected_key();
         evict_cached_preview(PreviewKey::new(window.hwnd, window.pid));
         if capture::live(window) {
-            // SAFETY: posting WM_CLOSE requests graceful window close without blocking.
-            unsafe {
-                PostMessageW(window.hwnd as HWND, WM_CLOSE, 0, 0);
-            }
+            // Verified HWND/PID close: a recycled handle never receives WM_CLOSE.
+            let _ = tracker::close_window_verified(window.hwnd, window.pid);
         }
         self.windows.remove(index);
-        if !self.windows.iter().any(|w| w.hwnd != 0) {
-            return Ok(true);
-        }
-        if self.selected >= self.windows.len() {
-            self.selected = self.windows.len() - 1;
-        }
-        self.spring = Spring::default();
-        if self.scene.is_some() {
-            let monitor = super::foreground_monitor_or_cursor_fallback();
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: initialized output buffer for monitor query.
-            if unsafe { GetMonitorInfoW(monitor as _, &raw mut info) } != 0 {
-                let r = info.rcMonitor;
-                let (width, height) = (r.right - r.left, r.bottom - r.top);
-                let mut scene = Scene::new(
-                    self.hwnd as usize,
-                    width as f32,
-                    height as f32,
-                    &self.windows,
-                    self.style,
-                    self.is_dark,
-                )?;
-                scene.focus(self.selected, &self.windows[self.selected])?;
-                scene.arrange(self.selected, 0.0)?;
-                if self.style.uses_live_capture() {
-                    drop(scene.refresh(
-                        &self.windows,
-                        self.selected,
-                        false,
-                        false,
-                        cache_allowed(),
-                    ));
-                }
-                self.scene = Some(scene);
-            }
-        }
-        Ok(false)
+        self.after_windows_removed(selected)
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -853,6 +923,13 @@ fn handle(
         // queued FINISH choose commit vs. cancel before tearing down the session.
         WM_TIMER if !ACTIVE.load(Ordering::Acquire) => return Ok(None),
         WM_TIMER if down(VK_MENU) => {
+            // An app may close while the switcher is open: drop only its entry
+            // and end the session safely once nothing real is left.
+            if session.prune_closed()? {
+                ACTIVE.store(false, Ordering::Release);
+                drop(slot.take());
+                return Ok(None);
+            }
             session.tick()?;
             return Ok(None);
         }
@@ -870,7 +947,9 @@ fn handle(
         .and_then(|window| {
             if window.hwnd == 0 {
                 Some(CommitAction::ShowDesktop)
-            } else if unsafe { IsWindow(window.hwnd as HWND) != 0 } {
+            } else if capture::live(window) {
+                // HWND/PID identity is verified again at commit time so a
+                // recycled handle never activates an unrelated window.
                 Some(CommitAction::Activate {
                     hwnd: window.hwnd,
                     pid: window.pid,

@@ -8,6 +8,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -82,7 +83,19 @@ pub fn write_state(state: u32) -> std::io::Result<()> {
 }
 
 fn read_state_from(path: &Path) -> Option<u32> {
-    parse_state(&fs::read_to_string(path).ok()?)
+    // The whole journal is one decimal state; read through a hard cap so a
+    // same-user process cannot turn startup recovery into an unbounded
+    // allocation. One byte over the cap is enough to reject the file.
+    const MAX_JOURNAL_BYTES: u64 = 64;
+    let file = fs::File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(MAX_JOURNAL_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MAX_JOURNAL_BYTES {
+        return None;
+    }
+    parse_state(&text)
 }
 
 pub fn read_state() -> Option<u32> {

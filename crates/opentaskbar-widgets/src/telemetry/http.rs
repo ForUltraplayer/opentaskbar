@@ -195,7 +195,9 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
 #[must_use]
 pub fn parse_iso8601_unix_secs(raw: &str) -> Option<i64> {
     let s = raw.trim();
-    if s.len() < 10 {
+    // ISO-8601 is ASCII. Rejecting anything else up front keeps every byte-index slice
+    // below on a char boundary; provider JSON can contain multi-byte characters.
+    if s.len() < 10 || !s.is_ascii() {
         return None;
     }
     let bytes = s.as_bytes();

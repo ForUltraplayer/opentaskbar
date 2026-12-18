@@ -126,12 +126,7 @@ impl Pen<'_, '_> {
         );
     }
 
-    fn hairline(&mut self, y: f32, alpha: f32) {
-        let color = if self.ctx.is_dark {
-            d2d_rgba((0xff, 0xff, 0xff), alpha)
-        } else {
-            d2d_rgba((0, 0, 0), alpha)
-        };
+    fn hairline_at(&mut self, y: f32, color: D2D1_COLOR_F) {
         let thick = self.k.round().max(1.0);
         self.d2d.fill_rrect(
             self.left,
@@ -141,6 +136,20 @@ impl Pen<'_, '_> {
             0.0,
             color,
         );
+    }
+
+    /// Chart gridline: a low-alpha optical neutral overlay, not a semantic
+    /// divider, so it follows the theme ink instead of a fixed white/black.
+    fn gridline(&mut self, y: f32, alpha: f32) {
+        let rgb = self.ctx.system_ink.unwrap_or(self.ctx.palette.text_primary);
+        self.hairline_at(y, d2d_rgba(rgb, alpha));
+    }
+
+    /// Semantic separator: the theme's divider role (system ink in forced
+    /// colours).
+    fn separator(&mut self, y: f32) {
+        let rgb = self.ctx.system_ink.unwrap_or(self.ctx.palette.sep_rgb);
+        self.hairline_at(y, d2d_rgba(rgb, 1.0));
     }
 
     fn boxed(
@@ -378,7 +387,7 @@ impl Pen<'_, '_> {
         let mut row_top = top;
         for (index, quote) in rows.iter().enumerate() {
             if index > 0 {
-                self.hairline(row_top, 0.09);
+                self.separator(row_top);
             }
             let text_top = row_top + if index == 0 { 10.0 } else { 11.0 } * k;
             let line = (text_top, text_top + LINE_HEIGHT * k);
@@ -483,9 +492,9 @@ impl Pen<'_, '_> {
         let (left, right) = (self.left, self.right);
         let plot_bottom = top + BARS_PLOT_HEIGHT * k;
         for third in 0..3 {
-            self.hairline(top + BARS_PLOT_HEIGHT * k * third as f32 / 3.0, 0.063);
+            self.gridline(top + BARS_PLOT_HEIGHT * k * third as f32 / 3.0, 0.063);
         }
-        self.hairline(plot_bottom - k, 0.2);
+        self.gridline(plot_bottom - k, 0.2);
         let count = values.len();
         let max = values.iter().copied().fold(0.0_f32, f32::max);
         let gap = if count > 16 { 2.0 } else { 5.0 } * k;
@@ -637,7 +646,7 @@ impl Pen<'_, '_> {
     ) {
         let k = self.k;
         let (left, right) = (self.left, self.right);
-        self.hairline(top, 0.09);
+        self.separator(top);
         if self.ctx.is_hot(id) {
             self.d2d.fill_rrect(
                 left,
@@ -700,7 +709,7 @@ impl Pen<'_, '_> {
                 .accent_color(self.ctx.blue, if self.ctx.is_hot(id) { 0.88 } else { 1.0 });
             self.d2d
                 .fill_rrect(rect.0, rect.1, rect.2, rect.3, 2.5 * k, fill);
-            let color = self.ctx.on_accent_fg();
+            let color = self.ctx.on_fill_fg(self.ctx.blue);
             self.glyph(0xE73E, rect, 10.0, color);
         } else {
             let fill = if self.ctx.is_hot(id) {
@@ -797,8 +806,8 @@ impl Pen<'_, '_> {
     fn weather_stats(&mut self, top: f32, cells: &[(String, String)]) {
         let k = self.k;
         let left = self.left;
-        self.hairline(top, 0.133);
-        self.hairline(top + 73.6 * k, 0.133);
+        self.separator(top);
+        self.separator(top + 73.6 * k);
         let col_w = (self.right - left - 16.0 * k) / 3.0;
         for (index, (label, value)) in cells.iter().take(3).enumerate() {
             let l = left + index as f32 * (col_w + 8.0 * k);

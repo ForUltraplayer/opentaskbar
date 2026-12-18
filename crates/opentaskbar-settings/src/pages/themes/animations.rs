@@ -114,7 +114,7 @@ pub fn range_slider_position(value: i32, (min, max): (i32, i32), step: i32) -> (
 }
 
 fn percent_label(value: i32) -> String {
-    loc::t_fmt("OpacityPercent", &[&value.to_string()])
+    loc::t_fmt("Percent", &[&value.to_string()])
 }
 
 fn millis_label(value: i32) -> String {
@@ -128,6 +128,7 @@ impl SettingsView {
         &self,
         ids: (&'static str, &'static str),
         t: &UiTheme,
+        enabled: bool,
         title: String,
         value: i32,
         range: (i32, i32),
@@ -138,9 +139,10 @@ impl SettingsView {
     ) -> AnyElement {
         let (row, slider) = ids;
         let (ratio, steps) = range_slider_position(value, range, step);
-        let control = self.setting_slider(
+        let control = self.setting_slider_with_state(
             slider,
             t,
+            enabled,
             ratio,
             steps,
             label,
@@ -165,16 +167,24 @@ impl SettingsView {
         )
     }
 
-    fn magnification_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn magnification_card(
+        &self,
+        t: &UiTheme,
+        animations_enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let animations = self.settings.icon_animations.sanitized();
         // Without a custom size the preset's peak is what the dock shows.
         let size = animations.magnify_size.unwrap_or_else(|| {
             100 + (self.settings.fisheye_intensity.peak().min(0.5) * 100.0).round() as i32
         });
+        let off = !self.settings.magnification_enabled;
+        let controls_enabled = animations_enabled && !off;
         let tuning = vec![
             self.animation_slider(
                 ("AnimMagnifySize", "anim-mag-size"),
                 t,
+                controls_enabled,
                 loc::t("AnimMagnifySize"),
                 size,
                 limits::MAGNIFY_SIZE,
@@ -186,6 +196,7 @@ impl SettingsView {
             self.animation_slider(
                 ("AnimMagnifyRange", "anim-mag-range"),
                 t,
+                controls_enabled,
                 loc::t("AnimMagnifyRange"),
                 animations.magnify_range,
                 limits::MAGNIFY_RANGE,
@@ -197,6 +208,7 @@ impl SettingsView {
             self.animation_slider(
                 ("AnimMagnifySpeed", "anim-mag-speed"),
                 t,
+                controls_enabled,
                 loc::t("AnimMagnifySpeed"),
                 animations.magnify_speed,
                 limits::MAGNIFY_SPEED,
@@ -208,6 +220,7 @@ impl SettingsView {
             self.animation_slider(
                 ("AnimMagnifyLift", "anim-mag-lift"),
                 t,
+                controls_enabled,
                 loc::t("AnimMagnifyLift"),
                 animations.magnify_lift,
                 limits::MAGNIFY_LIFT,
@@ -223,9 +236,10 @@ impl SettingsView {
             Some("\u{E71E}"),
             loc::t("Magnification"),
             None,
-            self.bool_switch(
+            self.bool_switch_with_state(
                 "sw-anim-magnify",
                 t,
+                animations_enabled,
                 BoolSwitchBinding::Field {
                     checked: self.settings.magnification_enabled,
                     field: |s| &mut s.magnification_enabled,
@@ -234,79 +248,84 @@ impl SettingsView {
             ),
             SettingRowLayout::Inline,
         )];
-        let off = !self.settings.magnification_enabled;
         // Dock-growth and preset strength live with the switch they modify;
         // the fisheye preset also clears any custom magnify size below.
         rows.push(
-            disabled_hint(
+            disabled_hint_with_state(
                 SharedString::from("hint-animations-mag-expands"),
                 t,
                 off,
                 loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
-                self.setting_row(
-                    Some("MagnificationExpandsDock"),
-                    t,
-                    Some("\u{E71E}"),
-                    loc::t("MagnificationExpandsDock"),
-                    Some(loc::t("MagnificationExpandsDockDescription").into()),
-                    self.bool_switch(
-                        "sw-anim-mag-expands-dock",
+                |enabled, cx| {
+                    self.setting_row(
+                        Some("MagnificationExpandsDock"),
                         t,
-                        BoolSwitchBinding::Field {
-                            checked: self.settings.magnification_expands_dock,
-                            field: |s| &mut s.magnification_expands_dock,
-                        },
-                        cx,
-                    ),
-                    SettingRowLayout::Inline,
-                ),
+                        Some("\u{E71E}"),
+                        loc::t("MagnificationExpandsDock"),
+                        Some(loc::t("MagnificationExpandsDockDescription").into()),
+                        self.bool_switch_with_state(
+                            "sw-anim-mag-expands-dock",
+                            t,
+                            enabled && animations_enabled,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.magnification_expands_dock,
+                                field: |s| &mut s.magnification_expands_dock,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                },
                 self.disabled_hint_state(),
                 cx,
             )
             .into_any_element(),
         );
         rows.push(
-            disabled_hint(
+            disabled_hint_with_state(
                 SharedString::from("hint-animations-mag-fisheye"),
                 t,
                 off,
                 loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
-                self.setting_row(
-                    Some("FisheyeIntensity"),
-                    t,
-                    Some("\u{E9E9}"),
-                    loc::t("FisheyeIntensity"),
-                    None,
-                    self.enum_dropdown(
-                        "anim-fisheye",
+                |enabled, cx| {
+                    self.setting_row(
+                        Some("FisheyeIntensity"),
                         t,
-                        vec![
-                            (loc::t("FisheyeLow"), FisheyeIntensity::Low),
-                            (loc::t("FisheyeNormal"), FisheyeIntensity::Normal),
-                            (loc::t("FisheyeStrong"), FisheyeIntensity::Strong),
-                        ],
-                        self.settings.fisheye_intensity,
-                        |this, level, cx| {
-                            this.settings.fisheye_intensity = level;
-                            this.settings.icon_animations.magnify_size = None;
-                            this.auto_save(cx);
-                        },
-                        cx,
-                    ),
-                    SettingRowLayout::Inline,
-                ),
+                        Some("\u{E9E9}"),
+                        loc::t("FisheyeIntensity"),
+                        None,
+                        self.enum_dropdown_with_state(
+                            "anim-fisheye",
+                            t,
+                            enabled && animations_enabled,
+                            vec![
+                                (loc::t("FisheyeLow"), FisheyeIntensity::Low),
+                                (loc::t("FisheyeNormal"), FisheyeIntensity::Normal),
+                                (loc::t("FisheyeStrong"), FisheyeIntensity::Strong),
+                            ],
+                            self.settings.fisheye_intensity,
+                            |this, level, cx| {
+                                this.settings.fisheye_intensity = level;
+                                this.settings.icon_animations.magnify_size = None;
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                },
                 self.disabled_hint_state(),
                 cx,
             )
             .into_any_element(),
         );
         rows.extend(tuning.into_iter().enumerate().map(|(index, row)| {
-            disabled_hint(
+            disabled_hint_with_state(
                 SharedString::from(format!("hint-animations-mag-{index}")),
                 t,
                 off,
                 loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Magnification")]),
-                row,
+                |_enabled, _cx| row,
                 self.disabled_hint_state(),
                 cx,
             )
@@ -315,11 +334,17 @@ impl SettingsView {
         setting_section(loc::t("AnimMagnifySection"), rows)
     }
 
-    fn press_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn press_card(
+        &self,
+        t: &UiTheme,
+        animations_enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let depth = self.settings.icon_animations.sanitized().press_depth;
         let row = self.animation_slider(
             ("AnimPressDepth", "anim-press-depth"),
             t,
+            animations_enabled,
             loc::t("AnimPressDepth"),
             depth,
             limits::PRESS_DEPTH,
@@ -331,7 +356,13 @@ impl SettingsView {
         setting_section(loc::t("AnimPressSection"), vec![row])
     }
 
-    fn event_card(&self, card: &EventCard, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn event_card(
+        &self,
+        card: &EventCard,
+        t: &UiTheme,
+        animations_enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let event = card.event;
         let mut animations = self.settings.icon_animations.sanitized();
         let current = *event(&mut animations);
@@ -340,9 +371,10 @@ impl SettingsView {
             .into_iter()
             .map(|effect| (loc::t(icon_effect_label_key(effect)), effect))
             .collect();
-        let picker = self.enum_dropdown(
+        let picker = self.enum_dropdown_with_state(
             card.effect_dropdown,
             t,
+            animations_enabled,
             options,
             current.effect,
             move |this, effect, cx| {
@@ -365,6 +397,7 @@ impl SettingsView {
             rows.push(self.animation_slider(
                 (card.strength_row, card.strength_slider),
                 t,
+                animations_enabled,
                 loc::t(strength_label_key(current.effect)),
                 current.strength,
                 current.effect.strength_limits(),
@@ -381,6 +414,7 @@ impl SettingsView {
             rows.push(self.animation_slider(
                 (card.duration_row, card.duration_slider),
                 t,
+                animations_enabled,
                 loc::t("AnimDuration"),
                 current.duration_ms,
                 limits::EVENT_DURATION_MS,
@@ -391,9 +425,10 @@ impl SettingsView {
             ));
             let loops = is_mouseover && animations.mouseover_loops;
             if is_mouseover {
-                let switch = self.bool_switch(
+                let switch = self.bool_switch_with_state(
                     "sw-anim-hover-loop",
                     t,
+                    animations_enabled,
                     BoolSwitchBinding::Field {
                         checked: loops,
                         field: |s| &mut s.icon_animations.mouseover_loops,
@@ -413,9 +448,10 @@ impl SettingsView {
             // A looping effect has no repeat count.
             if !loops {
                 let (min, max) = limits::REPEAT;
-                let stepper = self.number_stepper(
+                let stepper = self.number_stepper_with_state(
                     card.repeat_stepper,
                     t,
+                    animations_enabled,
                     current.repeat,
                     min,
                     max,
@@ -440,11 +476,17 @@ impl SettingsView {
         setting_section(loc::t(card.title_key), rows)
     }
 
-    fn appear_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn appear_card(
+        &self,
+        t: &UiTheme,
+        animations_enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let current = self.settings.icon_animations.sanitized().appear;
-        let picker = self.enum_dropdown(
+        let picker = self.enum_dropdown_with_state(
             "anim-appear-effect",
             t,
+            animations_enabled,
             vec![
                 (loc::t("AnimEffectGrowRise"), AppearEffect::GrowRise),
                 (loc::t("AnimEffectFade"), AppearEffect::Fade),
@@ -473,6 +515,7 @@ impl SettingsView {
             rows.push(self.animation_slider(
                 ("AnimAppearStrength", "anim-appear-strength"),
                 t,
+                animations_enabled,
                 loc::t("AnimStrength"),
                 current.strength,
                 limits::STRENGTH,
@@ -486,6 +529,7 @@ impl SettingsView {
             rows.push(self.animation_slider(
                 ("AnimAppearDuration", "anim-appear-duration"),
                 t,
+                animations_enabled,
                 loc::t("AnimDuration"),
                 current.duration_ms,
                 limits::TRANSITION_DURATION_MS,
@@ -498,11 +542,17 @@ impl SettingsView {
         setting_section(loc::t("AnimAppearSection"), rows)
     }
 
-    fn vanish_card(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn vanish_card(
+        &self,
+        t: &UiTheme,
+        animations_enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let current = self.settings.icon_animations.sanitized().vanish;
-        let picker = self.enum_dropdown(
+        let picker = self.enum_dropdown_with_state(
             "anim-vanish-effect",
             t,
+            animations_enabled,
             vec![
                 (loc::t("AnimEffectShrinkFade"), VanishEffect::ShrinkFade),
                 (loc::t("AnimEffectFade"), VanishEffect::Fade),
@@ -534,6 +584,7 @@ impl SettingsView {
             rows.push(self.animation_slider(
                 ("AnimVanishStrength", "anim-vanish-strength"),
                 t,
+                animations_enabled,
                 loc::t("AnimDistance"),
                 current.strength,
                 limits::STRENGTH,
@@ -547,6 +598,7 @@ impl SettingsView {
             rows.push(self.animation_slider(
                 ("AnimVanishDuration", "anim-vanish-duration"),
                 t,
+                animations_enabled,
                 loc::t("AnimDuration"),
                 current.duration_ms,
                 limits::TRANSITION_DURATION_MS,
@@ -642,28 +694,31 @@ impl SettingsView {
                     } else {
                         loc::t("DisabledReasonWindowsAnimationsOff")
                     };
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-animations-1"),
                         t,
                         genie_disabled,
                         genie_reason,
-                        self.setting_row(
-                            Some("AnimGenieEffect"),
-                            t,
-                            Some("\u{E945}"),
-                            loc::t("AnimGenieEffect"),
-                            None,
-                            self.bool_switch(
-                                "sw-anim-genie",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("AnimGenieEffect"),
                                 t,
-                                BoolSwitchBinding::Field {
-                                    checked: self.settings.genie_effect,
-                                    field: |s| &mut s.genie_effect,
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E945}"),
+                                loc::t("AnimGenieEffect"),
+                                None,
+                                self.bool_switch_with_state(
+                                    "sw-anim-genie",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Field {
+                                        checked: self.settings.genie_effect,
+                                        field: |s| &mut s.genie_effect,
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
@@ -696,41 +751,44 @@ impl SettingsView {
                             &[&loc::t("AnimationFpsAuto"), &max_hz.to_string()],
                         ),
                     };
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-animations-fps"),
                         t,
                         !enabled,
                         loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
-                        self.setting_row(
-                            Some("AnimationFps"),
-                            t,
-                            Some("\u{EC4A}"),
-                            loc::t("AnimationFps"),
-                            None,
-                            self.setting_slider(
-                                "anim-fps",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("AnimationFps"),
                                 t,
-                                current_step as f32 / max_step.max(1) as f32,
-                                max_step + 1,
-                                fps_label,
-                                move |this, i, _, cx| {
-                                    let next = if i >= max_step {
-                                        None
-                                    } else {
-                                        Some((15 + i as u32).min(max_hz))
-                                    };
-                                    if this.settings.animation_fps != next
-                                        || this.settings.animation_fps_cap != 0
-                                    {
-                                        this.settings.animation_fps = next;
-                                        this.settings.animation_fps_cap = 0;
-                                        this.auto_save(cx);
-                                    }
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{EC4A}"),
+                                loc::t("AnimationFps"),
+                                None,
+                                self.setting_slider_with_state(
+                                    "anim-fps",
+                                    t,
+                                    enabled,
+                                    current_step as f32 / max_step.max(1) as f32,
+                                    max_step + 1,
+                                    fps_label,
+                                    move |this, i, _, cx| {
+                                        let next = if i >= max_step {
+                                            None
+                                        } else {
+                                            Some((15 + i as u32).min(max_hz))
+                                        };
+                                        if this.settings.animation_fps != next
+                                            || this.settings.animation_fps_cap != 0
+                                        {
+                                            this.settings.animation_fps = next;
+                                            this.settings.animation_fps_cap = 0;
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
@@ -760,21 +818,24 @@ impl SettingsView {
             ],
         );
 
-        let mut cards = vec![self.magnification_card(t, cx), self.press_card(t, cx)];
+        let mut cards = vec![
+            self.magnification_card(t, enabled, cx),
+            self.press_card(t, enabled, cx),
+        ];
         for card in &EVENT_CARDS {
-            cards.push(self.event_card(card, t, cx));
+            cards.push(self.event_card(card, t, enabled, cx));
         }
-        cards.push(self.appear_card(t, cx));
-        cards.push(self.vanish_card(t, cx));
+        cards.push(self.appear_card(t, enabled, cx));
+        cards.push(self.vanish_card(t, enabled, cx));
 
         std::iter::once(master)
             .chain(cards.into_iter().enumerate().map(|(index, card)| {
-                disabled_hint(
+                disabled_hint_with_state(
                     SharedString::from(format!("hint-animations-card-{index}")),
                     t,
                     !enabled,
                     loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("Animations")]),
-                    card,
+                    |_enabled, _cx| card,
                     self.disabled_hint_state(),
                     cx,
                 )

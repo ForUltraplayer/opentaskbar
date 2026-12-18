@@ -1,5 +1,16 @@
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::sync::FrameGeometry;
 use crate::dock::*;
+use opentaskbar_core::wide;
+use std::borrow::Cow;
+use windows_sys::Win32::Graphics::Gdi::ValidateRect;
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BM_CLICK, EVENT_OBJECT_FOCUS, GetDlgItem, GetParent, HTTRANSPARENT, OBJID_CLIENT, PostMessageW,
+    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SetWindowTextW, ShowWindow,
+    WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WS_CHILD,
+};
 
 pub fn exe_display_name(exe_path: &str, fallback_title: &str) -> String {
     Path::new(exe_path)
@@ -2170,17 +2181,34 @@ pub fn content_min_pill_width(settings: &DockSettings, slot_count: usize, mon_w_
     )
 }
 
+#[cfg(test)]
 pub(crate) fn content_min_with_widgets(
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
     active: &[&widgets::WidgetDescriptor],
 ) -> f32 {
-    let icons_w = app_strip_width(settings, slot_count);
+    content_min_with_widgets_with_profile(
+        settings,
+        slot_count,
+        mon_w_dips,
+        active,
+        layout::size_profile(settings),
+    )
+}
+
+pub(crate) fn content_min_with_widgets_with_profile(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+    profile: layout::SizeProfile,
+) -> f32 {
+    let icons_w = app_strip_width_with(settings, slot_count, profile);
     pill_width_for_content(layout::content_strip_width_with_edge_pad(
-        shell_section_width(settings),
+        shell_section_width_with(settings, profile),
         icons_w,
-        widgets_section_width(settings, slot_count, mon_w_dips, active),
+        widgets_section_width_with(settings, slot_count, mon_w_dips, active, profile),
         0.0,
         layout::content_edge_pad(settings),
     ))
@@ -2193,6 +2221,7 @@ pub fn resting_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips
         slot_count,
         mon_w_dips,
         &widgets::active_widgets(settings),
+        layout::size_profile(settings),
     )
 }
 
@@ -2201,13 +2230,15 @@ fn resting_width_with_widgets(
     slot_count: usize,
     mon_w_dips: f32,
     active: &[&widgets::WidgetDescriptor],
+    profile: layout::SizeProfile,
 ) -> f32 {
     let max_w = (mon_w_dips - 16.0).max(200.0);
     if full_width_active(settings) {
         return max_w;
     }
-    let natural_w = content_min_with_widgets(settings, slot_count, mon_w_dips, active);
-    let floor_w = scroll_min_pill_width(settings).min(natural_w);
+    let natural_w =
+        content_min_with_widgets_with_profile(settings, slot_count, mon_w_dips, active, profile);
+    let floor_w = scroll_min_pill_width_with(profile).min(natural_w);
     let target = settings
         .dock_custom_width_dips
         .map_or(natural_w, |custom| custom.max(floor_w));
@@ -2246,7 +2277,8 @@ pub(crate) fn compute_window_dips_with_animations(
         fallback = widgets::active_widgets(settings);
         &fallback
     };
-    let mut resting_w = resting_width_with_widgets(settings, slot_count, mon_w_dips, active);
+    let mut resting_w =
+        resting_width_with_widgets(settings, slot_count, mon_w_dips, active, profile);
     // `effective_width` overrides Auto/Pixels/Percent width modes.
     if let Some(width) = effective.width_dips {
         resting_w = width.min((mon_w_dips - 16.0).max(200.0));
@@ -2269,7 +2301,10 @@ pub(crate) fn compute_window_dips_with_animations(
     // a hover can never pop scroll chevrons or clip the Tray/Recycle Bin.
     let mag_extra =
         if fisheye_enabled(settings) && !full_width_active(settings) && expands && slot_count > 0 {
-            layout::fisheye_expansion_reserve_dips(base + slot_gap(settings), peak) + 8.0
+            layout::fisheye_expansion_reserve_dips(
+                base + layout::slot_gap_with(settings, profile),
+                peak,
+            ) + 8.0
         } else {
             0.0
         };
@@ -2341,7 +2376,7 @@ pub fn compute_window_rect_with(
         let natural_side_h = effective.live_rest_content_dips.unwrap_or_else(|| {
             layout::side_dock_height_dips(
                 slot_count + 3,
-                side_profile.cell + slot_gap(settings),
+                side_profile.cell + layout::slot_gap_with(settings, side_profile),
                 22.0,
                 settings.show_desktop_button,
                 monitor.height() as f32 / dpi - 24.0,
@@ -2404,6 +2439,378 @@ pub fn compute_window_rect_with(
         (monitor_left, rect.1, monitor_width, rect.3)
     } else {
         rect
+    }
+}
+
+/// Posted to the dock when assistive technology invokes an element; `wparam`
+/// is the element's stable token.
+pub(crate) const WM_APP_DOCK_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0C;
+
+/// Client-pixel rectangle `(left, top, width, height)`.
+type ClientRect = (i32, i32, i32, i32);
+
+/// What an accessible dock element activates. The pool key stored next to it
+/// is re-verified against live dock state when an invocation is handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockAccessibleKind {
+    Slot,
+    Shell(ShellButton),
+}
+
+#[derive(Debug)]
+struct AccessibleItem {
+    token: usize,
+    key: String,
+    kind: DockAccessibleKind,
+    name: String,
+    rect: ClientRect,
+    hwnd: usize,
+    wanted: bool,
+    visible: bool,
+}
+
+impl AccessibleItem {
+    fn create(
+        owner: HWND,
+        token: usize,
+        key: &str,
+        kind: DockAccessibleKind,
+        name: &str,
+        rect: ClientRect,
+    ) -> Option<Self> {
+        let class = wide("BUTTON");
+        let text = wide(name);
+        // Child creation notifies the dock synchronously; the guard keeps the
+        // dock's window procedure from re-entering while its state is borrowed.
+        let guard = DockWndProcGuard::try_enter(owner as usize);
+        // SAFETY: standard child-window creation under this thread's dock
+        // window; both strings are NUL-terminated and outlive the call.
+        let child = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                text.as_ptr(),
+                WS_CHILD,
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                owner,
+                token as _,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        };
+        drop(guard);
+        if child.is_null() {
+            return None;
+        }
+        // SAFETY: `child` is a live child of this thread's dock window.
+        if unsafe { SetWindowSubclass(child, Some(element_proc), 1, token) } == 0 {
+            destroy_child(owner, child);
+            return None;
+        }
+        Some(Self {
+            token,
+            key: key.to_owned(),
+            kind,
+            name: name.to_owned(),
+            rect,
+            hwnd: child as usize,
+            wanted: true,
+            visible: false,
+        })
+    }
+
+    fn update(&mut self, kind: DockAccessibleKind, name: &str, rect: ClientRect) {
+        self.kind = kind;
+        if self.name != name {
+            self.name.clear();
+            self.name.push_str(name);
+            let text = wide(name);
+            // SAFETY: `self.hwnd` is a live child of this thread's dock window
+            // and `text` is NUL-terminated for the duration of the call.
+            unsafe {
+                SetWindowTextW(self.hwnd as HWND, text.as_ptr());
+            }
+        }
+        if self.rect != rect {
+            self.rect = rect;
+            // SAFETY: `self.hwnd` is a live child of this thread's dock window.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd as HWND,
+                    std::ptr::null_mut(),
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    fn apply_visible(&mut self, shown: bool) {
+        let visible = shown && self.wanted;
+        if visible == self.visible {
+            return;
+        }
+        self.visible = visible;
+        // SAFETY: `self.hwnd` is a live child of this thread's dock window;
+        // `SW_SHOWNA` never activates the no-activate dock.
+        unsafe {
+            ShowWindow(self.hwnd as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+}
+
+fn destroy_child(owner: HWND, child: HWND) {
+    // Child destruction notifies the dock synchronously; see `AccessibleItem::create`.
+    let guard = DockWndProcGuard::try_enter(owner as usize);
+    // SAFETY: `child` belongs to this thread and is no longer referenced.
+    unsafe {
+        DestroyWindow(child);
+    }
+    drop(guard);
+}
+
+/// Bounded pool of child BUTTON windows mirroring the dock's visible app slots
+/// and shell buttons. Elements are reused by stable identity key (slot key or
+/// shell button), never by position, and only touched when a value changed.
+/// Items that leave the visible set are destroyed, so the pool never exceeds
+/// the number of elements the dock can show at once.
+#[derive(Debug, Default)]
+pub(crate) struct DockAccessibleElements {
+    items: Vec<AccessibleItem>,
+    last_token: usize,
+}
+
+impl DockAccessibleElements {
+    fn begin(&mut self) {
+        for item in &mut self.items {
+            item.wanted = false;
+        }
+    }
+
+    fn want(
+        &mut self,
+        owner: HWND,
+        key: &str,
+        kind: DockAccessibleKind,
+        name: &str,
+        rect: ClientRect,
+    ) {
+        if let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|item| item.kind == kind && item.key == key)
+        {
+            item.wanted = true;
+            item.update(kind, name, rect);
+            return;
+        }
+        self.last_token += 1;
+        if let Some(item) = AccessibleItem::create(owner, self.last_token, key, kind, name, rect) {
+            self.items.push(item);
+        }
+    }
+
+    fn finish(&mut self, owner: HWND, shown: bool) {
+        self.items.retain_mut(|item| {
+            if !item.wanted {
+                destroy_child(owner, item.hwnd as HWND);
+                return false;
+            }
+            item.apply_visible(shown);
+            true
+        });
+    }
+
+    /// Whether `hwnd` is one of the pooled child windows.
+    pub(crate) fn owns_window(&self, hwnd: usize) -> bool {
+        self.items.iter().any(|item| item.hwnd == hwnd)
+    }
+
+    /// Kind and stable key of a pending invocation, only while its element is
+    /// on screen. Tokens are never reused, so a queued click cannot cross to a
+    /// recycled element.
+    pub(crate) fn target(&self, token: usize) -> Option<(DockAccessibleKind, String)> {
+        self.items
+            .iter()
+            .find(|item| item.token == token && item.visible)
+            .map(|item| (item.kind, item.key.clone()))
+    }
+
+    /// Raises `EVENT_OBJECT_FOCUS` for the element keyed by `key` when it is on
+    /// screen. The dock keeps the real keyboard focus.
+    pub(crate) fn announce_focus(&self, owner: HWND, key: &str) {
+        if owner.is_null() {
+            return;
+        }
+        let Some(item) = self
+            .items
+            .iter()
+            .find(|item| item.key == key && item.visible)
+        else {
+            return;
+        };
+        // SAFETY: looks up a child of this thread's dock window by control id
+        // and raises a notification for it; neither call retains pointers.
+        unsafe {
+            let child = GetDlgItem(owner, item.token as i32);
+            if !child.is_null() {
+                NotifyWinEvent(EVENT_OBJECT_FOCUS, child, OBJID_CLIENT, 0);
+            }
+        }
+    }
+
+    /// Destroys every child window (dock teardown).
+    pub(crate) fn clear(&mut self, owner: HWND) {
+        for item in self.items.drain(..) {
+            destroy_child(owner, item.hwnd as HWND);
+        }
+    }
+}
+
+fn shell_accessible_key(kind: ShellButton) -> &'static str {
+    match kind {
+        ShellButton::Start => "shell:start",
+        ShellButton::Search => "shell:search",
+        ShellButton::TaskView => "shell:task-view",
+    }
+}
+
+/// Dock-local DIPs to client pixels, rounded exactly like the painted geometry.
+fn client_px_rect(rect: DipRect, dpi: f32) -> ClientRect {
+    let left = (rect.0 * dpi).round() as i32;
+    let top = (rect.1 * dpi).round() as i32;
+    let right = (rect.2 * dpi).round() as i32;
+    let bottom = (rect.3 * dpi).round() as i32;
+    (left, top, (right - left).max(1), (bottom - top).max(1))
+}
+
+impl DockState {
+    /// The dock's visible geometry is settled: no auto-hide slide, drag,
+    /// reflow or edit-mode transform moves the painted cells away from the
+    /// accessible bounds. Shared by the pool sync and invocation handling.
+    pub(crate) fn accessible_shown(&self) -> bool {
+        !self.target_hidden
+            && self.hide_motion.value <= 0.001
+            && !self.hide_native
+            && !self.any_drag_active()
+            && self.landing.is_none()
+            && self.scroll_pan.is_none()
+            && !self.reflow_in_motion()
+            && !self.edit.active()
+    }
+
+    /// Mirrors the visible app slots and shell buttons into child BUTTON
+    /// windows. Called once per painted frame after the final placed cells, so
+    /// accessible bounds come from the same cells that painting uses and hit
+    /// testing resolves its own spans from.
+    pub(crate) fn sync_accessible(&self, frame: &FrameGeometry, cells: &[layout::PlacedCell]) {
+        let hwnd = self.hwnd as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        let shown = self.accessible_shown();
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let sm = frame.scroll;
+        let pill = frame.rect();
+        let (cross_start, cross_end) = axis.cross_span(pill);
+        let base = self.size_profile().cell;
+        let dpi = self.dpi;
+        // Shell centers run layout methods on the whole dock, so resolve them
+        // before the pool borrow.
+        let mut shells = [None; ShellButton::ALL.len()];
+        for kind in ShellButton::ALL {
+            if is_shell_button_visible(&self.settings, kind) {
+                shells[kind.index()] = Some(self.shell_center_in_cells(kind, &sm, cells));
+            }
+        }
+        let mut pool = self.accessible.borrow_mut();
+        pool.begin();
+        for cell in cells {
+            let layout::ContentItem::App(index) = cell.item else {
+                continue;
+            };
+            let Some(slot) = self.slots.get(index) else {
+                continue;
+            };
+            if slot.is_exiting() {
+                continue;
+            }
+            let (start, end) = axis.main_span(cell.rect);
+            let start = (start + slot.slide_x).max(sm.vp_left);
+            let end = (end + slot.slide_x).min(sm.vp_right);
+            if end - start <= 0.5 {
+                continue;
+            }
+            let name = if slot.label.trim().is_empty() {
+                Cow::Owned(exe_display_name(&slot.launch_path, &slot.key))
+            } else {
+                Cow::Borrowed(slot.label.as_str())
+            };
+            // Same artwork band the pointer must hit.
+            let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
+            let rect = axis.rect(start, band_start, end, band_end);
+            pool.want(
+                hwnd,
+                &slot.key,
+                DockAccessibleKind::Slot,
+                &name,
+                client_px_rect(rect, dpi),
+            );
+        }
+        for kind in ShellButton::ALL {
+            let Some(center) = shells[kind.index()] else {
+                continue;
+            };
+            let start = (center - base * 0.5).max(sm.vp_left);
+            let end = (center + base * 0.5).min(sm.vp_right);
+            if end - start <= 0.5 {
+                continue;
+            }
+            // Full pill cross span, exactly like `hit_shell_button`.
+            let rect = axis.rect(start, cross_start, end, cross_end);
+            pool.want(
+                hwnd,
+                shell_accessible_key(kind),
+                DockAccessibleKind::Shell(kind),
+                &kind.label(),
+                client_px_rect(rect, dpi),
+            );
+        }
+        pool.finish(hwnd, shown);
+    }
+}
+
+/// Child BUTTON procedure: paints nothing, is transparent to the pointer and
+/// forwards its default action to the dock as a token-based invocation.
+unsafe extern "system" fn element_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    token: usize,
+) -> LRESULT {
+    // SAFETY: called by the system for a live child window of the dock.
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                ValidateRect(hwnd, std::ptr::null());
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            BM_CLICK => {
+                PostMessageW(GetParent(hwnd), WM_APP_DOCK_ACCESSIBLE_INVOKE, token, 0);
+                0
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
     }
 }
 

@@ -16,6 +16,7 @@ pub(crate) struct FrameGeometry {
 }
 
 impl FrameGeometry {
+    #[cfg(test)]
     pub(super) fn place_icons(
         &self,
         out: &mut Vec<layout::PlacedCell>,
@@ -25,12 +26,34 @@ impl FrameGeometry {
         settings: &DockSettings,
         base: f32,
     ) {
+        self.place_icons_with_profile(
+            out,
+            widths,
+            fractions,
+            stacks,
+            settings,
+            layout::size_profile(settings),
+            base,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_icons_with_profile(
+        &self,
+        out: &mut Vec<layout::PlacedCell>,
+        widths: &[f32],
+        fractions: impl ExactSizeIterator<Item = f32>,
+        stacks: usize,
+        settings: &DockSettings,
+        profile: layout::SizeProfile,
+        base: f32,
+    ) {
         use layout::{ContentItem, PlacedCell};
         let slots = fractions.len();
         let axis = layout::axis_for_edge(effective_edge(settings));
         let (cross_start, cross_end) = axis.cross_span(self.rect());
-        let gap = slot_gap(settings);
-        let widget_gap = widget_gap(settings);
+        let gap = layout::slot_gap_with(settings, profile);
+        let widget_gap = layout::widget_gap_with(settings, profile);
         let mut cursor = self.scroll.apps_start_x;
         for (index, fraction) in fractions.enumerate() {
             let width = widths.get(index).copied().unwrap_or(base);
@@ -127,7 +150,8 @@ impl FrameLayout<'_> {
             // (+ both viewport insets) so a dock that fits on the monitor never
             // triggers false scroll overflow chevrons.
             let live_content = content;
-            let floor_w = scroll_min_pill_width(self.settings).min(live_content);
+            let floor_w = scroll_min_pill_width_with(self.effective.size_profile(self.settings))
+                .min(live_content);
             let target = self
                 .settings
                 .dock_custom_width_dips
@@ -187,10 +211,11 @@ impl FrameLayout<'_> {
         widths: &mut Vec<f32>,
         reflow: impl FnOnce((f32, f32, f32, f32)) -> (f32, f32, f32, f32),
     ) -> FrameGeometry {
-        let base = self.effective.size_profile(self.settings).cell;
+        let profile = self.effective.size_profile(self.settings);
+        let base = profile.cell;
         let slots = fractions.len();
-        let gap = slot_gap(self.settings);
-        let stack_gap = widget_gap(self.settings);
+        let gap = layout::slot_gap_with(self.settings, profile);
+        let stack_gap = layout::widget_gap_with(self.settings, profile);
         let rest = || strip_widths(fractions.clone(), stacks, &[], base, gap, stack_gap).1;
         let mut growth = self.known_growth;
         if self.can_expand() {

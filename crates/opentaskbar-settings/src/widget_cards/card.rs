@@ -152,6 +152,79 @@ fn spawn_command_checked(program: &str, path: &Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+/// Widget id carried by a dock-order entry (`widget:<id>` tokens) or a plain id.
+fn widget_entry_id(entry: &str) -> &str {
+    let entry = entry.trim();
+    match entry.split_once(':') {
+        Some((prefix, id)) if prefix.eq_ignore_ascii_case("widget") => id.trim(),
+        _ => entry,
+    }
+}
+
+fn is_widget_entry(entry: &str, wid: &str) -> bool {
+    settings::canonical_widget_order_id(widget_entry_id(entry))
+        == settings::canonical_widget_order_id(wid)
+}
+
+/// Drops every reference to `wid` from an in-memory settings snapshot:
+/// enabled/installed membership, dock and island ordering, density and island
+/// placement maps, pinned order and the recorded consent hash. The widget card
+/// is gone after a removal, so none of these could be cleared by the user any
+/// more; leaving them would resurrect a widget whose folder no longer exists.
+pub(crate) fn purge_custom_widget(settings: &mut DockSettings, wid: &str) {
+    settings
+        .enabled_widgets
+        .retain(|entry| !is_widget_entry(entry, wid));
+    settings
+        .installed_widgets
+        .retain(|entry| !is_widget_entry(entry, wid));
+    settings
+        .widget_order
+        .retain(|entry| !is_widget_entry(entry, wid));
+    settings
+        .dock_item_order
+        .retain(|entry| !is_widget_entry(entry, wid));
+    settings
+        .widget_density_overrides
+        .retain(|entry, _| !is_widget_entry(entry, wid));
+    settings
+        .dynamic_island_placements
+        .retain(|entry, _| !is_widget_entry(entry, wid));
+    for order in settings.dynamic_island_widget_orders.values_mut() {
+        order.retain(|entry| !is_widget_entry(entry, wid));
+    }
+    if let Some(pin_order) = &mut settings.pin_order {
+        pin_order.retain(|entry| !is_widget_entry(entry, wid));
+    }
+    // Consent hash and icon override are keyed by widget id; the card that
+    // could clear them is gone after the removal.
+    for key_name in ["CustomWidgetConsent", "CustomWidgetIcons"] {
+        if let Some((_, value)) = settings
+            .extra
+            .iter_mut()
+            .find(|(key, _)| key.eq_ignore_ascii_case(key_name))
+            && let Some(object) = value.as_object_mut()
+        {
+            object.retain(|key, _| !key.eq_ignore_ascii_case(wid));
+        }
+    }
+}
+
+/// Removes `wid` from the settings file under the settings write lock before
+/// its folder is deleted, so no orphan entry can survive a Cancel or a close.
+fn purge_custom_widget_from_disk(wid: &str) -> std::io::Result<()> {
+    settings::update_settings(&settings::settings_path(), |loaded| {
+        let mut latest = match loaded {
+            Ok(latest) => latest,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        purge_custom_widget(&mut latest, wid);
+        Ok(Some(latest))
+    })?;
+    Ok(())
+}
+
 impl SettingsView {
     pub(crate) fn custom_widget_controls(
         &self,
@@ -194,13 +267,32 @@ impl SettingsView {
                             &mut this.custom_widget_errors,
                             |path| spawn_command_checked("explorer.exe", path),
                             |path| spawn_command_checked("notepad.exe", path),
-                            |path| std::fs::remove_dir_all(path),
+                            |path| {
+                                // Settings are committed first, under the settings
+                                // write lock: if that fails the widget stays fully
+                                // configured. If the folder delete fails afterwards,
+                                // only an inert folder is left that no setting
+                                // references, and the user can retry the removal.
+                                // Restoring the entries instead could resurrect a
+                                // half-deleted widget, so the committed cleanup is
+                                // kept on purpose.
+                                purge_custom_widget_from_disk(wid)?;
+                                std::fs::remove_dir_all(path)
+                            },
                             || {
                                 let _ = widgets::custom_widgets::reload();
                             },
                         );
                         if succeeded && action == CustomWidgetAction::Remove {
+                            // Mirror the persisted cleanup into both editor snapshots
+                            // so neither a later Save nor a Cancel can write the
+                            // orphaned id back.
+                            purge_custom_widget(&mut this.settings, wid);
+                            purge_custom_widget(&mut this.saved_settings, wid);
                             this.finish_widget_editor(true, window, cx);
+                            // Let every dock drop the removed widget now instead of on
+                            // its next restart.
+                            crate::notify_docks_reload();
                         }
                         cx.notify();
                     }),

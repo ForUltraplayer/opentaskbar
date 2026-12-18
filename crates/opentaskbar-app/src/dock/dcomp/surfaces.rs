@@ -216,7 +216,13 @@ impl DcompEngine {
     pub fn create_rect_clip(&self) -> Result<IDCompositionRectangleClip> {
         let clip = unsafe { self.dcomp_device.CreateRectangleClip()? };
         CLIPS.with_borrow_mut(|clips| {
-            clips.retain(|_, v| v.dirty.strong_count() > 0);
+            // Dead clips cannot be identified from their address alone, and
+            // keeping every entry until the engine dies made the map (and this
+            // scan) grow for the whole session. Clear the bounded cache instead;
+            // live clips re-register on their next update.
+            if clips.len() >= CLIP_CACHE_MAX {
+                clips.clear();
+            }
             clips.insert(
                 clip.as_raw() as usize,
                 ClipState {

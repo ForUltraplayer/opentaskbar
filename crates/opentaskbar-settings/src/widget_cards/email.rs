@@ -1,4 +1,4 @@
-use opentaskbar_design::tokens::TypeRole;
+use opentaskbar_design::tokens::{ModalScrim, TypeRole};
 use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonStyleOverride,
     ButtonVariant as PlainButtonVariant, Typography,
@@ -682,11 +682,17 @@ impl SettingsView {
                 .id("email-consent-backdrop")
                 .absolute()
                 .inset_0()
+                // Without a hitbox the scrim is paint-only and clicks fall through to
+                // the Settings controls behind the modal.
+                .occlude()
                 .rounded(px(settings_corner_radius(window_chrome::is_windows_11())))
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(crate::components::modal_scrim(t, 0x99)))
+                .bg(rgba(crate::components::modal_scrim(
+                    t,
+                    ModalScrim::Panel.alpha(),
+                )))
                 .child(modal)
                 .into_any_element(),
         )

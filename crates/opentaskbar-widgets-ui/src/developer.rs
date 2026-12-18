@@ -423,11 +423,7 @@ fn format_rank(ranking: Option<u64>) -> String {
 
 fn short_date(iso: &str) -> Option<String> {
     let date = iso.split('T').next()?.trim();
-    if date.len() >= 10 {
-        Some(date[5..10].to_owned())
-    } else {
-        None
-    }
+    date.get(5..10).map(str::to_owned)
 }
 
 fn normalize_sparkline(series: &[u64]) -> Vec<f32> {

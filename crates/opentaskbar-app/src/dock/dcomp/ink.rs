@@ -59,13 +59,26 @@ impl<'a> Ink<'a> {
         }
     }
 
-    /// Text and line ink for neutral fills (`ink` at `alpha`).
+    /// Optical white (dark themes) or black (light themes) overlay ink.
+    ///
+    /// Deliberately not a theme colour: this is the pure highlight/shade laid
+    /// over coloured fills and imagery, where theme ink would tint the result.
+    /// Neutral tracks, gridlines and soft fills use [`Self::theme_ink`].
     pub(super) fn neutral(&self) -> Rgb {
         if self.is_dark {
             (0xff, 0xff, 0xff)
         } else {
             (0x00, 0x00, 0x00)
         }
+    }
+
+    /// Theme ink for low-alpha neutral overlays (tracks, gridlines, soft fills).
+    ///
+    /// Mirrors the flyout gallery: an optical neutral overlay still follows the
+    /// active theme's text ink instead of a fixed white/black, so theme packs
+    /// keep every layer on their own palette.
+    pub(super) fn theme_ink(&self) -> Rgb {
+        self.pal.text_primary
     }
 
     /// Foreground that stays legible on the live accent fill.
@@ -371,7 +384,7 @@ impl<'a> Ink<'a> {
             self.fill(
                 r,
                 radius,
-                self.neutral(),
+                self.theme_ink(),
                 if self.is_dark { 0.14 } else { 0.10 },
             )?;
             let fill_w = (r.2 - r.0) * ratio.clamp(0.0, 1.0);
@@ -410,7 +423,7 @@ impl<'a> Ink<'a> {
                 } else {
                     0.0
                 };
-                self.fill(r, radius, self.neutral(), base + lift)?;
+                self.fill(r, radius, self.theme_ink(), base + lift)?;
             }
         }
         Ok(())
