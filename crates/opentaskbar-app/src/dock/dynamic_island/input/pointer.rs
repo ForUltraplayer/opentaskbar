@@ -1087,7 +1087,9 @@ impl DynamicIslandWindow {
         let rects = self.group_chip_rects(self.current_page, &header);
         rects
             .iter()
-            .position(|(_, rect)| mx < (rect.0 + rect.2) * 0.5)
+            .find(|(_, rect)| mx < (rect.0 + rect.2) * 0.5)
+            .map(|(index, _)| *index)
+            .or_else(|| rects.last().map(|(index, _)| index + 1))
             .unwrap_or(self.page_ids.len())
     }
 

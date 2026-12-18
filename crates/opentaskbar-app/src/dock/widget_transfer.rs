@@ -413,7 +413,22 @@ fn update_island_order(
         order.extend_from_slice(display_order);
     }
     order.retain(|id| !placement::same_widget_id(id, widget_id));
-    let index = insertion_index.unwrap_or(order.len()).min(order.len());
+    // The rendered index may omit disabled widgets and the dragged item.
+    // Resolve it against the visible order before changing the persisted list.
+    let index = insertion_index
+        .and_then(|index| {
+            let visible = display_order?;
+            visible
+                .get(index..)?
+                .iter()
+                .filter(|id| !placement::same_widget_id(id, widget_id))
+                .find_map(|id| {
+                    order
+                        .iter()
+                        .position(|item| placement::same_widget_id(item, id))
+                })
+        })
+        .unwrap_or(order.len());
     order.insert(index, widget_id.to_owned());
 }
 
