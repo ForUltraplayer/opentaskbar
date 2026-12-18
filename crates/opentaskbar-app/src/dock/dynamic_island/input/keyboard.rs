@@ -462,7 +462,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONDOWN => {
-            crate::dock::input_trace::button("island", "down", hwnd, lparam, None);
+            crate::dock::input_trace::button("island", "down", hwnd, lparam, None, None);
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
@@ -474,7 +474,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
-            crate::dock::input_trace::button("island", "up", hwnd, lparam, None);
+            crate::dock::input_trace::button("island", "up", hwnd, lparam, None, None);
             crate::dock::drag_input::cancel(hwnd as usize);
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;

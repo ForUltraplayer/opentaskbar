@@ -179,6 +179,10 @@ unsafe extern "system" fn dock_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == input_trace::WM_INPUT_TRACE_HOOK {
+        input_trace::drain_hook_events();
+        return 0;
+    }
     // Session-end handshake. On QUERY we only consent: restoring here would
     // be wrong if the user cancels the shutdown (the query is per-window;
     // a later veto elsewhere leaves us running untouched). On ENDSESSION
@@ -524,6 +528,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     hwnd,
                     lparam,
                     Some(state.hit_test_dips(mx, my)),
+                    Some(state),
                 );
             }
             let mx = loword_i16(lparam) / state.dpi;
@@ -632,6 +637,7 @@ unsafe extern "system" fn dock_wnd_proc(
                     hwnd,
                     lparam,
                     Some(state.hit_test_dips(mx, my)),
+                    Some(state),
                 );
             }
             if state.display_off {
@@ -664,7 +670,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
-            input_trace::button("dock", "up", hwnd, lparam, None);
+            input_trace::button("dock", "up", hwnd, lparam, None, Some(state));
             drag_input::cancel(hwnd as usize);
             if state.consume_escaped_release() {
                 state.evaluate_auto_hide();

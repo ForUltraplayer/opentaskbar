@@ -75,7 +75,7 @@ pub(crate) fn route_mouse(message: u32, point: POINT) -> bool {
         if unsafe { PostMessageW(hwnd as HWND, DRAG_UP, generation, 0) } != 0 {
             let _ = SOURCE.compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Acquire);
             MOVE_PENDING.store(false, Ordering::Release);
-            crate::dock::input_trace::hook("hook-consume-up", hwnd, generation);
+            crate::dock::input_trace::hook_consumed_up(hwnd, generation);
             return true;
         }
         // Let the native release through. Keep the source armed until its

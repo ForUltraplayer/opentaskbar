@@ -451,6 +451,19 @@ pub(crate) fn active_dock_hwnds() -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// Queue a diagnostic drain without waiting on the hook thread.
+pub(crate) fn post_input_trace() -> bool {
+    if let Ok(docks) = ACTIVE_DOCK_HWNDS.try_lock()
+        && let Some(&hwnd) = docks.first()
+    {
+        // SAFETY: this only posts to a registered Dock HWND.
+        return unsafe {
+            PostMessageW(hwnd as HWND, super::input_trace::WM_INPUT_TRACE_HOOK, 0, 0) != 0
+        };
+    }
+    false
+}
+
 pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize> {
     super::widget_transfer::target_at(point)
         .filter(|target| {
@@ -1695,12 +1708,10 @@ pub unsafe extern "system" fn mouse_wheel_hook(
             windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN
                 | windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP
         ) {
-            let phase = if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN {
-                "down"
-            } else {
-                "up"
-            };
-            super::input_trace::hook_click(phase, info.pt);
+            super::input_trace::hook_click(
+                msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+                info.pt,
+            );
         }
         if super::drag_input::route_mouse(msg, info.pt) {
             return 1;
@@ -1794,6 +1805,7 @@ struct DockHookThread {
 
 impl DockHookThread {
     fn start() -> Option<Self> {
+        super::input_trace::initialize_hook_trace();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
         let join = std::thread::Builder::new()
             .name("dock-input-hook".into())
