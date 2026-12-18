@@ -604,7 +604,12 @@ impl DynamicIslandWindow {
 
     /// Follow-mouse: moves this single island to the monitor under the cursor.
     pub(crate) fn follow_cursor_monitor(&mut self) {
-        if self.pointer_down || self.is_dragging || self.flyout_open || self.pointer_inside {
+        if crate::dock::widget_transfer::active()
+            || self.pointer_down
+            || self.is_dragging
+            || self.flyout_open
+            || self.pointer_inside
+        {
             return;
         }
         // A custom drop position wins: follow-mouse must not drag it back to
@@ -629,6 +634,11 @@ impl DynamicIslandWindow {
             return;
         };
         self.monitor = monitor;
+        crate::dock::widget_transfer::register_surface(
+            crate::dock::widget_transfer::WidgetTransferSurface::Island,
+            self.hwnd,
+            self.monitor.settings_id(),
+        );
         self.refresh_hz = win32::monitor_refresh_hz(&self.monitor.device_name);
         self.last_fullscreen_scan = None;
         self.invalidate_surfaces();

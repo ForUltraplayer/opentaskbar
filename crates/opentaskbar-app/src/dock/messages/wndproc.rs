@@ -365,6 +365,89 @@ unsafe extern "system" fn dock_wnd_proc(
     }
 
     match msg {
+        drag_input::DRAG_ABORT => {
+            if wparam == drag_input::generation() {
+                state.cancel_active_drag();
+            }
+            0
+        }
+        drag_input::DRAG_TARGET => {
+            let Some(point) = widget_transfer::target_point(hwnd as usize, wparam) else {
+                return 0;
+            };
+            if widget_transfer::target().is_some_and(|target| {
+                target.surface == widget_transfer::WidgetTransferSurface::Dock
+                    && target.hwnd == hwnd as usize
+            }) {
+                let mut local = point;
+                if unsafe { ScreenToClient(hwnd, &raw mut local) } != 0 {
+                    let axis = layout::axis_for_edge(effective_edge(&state.settings));
+                    let main = axis
+                        .main_coordinate(local.x as f32 / state.dpi, local.y as f32 / state.dpi);
+                    let (_, _, widgets) = state.right_widget_rects_dips();
+                    let index = widgets
+                        .iter()
+                        .position(|(_, rect)| {
+                            let (start, end) = axis.main_span(*rect);
+                            main < (start + end) * 0.5
+                        })
+                        .unwrap_or(widgets.len());
+                    widget_transfer::set_insertion_index(Some(index));
+                }
+            }
+            state.update_visuals();
+            0
+        }
+        drag_input::DRAG_MOVE | drag_input::DRAG_UP | drag_input::DRAG_COMMIT => {
+            if msg == drag_input::DRAG_MOVE && !drag_input::is_armed(hwnd as usize) {
+                // A previous target may need to clear its feedback.
+                state.update_visuals();
+                return 0;
+            }
+            if msg != drag_input::DRAG_MOVE && state.consume_escaped_release() {
+                state.finish_widget_pointer_capture();
+                state.reconcile_pointer_after_interaction();
+                state.update_visuals();
+                return 0;
+            }
+            let point = if msg == drag_input::DRAG_MOVE {
+                drag_input::take_move(hwnd as usize, wparam)
+            } else if state.drag.is_some() || state.widget_drag.is_some() {
+                drag_input::take_up(hwnd as usize, wparam, lparam)
+            } else {
+                None
+            };
+            if let Some(point) = point {
+                let mut local = point;
+                // SAFETY: ScreenToClient converts the supplied local POINT in place.
+                if unsafe { ScreenToClient(hwnd, &raw mut local) } != 0 {
+                    let mx = local.x as f32 / state.dpi;
+                    let my = local.y as f32 / state.dpi;
+                    if msg != drag_input::DRAG_COMMIT {
+                        state.handle_mouse_move(mx, my);
+                    }
+                    if msg != drag_input::DRAG_MOVE {
+                        if msg == drag_input::DRAG_UP
+                            && drag_input::defer_cross_surface_drop(hwnd as usize, point)
+                        {
+                            return 0;
+                        }
+                        drag_input::with_drop_point(point, || {
+                            state.handle_lbutton_up(mx, my);
+                        });
+                        drag_input::cancel(hwnd as usize);
+                        state.finish_widget_pointer_capture();
+                        state.reconcile_pointer_after_interaction();
+                    }
+                } else if msg != drag_input::DRAG_MOVE {
+                    let _ = state.cancel_active_drag();
+                    let _ = state.consume_escaped_release();
+                    state.finish_widget_pointer_capture();
+                    state.reconcile_pointer_after_interaction();
+                }
+            }
+            0
+        }
         WM_APP_SYSTEM_THEME_CHANGED => {
             if state.is_dark != resolve_is_dark(state.settings.theme) {
                 crate::ui::flyout::dismiss_active_flyout();
@@ -450,6 +533,9 @@ unsafe extern "system" fn dock_wnd_proc(
                 }
                 state.clear_keyboard_navigation(true);
                 state.handle_lbutton_down(mx, my);
+                if state.drag.is_some() || state.widget_drag.is_some() {
+                    drag_input::arm(hwnd as usize);
+                }
                 state.tray_double_press = state.pressed_tray_pin.is_some()
                     && state.pressed_tray_pin == state.last_tray_click;
                 state.last_tray_click = None;
@@ -460,6 +546,9 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
+            if drag_input::is_armed(hwnd as usize) {
+                return 0;
+            }
             let mx_px = loword_i16(lparam);
             let my_px = hiword_i16(lparam);
             let mx = mx_px / state.dpi;
@@ -535,6 +624,9 @@ unsafe extern "system" fn dock_wnd_proc(
             state.last_tray_click = None;
             state.tray_double_press = false;
             state.handle_lbutton_down(mx, my);
+            if state.drag.is_some() || state.widget_drag.is_some() {
+                drag_input::arm(hwnd as usize);
+            }
             // The dock can take focus while WS_EX_NOACTIVATE suppresses the
             // foreground hook; notify the start-menu state module so Start's cached state is refreshed
             // (after the down snapshot was taken). Gate on cached state so the
@@ -545,6 +637,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            drag_input::cancel(hwnd as usize);
             if state.consume_escaped_release() {
                 state.evaluate_auto_hide();
                 state.update_visuals();
@@ -617,6 +710,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // another app calling SetCapture). Never keep claiming hit-tests or
             // interaction locks that would pin auto-hide open forever.
             clear_capture();
+            drag_input::cancel(hwnd as usize);
             let intentional = INTENTIONAL_CAPTURE_RELEASE.with(std::cell::Cell::get);
             if !intentional {
                 let mut changed = state.cancel_widget_or_stack_drag();
@@ -1425,6 +1519,8 @@ unsafe extern "system" fn dock_wnd_proc(
             // The accessible children outlive the paint loop that owns their
             // geometry; tear them down while the dock still exists.
             state.accessible.borrow_mut().clear(hwnd);
+            drag_input::cancel(hwnd as usize);
+            widget_transfer::unregister_surface(hwnd as usize);
             external_drop::unregister(hwnd as usize);
             hide_dock_tooltip(hwnd as usize);
             state.cancel_genie(false);

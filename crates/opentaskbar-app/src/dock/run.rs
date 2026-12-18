@@ -194,6 +194,8 @@ unsafe extern "system" fn window_move_hook(
     if hwnd.is_null() || id_object != 0 || id_child != 0 {
         return;
     }
+    // A fullscreen window can move between monitors without changing focus.
+    post_fullscreen_recheck();
     DOCK_HWNDS.with(|list| {
         for &dock in list.borrow().iter() {
             // SAFETY: the posted message contains no borrowed pointers.
@@ -423,19 +425,12 @@ pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize> {
-    let active = ACTIVE_DOCK_HWNDS.lock().ok()?;
-    active.iter().copied().find(|hwnd| {
-        let mut rect = RECT::default();
-        // Test the dock bounds even when a separate overlay covers the dock.
-        // SAFETY: GetWindowRect writes into a local RECT for a registered HWND.
-        *hwnd != source
-            && unsafe { IsWindowVisible(*hwnd as HWND) } != 0
-            && unsafe { GetWindowRect(*hwnd as HWND, &raw mut rect) } != 0
-            && point.x >= rect.left
-            && point.x < rect.right
-            && point.y >= rect.top
-            && point.y < rect.bottom
-    })
+    super::widget_transfer::target_at(point)
+        .filter(|target| {
+            target.surface == super::widget_transfer::WidgetTransferSurface::Dock
+                && target.hwnd != source
+        })
+        .map(|target| target.hwnd)
 }
 
 pub(crate) fn notify_window_moved() {
@@ -1596,6 +1591,9 @@ pub unsafe extern "system" fn external_minimize_hook(
     if id_object != OBJID_WINDOW || id_child != 0 || hwnd.is_null() {
         return;
     }
+    // Fullscreen state also changes when a window is minimized or restored,
+    // independently of whether Genie animations are enabled.
+    post_fullscreen_recheck();
     let is_end = match event {
         EVENT_SYSTEM_MINIMIZESTART => {
             if !crate::dock::genie::is_genie_globally_enabled() {
@@ -1662,6 +1660,13 @@ pub unsafe extern "system" fn mouse_wheel_hook(
     lparam: LPARAM,
 ) -> LRESULT {
     let msg = wparam as u32;
+    if code >= 0 && lparam != 0 {
+        // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT for this callback.
+        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        if super::drag_input::route_mouse(msg, info.pt) {
+            return 1;
+        }
+    }
     if code >= 0 && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && lparam != 0 {
         // Low-level hooks must not call WindowFromPoint (cross-thread / DPI
         // ambiguity). Post the raw coordinates + delta and let the UI thread
@@ -2302,6 +2307,15 @@ pub fn run(mut settings: DockSettings) {
                         crate::dock::tray::warm_tray_snapshot_cache();
                     }
                     state.sync_window_close_timer();
+                    super::widget_transfer::register_surface(
+                        super::widget_transfer::WidgetTransferSurface::Dock,
+                        hwnd_val,
+                        state.monitor.settings_id(),
+                    );
+                    super::widget_transfer::set_surface_bounds(
+                        hwnd_val,
+                        state.visible_pill_screen_rect(),
+                    );
                     let ptr = Box::into_raw(Box::new(state));
                     // Retain the original allocation pointer for panic recovery.
                     // DockState::drop unregisters it before the box is released.

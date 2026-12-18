@@ -1,9 +1,12 @@
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::checked_conversions)]
 use crate::dock::dynamic_island::*;
+use crate::dock::widget_transfer::{self, WidgetTransferSource, WidgetTransferSurface};
 use crate::platform::win32_helpers::decode_wm_char;
 use crate::touch::win32::DecodedTouch;
 use crate::touch::{TouchEvent, TouchGesture};
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 thread_local! {
     /// First half of a surrogate pair typed into the day-note field; one note field has the
@@ -379,7 +382,7 @@ impl DynamicIslandWindow {
     /// (N1: previously this wrote the whole in-memory snapshot directly,
     /// silently swallowing concurrent Settings changes and, if the file was
     /// rejected, erasing the recoverable original.)
-    pub(crate) fn save_and_broadcast(&mut self) {
+    pub(crate) fn save_and_broadcast(&mut self) -> bool {
         let baseline = self.settings_baseline.clone();
         let edited = self.settings.clone();
         let result = settings::update_settings(&settings::settings_path(), |loaded| match loaded {
@@ -394,10 +397,10 @@ impl DynamicIslandWindow {
         });
         let merged = match result {
             Ok(Some(merged)) => merged,
-            Ok(None) => return,
+            Ok(None) => return false,
             Err(err) => {
                 opentaskbar_core::log::error(format!("DynamicIsland settings save failed: {err}"));
-                return;
+                return false;
             }
         };
         self.settings = merged.clone();
@@ -415,6 +418,7 @@ impl DynamicIslandWindow {
                 );
             }
         }
+        true
     }
 
     pub(crate) fn handle_mouse_move(&mut self, mx_px: f32, my_px: f32) {
@@ -439,6 +443,30 @@ impl DynamicIslandWindow {
         if !self.pointer_inside {
             self.pointer_inside = true;
             self.on_pointer_enter();
+        }
+
+        if widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| {
+                source.hwnd == self.hwnd && source.surface == WidgetTransferSurface::Island
+            })
+        {
+            let mut point = POINT::default();
+            // SAFETY: GetCursorPos writes the current physical screen point to a local value.
+            if unsafe { GetCursorPos(&raw mut point) } != 0 {
+                let target = widget_transfer::update_point(point);
+                widget_transfer::notify_target();
+                if let Some(target) = target
+                    && target.surface == WidgetTransferSurface::Island
+                    && target.hwnd == self.hwnd
+                {
+                    widget_transfer::set_island_insertion_index(
+                        self.island_transfer_insertion_index(point),
+                        &self.page_ids,
+                    );
+                }
+            }
+            self.render_all();
+            return;
         }
 
         match self.current_presentation() {
@@ -481,8 +509,48 @@ impl DynamicIslandWindow {
         }
 
         if self.pointer_down
+            && self.pressed_chip.is_some()
+            && (mx_px - self.drag_start_x).abs() > 8.0 * dpi
+        {
+            let Some(idx) = self.pressed_chip else {
+                return;
+            };
+            let Some(widget_id) = self.page_ids.get(idx).cloned() else {
+                return;
+            };
+            let mut point = POINT::default();
+            // SAFETY: GetCursorPos writes the current physical screen point to a local value.
+            if unsafe { GetCursorPos(&raw mut point) } != 0
+                && widget_transfer::begin(
+                    WidgetTransferSource {
+                        widget_id,
+                        surface: WidgetTransferSurface::Island,
+                        hwnd: self.hwnd,
+                        display_key: self.monitor.settings_id().to_owned(),
+                    },
+                    point,
+                    self.is_dark,
+                    self.dpi(),
+                )
+            {
+                self.pressed_chip = None;
+                self.hovered_chip = None;
+                self.render_all();
+            } else {
+                self.pressed_chip = None;
+                self.pointer_down = false;
+                crate::dock::drag_input::cancel(self.hwnd);
+                // SAFETY: this gesture owns the island's pointer capture.
+                unsafe { ReleaseCapture() };
+                self.render_all();
+            }
+            return;
+        }
+
+        if self.pointer_down
             && self.pressed_btn.is_none()
             && self.pressed_action.is_none()
+            && self.pressed_chip.is_none()
             && self.hit_media_progress_ratio(mx, my).is_none()
             && self.groups.len() > 1
             && (mx_px - self.drag_start_x).abs() > 6.0 * dpi
@@ -716,11 +784,18 @@ impl DynamicIslandWindow {
         self.drag_start_page = self.current_page;
         if let Some((idx, _)) = self.hit_chip(mx, my) {
             self.pressed_chip = Some(idx);
+            crate::dock::drag_input::arm(self.hwnd);
             self.render_all();
         }
     }
 
     pub(crate) fn handle_capture_changed(&mut self) {
+        if widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd)
+        {
+            widget_transfer::cancel();
+            crate::dock::drag_input::cancel(self.hwnd);
+        }
         let was_dragging = self.is_dragging;
         let was_scrubbing = self.media_scrub_ratio.take().is_some();
         let was_sliding = self.finish_slider_drag(None);
@@ -750,14 +825,58 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, mx_px: f32, my_px: f32) {
+        let transfer_active = widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd);
         self.pointer_down = false;
-        unsafe {
-            ReleaseCapture();
-        }
         let dpi = self.dpi();
         let (mx, my) = self.to_local_dips(mx_px, my_px);
         if let Some(ref mut glass) = self.spatial_glass {
             glass.set_pointer(mx_px, my_px);
+        }
+
+        if transfer_active {
+            let dropped = if let Some(point) = crate::dock::drag_input::drop_point().or_else(|| {
+                let mut point = POINT::default();
+                // SAFETY: GetCursorPos writes the current physical screen point to a local value.
+                (unsafe { GetCursorPos(&raw mut point) } != 0).then_some(point)
+            }) {
+                if let Some(target) = widget_transfer::target_at(point)
+                    && target.surface == WidgetTransferSurface::Island
+                    && target.hwnd == self.hwnd
+                {
+                    widget_transfer::set_island_insertion_index(
+                        self.island_transfer_insertion_index(point),
+                        &self.page_ids,
+                    );
+                }
+                widget_transfer::finish(point)
+            } else {
+                widget_transfer::cancel();
+                None
+            };
+            crate::dock::drag_input::cancel(self.hwnd);
+            let previous_settings = self.settings.clone();
+            if let Some(drop) = dropped
+                && widget_transfer::apply_drop(&mut self.settings, &drop)
+            {
+                if !self.save_and_broadcast() {
+                    self.settings = previous_settings;
+                    self.render_all();
+                }
+            } else {
+                self.render_all();
+            }
+            // The transfer session is committed or cancelled above, so the
+            // synchronous capture-change callback cannot discard it now.
+            unsafe {
+                ReleaseCapture();
+            }
+            self.pressed_chip = None;
+            self.drag_start_x = 0.0;
+            return;
+        }
+        unsafe {
+            ReleaseCapture();
         }
         match self.current_presentation() {
             Presentation::Overlay => {
@@ -955,6 +1074,21 @@ impl DynamicIslandWindow {
                 self.expand_or_toggle_chip(idx);
             }
         }
+    }
+
+    pub(crate) fn island_transfer_insertion_index(&self, point: POINT) -> usize {
+        let Some((window_x, _, _, _)) = self.window_bounds else {
+            return self.page_ids.len();
+        };
+        let dpi = self.dpi();
+        let (origin_x, _) = self.origin_dips();
+        let mx = ((point.x - window_x) as f32 / dpi) - origin_x;
+        let header = self.header_layout();
+        let rects = self.group_chip_rects(self.current_page, &header);
+        rects
+            .iter()
+            .position(|(_, rect)| mx < (rect.0 + rect.2) * 0.5)
+            .unwrap_or(self.page_ids.len())
     }
 
     /// Expands the Dynamic Island inline on the clicked chip, switches the active

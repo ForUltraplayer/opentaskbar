@@ -362,11 +362,15 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 && (active || super::foreground_monitor_or_cursor_fallback() != 0)
             {
                 let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
-                if let Some(action) = navigation(key, active, event.flags, down(VK_SHIFT), blocked)
-                {
+                let action = if active && key == VK_F4 && !blocked {
+                    Some(VK_F4)
+                } else {
+                    navigation(key, active, event.flags, down(VK_SHIFT), blocked)
+                };
+                if let Some(action) = action {
                     let cancel = action == VK_ESCAPE;
                     let confirm = matches!(action, VK_RETURN | VK_SPACE);
-                    let close_win = action == VK_DELETE;
+                    let close_win = matches!(action, VK_DELETE | VK_F4);
                     let (cmd, param, stay_active) = if cancel {
                         (FINISH, 0, false)
                     } else if confirm {
@@ -425,6 +429,7 @@ struct Session {
     is_dark: bool,
     windows: Vec<RunningWindow>,
     selected: usize,
+    pressed_close: Option<(usize, u32)>,
     scene: Option<Scene>,
     revealed: bool,
     reveal_started: Option<Instant>,
@@ -491,6 +496,7 @@ impl Session {
             is_dark,
             windows,
             selected,
+            pressed_close: None,
             scene: None,
             revealed: false,
             reveal_started: None,
@@ -695,9 +701,16 @@ impl Session {
         }
         self.next_liveness = now + Duration::from_millis(LIVENESS_MS);
         let selected = self.selected_key();
+        let previous_index = self.selected;
+        let mut next_index = 0;
+        let mut index = 0;
         let mut removed = Vec::new();
         self.windows.retain(|window| {
             let alive = window.hwnd == 0 || capture::live(window);
+            if alive && index < previous_index {
+                next_index += 1;
+            }
+            index += 1;
             if !alive {
                 removed.push(PreviewKey::new(window.hwnd, window.pid));
             }
@@ -709,13 +722,19 @@ impl Session {
         for key in removed {
             evict_cached_preview(key);
         }
+        if !self.windows.is_empty() {
+            self.selected = (0..self.windows.len())
+                .map(|offset| (next_index + offset) % self.windows.len())
+                .find(|&index| self.windows[index].hwnd != 0)
+                .unwrap_or(0);
+        }
         self.after_windows_removed(selected)
     }
 
     /// Restores the selection after entries were removed and rebuilds the scene.
-    /// Keep the desktop entry available after the last application closes.
+    /// End the session once no application windows remain.
     fn after_windows_removed(&mut self, selected: Option<(usize, u32)>) -> Result<bool> {
-        if self.windows.is_empty() {
+        if !self.windows.iter().any(|window| window.hwnd != 0) {
             return Ok(true);
         }
         self.selected = selected
@@ -726,7 +745,12 @@ impl Session {
             })
             .unwrap_or_else(|| self.selected.min(self.windows.len() - 1));
         self.spring = Spring::default();
-        self.rebuild_scene()?;
+        if let Err(error) = self.rebuild_scene() {
+            // A closing capture can invalidate DComp resources. The next
+            // session tick recreates the scene without ending the switcher.
+            log::warn(format!("Alt+Tab scene refresh: {error}"));
+            self.scene = None;
+        }
         Ok(false)
     }
 
@@ -736,6 +760,9 @@ impl Session {
         if self.scene.is_none() {
             return Ok(());
         }
+        // DirectComposition permits one target per HWND and layer. Release
+        // the old target before creating the replacement for this HWND.
+        drop(self.scene.take());
         let monitor = self.monitor;
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -766,8 +793,8 @@ impl Session {
         Ok(())
     }
 
-    /// Sends `WM_CLOSE` to the window at `index` and rebuilds the scene without
-    /// dismissing the switcher unless it was the last remaining real window.
+    /// Request a graceful close. Applications may refuse or show a save
+    /// dialog, so remove the card only after its HWND actually disappears.
     fn close_window(&mut self, index: usize) -> Result<bool> {
         let Some(window) = self.windows.get(index) else {
             return Ok(false);
@@ -776,14 +803,14 @@ impl Session {
             // The Desktop entry cannot be closed.
             return Ok(false);
         }
-        let selected = self.selected_key();
-        evict_cached_preview(PreviewKey::new(window.hwnd, window.pid));
         if capture::live(window) {
             // Verified HWND/PID close: a recycled handle never receives WM_CLOSE.
-            let _ = tracker::close_window_verified(window.hwnd, window.pid);
+            if !tracker::close_window_verified(window.hwnd, window.pid) {
+                log::warn("Alt+Tab could not request the window to close.");
+            }
         }
-        self.windows.remove(index);
-        self.after_windows_removed(selected)
+        self.next_liveness = Instant::now();
+        self.prune_closed()
     }
 
     fn tick(&mut self) -> Result<()> {
@@ -877,7 +904,12 @@ fn handle(
         if ACTIVE.load(Ordering::Acquire)
             && let Some(session) = slot
         {
-            session.on_frame_ready()?;
+            if session.prune_closed()? {
+                ACTIVE.store(false, Ordering::Release);
+                drop(slot.take());
+            } else {
+                session.on_frame_ready()?;
+            }
         }
         return Ok(None);
     }
@@ -918,8 +950,30 @@ fn handle(
         }
         return Ok(None);
     }
+    if msg == WM_LBUTTONDOWN {
+        let (x, y) = (f32::from(l as i16), f32::from((l >> 16) as i16));
+        session.pressed_close = session
+            .hit_close(x, y)
+            .and_then(|idx| session.windows.get(idx))
+            .map(|window| (window.hwnd, window.pid));
+        return Ok(None);
+    }
     if msg == WM_LBUTTONUP {
         let (x, y) = (f32::from(l as i16), f32::from((l >> 16) as i16));
+        if let Some(key) = session.pressed_close.take() {
+            let hit = session.hit_close(x, y);
+            if let Some(idx) = hit
+                && session
+                    .windows
+                    .get(idx)
+                    .is_some_and(|window| (window.hwnd, window.pid) == key)
+                && session.close_window(idx)?
+            {
+                ACTIVE.store(false, Ordering::Release);
+                drop(slot.take());
+            }
+            return Ok(None);
+        }
         if let Some(idx) = session.hit_close(x, y) {
             if session.close_window(idx)? {
                 ACTIVE.store(false, Ordering::Release);
@@ -980,6 +1034,10 @@ fn handle(
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if hwnd == TARGET.get() && msg == WM_MOUSEACTIVATE {
+        // Clicking a card must not activate the overlay or change foreground.
+        return MA_NOACTIVATE as LRESULT;
+    }
     if hwnd == TARGET.get()
         && matches!(
             msg,
@@ -990,6 +1048,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 | WM_TIMER
                 | WM_CLOSE
                 | WM_DISPLAYCHANGE
+                | WM_LBUTTONDOWN
                 | WM_LBUTTONUP
                 | WM_MBUTTONUP
         )

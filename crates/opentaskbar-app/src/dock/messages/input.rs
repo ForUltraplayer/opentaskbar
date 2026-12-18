@@ -5,8 +5,11 @@
     clippy::bool_to_int_with_if,
     clippy::redundant_closure_for_method_calls
 )]
+use crate::dock::drag_input;
+use crate::dock::widget_transfer::{self, WidgetTransferSource, WidgetTransferSurface};
 use crate::dock::*;
 use crate::touch::{FLICK_MIN_VELOCITY, TouchEvent, TouchGesture};
+use windows_sys::Win32::Foundation::POINT;
 
 const DOCK_SCROLL_WIDGET_WHEEL_GUARD: Duration = Duration::from_millis(450);
 
@@ -197,6 +200,32 @@ impl DockState {
             return;
         }
 
+        // A widget transfer is routed by the low-level mouse hook after the
+        // pointer leaves this NOACTIVATE window. Keep the existing Dock
+        // reorder path for a target in this same HWND, but stop feeding local
+        // hit tests while the target is another surface or a gap.
+        if widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| {
+                source.surface == WidgetTransferSurface::Dock && source.hwnd == self.hwnd
+            })
+        {
+            let mut point = POINT::default();
+            let target = if unsafe { GetCursorPos(&raw mut point) } != 0 {
+                let target = widget_transfer::update_point(point);
+                widget_transfer::notify_target();
+                target
+            } else {
+                None
+            };
+            let same_dock = target.is_some_and(|target| {
+                target.surface == WidgetTransferSurface::Dock && target.hwnd == self.hwnd
+            });
+            if !same_dock {
+                self.update_visuals();
+                return;
+            }
+        }
+
         // Item drags only record the pointer here; the next VSync tick applies
         // it once (reorder target, follow spring, visuals), however fast the
         // mouse reports.
@@ -239,6 +268,33 @@ impl DockState {
             }
             self.widget_drag = Some(wdrag);
             if wdrag.active {
+                if !widget_transfer::active()
+                    && let Some(widget_id) = self
+                        .widget_visuals
+                        .get(wdrag.from_index)
+                        .map(|widget| widget.id.to_owned())
+                {
+                    let mut point = POINT::default();
+                    let started = unsafe { GetCursorPos(&raw mut point) } != 0
+                        && widget_transfer::begin(
+                            WidgetTransferSource {
+                                widget_id,
+                                surface: WidgetTransferSurface::Dock,
+                                hwnd: self.hwnd,
+                                display_key: self.monitor.settings_id().to_owned(),
+                            },
+                            point,
+                            self.is_dark,
+                            self.dpi,
+                        );
+                    if !started {
+                        self.cancel_widget_or_stack_drag();
+                        self.finish_widget_pointer_capture();
+                        release_capture(CAP_LEFT);
+                        self.update_visuals();
+                        return;
+                    }
+                }
                 self.request_drag_frame();
             }
             return;
@@ -1023,8 +1079,74 @@ impl DockState {
         self.pressed_shell_start_was_open = false;
     }
 
+    fn finish_widget_surface_transfer(&mut self) -> bool {
+        let Some(source) = widget_transfer::source() else {
+            return false;
+        };
+        if source.surface != WidgetTransferSurface::Dock || source.hwnd != self.hwnd {
+            return false;
+        }
+        let Some(point) = drag_input::drop_point().or_else(|| {
+            let mut point = POINT::default();
+            // SAFETY: GetCursorPos writes the current physical screen point to a local value.
+            (unsafe { GetCursorPos(&raw mut point) } != 0).then_some(point)
+        }) else {
+            widget_transfer::cancel();
+            self.cancel_widget_or_stack_drag();
+            self.finish_widget_pointer_capture();
+            release_capture(CAP_LEFT);
+            self.update_visuals();
+            return true;
+        };
+        let target = widget_transfer::target_at(point);
+        if target.as_ref().is_some_and(|target| {
+            target.surface == WidgetTransferSurface::Dock && target.hwnd == self.hwnd
+        }) {
+            // Same-surface reorder continues through the established content
+            // order state machine below.
+            widget_transfer::cancel();
+            return false;
+        }
+
+        let drop = widget_transfer::finish(point);
+        let previous_settings = self.settings.clone();
+        let changed = drop
+            .as_ref()
+            .is_some_and(|drop| widget_transfer::apply_drop(&mut self.settings, drop));
+        self.widget_drag.take();
+        self.pressed_widget = None;
+        self.cancel_content_order_drag();
+        self.finish_widget_pointer_capture();
+        release_capture(CAP_LEFT);
+        if changed {
+            if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                self.settings = previous_settings;
+                opentaskbar_core::log::error(format!(
+                    "Could not save cross-surface widget drop: {error}"
+                ));
+            } else {
+                self.reload_settings_live();
+                if self.reload_msg != 0 {
+                    unsafe {
+                        let _ = PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+                    }
+                }
+            }
+        }
+        self.update_visuals();
+        true
+    }
+
     pub(crate) fn handle_lbutton_up(&mut self, mx: f32, my: f32) {
         if self.edit_up(mx, my) {
+            return;
+        }
+        if widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| {
+                source.surface == WidgetTransferSurface::Dock && source.hwnd == self.hwnd
+            })
+            && self.finish_widget_surface_transfer()
+        {
             return;
         }
         let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
@@ -1646,6 +1768,10 @@ impl DockState {
     pub(crate) fn cancel_widget_or_stack_drag(&mut self) -> bool {
         self.cancel_edit_press();
         let mut cancelled = false;
+        if widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd) {
+            widget_transfer::cancel();
+            cancelled = true;
+        }
         if self.media_scrub.take().is_some() {
             self.widget_runtime.cancel_media_drag();
             self.refresh_widgets();

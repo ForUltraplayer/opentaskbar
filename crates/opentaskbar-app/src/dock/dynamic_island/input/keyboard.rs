@@ -199,6 +199,20 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_escape(&mut self) {
+        if crate::dock::widget_transfer::active()
+            && crate::dock::widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd)
+        {
+            crate::dock::widget_transfer::cancel();
+            crate::dock::drag_input::cancel(self.hwnd);
+            self.handle_capture_changed();
+            // `handle_capture_changed` clears the visual press state. Release
+            // the native capture after the state is safe to re-enter.
+            unsafe {
+                ReleaseCapture();
+            }
+            self.render_all();
+            return;
+        }
         if self.active_overlay.is_some() {
             self.finish_overlay();
             return;
@@ -230,6 +244,8 @@ impl DynamicIslandWindow {
 
     pub(crate) fn destroy(mut self) {
         crate::dock::unregister_island_wheel_hwnd(self.hwnd);
+        crate::dock::widget_transfer::unregister_surface(self.hwnd);
+        crate::dock::drag_input::cancel(self.hwnd);
         unsafe {
             KillTimer(self.hwnd as HWND, TIMER_TRANSITION);
             KillTimer(self.hwnd as HWND, TIMER_VISIBILITY);
@@ -283,6 +299,88 @@ pub unsafe extern "system" fn island_wnd_proc(
     }
     let state = unsafe { &mut *ptr };
     match msg {
+        crate::dock::drag_input::DRAG_ABORT => {
+            if wparam == crate::dock::drag_input::generation() {
+                state.handle_capture_changed();
+                unsafe { ReleaseCapture() };
+            }
+            0
+        }
+        crate::dock::drag_input::DRAG_TARGET => {
+            let Some(point) = crate::dock::widget_transfer::target_point(hwnd as usize, wparam)
+            else {
+                return 0;
+            };
+            if crate::dock::widget_transfer::target().is_some_and(|target| {
+                target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Island
+                    && target.hwnd == hwnd as usize
+            }) {
+                crate::dock::widget_transfer::set_island_insertion_index(
+                    state.island_transfer_insertion_index(point),
+                    &state.page_ids,
+                );
+            }
+            state.render_all();
+            0
+        }
+        crate::dock::drag_input::DRAG_MOVE
+        | crate::dock::drag_input::DRAG_UP
+        | crate::dock::drag_input::DRAG_COMMIT => {
+            let transfer_active = crate::dock::widget_transfer::active()
+                && crate::dock::widget_transfer::source()
+                    .is_some_and(|source| source.hwnd == hwnd as usize);
+            // A chip press arms the hook before the movement threshold is
+            // crossed. Preserve the ordinary click/swipe release when no
+            // cross-surface session was started; only movement requires an
+            // active transfer source on this HWND.
+            if msg == crate::dock::drag_input::DRAG_MOVE && !transfer_active && !state.pointer_down
+            {
+                // A target notification is visual-only. It is also used once
+                // after finish/cancel to restore the target island's opacity.
+                state.render_all();
+                return 0;
+            }
+            if msg != crate::dock::drag_input::DRAG_MOVE && !transfer_active && !state.pointer_down
+            {
+                return 0;
+            }
+            let point = if msg == crate::dock::drag_input::DRAG_MOVE {
+                crate::dock::drag_input::take_move(hwnd as usize, wparam)
+            } else {
+                crate::dock::drag_input::take_up(hwnd as usize, wparam, lparam)
+            };
+            if let Some(point) = point {
+                let mut local = point;
+                // SAFETY: the message targets this live island HWND and the
+                // point is a physical screen coordinate from the mouse hook.
+                if unsafe { ScreenToClient(hwnd, &raw mut local) } != 0 {
+                    let mx = local.x as f32;
+                    let my = local.y as f32;
+                    if msg != crate::dock::drag_input::DRAG_MOVE {
+                        crate::dock::drag_input::with_drop_point(point, || {
+                            if msg == crate::dock::drag_input::DRAG_UP {
+                                state.handle_mouse_move(mx, my);
+                            }
+                            if msg == crate::dock::drag_input::DRAG_UP
+                                && crate::dock::drag_input::defer_cross_surface_drop(
+                                    hwnd as usize,
+                                    point,
+                                )
+                            {
+                                return;
+                            }
+                            state.handle_lbutton_up(mx, my);
+                            crate::dock::drag_input::cancel(hwnd as usize);
+                        });
+                    } else {
+                        state.handle_mouse_move(mx, my);
+                    }
+                } else if msg != crate::dock::drag_input::DRAG_MOVE {
+                    state.handle_capture_changed();
+                }
+            }
+            0
+        }
         WM_MOUSEACTIVATE => {
             if state.clock_selected_day.is_some()
                 && (state.clock_note_input_focused
@@ -340,6 +438,9 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
+            if crate::dock::drag_input::is_armed(hwnd as usize) {
+                return 0;
+            }
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
@@ -369,6 +470,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            crate::dock::drag_input::cancel(hwnd as usize);
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }

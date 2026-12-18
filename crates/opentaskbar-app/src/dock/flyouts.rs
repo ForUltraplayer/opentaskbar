@@ -157,6 +157,10 @@ impl DockState {
 
     /// Returns whether the window input region is current after the commit.
     pub(crate) fn draw_frame(&mut self, prepared: Option<sync::FrameGeometry>) -> bool {
+        crate::dock::widget_transfer::set_surface_bounds(
+            self.hwnd,
+            self.visible_pill_screen_rect(),
+        );
         let now = Instant::now();
         if self.sync_hover_effect(now) {
             self.ensure_animation();
@@ -1223,6 +1227,20 @@ impl DockState {
             None
         };
         let mut lifted_widget = None;
+        let transfer_target = crate::dock::widget_transfer::target().filter(|target| {
+            target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Dock
+                && target.hwnd == self.hwnd
+        });
+        let transfer_marker = transfer_target.as_ref().and_then(|target| {
+            let index = target.insertion_index?;
+            Some(if let Some((_, rect)) = widget_rects.get(index) {
+                axis.main_span(*rect).0 - self.widget_gap() * 0.5
+            } else if let Some((_, rect)) = widget_rects.last() {
+                axis.main_span(*rect).1 + self.widget_gap() * 0.5
+            } else {
+                self.widget_start_x(&sm, frame.apps_w)
+            })
+        });
         for (orig_idx, rect) in widget_rects.drain(..) {
             let wv = &mut self.widget_visuals[orig_idx];
             let (main_start, main_end) = axis.main_span(rect);
@@ -1506,6 +1524,32 @@ impl DockState {
             self.bin_node.hide();
         }
 
+        if let Some(main) = transfer_marker {
+            // Reuse the dock divider as an insertion marker, including when
+            // the target has no widgets yet.
+            let main = main.clamp(main_start, main_end);
+            if vertical {
+                let width = 1.5 * dpi;
+                let height = layout::divider_height_dips(pill_thickness) * dpi;
+                let center = (pill_cross_center * dpi, main * dpi);
+                self.widget_divider.set_rotated_transform(
+                    1.0,
+                    1.0,
+                    center.0 - width * 0.5,
+                    center.1 - height * 0.5,
+                    90.0,
+                    center,
+                );
+            } else {
+                let y = pill_top + (pill_h - layout::divider_height_dips(pill_thickness)) * 0.5;
+                self.widget_divider.set_transform(
+                    1.0,
+                    1.0,
+                    (main * dpi).round(),
+                    (y * dpi).round(),
+                );
+            }
+        }
         self.sync_keyboard_focus_visual(content, dpi);
         self.sync_edit_visuals(content, pill_rect, &sm);
 

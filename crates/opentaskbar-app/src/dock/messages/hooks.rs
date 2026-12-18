@@ -163,6 +163,15 @@ impl DockState {
         {
             return;
         }
+        if !self.is_secondary
+            && matches!(
+                event,
+                HSHELL_WINDOWCREATED_CODE | HSHELL_WINDOWDESTROYED_CODE
+            )
+        {
+            // A fullscreen window can disappear without a foreground change.
+            crate::dock::run::post_fullscreen_recheck();
+        }
         match event {
             HSHELL_WINDOWCREATED_CODE => {
                 self.request_window_snapshot_for_creation();

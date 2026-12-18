@@ -161,11 +161,16 @@ impl DockState {
     /// Returns true once a drop on another dock was recognized, including
     /// cancellation or a window that disappeared while the picker was open.
     pub(crate) fn move_dragged_window_to_dock(&self, idx: usize) -> bool {
-        let mut point = POINT::default();
-        // SAFETY: GetCursorPos writes a physical screen point into a local buffer.
-        if unsafe { GetCursorPos(&raw mut point) } == 0 {
-            return false;
-        }
+        let point = if let Some(point) = super::drag_input::drop_point() {
+            point
+        } else {
+            let mut point = POINT::default();
+            // SAFETY: GetCursorPos writes a physical screen point into a local buffer.
+            if unsafe { GetCursorPos(&raw mut point) } == 0 {
+                return false;
+            }
+            point
+        };
         let Some(dock) = dock_at_screen_point(point, self.hwnd) else {
             return false;
         };

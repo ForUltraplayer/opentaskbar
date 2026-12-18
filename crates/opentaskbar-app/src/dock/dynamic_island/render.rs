@@ -258,6 +258,15 @@ impl DynamicIslandWindow {
         // The island lives on the dock UI thread: let the dock's `WH_MOUSE_LL`
         // hook route wheel notches here as well.
         crate::dock::register_island_wheel_hwnd(hwnd_val);
+        crate::dock::widget_transfer::register_surface(
+            crate::dock::widget_transfer::WidgetTransferSurface::Island,
+            hwnd_val,
+            boxed.monitor.settings_id(),
+        );
+        crate::dock::widget_transfer::set_surface_bounds(
+            hwnd_val,
+            Some(boxed.visible_island_rect()),
+        );
 
         boxed.apply_internal(widget_ids, settings, is_dark);
         Some(boxed)
@@ -271,8 +280,18 @@ impl DynamicIslandWindow {
         all_monitors: &[MonitorInfo],
         is_dark: bool,
     ) {
+        let display_key = monitor.settings_id().to_owned();
         self.monitor = monitor;
         self.all_monitors = all_monitors.to_vec();
+        crate::dock::widget_transfer::register_surface(
+            crate::dock::widget_transfer::WidgetTransferSurface::Island,
+            self.hwnd,
+            &display_key,
+        );
+        crate::dock::widget_transfer::set_surface_bounds(
+            self.hwnd,
+            Some(self.visible_island_rect()),
+        );
         // Settings reloads and display changes are the only events that can change
         // the refresh rate; never query it per animation frame.
         self.refresh_hz = win32::monitor_refresh_hz(&self.monitor.device_name);
@@ -1449,6 +1468,10 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn render_all(&mut self) {
+        crate::dock::widget_transfer::set_surface_bounds(
+            self.hwnd,
+            Some(self.visible_island_rect()),
+        );
         if !self.is_visible {
             // Hidden islands do zero rendering work; the keys stay stale until shown.
             return;
@@ -1681,6 +1704,21 @@ impl DynamicIslandWindow {
             .as_deref()
             .and_then(design::parse_hex_rgb);
         let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
+        let transfer_source = crate::dock::widget_transfer::source();
+        let transfer_target = crate::dock::widget_transfer::target();
+        let target_slot = transfer_target
+            .as_ref()
+            .filter(|target| {
+                target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Island
+                    && target.hwnd == self.hwnd
+            })
+            .and_then(|target| target.insertion_index)
+            .and_then(|position| {
+                self.groups
+                    .get(self.current_page)
+                    .and_then(|group| group.get(position.min(group.len().saturating_sub(1))))
+                    .copied()
+            });
         let mut dirty = false;
         let mut key = String::with_capacity(256);
         for page in 0..self.groups.len() {
@@ -1695,6 +1733,20 @@ impl DynamicIslandWindow {
                 let base = (l * dpi + page_base_px, (t * dpi).round());
                 self.page_base[idx] = base;
                 let pos = ((base.0 + self.slide_offset_px).round(), base.1);
+                let transfer_opacity = if transfer_source.as_ref().is_some_and(|source| {
+                    source.hwnd == self.hwnd
+                        && policy::same_widget_id(&source.widget_id, &self.page_ids[idx])
+                }) {
+                    0.55
+                } else if transfer_target.as_ref().is_some_and(|target| {
+                    target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Island
+                        && target.hwnd == self.hwnd
+                }) {
+                    if target_slot == Some(idx) { 0.72 } else { 0.9 }
+                } else {
+                    1.0
+                };
+                self.page_nodes[idx].set_opacity(transfer_opacity);
                 if !near {
                     if !animating && !self.page_keys[idx].is_empty() {
                         if self.page_nodes[idx].try_set_content(None).is_err() {

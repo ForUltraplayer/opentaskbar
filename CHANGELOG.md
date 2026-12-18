@@ -4,6 +4,15 @@ All notable changes to the Rust workspace are recorded here. Versions follow the
 `version` in the root `Cargo.toml`; the release tag and the MSIX identity are
 gated against it by `cargo xtask gate version`.
 
+## Unreleased
+
+### Multi-monitor behavior
+
+- Keep running-window indicators and previews on their owning monitor when the Dock is mirrored.
+- Support moving windows between Docks and dragging widgets between Docks and Dynamic Islands, while preserving independent widget placements.
+- Preserve per-monitor fullscreen suppression while using the custom Alt+Tab switcher, and keep the switcher open when a window closes.
+- Improve AppBar monitor geometry and use a bounded, process-scoped placement fallback for newly launched windows when the Shell ignores the monitor hint.
+
 ## 0.3.6-stable
 
 ### Widgets and flyouts

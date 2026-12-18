@@ -142,6 +142,7 @@ use opentaskbar_core::wide;
 
 mod autohide;
 pub(crate) mod clipboard_history;
+pub(crate) mod drag_input;
 mod drag_physics;
 mod edit_mode;
 mod effects;
@@ -158,6 +159,8 @@ mod slots;
 mod stacks;
 mod state;
 mod sync;
+pub(crate) mod widget_drag_ghost;
+pub(crate) mod widget_transfer;
 pub(crate) use self::sync::slot_identity_changed;
 mod visual;
 mod window_move;
