@@ -321,10 +321,7 @@ impl DockState {
         if self.light_strip {
             // A shelf strip reserves space and hosts shell buttons only.
             self.running_windows.clear();
-        } else if self.is_secondary
-            && !self.settings.mirror_main_dock
-            && !layout::secondary_apps_all_monitors(&self.settings)
-        {
+        } else if layout::monitor_local_apps(&self.settings, self.all_monitors.len()) {
             let monitor_handle = self.monitor.handle;
             self.running_windows
                 .retain(|window| win32::is_window_on_monitor(window.hwnd, monitor_handle));

@@ -243,6 +243,24 @@ fn enable_dpi_awareness() {
 #[cfg(windows)]
 fn on_shell_change() {
     opentaskbar_core::log::event("ShellChanged", &[]);
+    if shell_identity_changed() {
+        dock::notify_shell_restarted();
+    }
+}
+
+#[cfg(windows)]
+fn shell_identity_changed() -> bool {
+    static IDENTITY: std::sync::Mutex<Option<(usize, u32)>> = std::sync::Mutex::new(None);
+    let Some(tray) = opentaskbar_shell::native_tray::try_acquire() else {
+        return false;
+    };
+    let Ok(mut identity) = IDENTITY.lock() else {
+        return false;
+    };
+    let current = (tray.hwnd, tray.pid);
+    let changed = identity.is_some_and(|previous| previous != current);
+    *identity = Some(current);
+    changed
 }
 
 /// Wires the native Search and Control Center flyouts to the same per-monitor
@@ -622,6 +640,7 @@ pub fn run() {
         if settings.is_widget_enabled("quicksettings") {
             platform::radio::install_state_monitor();
         }
+        let _ = shell_identity_changed();
         opentaskbar_shell::session::install_shell_hooks(on_shell_change);
         // Non-blocking background update watcher: checks on startup and periodically,
         // applying silently via the native updater when AutoUpdate is enabled or

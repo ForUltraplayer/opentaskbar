@@ -172,9 +172,47 @@ pub(crate) const WM_APP_GENIE_WINDOW_ACTION: u32 = WM_APP + 0x31;
 pub(crate) const WM_APP_EXTERNAL_MINIMIZE: u32 = WM_APP + 0x32;
 /// An attention flash or redraw received by the dock that owns the shell hook.
 pub(crate) const WM_APP_ATTENTION_RELAY: u32 = WM_APP + 0x33;
+pub(crate) const WM_APP_WINDOW_MOVED: u32 = WM_APP + 0x35;
+pub(crate) const WM_APP_SHELL_RESTARTED: u32 = WM_APP + 0x36;
 
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+
+unsafe extern "system" fn window_move_hook(
+    _hook: HANDLE,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if hwnd.is_null() || id_object != 0 || id_child != 0 {
+        return;
+    }
+    DOCK_HWNDS.with(|list| {
+        for &dock in list.borrow().iter() {
+            // SAFETY: the posted message contains no borrowed pointers.
+            unsafe { PostMessageW(dock as HWND, WM_APP_WINDOW_MOVED, 0, 0) };
+        }
+    });
+}
+
+fn install_window_move_hook() -> HANDLE {
+    // SAFETY: the out-of-context callback only posts to this thread's docks.
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_SYSTEM_MOVESIZEEND,
+            std::ptr::null_mut(),
+            Some(window_move_hook),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    }
+}
 
 const MAX_PENDING_GENIE_ACTIONS: usize = 16;
 
@@ -340,6 +378,19 @@ pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 /// `DOCK_HWNDS` is populated and cleared so `notify_start_menu_state_changed`
 /// can safely post wake messages from any caller (including WinEvent callbacks).
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+pub(crate) fn notify_shell_restarted() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: posting a pointer-free message to a published dock HWND.
+        unsafe { PostMessageW(hwnd as HWND, WM_APP_SHELL_RESTARTED, 0, 0) };
+    }
+}
 
 /// Posts `WM_APP_DISMISS_POPUPS` to every live dock window so any open flyout
 /// or context menu closes immediately (for example, when 3D Alt+Tab opens).
@@ -1947,7 +1998,17 @@ pub fn run(mut settings: DockSettings) {
             let monitor_is_primary = monitor.is_primary;
             let dock_layout = layout::secondary_dock_layout(&settings, is_main);
             let light_strip = dock_layout == layout::SecondaryLayout::LightStrip;
-            let initial_count = if light_strip { 0 } else { initial_slots.len() };
+            let (dock_running, dock_slots) = if light_strip {
+                (Vec::new(), Vec::new())
+            } else if layout::monitor_local_apps(&settings, all_monitors.len()) {
+                let mut running = initial_running.clone();
+                running.retain(|window| win32::is_window_on_monitor(window.hwnd, mon_handle));
+                let slots = build_slot_list(&initial_pins, &running, None, &settings);
+                (running, slots)
+            } else {
+                (initial_running.clone(), initial_slots.clone())
+            };
+            let initial_count = dock_slots.len();
             let monitor_effective = EffectiveMetrics::for_monitor(
                 &settings,
                 monitor.width() as f32 / dpi_scale,
@@ -2035,16 +2096,8 @@ pub fn run(mut settings: DockSettings) {
                 reload_msg,
                 settings.clone(),
                 initial_pins.clone(),
-                if light_strip {
-                    Vec::new()
-                } else {
-                    initial_slots.clone()
-                },
-                if light_strip {
-                    Vec::new()
-                } else {
-                    initial_running.clone()
-                },
+                dock_slots,
+                dock_running,
                 rect,
                 !is_main,
                 light_strip,
@@ -2074,20 +2127,25 @@ pub fn run(mut settings: DockSettings) {
                             let reason = SECONDARY_LIGHT_STRIP_APPBAR;
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
-                            opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                            let registered =
+                                opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                            state.appbar_reason = reason;
+                            state.appbar_recovery_pending = registered == 0;
                             // Reserve the shelf Explorer does not already own,
                             // anchored to the visible strip instead of the whole
                             // window height (headroom + bottom inset included).
                             let missing =
                                 layout::missing_shelf_pixels(shelf_dips, existing_px, dpi_scale);
                             let requested = light_strip_appbar_rect(edge_kind, rect, missing);
-                            let committed = opentaskbar_shell::appbar::set_position_pinned(
-                                hwnd_val, edge, requested, reason,
-                            );
-                            state.appbar_registered = true;
-                            state.appbar_reason = reason;
-                            if committed.is_some() {
-                                state.last_monitor_appbar = Some((edge, requested));
+                            if registered != 0 {
+                                let committed = opentaskbar_shell::appbar::set_position_pinned(
+                                    hwnd_val, edge, requested, reason,
+                                );
+                                state.appbar_registered = true;
+                                state.appbar_reason = reason;
+                                if committed.is_some() {
+                                    state.last_monitor_appbar = Some((edge, requested));
+                                }
                             }
                         }
                     } else if !is_main && settings.mirror_main_dock && !auto_hide {
@@ -2096,6 +2154,8 @@ pub fn run(mut settings: DockSettings) {
                         // mirrored strip overlaps maximised windows on that monitor.
                         let reason = SECONDARY_MIRROR_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                        state.appbar_reason = reason;
+                        state.appbar_recovery_pending = registered == 0;
                         if registered != 0 {
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
@@ -2121,6 +2181,8 @@ pub fn run(mut settings: DockSettings) {
                         // per-monitor AppBar on that display's edge instead of Monitor 1.
                         let reason = MAIN_TARGET_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                        state.appbar_reason = reason;
+                        state.appbar_recovery_pending = registered == 0;
                         if registered != 0 {
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
@@ -2255,6 +2317,7 @@ pub fn run(mut settings: DockSettings) {
         let _alt_tab = alt_tab_3d::sync_enabled(&settings);
         let alert_hook = install_notification_alert_hook();
         let minimize_hook = install_minimize_watch_hook();
+        let move_hook = install_window_move_hook();
 
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         loop {
@@ -2303,6 +2366,10 @@ pub fn run(mut settings: DockSettings) {
             unsafe {
                 let _ = UnhookWinEvent(minimize_hook);
             }
+        }
+        if !move_hook.is_null() {
+            // SAFETY: the hook was installed on this message-loop thread.
+            unsafe { UnhookWinEvent(move_hook) };
         }
         HOTKEYS_SUSPENDED.set(false);
         let owner = HOTKEY_OWNER.take();

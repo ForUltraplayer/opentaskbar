@@ -709,6 +709,19 @@ unsafe extern "system" fn dock_wnd_proc(
             state.invoke_accessible(wparam);
             0
         }
+        WM_APP_SHELL_RESTARTED => {
+            state.shell_restarted();
+            0
+        }
+        WM_APP_WINDOW_MOVED => {
+            if !state.is_suspended() && !state.light_strip {
+                state.window_snapshot_dirty = true;
+                if state.sync_slots(true) {
+                    state.update_visuals();
+                }
+            }
+            0
+        }
         WM_APP_WINDOW_SNAPSHOT => {
             if state.window_snapshot_in_flight && !state.is_suspended() && state.sync_slots(true) {
                 state.update_visuals();
@@ -1354,6 +1367,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.is_suspended() {
                 return 0;
             }
+            state.recover_shell_reservation();
             if !state.is_secondary {
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }

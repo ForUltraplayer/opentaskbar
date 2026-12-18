@@ -1087,6 +1087,8 @@ pub struct DockState {
     /// Reason/tag passed to `appbar::register` so shutdown removes the same
     /// AppBar instance (light shelf vs #178 mirror dock).
     pub(crate) appbar_reason: &'static str,
+    pub(crate) appbar_recovery_pending: bool,
+    pub(crate) appbar_recovery_attempts: u8,
     /// Last per-monitor AppBar `(edge, rect)` committed for this dock so
     /// unrelated settings reloads do not spam redundant `SHAppBarMessage` calls.
     pub(crate) last_monitor_appbar: Option<(u32, RECT)>,
@@ -1763,6 +1765,8 @@ impl DockState {
             light_strip,
             appbar_registered: false,
             appbar_reason: "secondary-light-strip",
+            appbar_recovery_pending: false,
+            appbar_recovery_attempts: 0,
             last_monitor_appbar: None,
             dcomp,
             spatial_glass,

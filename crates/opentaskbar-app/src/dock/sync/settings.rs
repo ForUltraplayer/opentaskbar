@@ -410,9 +410,55 @@ impl DockState {
         maybe_trim_working_set();
     }
 
-    /// Matches the show-desktop corner and the reserved work area to the dock's
-    /// current thickness. Changing the work area makes Windows re-lay out every
-    /// maximized window.
+    /// Retry a lost registration or position on the existing poll timer.
+    pub(crate) fn recover_shell_reservation(&mut self) {
+        const MAX_RECOVERY_ATTEMPTS: u8 = 8;
+        if self.appbar_recovery_attempts >= MAX_RECOVERY_ATTEMPTS {
+            return;
+        }
+        if !self.appbar_recovery_pending {
+            if self.appbar_registered && self.last_monitor_appbar.is_none() {
+                self.appbar_recovery_attempts += 1;
+                self.sync_shell_reservation();
+                if self.last_monitor_appbar.is_some() {
+                    self.appbar_recovery_attempts = 0;
+                }
+            }
+            return;
+        }
+        if self.settings.auto_hide != AutoHideMode::Disabled
+            || (self.appbar_reason == STANDALONE_APPBAR_REASON
+                && crate::taskbar_consent::replacement_enabled())
+        {
+            self.appbar_recovery_pending = false;
+            return;
+        }
+        self.appbar_recovery_attempts += 1;
+        if opentaskbar_shell::appbar::register(self.hwnd, 0, self.appbar_reason) == 0 {
+            opentaskbar_core::log::warn("Could not restore the dock AppBar registration");
+            return;
+        }
+        self.appbar_registered = true;
+        self.appbar_recovery_pending = false;
+        self.sync_shell_reservation();
+        if self.last_monitor_appbar.is_some() {
+            self.appbar_recovery_attempts = 0;
+        }
+    }
+
+    pub(crate) fn shell_restarted(&mut self) {
+        self.appbar_recovery_attempts = 0;
+        if self.appbar_registered {
+            self.appbar_registered = false;
+            self.last_monitor_appbar = None;
+            self.appbar_recovery_pending = true;
+            self.recover_shell_reservation();
+        } else if self.appbar_recovery_pending {
+            self.recover_shell_reservation();
+        }
+    }
+
+    /// Matches the show-desktop corner and reserved work area to the dock.
     fn sync_shell_reservation(&mut self) {
         let corner_visible = self.desired_show_desktop_visible();
         if let Some(ref corner) = self.show_desktop_corner {
@@ -467,6 +513,7 @@ impl DockState {
             if self.appbar_registered && self.appbar_reason == STANDALONE_APPBAR_REASON {
                 opentaskbar_shell::appbar::unregister(self.hwnd, self.appbar_reason);
                 self.appbar_registered = false;
+                self.last_monitor_appbar = None;
             }
             return;
         }
@@ -476,6 +523,8 @@ impl DockState {
         }
         if !self.appbar_registered {
             if opentaskbar_shell::appbar::register(self.hwnd, 0, STANDALONE_APPBAR_REASON) == 0 {
+                self.appbar_reason = STANDALONE_APPBAR_REASON;
+                self.appbar_recovery_pending = true;
                 return;
             }
             self.appbar_registered = true;
@@ -484,12 +533,17 @@ impl DockState {
         let edge = effective_edge(&self.settings);
         let (_, _, width, _) = self.window_rect_for_layout();
         let requested = monitor_appbar_rect(edge, &self.monitor, width, strip_px);
-        opentaskbar_shell::appbar::set_position_pinned(
+        let edge = layout::appbar_position_flags(edge);
+        if opentaskbar_shell::appbar::set_position_pinned(
             self.hwnd,
-            layout::appbar_position_flags(edge),
+            edge,
             requested,
             self.appbar_reason,
-        );
+        )
+        .is_some()
+        {
+            self.last_monitor_appbar = Some((edge, requested));
+        }
     }
 
     /// Resizes the per-monitor `AppBar` of every owner that reserves its own

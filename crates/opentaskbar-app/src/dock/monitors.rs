@@ -50,6 +50,7 @@ pub fn widget_has_hover_flyout_ci(id: &str) -> bool {
         || widgets::widget_has_hover_flyout(&id.to_ascii_lowercase())
 }
 
+#[cfg(test)]
 pub fn first_valid_anchor(anchors: &[AnchorEntry], kind: FlyoutKind) -> (i32, i32, i32, i32) {
     anchors
         .iter()
@@ -104,6 +105,7 @@ fn pick_anchor_for_monitor(
 /// the deterministic first-valid rect only when that monitor hosts no dock.
 /// Pure so the selection is unit testable.
 #[must_use]
+#[cfg(test)]
 pub fn select_start_owner_for(
     anchors: &[AnchorEntry],
     flyout_hwnd: usize,
@@ -134,6 +136,7 @@ pub fn shell_button_anchor_for(hwnd: usize, kind: FlyoutKind) -> (i32, i32, i32,
 /// flyout HWND is only a fallback. Pure so multi-monitor and per-kind choices
 /// stay unit testable.
 #[must_use]
+#[cfg(test)]
 pub fn select_anchor_for_owner(
     anchors: &[AnchorEntry],
     kind: FlyoutKind,
@@ -160,6 +163,7 @@ pub fn select_anchor_for_owner(
 /// monitor at keydown — before any Start window exists to derive it from.
 /// Falls back to the first valid dock of that kind. Pure like
 /// [`select_anchor_for`].
+#[cfg(test)]
 pub fn select_anchor_for_monitor_handle(
     anchors: &[AnchorEntry],
     kind: FlyoutKind,
@@ -179,9 +183,8 @@ pub fn select_anchor_for_monitor_handle(
         .unwrap_or(fallback)
 }
 
-/// Start anchor for the dock on `monitor_handle`, resolved from the registry
-/// without needing a flyout HWND. Lets the Win-key hook pre-position the
-/// cloaked Start canvas at keydown, before Windows opens Start at keyup.
+/// Start anchor for the dock on `monitor_handle`. An unknown monitor or a
+/// monitor without a dock must never pre-position Start on another display.
 pub fn start_button_anchor_for_monitor(monitor_handle: usize) -> (i32, i32, i32, i32) {
     let Ok(anchors) = SHELL_BUTTON_ANCHORS.lock() else {
         return (0, 0, 0, 0);
@@ -193,14 +196,25 @@ pub fn start_button_anchor_for_monitor(monitor_handle: usize) -> (i32, i32, i32,
         // SAFETY: monitor queries tolerate stale handles and return NULL.
         unsafe { MonitorFromWindow(handle as HWND, MONITOR_DEFAULTTONEAREST) as usize }
     };
-    select_anchor_for_monitor_handle(&anchors, FlyoutKind::Start, monitor_handle, monitor_of)
+    if monitor_handle == 0 {
+        return (0, 0, 0, 0);
+    }
+    anchors
+        .iter()
+        .find_map(|(owner, kind, rect)| {
+            (*kind == FlyoutKind::Start
+                && anchor_is_valid(*rect)
+                && monitor_of(*owner) == monitor_handle)
+                .then_some(*rect)
+        })
+        .unwrap_or((0, 0, 0, 0))
 }
 
 /// Start lookup used by `on_opened`. When the click named a dock, that dock's
 /// rect wins. Otherwise (Windows-key open, or a press-time anchor for one of
 /// the docks) the anchor comes from the dock on the monitor where the Start
-/// window opened, falling back to the first-valid dock only when no dock sits
-/// on that monitor - never to an arbitrary monitor.
+/// window opened. A missing match leaves the native placement unchanged
+/// when no dock sits on that monitor.
 pub fn start_button_anchor_for_dock(flyout_hwnd: usize, dock_hwnd: usize) -> (i32, i32, i32, i32) {
     let Ok(anchors) = SHELL_BUTTON_ANCHORS.lock() else {
         return (0, 0, 0, 0);
@@ -212,13 +226,22 @@ pub fn start_button_anchor_for_dock(flyout_hwnd: usize, dock_hwnd: usize) -> (i3
         // SAFETY: monitor queries tolerate stale handles and return NULL.
         unsafe { MonitorFromWindow(handle as HWND, MONITOR_DEFAULTTONEAREST) as usize }
     };
-    let selected = select_anchor_for_owner(
-        &anchors,
-        FlyoutKind::Start,
-        dock_hwnd,
-        flyout_hwnd,
-        monitor_of,
-    );
+    let (selected_owner, selected) = if dock_hwnd != 0 {
+        anchors.iter().find_map(|(owner, kind, rect)| {
+            (*owner == dock_hwnd && *kind == FlyoutKind::Start && anchor_is_valid(*rect))
+                .then_some((*owner, *rect))
+        })
+    } else {
+        let target = monitor_of(flyout_hwnd);
+        anchors.iter().find_map(|(owner, kind, rect)| {
+            (target != 0
+                && *kind == FlyoutKind::Start
+                && anchor_is_valid(*rect)
+                && monitor_of(*owner) == target)
+                .then_some((*owner, *rect))
+        })
+    }
+    .unwrap_or((0, (0, 0, 0, 0)));
     // The rect captured at press wins whenever it is valid, even if the
     // registry refresh has not landed yet on the WinEvent thread.
     let (owner, clicked) = crate::platform::start_menu_state::pressed_start_anchor();
@@ -227,7 +250,7 @@ pub fn start_button_anchor_for_dock(flyout_hwnd: usize, dock_hwnd: usize) -> (i3
     } else {
         // A press-time rect without a named dock must still belong to the dock
         // this call resolved, so one monitor's button can never anchor another.
-        owner != 0 && owner == select_start_owner_for(&anchors, flyout_hwnd, monitor_of).0
+        owner != 0 && owner == selected_owner
     };
     if owner_matches {
         crate::platform::start_menu_state::choose_start_anchor(clicked, selected)
