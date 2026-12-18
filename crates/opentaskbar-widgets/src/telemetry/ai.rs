@@ -1199,13 +1199,35 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
     paths.into_iter().flatten().find_map(|path| {
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-        v.get("token")
-            .or_else(|| v.get("access_token"))
-            .and_then(|t| t.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        opencode_auth_token(&v)
     })
+}
+
+/// Picks a token out of an OpenCode `auth.json`. The CLI now stores one entry
+/// per provider (`{"opencode-go": {"type": "api", "key": "..."}}`), so prefer
+/// the Go entry, then the other OpenCode providers, and only then the legacy
+/// top-level `token` / `access_token` shape.
+fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
+    fn entry_token(entry: &serde_json::Value) -> Option<String> {
+        ["key", "access_token", "access", "token"]
+            .iter()
+            .filter_map(|k| entry.get(*k).and_then(|t| t.as_str()))
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+    let entries = v.as_object()?;
+    ["opencode-go", "opencode", "opencode-zen"]
+        .iter()
+        .find_map(|provider| entries.get(*provider).and_then(entry_token))
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(|(name, _)| name.starts_with("opencode"))
+                .find_map(|(_, entry)| entry_token(entry))
+        })
+        // Legacy files kept a single token at the top level.
+        .or_else(|| entry_token(v))
 }
 
 pub fn copilot_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
@@ -2039,6 +2061,18 @@ pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
     Some((ratio as f32).clamp(0.0, 1.0))
 }
 
+/// Reads one OpenCode usage window. The Go endpoint reports whole percent in
+/// `percent`; older shapes report a 0–1 ratio in `usagePercent`.
+fn opencode_window_used(window: &serde_json::Value) -> Option<f32> {
+    window.get("percent").and_then(parse_pct_100).or_else(|| {
+        window
+            .get("usagePercent")
+            .or_else(|| window.get("used_percent"))
+            .or_else(|| window.get("utilization"))
+            .and_then(parse_pct_01)
+    })
+}
+
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
     if matches!(provider_id, "aiusage_ollama" | "aiusage_kimi") {
         let detail = fetch_ai_detail(provider_id, false);
@@ -2201,20 +2235,27 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                 &[("Authorization", &auth_hdr)],
             ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
             {
+                let usage = root.get("usage").filter(|u| u.is_object()).unwrap_or(&root);
                 for (keys, lbl) in [
-                    (&["rolling5h", "rollingUsage", "five_hour"][..], "1h"),
+                    (
+                        &["rolling", "rolling5h", "rollingUsage", "five_hour"][..],
+                        "5h",
+                    ),
                     (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
                     (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
                 ] {
                     for k in keys {
-                        if let Some(obj) = root.get(*k)
-                            && let Some(used) = obj
-                                .get("usagePercent")
-                                .or_else(|| obj.get("used_percent"))
-                                .or_else(|| obj.get("utilization"))
-                                .and_then(parse_pct_01)
+                        if let Some(obj) = usage.get(*k)
+                            && let Some(used) = opencode_window_used(obj)
                         {
                             let ms = full_unix_ms(obj, &["resetsAt", "reset_at", "resetTime"])
+                                .or_else(|| {
+                                    parse_reset_ms(
+                                        obj.get("resetsAt")
+                                            .or_else(|| obj.get("reset_at"))
+                                            .and_then(|v| v.as_str()),
+                                    )
+                                })
                                 .or_else(|| {
                                     full_num(obj, "resetInSec")
                                         .map(|s| now_unix_ms() + (s * 1000.0) as i64)

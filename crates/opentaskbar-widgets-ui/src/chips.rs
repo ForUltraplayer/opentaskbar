@@ -609,9 +609,9 @@ impl WidgetRuntime {
                 }
                 "aiusage_opencode" => {
                     let order_labels = match ring {
-                        AiUsageRing::Weekly => ["7d", "30d", "1h"],
+                        AiUsageRing::Weekly => ["7d", "30d", "5h"],
                         AiUsageRing::Session | AiUsageRing::Highest | AiUsageRing::Unknown => {
-                            ["1h", "7d", "30d"]
+                            ["5h", "7d", "30d"]
                         }
                     };
                     let mut cols: Vec<(String, String, Option<f32>, Rgb, String)> = order_labels

@@ -306,21 +306,33 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             }
         }
         "aiusage_opencode" | "opencode" => {
+            // The Go endpoint nests the windows under `usage`; older shapes
+            // keep them at the root.
+            let usage = full_obj(&root, "usage").unwrap_or(&root);
             let mut best: Option<(f32, String, Option<i64>)> = None;
             for (keys, label) in [
-                (&["rolling5h", "rollingUsage", "five_hour"][..], "1h"),
+                (
+                    &["rolling", "rolling5h", "rollingUsage", "five_hour"][..],
+                    "5h",
+                ),
                 (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
                 (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
             ] {
                 for k in keys {
-                    if let Some(w) = full_obj(&root, k)
-                        && let Some(used) = full_pct(
-                            w,
-                            &["usagePercent", "used_percent", "utilization", "percent"],
-                        )
+                    if let Some(w) = full_obj(usage, k)
+                        && let Some(used) = full_pct_100(w, &["percent"]).or_else(|| {
+                            full_pct(w, &["usagePercent", "used_percent", "utilization"])
+                        })
                     {
-                        let ms =
-                            full_unix_ms(w, &["resetsAt", "reset_at", "resetTime"]).or_else(|| {
+                        let ms = full_unix_ms(w, &["resetsAt", "reset_at", "resetTime"])
+                            .or_else(|| {
+                                parse_reset_ms(
+                                    full_str(w, "resetsAt")
+                                        .or_else(|| full_str(w, "reset_at"))
+                                        .as_deref(),
+                                )
+                            })
+                            .or_else(|| {
                                 full_num(w, "resetInSec")
                                     .map(|s| now_unix_ms() + (s * 1000.0) as i64)
                             });
