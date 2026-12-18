@@ -1372,6 +1372,12 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
 /// loads and backup imports must both go through it so a restored archive
 /// cannot bypass migrations or bounds checks.
 pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
+    if raw.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("settings document exceeds the {MAX_SETTINGS_FILE_BYTES}-byte read cap"),
+        ));
+    }
     let raw = std::str::from_utf8(raw).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1730,6 +1736,12 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     }
     let json = serde_json::to_string_pretty(&value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if json.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("settings document exceeds the {MAX_SETTINGS_FILE_BYTES}-byte write cap"),
+        ));
+    }
 
     let tmp = unique_settings_tmp(path);
     let result = (|| -> io::Result<()> {
