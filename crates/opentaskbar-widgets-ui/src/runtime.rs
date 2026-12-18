@@ -1347,6 +1347,13 @@ impl WidgetRuntime {
             return;
         }
         self.last_poll = Some(now);
+        // Do not hand confirmed-offline automatic polls to workers. This keeps their caches and
+        // retry state untouched, so the first online tick follows the normal scheduler. The
+        // query is lazy because local-only ticks must not sample the routing table.
+        let remote_fetch_allowed = std::cell::OnceCell::new();
+        let allow_remote_fetch = || {
+            *remote_fetch_allowed.get_or_init(|| !opentaskbar_platform::connectivity::is_offline())
+        };
         // Single cached read of the expensive chip inputs. Every renderer below (including the
         // 144 Hz animation path) reads this snapshot instead of touching the disk / locale APIs.
         self.poll_snapshot.refresh_for(need_drives, need_keyboard);
@@ -1422,7 +1429,7 @@ impl WidgetRuntime {
                 self.weather_fail_count = 0;
             }
             let can_fetch = self.weather_retry_at.is_none_or(|at| now >= at);
-            if can_fetch {
+            if can_fetch && allow_remote_fetch() {
                 let had_data = self.weather.lock().is_ok_and(|g| !g.temp_c.is_empty());
                 telemetry::refresh_weather(
                     &self.weather,
@@ -1459,7 +1466,7 @@ impl WidgetRuntime {
                         .weather_extra_retry
                         .get(&key)
                         .is_none_or(|at| now >= *at);
-                    if due {
+                    if due && allow_remote_fetch() {
                         let cache = self.weather_cache_for_city(settings, &city);
                         let had_data = cache.lock().is_ok_and(|g| !g.temp_c.is_empty());
                         telemetry::refresh_weather(&cache, &city, None, false);
@@ -1473,42 +1480,45 @@ impl WidgetRuntime {
                 }
             }
         }
-        if settings.is_widget_enabled("twitch") {
+        if settings.is_widget_enabled("twitch") && allow_remote_fetch() {
             // `refresh_twitch` is a no-op while unconfigured, cooling down, or inside the
             // three-minute interval, so an idle enabled widget performs no network at all.
             telemetry::refresh_twitch(&self.twitch, &twitch_channels(settings), false);
         }
-        if settings.is_widget_enabled("currency") {
+        if settings.is_widget_enabled("currency") && allow_remote_fetch() {
             self.refresh_currency_pairs(settings, false);
         }
         if settings.is_widget_enabled("crypto") {
             let force = self.take_day_change_request();
-            // A forced fetch answers a card the user opened.
-            let _scope = opentaskbar_platform::connectivity::background_scope(!force);
-            telemetry::refresh_crypto(
-                &self.crypto,
-                &settings.crypto_watchlist(),
-                &settings.crypto_quote(),
-                settings.crypto_refresh_minutes(),
-                settings.crypto_period_hours(),
-                force,
-                self.dock_card_widget == Some("crypto")
-                    || crate::island_quotes::island_quote_enabled(settings, "crypto"),
-            );
+            if force || allow_remote_fetch() {
+                // A forced fetch answers a card the user opened.
+                let _scope = opentaskbar_platform::connectivity::background_scope(!force);
+                telemetry::refresh_crypto(
+                    &self.crypto,
+                    &settings.crypto_watchlist(),
+                    &settings.crypto_quote(),
+                    settings.crypto_refresh_minutes(),
+                    settings.crypto_period_hours(),
+                    force,
+                    self.dock_card_widget == Some("crypto")
+                        || crate::island_quotes::island_quote_enabled(settings, "crypto"),
+                );
+            }
         }
-        if settings.is_widget_enabled("stockmarket")
-            || super::stock_market::island_stock_list_enabled(settings)
+        if (settings.is_widget_enabled("stockmarket")
+            || super::stock_market::island_stock_list_enabled(settings))
+            && allow_remote_fetch()
         {
             self.refresh_stock_market_symbols(settings, false);
         }
         if settings.is_widget_enabled("gitstatus") {
             self.poll_git_status(settings, false);
         }
-        if settings.is_widget_enabled("githubactivity") {
+        if settings.is_widget_enabled("githubactivity") && allow_remote_fetch() {
             self.poll_github_activity(settings, false);
             self.poll_github_activity_review_alerts(settings);
         }
-        if settings.is_widget_enabled("email") {
+        if settings.is_widget_enabled("email") && allow_remote_fetch() {
             telemetry::refresh_email_activity(
                 &self.email_activity,
                 &settings.email_client_id(),
@@ -1518,7 +1528,7 @@ impl WidgetRuntime {
                 false,
             );
         }
-        if settings.is_widget_enabled("kick") {
+        if settings.is_widget_enabled("kick") && allow_remote_fetch() {
             // `refresh_kick_with_notify` is a no-op while unconfigured, cooling down, or
             // inside the three-minute interval, so an idle enabled widget performs no network.
             let live_slot = Arc::clone(&self.kick_live_update);
@@ -1616,7 +1626,7 @@ impl WidgetRuntime {
                     guard.last_reminder = Some((event_utc_sec, period));
                 }
                 drop(guard);
-                if refresh {
+                if refresh && allow_remote_fetch() {
                     telemetry::request_prayer_refresh(
                         &self.prayer,
                         key,
@@ -1669,7 +1679,7 @@ impl WidgetRuntime {
                                 .is_none_or(|today| today != cache.days[0].d)
                             })
                     };
-                    if needs {
+                    if needs && allow_remote_fetch() {
                         telemetry::request_prayer_refresh(
                             &runtime,
                             key,
@@ -1699,7 +1709,7 @@ impl WidgetRuntime {
             self.prayer_last_key = None;
             self.pending_prayer_reminder = None;
         }
-        if settings.is_widget_enabled("markets") {
+        if settings.is_widget_enabled("markets") && allow_remote_fetch() {
             let symbols = settings.markets_symbols();
             telemetry::request_markets_refresh(
                 &self.markets,
@@ -1808,7 +1818,7 @@ impl WidgetRuntime {
             self.battery_charging = false;
         }
         for ai in telemetry::AI_PROVIDERS {
-            if settings.is_widget_enabled(ai.id) {
+            if settings.is_widget_enabled(ai.id) && allow_remote_fetch() {
                 telemetry::refresh_ai_provider(&self.ai_usage, ai.id, false);
                 if !self.has_ai_full_detail(ai.id) && self.ai_full_retry_due(ai.id) {
                     self.refresh_ai_full(ai.id);
@@ -1816,11 +1826,11 @@ impl WidgetRuntime {
             }
         }
         for provider in telemetry::ANALYTICS_PROVIDERS {
-            if settings.is_widget_enabled(provider.id) {
+            if settings.is_widget_enabled(provider.id) && allow_remote_fetch() {
                 self.refresh_analytics_provider(provider.id, settings, false);
             }
         }
-        if settings.is_widget_enabled(telemetry::SOCIAL_YOUTUBE_ID) {
+        if settings.is_widget_enabled(telemetry::SOCIAL_YOUTUBE_ID) && allow_remote_fetch() {
             telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, false);
         }
         for (platform, handle) in [
@@ -1841,7 +1851,7 @@ impl WidgetRuntime {
                 settings.social_x_handle.as_str(),
             ),
         ] {
-            if settings.is_widget_enabled(platform.widget_id()) {
+            if settings.is_widget_enabled(platform.widget_id()) && allow_remote_fetch() {
                 telemetry::refresh_social_follower(&self.social, platform, handle, false);
             }
         }

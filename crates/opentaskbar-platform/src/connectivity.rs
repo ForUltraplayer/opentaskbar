@@ -131,7 +131,13 @@ fn confirmed_offline(level: Option<i32>, has_route: impl FnOnce() -> bool) -> bo
     level == Some(LEVEL_NONE) && !has_route()
 }
 
-fn is_offline() -> bool {
+/// Whether the system has confirmed that no public route is available.
+///
+/// A missing connectivity hint is treated as unknown rather than offline. This is intentionally
+/// separate from [`blocks`], so the runtime scheduler can avoid creating background failures
+/// before it hands a request to a worker while explicit user refreshes keep their existing path.
+#[must_use]
+pub fn is_offline() -> bool {
     confirmed_offline(level(), || route_interface().is_some())
 }
 

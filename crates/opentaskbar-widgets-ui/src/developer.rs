@@ -131,6 +131,7 @@ pub fn poll(settings: &DockSettings, reloaded: bool) {
     let Ok(mut feeds) = FEEDS.lock() else { return };
     let now = Instant::now();
     let mut repositories = None;
+    let offline = std::cell::LazyCell::new(opentaskbar_platform::connectivity::is_offline);
     for group in GROUPS {
         let enabled = Widget::ALL
             .into_iter()
@@ -201,6 +202,10 @@ pub fn poll(settings: &DockSettings, reloaded: bool) {
                 feed.cached.entry(widget).or_default().error = Some(Error::Unconfigured);
             }
             feed.next_poll = Some(now + POLL_INTERVAL);
+            continue;
+        }
+        // Membership changes must invalidate stale workers even while offline.
+        if !feed.user_requested && opentaskbar_platform::connectivity::is_background() && *offline {
             continue;
         }
         feed.busy = true;
