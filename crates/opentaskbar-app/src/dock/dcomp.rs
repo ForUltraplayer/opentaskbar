@@ -60,6 +60,13 @@ use crate::platform::icon_cache::RawIcon;
 
 thread_local! {static CLIPS:RefCell<HashMap<usize,ClipState>>=RefCell::new(HashMap::new());}
 
+/// Upper bound for the per-thread `CLIPS` property cache. Entries are keyed by
+/// a clip's COM address and cannot observe that clip's lifetime (the clip owns
+/// no Rust state to attach a guard to), so the cache is bounded instead:
+/// `create_rect_clip` clears it when full. Losing an entry only costs one
+/// redundant property submission on the clip's next update.
+const CLIP_CACHE_MAX: usize = 256;
+
 /// Validated BGRA32 upload pitch: rejects `width * 4` overflow and buffer
 /// sizes that do not match the declared dimensions before calling D2D.
 pub(crate) fn bgra_upload_pitch(width: u32, height: u32, buffer_len: usize) -> Option<u32> {

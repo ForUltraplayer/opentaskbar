@@ -25,8 +25,8 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::discovery::{
     apply_position, find_control_center_window, find_search_windows, find_start_window,
-    is_core_window, is_valid_hwnd, is_window_live, largest_window, rect_area, start_display,
-    window_pid, window_rect, window_region, work_area,
+    is_core_window, is_valid_host_hwnd, is_valid_hwnd, is_window_live, largest_window, rect_area,
+    start_display, window_belongs_to, window_pid, window_rect, window_region, work_area,
 };
 use super::geometry::{
     anchor_fits_edge, compute_flyout_target, compute_search_target, edge_implied_by_anchor,
@@ -1417,7 +1417,10 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
     let Some(entry) = CACHED_SEARCH_WINDOW.lock().ok().and_then(|slot| *slot) else {
         return false;
     };
-    if entry.work != work || window_pid(entry.hwnd) != entry.pid {
+    if entry.work != work
+        || window_pid(entry.hwnd) != entry.pid
+        || !window_belongs_to(entry.hwnd, flyout_writer::SEARCH_EXES)
+    {
         return false;
     }
     // Cloaked windows fail the visible-liveness check but still report a
@@ -1483,7 +1486,9 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
         let height = rect.bottom - rect.top;
         let (x, y) =
             compute_flyout_target(FlyoutKind::Search, anchor, width, height, work, edge, dpi);
-        if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
+        if cancelled(FlyoutKind::Search, token, writer_token)
+            || !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES)
+        {
             return;
         }
         if !apply_position(hwnd, x, y) {
@@ -1496,7 +1501,9 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
         let mut aborted = false;
         for _ in 0..SEARCH_SETTLE_FRAMES {
             thread::sleep(Duration::from_millis(SEARCH_SETTLE_DELAY_MS));
-            if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
+            if cancelled(FlyoutKind::Search, token, writer_token)
+                || !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES)
+            {
                 aborted = true;
                 break;
             }
@@ -1509,6 +1516,12 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
                     dpi,
                 )
             {
+                // The shell can recycle the handle between discovery and this
+                // settle frame; re-verify immediately before the move.
+                if !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES) {
+                    aborted = true;
+                    break;
+                }
                 apply_position(hwnd, next.0, next.1);
                 target = next;
             }
@@ -1520,7 +1533,9 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
         // from its settled size, move it there instead of reporting success.
         for _ in 0..SEARCH_SETTLE_RETRIES {
             thread::sleep(Duration::from_millis(SEARCH_SETTLE_DELAY_MS));
-            if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
+            if cancelled(FlyoutKind::Search, token, writer_token)
+                || !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES)
+            {
                 return;
             }
             let Some(rect) = window_rect(hwnd) else {
@@ -1535,6 +1550,9 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
             ) else {
                 break;
             };
+            if !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES) {
+                return;
+            }
             if !apply_position(hwnd, next.0, next.1) {
                 break;
             }
@@ -1580,7 +1598,7 @@ fn monitor_search_while_open(
         if Instant::now() >= deadline || corrections >= SEARCH_MONITOR_MAX_CORRECTIONS {
             return;
         }
-        if !is_window_live(hwnd) {
+        if !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES) {
             misses += 1;
             if misses >= 2 {
                 return;
@@ -1599,7 +1617,9 @@ fn monitor_search_while_open(
             edge,
             dpi_for(hwnd),
         ) {
-            if cancelled(FlyoutKind::Search, token, writer_token) || !is_window_live(hwnd) {
+            if cancelled(FlyoutKind::Search, token, writer_token)
+                || !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES)
+            {
                 return;
             }
             if apply_position(hwnd, target.0, target.1) {
@@ -1665,14 +1685,16 @@ fn control_center_worker(
             dpi,
         );
         if cancelled(FlyoutKind::ControlCenter, token, writer_token)
-            || !is_window_live(hwnd)
+            || !is_valid_host_hwnd(hwnd, flyout_writer::CONTROL_CENTER_EXES)
             || !apply_position(hwnd, x, y)
         {
             return;
         }
         // One real re-assert after the entrance animation (reference line: 75 ms).
         thread::sleep(Duration::from_millis(CONTROL_CENTER_REASSERT_MS));
-        if cancelled(FlyoutKind::ControlCenter, token, writer_token) || !is_window_live(hwnd) {
+        if cancelled(FlyoutKind::ControlCenter, token, writer_token)
+            || !is_valid_host_hwnd(hwnd, flyout_writer::CONTROL_CENTER_EXES)
+        {
             return;
         }
         apply_position(hwnd, x, y);

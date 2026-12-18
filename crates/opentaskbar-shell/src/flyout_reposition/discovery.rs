@@ -135,12 +135,23 @@ fn pid_is_start_host(pid: u32) -> bool {
     process_exe_cached(pid).is_some_and(|exe| exe_is_start_host(&exe))
 }
 
-/// A move target must be live, visible, uncloaked and owned by the dedicated
-/// Start process. ShellExperienceHost owns other overlays, not Start on the
-/// supported Windows versions. The title is never part of window identity.
+/// A move target must be live, visible, uncloaked and owned by one of the
+/// exact host executables. Re-checked immediately before every
+/// `SetWindowPos`, so a handle recycled after discovery can never authorize
+/// moving an unrelated process's window. The title is never part of window
+/// identity.
+#[must_use]
+pub(crate) fn is_valid_host_hwnd(hwnd: usize, exe_names: &[&str]) -> bool {
+    is_window_live(hwnd)
+        && process_exe_cached(window_pid(hwnd)).is_some_and(|exe| exe_name_matches(&exe, exe_names))
+}
+
+/// Start's [`is_valid_host_hwnd`]: only the dedicated Start process owns the
+/// window we may move. ShellExperienceHost owns other overlays, not Start on
+/// the supported Windows versions.
 #[must_use]
 pub fn is_valid_hwnd(hwnd: usize) -> bool {
-    is_window_live(hwnd) && pid_is_start_host(window_pid(hwnd))
+    is_valid_host_hwnd(hwnd, &[START_MENU_EXE])
 }
 pub(crate) fn window_rect(hwnd: usize) -> Option<RECT> {
     if hwnd == 0 {
@@ -278,22 +289,27 @@ fn find_core_windows(exe_names: &[&str]) -> Vec<usize> {
     }
     windows
 }
+/// Exact executable file name match, never a partial suffix.
+fn exe_name_matches(exe: &str, exe_names: &[&str]) -> bool {
+    let name = flyout_writer::exe_file_name(exe)
+        .trim()
+        .to_ascii_lowercase();
+    exe_names.iter().any(|candidate| name == *candidate)
+}
+
 /// True when `hwnd` belongs to one of the exact host executable names. Unlike
 /// a class/title match this cannot authorize moving a recycled handle owned by
-/// an unrelated process.
-fn window_belongs_to(hwnd: usize, exe_names: &[&str]) -> bool {
+/// an unrelated process. Does not require the window to be visible: callers
+/// restoring a cached, intentionally cloaked host combine it with their own
+/// liveness policy.
+pub(crate) fn window_belongs_to(hwnd: usize, exe_names: &[&str]) -> bool {
     let mut pid = 0u32;
     // SAFETY: querying the PID of a handle discovered in this enumeration pass.
     unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
     if pid == 0 {
         return false;
     }
-    process_exe(pid).is_some_and(|exe| {
-        let name = flyout_writer::exe_file_name(&exe)
-            .trim()
-            .to_ascii_lowercase();
-        exe_names.iter().any(|candidate| name == *candidate)
-    })
+    process_exe(pid).is_some_and(|exe| exe_name_matches(&exe, exe_names))
 }
 
 /// Finds Search windows with the same PID check the journal writer uses. The

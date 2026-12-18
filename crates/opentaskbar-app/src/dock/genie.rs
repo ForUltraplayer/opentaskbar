@@ -3,10 +3,10 @@
 mod gpu;
 
 use super::{DockEdge, DockState, effective_edge, layout};
-use gpu::{Capture, Gpu, Overlay, Snapshot};
+use gpu::{Capture, Gpu, Overlay, PixelProbe, Snapshot};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc::{Receiver, TryRecvError, channel},
 };
 use std::time::{Duration, Instant};
@@ -81,6 +81,11 @@ const RENDERER_RETRY_BACKOFF: Duration = Duration::from_secs(3);
 const RENDERER_PREPARING_TIMEOUT: Duration = Duration::from_secs(12);
 /// Deduplicate multi-monitor `resume_from_suspension` bursts calling `reset_renderer`.
 const RENDERER_RESET_DEBOUNCE: Duration = Duration::from_millis(500);
+/// How long the pooled Genie overlay (a full-window 3-buffer swap chain plus its
+/// composition device and HWND) may sit idle before it is released. Long enough
+/// to reuse it across a burst of window actions, short enough to give the GPU
+/// memory back on an idle session; the next action just allocates a new one.
+const OVERLAY_IDLE_LIMIT: Duration = Duration::from_secs(30);
 
 static CAPTURE_SLOTS: Mutex<CaptureSlots> = Mutex::new(CaptureSlots::new());
 static RENDERER: Mutex<Renderer> = Mutex::new(Renderer::Disabled);
@@ -93,6 +98,10 @@ static RENDERER_LAST_RESET: Mutex<Option<Instant>> = Mutex::new(None);
 static SHARED_CACHE: Mutex<Vec<CachedImage>> = Mutex::new(Vec::new());
 /// Fast lock-free flag reflecting whether Genie is currently wanted globally.
 static GENIE_GLOBALLY_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Present back-pressure (`DXGI_ERROR_WAS_STILL_DRAWING`) seen by the
+/// minimize/close paths, which cannot retry without spinning because their
+/// progress is wall-clock driven. Counted for diagnostics only.
+static PRESENT_BACKPRESSURE: AtomicU32 = AtomicU32::new(0);
 
 /// DPI-scaled margin around the funnel mouth so 200%-250% displays preserve
 /// the same visual funnel width relative to dock icons.
@@ -238,6 +247,13 @@ fn shared_cache_insert(window: Window, monitor: RECT, image: Image, expires: Ins
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.retain(|cached| cached.window != window);
     let incoming_bytes = image.snapshot.vram_bytes;
+    // The eviction loop only runs while the cache is non-empty, so a single
+    // entry larger than the whole budget used to be admitted after evicting
+    // everything else and then exceed the cap by itself. Skip caching it; the
+    // next restore falls back to a fresh capture instead.
+    if incoming_bytes > SNAPSHOT_VRAM_BUDGET_BYTES {
+        return;
+    }
     let total_bytes = |entries: &[CachedImage]| -> usize {
         entries.iter().fold(0usize, |acc, item| {
             acc.saturating_add(item.image.snapshot.vram_bytes)
@@ -417,9 +433,13 @@ fn renderer() -> Option<Arc<Gpu>> {
 
 /// Reusable overlay held per dock UI thread to avoid allocating and tearing
 /// down a 3-buffer swap chain, `IDCompositionDevice`, and `HWND` on every click.
+/// Released again after `OVERLAY_IDLE_LIMIT` without a transition so an idle
+/// session does not keep the full-window surface resident.
 pub(super) struct PooledOverlay {
     gpu: Arc<Gpu>,
     overlay: Overlay,
+    /// When the overlay was last returned to the pool.
+    idle_since: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -884,6 +904,23 @@ fn genie_abort_log(stage: &str, reason: &str, window: Window) {
             ("pid", window.pid.to_string()),
         ],
     );
+}
+
+/// Records a present the compositor rejected because the previous frame was
+/// still queued. Logs the first few drops and then powers of two so a long
+/// session cannot flood the log; the animation keeps its wall-clock progress
+/// either way.
+fn note_present_backpressure(presented: bool, stage: &str) {
+    if presented {
+        return;
+    }
+    let total = PRESENT_BACKPRESSURE.fetch_add(1, Ordering::Relaxed) + 1;
+    if total <= 4 || total.is_power_of_two() {
+        opentaskbar_core::log::event(
+            "GeniePresentDropped",
+            &[("stage", stage.to_owned()), ("total", total.to_string())],
+        );
+    }
 }
 
 enum StepOutcome {
@@ -1436,11 +1473,12 @@ fn start_restore_thumbnail_capture(
                     Capture::start(&gpu, window.hwnd())
                         .ok()
                         .and_then(|capture| {
+                            let mut probe = PixelProbe::new();
                             while Instant::now() < direct_deadline
                                 && !worker_cancel.load(Ordering::Acquire)
                             {
                                 if let Ok(Some(snapshot)) = capture.snapshot(&gpu)
-                                    && gpu::snapshot_has_visible_pixels(&gpu, &snapshot)
+                                    && probe.has_visible_pixels(&gpu, &snapshot)
                                 {
                                     return Some(snapshot);
                                 }
@@ -1612,7 +1650,11 @@ fn acquire_overlay(
 
 fn recycle_overlay(gpu: Arc<Gpu>, overlay: Overlay) -> Option<PooledOverlay> {
     overlay.hide();
-    Some(PooledOverlay { gpu, overlay })
+    Some(PooledOverlay {
+        gpu,
+        overlay,
+        idle_since: Instant::now(),
+    })
 }
 
 impl DockState {
@@ -1888,9 +1930,17 @@ impl DockState {
 
     /// Frees minimize snapshots whose TTL passed. Each one holds a full-window
     /// D3D11 texture (tens of MB at 4K), which otherwise stayed allocated until a
-    /// later capture happened to evict it.
+    /// later capture happened to evict it. Also drops the pooled overlay once it
+    /// has been idle long enough, giving back its 3-buffer swap chain.
     pub(crate) fn evict_expired_genie_snapshots(&mut self, now: Instant) {
         shared_cache_evict_expired(now);
+        if self.genie.is_none()
+            && self.genie_overlay.as_ref().is_some_and(|pooled| {
+                now.saturating_duration_since(pooled.idle_since) >= OVERLAY_IDLE_LIMIT
+            })
+        {
+            self.genie_overlay = None;
+        }
     }
 
     /// Releases every cached snapshot and pooled overlay right away once Genie
@@ -3066,7 +3116,7 @@ fn step(
                 travel_start = Some(now);
                 0.0
             };
-            overlay.draw(
+            let presented = overlay.draw(
                 &image.gpu,
                 &image.snapshot,
                 geometry.rect,
@@ -3075,6 +3125,7 @@ fn step(
                 progress,
                 geometry.dpi,
             )?;
+            note_present_backpressure(presented, "minimize");
             Ok(StepOutcome::Continue(Stage::Minimizing {
                 image,
                 overlay,
@@ -3141,7 +3192,7 @@ fn step(
                 return Ok(StepOutcome::CloseComplete { recycled });
             }
             let progress = ease_in_out(elapsed.as_secs_f32() / TRAVEL.as_secs_f32());
-            overlay.draw(
+            let presented = overlay.draw(
                 &image.gpu,
                 &image.snapshot,
                 geometry.rect,
@@ -3150,6 +3201,7 @@ fn step(
                 progress,
                 geometry.dpi,
             )?;
+            note_present_backpressure(presented, "close");
             Ok(StepOutcome::Continue(Stage::Closing {
                 image,
                 overlay,

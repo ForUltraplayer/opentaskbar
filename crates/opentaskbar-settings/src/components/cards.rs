@@ -243,15 +243,30 @@ pub fn build_setting_row_with_icon(
 }
 
 /// Makes a disabled control inert: capture-phase handlers swallow mouse and
-/// keyboard events before they reach the control, so dimming alone never
+/// activation key events before they reach the control, so dimming alone never
 /// leaves dropdowns, inputs, toggles or sliders actionable.
+///
+/// Tab, Shift-Tab and Escape always pass through: a disabled row must never trap
+/// keyboard focus or block dismissing the enclosing overlay. The wrapped
+/// control's own UI Automation node is not rebuilt as disabled here (that needs
+/// the `enabled` flag at construction time); the pointer/key shield keeps it from
+/// being activated while focused.
 fn inert(element: impl IntoElement) -> Div {
+    let navigation_key = |key: &str| matches!(key, "tab" | "escape");
     div()
         .w_full()
         .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
-        .capture_key_down(|_, _, cx| cx.stop_propagation())
-        .capture_key_up(|_, _, cx| cx.stop_propagation())
+        .capture_key_down(move |event, _, cx| {
+            if !navigation_key(event.keystroke.key.as_str()) {
+                cx.stop_propagation();
+            }
+        })
+        .capture_key_up(move |event, _, cx| {
+            if !navigation_key(event.keystroke.key.as_str()) {
+                cx.stop_propagation();
+            }
+        })
         .child(element)
 }
 

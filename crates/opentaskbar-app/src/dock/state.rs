@@ -1020,7 +1020,8 @@ pub struct DockState {
     pub(crate) icon_animations: opentaskbar_core::settings::IconAnimationSettings,
     pub(super) genie: Option<super::genie::Transition>,
     /// Reusable per-dock Genie overlay (swap chain + DComp visual) to avoid
-    /// allocating/destroying a full-screen surface on every click.
+    /// allocating/destroying a full-screen surface on every click. Released
+    /// after an idle period, on suspension and when Genie is disabled.
     pub(super) genie_overlay: Option<super::genie::PooledOverlay>,
     /// Cached effective geometry/density for this monitor.
     pub(crate) effective: EffectiveMetrics,

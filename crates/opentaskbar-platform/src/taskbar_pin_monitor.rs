@@ -28,6 +28,12 @@ use opentaskbar_core::log;
 
 const TASKBAND_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
 const FAVORITES_VALUE: &str = "Favorites";
+/// Upper bound for the binary `Favorites` blob before allocating a buffer for
+/// it. Real Explorer values are tens of KiB even with many pins; anything
+/// larger is same-user junk and must not turn one registry read into a
+/// multi-gigabyte allocation. Oversized values disable the watch for that
+/// change instead of parsing a truncated PIDL list.
+const MAX_FAVORITES_BYTES: u32 = 1024 * 1024;
 const REG_NOTIFY_CHANGE_NAME: u32 = 0x1;
 const REG_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x2;
 const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x4;
@@ -128,6 +134,14 @@ pub fn read_aumids() -> HashSet<String> {
             || size < 4
         {
             RegCloseKey(key);
+            return HashSet::new();
+        }
+        if size > MAX_FAVORITES_BYTES {
+            RegCloseKey(key);
+            log::warn(format!(
+                "Taskband Favorites value is {size} bytes (limit {MAX_FAVORITES_BYTES}); \
+                 skipping this pin-monitor read."
+            ));
             return HashSet::new();
         }
         let mut buffer = vec![0u8; size as usize];
