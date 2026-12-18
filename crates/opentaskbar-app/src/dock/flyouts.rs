@@ -140,6 +140,7 @@ impl DockState {
     }
 
     pub(crate) fn update_visuals(&mut self) {
+        self.bump_layout_revision();
         self.draw_frame(None);
     }
 

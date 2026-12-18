@@ -5,6 +5,36 @@ const FROSTED_PILL_RIM_DIPS: f32 = 1.0;
 
 type ChipColor = (u8, u8, u8, f32);
 
+/// Effective outer decorative border for one chip paint pass.
+///
+/// The user's configured widget border width is authoritative: a width of zero
+/// disables every outer rim fallback (frosted pill, solid hairline, theme
+/// stroke, glass gradient, atmospheric accent). Fills, album artwork,
+/// atmosphere washes, hover/press overlays and focus indicators are painted
+/// independently of this policy.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChipBorder {
+    pub(crate) rgb: Option<Rgb>,
+    pub(crate) width_dips: f32,
+}
+
+impl ChipBorder {
+    pub(crate) fn resolve(rgb: Option<Rgb>, width_dips: f32) -> Self {
+        Self {
+            rgb,
+            width_dips: if width_dips.is_finite() {
+                width_dips.max(0.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    pub(crate) fn enabled(self) -> bool {
+        self.width_dips > 0.0
+    }
+}
+
 fn frosted_pill_colors(is_dark: bool, interaction: WidgetInteraction) -> (ChipColor, ChipColor) {
     let hover = interaction != WidgetInteraction::Idle;
     if is_dark {
@@ -77,9 +107,10 @@ fn bare_dock_uses_frosted_pills_and_invalidates_the_glass_surface_key() {
 }
 
 /// Shared widget card material used by every dock widget so all cards read as one family:
-/// a frosted-glass surface (vertical fill gradient) and a 1px rim that is brightest at the top
-/// edge. Hover and press raise fill and rim opacity. No inner highlight line is drawn: it
-/// floated under the rim and read as a stray notch on the card's top edge.
+/// a frosted-glass surface (vertical fill gradient) and, while the user's widget border is
+/// enabled, a 1px rim that is brightest at the top edge. Hover and press raise fill and rim
+/// opacity. No inner highlight line is drawn: it floated under the rim and read as a stray
+/// notch on the card's top edge.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_chip_card(
     style: &ChipCardStyle,
@@ -93,6 +124,7 @@ pub unsafe fn draw_chip_card(
     border_width_dips: f32,
 ) -> Result<()> {
     let ink = if is_dark { 0xff } else { 0x00 };
+    let border = ChipBorder::resolve(border_rgb, border_width_dips);
     let rounded = |radius: f32, inset: f32| D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
             left: inset,
@@ -150,14 +182,16 @@ pub unsafe fn draw_chip_card(
         // SAFETY: the caller supplies the live D2D context for the chip surface.
         unsafe {
             let fill = dc.CreateSolidColorBrush(&color_rgba(r, g, b, a), None)?;
-            let rim = dc.CreateSolidColorBrush(&color_rgba(rr, rg, rb, ra), None)?;
             dc.FillRoundedRectangle(&rounded(radius, 0.0), &fill);
-            dc.DrawRoundedRectangle(
-                &rounded(radius, FROSTED_PILL_RIM_DIPS * 0.5),
-                &rim,
-                FROSTED_PILL_RIM_DIPS,
-                None,
-            );
+            if border.enabled() {
+                let rim = dc.CreateSolidColorBrush(&color_rgba(rr, rg, rb, ra), None)?;
+                dc.DrawRoundedRectangle(
+                    &rounded(radius, FROSTED_PILL_RIM_DIPS * 0.5),
+                    &rim,
+                    FROSTED_PILL_RIM_DIPS,
+                    None,
+                );
+            }
         }
         return Ok(());
     }
@@ -168,7 +202,7 @@ pub unsafe fn draw_chip_card(
         } else {
             0.06
         };
-        let (r, g, b) = border_rgb.unwrap_or((255, 255, 255));
+        let (r, g, b) = border.rgb.unwrap_or((255, 255, 255));
         let radius = if style.orientation == ChipCardOrientation::Vertical {
             style.radius(height_dips)
         } else {
@@ -178,8 +212,8 @@ pub unsafe fn draw_chip_card(
         unsafe {
             let fill = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, alpha), None)?;
             dc.FillRoundedRectangle(&rounded(radius, 0.0), &fill);
-            let rim_width = border_width_dips.min(1.0);
-            if rim_width > 0.0 {
+            let rim_width = border.width_dips.min(1.0);
+            if border.enabled() {
                 let rim = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 0.11), None)?;
                 dc.DrawRoundedRectangle(&rounded(radius, rim_width * 0.5), &rim, rim_width, None);
             }
@@ -221,42 +255,46 @@ pub unsafe fn draw_chip_card(
             let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
             let radius = style.radius(height_dips);
             dc.FillRoundedRectangle(&rounded(radius, 0.0), &brush);
-            let border = if style.orientation == ChipCardOrientation::Vertical {
-                Some(border_rgb.unwrap_or(design::active_palette(is_dark).border_rgb))
-            } else {
-                border_rgb
-            };
-            let user_border_drawn = border.is_some() && border_width_dips > 0.0;
-            if let Some(rgb) = border
-                && border_width_dips > 0.0
-            {
-                let alpha = if style.orientation == ChipCardOrientation::Vertical {
-                    1.0
+            if border.enabled() {
+                let border_rgb = if style.orientation == ChipCardOrientation::Vertical {
+                    Some(
+                        border
+                            .rgb
+                            .unwrap_or(design::active_palette(is_dark).border_rgb),
+                    )
                 } else {
-                    0.85
+                    border.rgb
                 };
-                let border =
-                    dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, alpha), None)?;
-                dc.DrawRoundedRectangle(
-                    &rounded(radius, border_width_dips * 0.5),
-                    &border,
-                    border_width_dips,
-                    None,
-                );
-            }
-            if !user_border_drawn {
-                // No user border: keep the stock hairline rim so the card
-                // edge still reads. A Solid white card on the near-white
-                // light pill (#FAFAFA) otherwise vanishes entirely, while
-                // chips that paint their own segments (Quick Settings)
-                // stay visible.
-                let rim_rgb = design::active_palette(is_dark).border_rgb;
-                let rim_alpha = if is_dark { 0.35 } else { 0.55 } * alpha;
-                let rim = dc.CreateSolidColorBrush(
-                    &color_rgba(rim_rgb.0, rim_rgb.1, rim_rgb.2, rim_alpha),
-                    None,
-                )?;
-                dc.DrawRoundedRectangle(&rounded(radius, 0.5), &rim, 1.0, None);
+                if let Some(rgb) = border_rgb {
+                    let border_alpha = if style.orientation == ChipCardOrientation::Vertical {
+                        1.0
+                    } else {
+                        0.85
+                    };
+                    let border_brush = dc.CreateSolidColorBrush(
+                        &color_rgba(rgb.0, rgb.1, rgb.2, border_alpha),
+                        None,
+                    )?;
+                    dc.DrawRoundedRectangle(
+                        &rounded(radius, border.width_dips * 0.5),
+                        &border_brush,
+                        border.width_dips,
+                        None,
+                    );
+                } else {
+                    // No user border color: keep the stock hairline rim so the card
+                    // edge still reads. A Solid white card on the near-white
+                    // light pill (#FAFAFA) otherwise vanishes entirely, while
+                    // chips that paint their own segments (Quick Settings)
+                    // stay visible.
+                    let rim_rgb = design::active_palette(is_dark).border_rgb;
+                    let rim_alpha = if is_dark { 0.35 } else { 0.55 } * alpha;
+                    let rim = dc.CreateSolidColorBrush(
+                        &color_rgba(rim_rgb.0, rim_rgb.1, rim_rgb.2, rim_alpha),
+                        None,
+                    )?;
+                    dc.DrawRoundedRectangle(&rounded(radius, 0.5), &rim, 1.0, None);
+                }
             }
         }
         return Ok(());
@@ -313,19 +351,18 @@ pub unsafe fn draw_chip_card(
                 let brush = dc.CreateSolidColorBrush(&color, None)?;
                 dc.FillRoundedRectangle(&rounded(radius, 0.0), &brush);
             }
-            let stroke = match (border_rgb, theme.stroke) {
-                (Some(rgb), _) if border_width_dips > 0.0 => {
+            let stroke = match (border.rgb, theme.stroke) {
+                (Some(rgb), _) if border.enabled() => {
                     let alpha = if style.orientation == ChipCardOrientation::Vertical {
                         1.0
                     } else {
                         0.85
                     };
-                    Some((color_rgba(rgb.0, rgb.1, rgb.2, alpha), border_width_dips))
+                    Some((color_rgba(rgb.0, rgb.1, rgb.2, alpha), border.width_dips))
                 }
-                (_, Some(token)) => Some((solid(token, 1.0), 1.0)),
+                (_, Some(token)) if border.enabled() => Some((solid(token, 1.0), 1.0)),
                 (None, None)
-                    if style.orientation == ChipCardOrientation::Vertical
-                        && border_width_dips > 0.0 =>
+                    if style.orientation == ChipCardOrientation::Vertical && border.enabled() =>
                 {
                     Some((
                         color_rgba(
@@ -334,7 +371,7 @@ pub unsafe fn draw_chip_card(
                             palette.border_rgb.2,
                             1.0,
                         ),
-                        border_width_dips,
+                        border.width_dips,
                     ))
                 }
                 _ => None,
@@ -385,14 +422,14 @@ pub unsafe fn draw_chip_card(
                     dc.CreateSolidColorBrush(&color_rgba(ink, ink, ink, hover_alpha), None)?;
                 dc.FillRoundedRectangle(&rounded(radius, 0.0), &overlay);
             }
-            if border_width_dips > 0.0 {
-                let rgb = border_rgb.unwrap_or(palette.border_rgb);
-                let border =
+            if border.enabled() {
+                let rgb = border.rgb.unwrap_or(palette.border_rgb);
+                let border_brush =
                     dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, 1.0), None)?;
                 dc.DrawRoundedRectangle(
-                    &rounded(radius, border_width_dips * 0.5),
-                    &border,
-                    border_width_dips,
+                    &rounded(radius, border.width_dips * 0.5),
+                    &border_brush,
+                    border.width_dips,
                     None,
                 );
             }
@@ -431,24 +468,25 @@ pub unsafe fn draw_chip_card(
         let radius = style.radius(height_dips);
         let fill_rr = rrect(0.0, 0.0, width_dips, height_dips, radius);
         dc.FillRoundedRectangle(&fill_rr, &gradient(fill_top, fill_bottom, base)?);
-        let rim_rr = rrect(
-            0.5,
-            0.5,
-            width_dips - 0.5,
-            height_dips - 0.5,
-            (radius - 0.5).max(0.0),
-        );
-        dc.DrawRoundedRectangle(
-            &rim_rr,
-            &gradient(rim_top, rim_bottom, rim_base)?,
-            1.0,
-            None,
-        );
-        if let Some(rgb) = border_rgb
-            && border_width_dips > 0.0
-        {
-            let brush = dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, 0.85), None)?;
-            dc.DrawRoundedRectangle(&rim_rr, &brush, border_width_dips, None);
+        if border.enabled() {
+            let rim_rr = rrect(
+                0.5,
+                0.5,
+                width_dips - 0.5,
+                height_dips - 0.5,
+                (radius - 0.5).max(0.0),
+            );
+            dc.DrawRoundedRectangle(
+                &rim_rr,
+                &gradient(rim_top, rim_bottom, rim_base)?,
+                1.0,
+                None,
+            );
+            if let Some(rgb) = border.rgb {
+                let brush =
+                    dc.CreateSolidColorBrush(&color_rgba(rgb.0, rgb.1, rgb.2, 0.85), None)?;
+                dc.DrawRoundedRectangle(&rim_rr, &brush, border.width_dips, None);
+            }
         }
     }
     Ok(())

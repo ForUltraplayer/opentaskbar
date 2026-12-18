@@ -1,6 +1,6 @@
 # Themes
 
-A theme changes OpenTaskbar's colors, fonts and widget looks. Six themes come with the app: Catppuccin Mocha, Gruvbox Material, Nord, Prism, Solarized and Tokyo Night. Windows and app icons always stay as they are — themes do not replace them. On first launch the Rust app installs the bundled themes from the repository's `resources/themes/` folder into `%LOCALAPPDATA%\OpenTaskbar\Themes`.
+A theme changes OpenTaskbar's colors, fonts and widget looks. The app ships with the Windows default appearance plus twelve color themes: Ayu Mirage, Catppuccin Mocha, Dracula, Everforest, Gruvbox Material, Kanagawa, Nord, One Dark, Prism, Rosé Pine, Solarized and Tokyo Night. Windows and app icons always stay as they are — themes do not replace them. On first launch the Rust app installs the bundled themes from the repository's `resources/themes/` folder into `%LOCALAPPDATA%\OpenTaskbar\Themes`.
 
 ## Choose a theme
 

@@ -997,10 +997,44 @@ impl FrameScratch {
     }
 }
 
+/// Identity of the layout state a cached hit-test frame was computed from.
+/// `revision` changes whenever layout-affecting state is touched; the counts
+/// and scroll values catch structural changes that arrive without a redraw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HitTestKey {
+    pub(crate) revision: u64,
+    pub(crate) slots: usize,
+    pub(crate) stacks: usize,
+    pub(crate) widgets: usize,
+    pub(crate) scroll_offset: u32,
+    pub(crate) scroll_target: u32,
+}
+
+/// Reusable working set for read-only hit tests. Kept apart from
+/// [`DockState::frame_scratch`], which the VSync draw path takes by value.
+#[derive(Default)]
+pub(crate) struct HitTestCache {
+    pub(crate) scratch: FrameScratch,
+    pub(crate) frame: Option<crate::dock::sync::FrameGeometry>,
+    pub(crate) key: Option<HitTestKey>,
+    /// Folder-stack placement for `hit_stack`, kept apart from the cached
+    /// frame's cells so the two never overwrite each other.
+    pub(crate) stack_cells: Vec<layout::PlacedCell>,
+    pub(crate) stack_rects: Vec<DipRect>,
+}
+
 pub struct DockState {
     pub(crate) content_order_cache: RefCell<layout::ContentOrderCache>,
     pub(crate) tray_order_cache: RefCell<Option<(Vec<String>, bool)>>,
     pub(crate) frame_scratch: FrameScratch,
+    /// Reusable scratch and last frame for read-only hit tests.
+    pub(crate) hit_test: RefCell<HitTestCache>,
+    /// Bumped whenever layout-affecting state changes; a cached hit-test frame
+    /// is only reused while this is unchanged.
+    pub(crate) layout_revision: std::cell::Cell<u64>,
+    /// Reusable fisheye-target scratch for the settled-motion query, so
+    /// `has_dock_motion` never allocates.
+    pub(crate) hover_scratch: RefCell<HoverScratch>,
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
     pub(crate) all_monitors: Vec<MonitorInfo>,
@@ -1789,6 +1823,9 @@ impl DockState {
             widget_visuals: Vec::new(),
             widget_key_scratch: String::new(),
             frame_scratch: FrameScratch::default(),
+            hit_test: RefCell::default(),
+            layout_revision: std::cell::Cell::new(0),
+            hover_scratch: RefCell::default(),
             content_order_cache: RefCell::default(),
             tray_order_cache: RefCell::default(),
             stack_visuals: Vec::new(),
@@ -1968,6 +2005,13 @@ impl DockState {
         state.update_visuals();
         state.spawn_vsync_thread();
         Ok(state)
+    }
+
+    /// Invalidates any cached hit-test frame. Call after changing state that
+    /// can move the pill, its cells or the scroll viewport.
+    pub(crate) fn bump_layout_revision(&self) {
+        self.layout_revision
+            .set(self.layout_revision.get().wrapping_add(1));
     }
 
     pub(crate) fn dock_icon_target_px(&self) -> u32 {

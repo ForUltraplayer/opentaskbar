@@ -13,6 +13,7 @@ impl DockState {
         if self.settings != next {
             self.cancel_genie(true);
         }
+        self.bump_layout_revision();
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;

@@ -71,6 +71,11 @@ const SNAPSHOT_VRAM_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 /// Cap concurrent capture threads so a cancelled worker finishing `pool.Close()`
 /// never blocks the next click, while still bounding worker count under rapid clicks.
 const CAPTURE_WORKERS_MAX: usize = 2;
+/// Hard cap on capture threads that are still alive, including workers whose
+/// stale claim was reclaimed while a WinRT call never returned. A reclaimed
+/// claim must not let detached stuck workers accumulate without limit: each one
+/// keeps a thread, an MTA COM apartment and capture objects alive.
+const CAPTURE_WORKERS_LIVE_MAX: usize = CAPTURE_WORKERS_MAX * 2;
 /// Reclaim a capture slot if a WinRT WGC call wedges longer than this so stuck
 /// workers can never disable Genie until restart.
 const CAPTURE_STALE_LIMIT: Duration = Duration::from_secs(3);
@@ -1283,6 +1288,10 @@ fn minimize_settle_decision(
 struct CaptureSlots {
     slots: [Option<(u64, Instant)>; CAPTURE_WORKERS_MAX],
     next_generation: u64,
+    /// Threads that hold a permit and have not exited yet, including workers
+    /// whose claim was already reclaimed. Never decremented by a reclaim, only
+    /// by the owning permit's `Drop`, so it is a real live-thread bound.
+    live: usize,
 }
 
 impl CaptureSlots {
@@ -1290,10 +1299,17 @@ impl CaptureSlots {
         Self {
             slots: [None; CAPTURE_WORKERS_MAX],
             next_generation: 1,
+            live: 0,
         }
     }
 
     fn try_acquire(&mut self, now: Instant) -> Option<(usize, u64, bool)> {
+        // Stale claims are reclaimed so wedged WinRT calls cannot disable Genie
+        // forever, but the wedged thread is still alive and holds resources.
+        // Refuse new workers once the hard live bound is reached.
+        if self.live >= CAPTURE_WORKERS_LIVE_MAX {
+            return None;
+        }
         let (index, reclaimed) = if let Some(idx) = self.slots.iter().position(Option::is_none) {
             (idx, false)
         } else {
@@ -1313,10 +1329,14 @@ impl CaptureSlots {
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.slots[index] = Some((generation, now));
+        self.live += 1;
         Some((index, generation, reclaimed))
     }
 
     fn release(&mut self, index: usize, generation: u64) {
+        // Every worker exits exactly once, so the live count drops even when the
+        // claim was reclaimed and the slot now belongs to a newer generation.
+        self.live = self.live.saturating_sub(1);
         if let Some(slot) = self.slots.get_mut(index)
             && slot.is_some_and(|(slot_gen, _)| slot_gen == generation)
         {

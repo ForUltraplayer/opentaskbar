@@ -5,6 +5,7 @@ use crate::dock::*;
 
 impl DockState {
     pub(crate) fn step_animations(&mut self, now: Instant) -> (bool, Option<sync::FrameGeometry>) {
+        self.bump_layout_revision();
         let edit_moving = self.step_edit_mode(now);
         let animations = self.icon_animations;
         let press_scale = press_scale_for(animations.press_depth);

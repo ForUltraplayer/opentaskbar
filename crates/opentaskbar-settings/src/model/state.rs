@@ -32,8 +32,15 @@ fn settings_for_save(
     baseline: &DockSettings,
     edited: &DockSettings,
     mode: SaveMode,
+    monitors: &[win32::MonitorInfo],
 ) -> std::io::Result<DockSettings> {
-    settings_for_save_from_latest(settings::try_load_from(path), baseline, edited, mode, &[])
+    settings_for_save_from_latest(
+        settings::try_load_from(path),
+        baseline,
+        edited,
+        mode,
+        monitors,
+    )
 }
 
 fn settings_for_save_from_latest(
@@ -1902,6 +1909,7 @@ impl SettingsView {
             &self.saved_settings,
             &self.settings,
             SaveMode::Merge,
+            &self.display_monitors,
         )
         .unwrap_or_else(|_| self.settings.clone())
     }

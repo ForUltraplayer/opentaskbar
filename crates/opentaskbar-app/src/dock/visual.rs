@@ -424,6 +424,12 @@ impl DockState {
     }
 
     fn has_dock_motion(&self, now: Instant) -> bool {
+        self.has_cheap_motion(now) || self.has_fisheye_motion(now)
+    }
+
+    /// Motion decided without a layout pass: springs, slides, timers and
+    /// effects already carry their own settled state.
+    fn has_cheap_motion(&self, now: Instant) -> bool {
         if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             return true;
         }
@@ -458,10 +464,6 @@ impl DockState {
             return true;
         }
         let active_drag = self.drag.filter(|d| d.active);
-        let merge_target = active_drag.and_then(|d| d.merge_target);
-        let mut hover = HoverScratch::default();
-        self.fisheye_targets(now, &mut hover, &mut None);
-        let (scale_targets, stack_targets) = (hover.apps, hover.stacks);
 
         for (idx, slot) in self.slots.iter().enumerate() {
             if slot.exit_finished(now) {
@@ -513,14 +515,6 @@ impl DockState {
             {
                 return true;
             }
-            let scale_target = if merge_target == Some(idx) {
-                MERGE_TARGET_SCALE
-            } else {
-                scale_targets.get(idx).copied().unwrap_or(1.0)
-            };
-            if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
-                return true;
-            }
         }
 
         for kind in ShellButton::ALL {
@@ -550,10 +544,6 @@ impl DockState {
         }
         if !self.stack_visuals.is_empty() {
             for (idx, sv) in self.stack_visuals.iter().enumerate() {
-                let target = stack_targets.get(idx).copied().unwrap_or(1.0);
-                if (sv.scale - target).abs() >= 0.004 || sv.scale_velocity.abs() >= 0.02 {
-                    return true;
-                }
                 let press_t = if self.pressed_stack == Some(idx) {
                     0.86
                 } else {
@@ -616,6 +606,37 @@ impl DockState {
         false
     }
 
+    /// The fisheye arch is the only target that needs a layout pass. Runs only
+    /// after the cheap channels are settled, so a burst of pointer events
+    /// cannot repeat it (see `ensure_animation`).
+    fn has_fisheye_motion(&self, now: Instant) -> bool {
+        let mut hover = self.hover_scratch.borrow_mut();
+        self.fisheye_targets(now, &mut hover, &mut None);
+        let (scale_targets, stack_targets) = (&hover.apps, &hover.stacks);
+        let active_drag = self.drag.filter(|d| d.active);
+        let merge_target = active_drag.and_then(|d| d.merge_target);
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if slot.exit_finished(now) {
+                continue;
+            }
+            let scale_target = if merge_target == Some(idx) {
+                MERGE_TARGET_SCALE
+            } else {
+                scale_targets.get(idx).copied().unwrap_or(1.0)
+            };
+            if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
+                return true;
+            }
+        }
+        for (idx, sv) in self.stack_visuals.iter().enumerate() {
+            let target = stack_targets.get(idx).copied().unwrap_or(1.0);
+            if (sv.scale - target).abs() >= 0.004 || sv.scale_velocity.abs() >= 0.02 {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn ensure_animation(&mut self) {
         if self.is_suspended() {
             self.set_animating(false);
@@ -638,9 +659,26 @@ impl DockState {
         }
 
         let now = Instant::now();
-        self.dock_frame_due |= self.has_dock_motion(now);
-        if !self.dock_frame_due && self.genie.is_none() {
-            return;
+        if !self.dock_frame_due {
+            if self.genie.is_none() {
+                // Cheap channels always win: they need no layout pass and
+                // must wake the producer even when the rate limit would drop
+                // this request. Only the fisheye target pass is worth
+                // skipping: a pending VSync tick recomputes it before drawing.
+                self.dock_frame_due = self.has_cheap_motion(now);
+                if !self.dock_frame_due
+                    && self.is_animating()
+                    && !layout::animation_request_due(self.last_animation_request, now)
+                {
+                    return;
+                }
+                self.dock_frame_due |= self.has_fisheye_motion(now);
+                if !self.dock_frame_due {
+                    return;
+                }
+            } else {
+                self.dock_frame_due = self.has_dock_motion(now);
+            }
         }
         // Rate-limit repeated wake-ups only while the VSync loop is already running;
         // if VSync is idle, never drop a wake-up (e.g. a window close right after hover).
@@ -681,6 +719,7 @@ impl DockState {
     }
 
     pub(crate) fn rebuild_visual_tree(&mut self) {
+        self.bump_layout_revision();
         self.dcomp.remove_all_children(&self.dcomp.root);
         self.dcomp.add_child(&self.dcomp.root, &self.pill.left);
         self.dcomp.add_child(&self.dcomp.root, &self.pill.center);

@@ -241,6 +241,7 @@ impl DockState {
     }
 
     pub(crate) fn sync_slots(&mut self, animate_closes: bool) -> bool {
+        self.bump_layout_revision();
         if self.drag.is_some() || self.stack_drag.is_some() || self.widget_drag.is_some() {
             return false;
         }
@@ -517,6 +518,7 @@ impl DockState {
     }
 
     pub(crate) fn sync_window_bounds(&mut self) {
+        self.bump_layout_revision();
         // Feed the live resting content width (dynamic widget widths, stacks,
         // plus any growing widget width transition reserve) into the window
         // sizing so the HWND always holds the whole resting strip without
@@ -1610,15 +1612,37 @@ impl DockState {
 
     /// Folder-stack cells indexed by backing visual identity, with mixed placement.
     pub(crate) fn stack_rects_dips(&self) -> Vec<DipRect> {
-        let count = self.stack_visuals.len();
-        if count == 0 {
+        if self.stack_visuals.is_empty() {
             return Vec::new();
         }
         let (_, pill_top, _, pill_h) = self.live_pill_geometry();
         let sm = self.live_scroll_metrics();
+        let mut cells = Vec::new();
+        let mut rects = Vec::new();
+        self.stack_rects_into(&sm, pill_top, pill_h, &mut cells, &mut rects);
+        rects
+    }
+
+    /// [`Self::stack_rects_dips`] into caller-owned buffers, for hot paths that
+    /// must not allocate per call.
+    pub(crate) fn stack_rects_into(
+        &self,
+        sm: &ScrollMetrics,
+        pill_top: f32,
+        pill_h: f32,
+        cells: &mut Vec<layout::PlacedCell>,
+        out: &mut Vec<DipRect>,
+    ) {
+        out.clear();
+        out.resize(self.stack_visuals.len(), DipRect::default());
+        self.placed_content_cells_into(cells, sm, pill_top, pill_h, Instant::now(), false);
+        for cell in cells.iter() {
+            if let layout::ContentItem::Stack(index) = cell.item {
+                out[index] = cell.rect;
+            }
+        }
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let mut rects = self.stack_rects_in(&sm, pill_top, pill_h);
-        for (rect, stack) in rects.iter_mut().zip(&self.stack_visuals) {
+        for (rect, stack) in out.iter_mut().zip(&self.stack_visuals) {
             let (main_start, main_end) = axis.main_span(*rect);
             let (cross_start, cross_end) = axis.cross_span(*rect);
             *rect = axis.rect(
@@ -1628,24 +1652,6 @@ impl DockState {
                 cross_end,
             );
         }
-        rects
-    }
-
-    pub(crate) fn stack_rects_in(
-        &self,
-        sm: &ScrollMetrics,
-        pill_top: f32,
-        pill_h: f32,
-    ) -> Vec<DipRect> {
-        let mut rects = vec![(0.0, 0.0, 0.0, 0.0); self.stack_visuals.len()];
-        let mut cells = Vec::new();
-        self.placed_content_cells_into(&mut cells, sm, pill_top, pill_h, Instant::now(), false);
-        for cell in cells {
-            if let layout::ContentItem::Stack(index) = cell.item {
-                rects[index] = cell.rect;
-            }
-        }
-        rects
     }
 
     /// App and folder springs share one resting layout. During drag, auto-hide
@@ -1732,8 +1738,14 @@ impl DockState {
         } else {
             icon_size
         };
-        let rects = self.stack_rects_dips();
-        for (idx, &rect) in rects.iter().enumerate() {
+        let mut cache = self.hit_test.borrow_mut();
+        let HitTestCache {
+            stack_cells,
+            stack_rects,
+            ..
+        } = &mut *cache;
+        self.stack_rects_into(&sm, pill_top, pill_h, stack_cells, stack_rects);
+        for (idx, &rect) in stack_rects.iter().enumerate() {
             let (main_start, main_end) = axis.main_span(rect);
             if main < main_start || main > main_end {
                 continue;
@@ -2080,11 +2092,28 @@ impl DockState {
         if any_drag || self.edit.hits_control(mx, my) {
             return true;
         }
-        let mut scratch = FrameScratch::default();
-        let frame = self.frame_geometry(Instant::now(), &mut scratch);
+        let mut cache = self.hit_test.borrow_mut();
+        let key = HitTestKey {
+            revision: self.layout_revision.get(),
+            slots: self.slots.len(),
+            stacks: self.stack_visuals.len(),
+            widgets: self.widget_visuals.len(),
+            scroll_offset: self.scroll_offset.to_bits(),
+            scroll_target: self.scroll_target.to_bits(),
+        };
+        // Reuse the last frame only while nothing can have moved: animated
+        // layout fractions depend on `now`, so a frame in flight always
+        // remeasures (into the same scratch, never a fresh allocation).
+        if cache.key != Some(key) || self.last_frame.is_some() || self.dock_frame_due {
+            cache.frame = Some(self.frame_geometry(Instant::now(), &mut cache.scratch));
+            cache.key = Some(key);
+        }
+        let Some(frame) = cache.frame else {
+            return false;
+        };
         let (_, pill_top, _, pill_h) = frame.pill;
         let pill = frame.rect();
-        let cells = &scratch.placed_cells;
+        let cells = &cache.scratch.placed_cells;
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let main = axis.main_coordinate(mx, my);
         let cross = if axis == layout::DockAxis::Vertical {
