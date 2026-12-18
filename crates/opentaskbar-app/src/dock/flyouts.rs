@@ -2096,6 +2096,64 @@ impl DockState {
         }
     }
 
+    fn preview_anchor_for_slot(&self, idx: usize) -> Option<preview::PreviewAnchor> {
+        let slot = self.slots.get(idx)?;
+        let (win_x, win_y, _, _) = self
+            .last_window_rect
+            .unwrap_or_else(|| self.window_rect_for_layout());
+        let (pill_left, pill_top, pill_w, _) = self.live_pill_geometry();
+        let effective_max =
+            if fisheye_enabled(&self.settings) && !magnification_expands_dock(&self.settings) {
+                slot.scale.max(1.0)
+            } else {
+                1.0
+            };
+        let clearance = compute_preview_clearance(self.size_profile().icon, effective_max);
+        let center_px = (self.live_slot_center_x(idx) * self.dpi).round() as i32;
+        let edge = effective_edge(&self.settings);
+        Some(if layout::is_vertical(edge) {
+            let to_right = edge == DockEdge::Left;
+            let near = if to_right {
+                pill_left + pill_w + clearance
+            } else {
+                pill_left - clearance
+            };
+            preview::PreviewAnchor::BesideIcon {
+                center_y_px: win_y + center_px,
+                near_x_px: win_x + (near * self.dpi).round() as i32,
+                to_right,
+            }
+        } else {
+            preview::PreviewAnchor::AboveCenter {
+                center_x_px: win_x + center_px,
+                bottom_y_px: win_y
+                    + ((pill_top - clearance - layout::PREVIEW_GAP_DIPS) * self.dpi).round() as i32,
+            }
+        })
+    }
+
+    pub(crate) fn update_preview_anchor(&self) {
+        let Some(index) = self.hovered_idx else {
+            return;
+        };
+        let Some(slot) = self.slots.get(index) else {
+            return;
+        };
+        let Some(mut popup) = self
+            .preview
+            .as_deref()
+            .and_then(|p| p.try_borrow_mut().ok())
+        else {
+            return;
+        };
+        if popup.is_visible()
+            && popup.owner_key() == Some(slot.key.as_str())
+            && let Some(anchor) = self.preview_anchor_for_slot(index)
+        {
+            popup.update_anchor(anchor);
+        }
+    }
+
     pub(crate) fn show_preview_for_slot(&mut self, idx: usize) {
         if !self.settings.previews_enabled {
             return;
@@ -2108,49 +2166,10 @@ impl DockState {
         }
         let key = slot.key.clone();
         let items = slot.windows.clone();
-        let (win_x, win_y, _, _) = self
-            .last_window_rect
-            .unwrap_or_else(|| self.window_rect_for_layout());
-        let (pill_left, pill_top, pill_w, _) = self.live_pill_geometry();
-        let profile = self.size_profile();
-        // `ComputePreviewClearance`: keep the thumbnail clear of the hovered
-        // icon as magnified *right now*, including the 1 DIP lift. Reserving
-        // the peak possible growth instead anchored the popup far above the
-        // dock whenever the icon had barely begun to magnify.
-        let effective_max =
-            if fisheye_enabled(&self.settings) && !magnification_expands_dock(&self.settings) {
-                slot.scale.max(1.0)
-            } else {
-                1.0
-            };
-        let clearance = compute_preview_clearance(profile.icon, effective_max);
-        // Resting center on the main axis: with fixed-point anchoring the
-        // hovered icon stays at its rest position, so the preview stays
-        // centered on it while the arch decays. On a vertical dock the
-        // resting center is the Y coordinate, and the popup sits beside
-        // the pill (right of a Left dock, left of a Right dock) instead
-        // of above it.
-        let rest_center_px = (self.rest_slot_center_x(idx) * self.dpi).round() as i32;
-        let edge = effective_edge(&self.settings);
-        let anchor = if layout::is_vertical(edge) {
-            let to_right = edge == DockEdge::Left;
-            let near_dips = if to_right {
-                pill_left + pill_w + clearance
-            } else {
-                pill_left - clearance
-            };
-            preview::PreviewAnchor::BesideIcon {
-                center_y_px: win_y + rest_center_px,
-                near_x_px: win_x + (near_dips * self.dpi).round() as i32,
-                to_right,
-            }
-        } else {
-            let top_edge = (pill_top - clearance).min(pill_top);
-            preview::PreviewAnchor::AboveCenter {
-                center_x_px: win_x + rest_center_px,
-                bottom_y_px: win_y + ((top_edge - 10.0) * self.dpi).round() as i32,
-            }
+        let Some(anchor) = self.preview_anchor_for_slot(idx) else {
+            return;
         };
+        let profile = self.size_profile();
 
         if let Some(mut preview) = self
             .preview

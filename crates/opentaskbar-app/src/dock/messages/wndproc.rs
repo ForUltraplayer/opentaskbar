@@ -2975,6 +2975,7 @@ impl DockState {
         }
         let due = std::mem::take(&mut self.dock_frame_due);
         let (moving, prepared) = self.step_animations(now);
+        self.update_preview_anchor();
         self.dock_frame_due |= moving;
         let had_genie = self.genie.is_some();
         if had_genie {

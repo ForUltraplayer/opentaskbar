@@ -357,6 +357,14 @@ pub enum PreviewAnchor {
     },
 }
 
+#[derive(Clone, Copy)]
+struct PreviewPlacementBounds {
+    size: (i32, i32),
+    work_origin: (i32, i32),
+    work_size: (i32, i32),
+    margin: i32,
+}
+
 /// Popup origin for `anchor`, clamped inside a work area of `work_size` whose
 /// top-left corner is `work_origin` (all physical screen pixels).
 fn anchored_origin(
@@ -532,6 +540,7 @@ pub struct PreviewPopup {
     owner_key: Option<String>,
     /// Anchor of the current show, reused when closing a card reflows the popup.
     anchor: Option<PreviewAnchor>,
+    placement_bounds: Option<PreviewPlacementBounds>,
     cards: Vec<RegisteredCard>,
     overflow_count: usize,
     hovered_card: Option<usize>,
@@ -675,6 +684,7 @@ impl PreviewPopup {
             tracking_mouse: false,
             owner_key: None,
             anchor: None,
+            placement_bounds: None,
             cards: Vec::new(),
             overflow_count: 0,
             hovered_card: None,
@@ -766,6 +776,40 @@ impl PreviewPopup {
         )
     }
 
+    /// Follow the rendered icon without recreating thumbnails during animation.
+    pub(crate) fn update_anchor(&mut self, anchor: PreviewAnchor) {
+        if !self.visible || self.anchor == Some(anchor) {
+            return;
+        }
+        let Some(bounds) = self.placement_bounds else {
+            return;
+        };
+        let (x, y) = anchored_origin(
+            anchor,
+            bounds.size,
+            bounds.work_origin,
+            bounds.work_size,
+            bounds.margin,
+        );
+        // SAFETY: the preview owns this HWND on the dock UI thread.
+        let moved = unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                    | SWP_NOACTIVATE,
+            )
+        };
+        if moved != 0 {
+            self.anchor = Some(anchor);
+        }
+    }
+
     /// Re-registers thumbnails that failed on the show that opened this popup
     /// (the cold-source race in `register_dwm_thumbnail`). Bounded by the
     /// watch timer cadence while the preview stays open; a card whose source
@@ -851,6 +895,7 @@ impl PreviewPopup {
         self.tracking_mouse = false;
         self.owner_key = None;
         self.anchor = None;
+        self.placement_bounds = None;
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
@@ -987,6 +1032,12 @@ impl PreviewPopup {
         self.visible = true;
         self.owner_key = Some(owner_key.to_owned());
         self.anchor = Some(anchor);
+        self.placement_bounds = Some(PreviewPlacementBounds {
+            size: (total_w, total_h),
+            work_origin: (work.left, work.top),
+            work_size: (work_w, work_h),
+            margin,
+        });
         self.hovered_card = None;
         self.hovered_close = None;
         unsafe {
