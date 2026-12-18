@@ -1029,6 +1029,9 @@ pub struct DockState {
     pub(crate) frame_scratch: FrameScratch,
     /// Reusable scratch and last frame for read-only hit tests.
     pub(crate) hit_test: RefCell<HitTestCache>,
+    /// Bounded child BUTTON windows exposing visible app slots and shell
+    /// buttons to MSAA/UIA; synced from the shared frame placement.
+    pub(crate) accessible: RefCell<DockAccessibleElements>,
     /// Bumped whenever layout-affecting state changes; a cached hit-test frame
     /// is only reused while this is unchanged.
     pub(crate) layout_revision: std::cell::Cell<u64>,
@@ -1804,6 +1807,7 @@ impl DockState {
             widget_key_scratch: String::new(),
             frame_scratch: FrameScratch::default(),
             hit_test: RefCell::default(),
+            accessible: RefCell::default(),
             layout_revision: std::cell::Cell::new(0),
             hover_scratch: RefCell::default(),
             content_order_cache: RefCell::default(),

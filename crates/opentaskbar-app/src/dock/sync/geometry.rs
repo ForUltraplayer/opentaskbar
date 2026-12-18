@@ -2076,6 +2076,35 @@ impl DockState {
         })
     }
 
+    /// Cross-axis span of the app icon artwork for `slot`, in client DIPs.
+    /// Pointer hit testing and the accessible bridge share this one band.
+    pub(crate) fn app_icon_hit_band(&self, slot: &DockSlot, pill: DipRect) -> (f32, f32) {
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (cross_start, cross_end) = axis.cross_span(pill);
+        let pill_cross_center = (cross_start + cross_end) * 0.5;
+        let pill_top = pill.1;
+        let pill_h = (pill.3 - pill.1).max(0.0);
+        let icon_size = self.size_profile().icon;
+        let (_, icon_base_bottom, _) = app_icon_vertical_metrics(pill_top, pill_h, icon_size);
+        let artwork_size = if self.icon_bubble.is_some() {
+            icon_container_size_dips_with(self.size_profile())
+        } else {
+            icon_size
+        };
+        let dim = artwork_size * slot.scale;
+        let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+        if axis == layout::DockAxis::Vertical {
+            let center =
+                pill_cross_center + bounce_direction(effective_edge(&self.settings)) * lift;
+            (center - dim * 0.5, center + dim * 0.5)
+        } else {
+            (
+                icon_base_bottom - lift - (icon_size * slot.scale + dim) * 0.5,
+                icon_base_bottom,
+            )
+        }
+    }
+
     pub(crate) fn hit_test_dips(&self, mx: f32, my: f32) -> bool {
         // A hidden dock is fully transparent to input: no bottom HTCLIENT band.
         // Reveal is driven by the WH_MOUSE_LL hook (WM_APP_EDGE_REVEAL), not by
@@ -2166,15 +2195,11 @@ impl DockState {
             }
             let dim = artwork_size * slot.scale;
             let main_center = cell.center() + slot.slide_x;
-            let lift = self.slot_lift(slot.scale, pill_top, pill_h);
+            let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
             let cross_hit = if axis == layout::DockAxis::Vertical {
-                (cross
-                    - (pill_cross_center + bounce_direction(effective_edge(&self.settings)) * lift))
-                    .abs()
-                    <= dim * 0.5
+                cross >= band_start && cross <= band_end
             } else {
-                let top = icon_base_bottom - lift - (icon_size * slot.scale + dim) * 0.5;
-                my >= top && my <= icon_base_bottom
+                my >= band_start && my <= band_end
             };
             if (main - main_center).abs() <= dim * 0.5 && cross_hit {
                 return true;

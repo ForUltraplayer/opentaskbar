@@ -228,6 +228,7 @@ pub fn create_pane_window(
         top_content_h: layout.top_content_h,
         top_viewport_h: layout.top_viewport_h,
         divider_y: layout.divider_y,
+        footer_start: layout.footer_start,
         viewport_h,
         scroll_y: 0,
         row_rects: layout.row_rects,
@@ -242,6 +243,7 @@ pub fn create_pane_window(
         depth,
         border,
         session,
+        accessible: super::accessible::AccessibleRows::default(),
     });
     pane.paint_glass_surface();
     let ptr = (&mut *pane) as *mut MenuPane as isize;
@@ -260,6 +262,9 @@ pub fn create_pane_window(
             }
         }
     }
+    // Expose the rows before the first WM_PAINT so assistive technology can
+    // query them as soon as the pane is visible.
+    pane.sync_accessible();
     Some(pane)
 }
 
@@ -267,6 +272,7 @@ pub fn destroy_pane(pane: &mut MenuPane) {
     // Clear the window user data first so any synchronous WM_* dispatched during
     // teardown cannot re-enter with a dangling `MenuPane` pointer.
     set_window_long_ptr(pane.hwnd, GWLP_USERDATA, 0);
+    pane.accessible.clear(pane.hwnd);
     pane.dcomp_fg = None;
     pane.spatial_glass = None;
     pane.glass_formats = None;
@@ -532,6 +538,10 @@ unsafe extern "system" fn menu_wnd_proc(
             }
             0
         }
+        super::accessible::WM_APP_MENU_ACCESSIBLE_INVOKE => {
+            super::accessible::invoke_row(pane_ptr, wparam);
+            0
+        }
         WM_MENU_ICONS_READY => {
             if !session_ptr.is_null() {
                 let mut updates = Vec::new();
@@ -609,6 +619,11 @@ unsafe extern "system" fn menu_wnd_proc(
             if next != unsafe { (*pane_ptr).hovered } {
                 unsafe {
                     (*pane_ptr).hovered = next;
+                }
+                if let Some(idx) = next {
+                    unsafe {
+                        (&*pane_ptr).announce_row_selection(idx);
+                    }
                 }
                 if !session_ptr.is_null() {
                     // Snapshot pane data before touching the session: `open_submenu_from` /
@@ -792,7 +807,11 @@ unsafe extern "system" fn menu_wnd_proc(
                     let session = &mut *session_ptr;
                     if let Some(last_level) = session.submenus.len().checked_sub(1) {
                         // Close deepest submenu one level at a time.
+                        let parent_idx = session.submenus[last_level].parent_idx;
                         session.close_submenus_from(last_level);
+                        if let Some(parent) = session.pane_ptr_at_depth(last_level).as_ref() {
+                            parent.announce_row_focus(parent_idx);
+                        }
                     } else {
                         session.selected_id = None;
                         session.done.store(true, Ordering::Release);
@@ -839,13 +858,23 @@ unsafe extern "system" fn menu_wnd_proc(
                         if scrolled_changed {
                             (*session_ptr).sync_submenus_after_scroll(active_depth);
                         }
+                        // Sync before announcing so a row that just scrolled into
+                        // view already has its element.
+                        (*active_ptr).sync_accessible();
+                        if let Some(next) = next {
+                            (*active_ptr).announce_row_focus(next);
+                        }
                     }
                     invalidate_active = true;
                 }
                 MenuKeyAction::Left => unsafe {
                     let session = &mut *session_ptr;
                     if let Some(last_level) = session.submenus.len().checked_sub(1) {
+                        let parent_idx = session.submenus[last_level].parent_idx;
                         session.close_submenus_from(last_level);
+                        if let Some(parent) = session.pane_ptr_at_depth(last_level).as_ref() {
+                            parent.announce_row_focus(parent_idx);
+                        }
                     }
                 },
                 MenuKeyAction::Right => {
@@ -865,6 +894,7 @@ unsafe extern "system" fn menu_wnd_proc(
                             Some(MenuEntry::Item { id, .. }) => unsafe {
                                 (*session_ptr).selected_id = Some(*id);
                                 (*session_ptr).done.store(true, Ordering::Release);
+                                (*active_ptr).announce_row_focus(idx);
                             },
                             Some(MenuEntry::Submenu { items, .. }) => {
                                 let items = items.clone();

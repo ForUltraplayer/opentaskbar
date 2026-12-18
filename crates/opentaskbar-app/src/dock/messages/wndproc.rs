@@ -702,6 +702,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_APP_DOCK_ACCESSIBLE_INVOKE => {
+            state.invoke_accessible(wparam);
+            0
+        }
         WM_APP_WINDOW_SNAPSHOT => {
             if state.window_snapshot_in_flight && !state.is_suspended() && state.sync_slots(true) {
                 state.update_visuals();
@@ -1384,6 +1388,9 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_DESTROY => {
+            // The accessible children outlive the paint loop that owns their
+            // geometry; tear them down while the dock still exists.
+            state.accessible.borrow_mut().clear(hwnd);
             external_drop::unregister(hwnd as usize);
             hide_dock_tooltip(hwnd as usize);
             state.cancel_genie(false);
@@ -2465,6 +2472,7 @@ impl DockState {
     }
 
     fn set_keyboard_focus_cell(&mut self, cell: Option<layout::ContentCell>, reveal: bool) {
+        let previous = self.keyboard_focus.clone();
         if let Some(index) = self.keyboard_hovered_app.take()
             && self.hovered_idx == Some(index)
         {
@@ -2491,6 +2499,16 @@ impl DockState {
         self.ensure_animation();
         self.evaluate_auto_hide();
         self.update_visuals();
+        // Announce only real accessible children (app slots and shell
+        // buttons): stack, widget and tray focus has no pooled element, and
+        // clearing focus raises no event.
+        if self.keyboard_focus != previous
+            && let Some(key) = self.keyboard_focus.as_deref()
+        {
+            self.accessible
+                .borrow()
+                .announce_focus(self.hwnd as HWND, key);
+        }
     }
 
     pub(crate) fn start_keyboard_navigation(&mut self) {
@@ -2514,6 +2532,40 @@ impl DockState {
             layout::ContentItem::Stack(index) => self.open_stack_in_explorer(index),
             layout::ContentItem::Widget(index) => self.activate_keyboard_widget(index),
             layout::ContentItem::Start | layout::ContentItem::Tray => {}
+        }
+    }
+
+    /// Runs the default action posted by an accessible child button. The
+    /// element's stable identity is re-verified against live dock state, so a
+    /// queued invocation can never activate a recycled slot or a shell button
+    /// that has since been hidden.
+    pub(crate) fn invoke_accessible(&mut self, token: usize) {
+        // The element's last synced state may already be stale: never act
+        // while the dock is hidden, mid-gesture or being edited. This is the
+        // same predicate that hides the children.
+        if !self.accessible_shown() {
+            return;
+        }
+        let target = self.accessible.borrow().target(token);
+        let Some((kind, key)) = target else {
+            return;
+        };
+        match kind {
+            DockAccessibleKind::Slot => {
+                let Some(index) = self
+                    .slots
+                    .iter()
+                    .position(|slot| slot.key == key && !slot.is_exiting())
+                else {
+                    return;
+                };
+                self.activate_keyboard_app(index);
+            }
+            DockAccessibleKind::Shell(shell) => {
+                if is_shell_button_visible(&self.settings, shell) {
+                    self.invoke_shell_button(shell);
+                }
+            }
         }
     }
 

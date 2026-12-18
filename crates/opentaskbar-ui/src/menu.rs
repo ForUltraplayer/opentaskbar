@@ -57,11 +57,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSystemMenu,
-    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, KillTimer, LoadCursorW, MF_BYPOSITION,
-    PostMessageW, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsChild, KillTimer, LoadCursorW,
+    MF_BYPOSITION, PostMessageW, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -458,6 +458,8 @@ pub struct MenuPane {
     top_viewport_h: i32,
     /// Pane-local Y coordinate of the fixed divider between top and bottom sections.
     divider_y: Option<i32>,
+    /// Pane-local Y coordinate where the fixed footer starts, when present.
+    footer_start: Option<i32>,
     /// Total viewport height of the pane window in physical pixels.
     viewport_h: i32,
     /// Scroll offset in physical pixels into `top_content_h`.
@@ -479,11 +481,71 @@ pub struct MenuPane {
     depth: usize,
     border: BorderStyle,
     session: *mut MenuSession,
+    /// MSAA/UIA child buttons mirroring the visible rows.
+    accessible: accessible::AccessibleRows,
 }
 
 impl MenuPane {
     fn is_submenu(&self) -> bool {
         self.depth > 0
+    }
+
+    /// Mirrors the visible rows into the accessible child windows, using the
+    /// same layout snapshot the paint path draws from.
+    fn sync_accessible(&mut self) {
+        let Self {
+            hwnd,
+            dpi,
+            entries,
+            top_count,
+            top_viewport_h,
+            footer_start,
+            viewport_h,
+            scroll_y,
+            row_rects,
+            screen_rect,
+            accessible,
+            ..
+        } = self;
+        accessible.sync(
+            *hwnd,
+            entries,
+            row_rects,
+            accessible::RowGeometry {
+                top_count: *top_count,
+                scroll_y: *scroll_y,
+                top_viewport_h: *top_viewport_h,
+                viewport_h: *viewport_h,
+                footer_start: *footer_start,
+                dpi: *dpi,
+                menu_w: screen_rect.right - screen_rect.left,
+            },
+        );
+    }
+
+    /// Pane-local visible rect of row `index`, or `None` when it is scrolled or
+    /// clipped out of the viewport.
+    fn visible_row_local_rect(&self, index: usize) -> Option<RECT> {
+        let row = self.row_rects.get(index).copied().flatten()?;
+        let is_footer = index >= self.top_count;
+        let rc = visible_row_local_rect(row, is_footer, self.scroll_y, self.top_viewport_h)?;
+        let top = rc.top.max(if is_footer { self.top_viewport_h } else { 0 });
+        let bottom = rc.bottom.min(self.viewport_h);
+        (bottom > top).then_some(RECT { top, bottom, ..rc })
+    }
+
+    /// Announces the keyboard cursor on row `index` to assistive technology.
+    fn announce_row_focus(&self, index: usize) {
+        if let Some(key) = accessible::row_key(&self.entries, index) {
+            self.accessible.announce_focus(key);
+        }
+    }
+
+    /// Announces the pointer selection on row `index` to assistive technology.
+    fn announce_row_selection(&self, index: usize) {
+        if let Some(key) = accessible::row_key(&self.entries, index) {
+            self.accessible.announce_selection(key);
+        }
     }
 }
 
@@ -586,10 +648,18 @@ impl MenuSession {
     }
 
     fn is_own_pane(&self, hwnd: HWND) -> bool {
-        if !self.root.is_null() && unsafe { (*self.root).hwnd == hwnd } {
+        let owns = |pane_hwnd: HWND| {
+            pane_hwnd == hwnd
+                || (!pane_hwnd.is_null()
+                    && !hwnd.is_null()
+                    // Accessibility proxies are child windows of a pane; focus
+                    // moving to one must not close the menu.
+                    && unsafe { IsChild(pane_hwnd, hwnd) } != 0)
+        };
+        if !self.root.is_null() && owns(unsafe { (*self.root).hwnd }) {
             return true;
         }
-        self.submenus.iter().any(|sub| sub.pane.hwnd == hwnd)
+        self.submenus.iter().any(|sub| owns(sub.pane.hwnd))
     }
 
     /// Closes open submenus from `from_level` (0 = child of root) onward,
@@ -647,6 +717,9 @@ impl MenuSession {
                     selectable_indices(&child.pane.entries).first().copied();
                 unsafe {
                     InvalidateRect(child.pane.hwnd, std::ptr::null(), 0);
+                }
+                if let Some(idx) = child.pane.keyboard_index {
+                    child.pane.announce_row_focus(idx);
                 }
             }
             return;
@@ -740,6 +813,14 @@ impl MenuSession {
                 parent_row_rect: anchor_row_screen,
                 side: placement.side,
             });
+            // Keyboard/accessibility opening moves the cursor into the new
+            // submenu; follow it with a focus announcement.
+            if focus_first
+                && let Some(sub) = self.submenus.last()
+                && let Some(idx) = sub.pane.keyboard_index
+            {
+                sub.pane.announce_row_focus(idx);
+            }
             let parent_ptr = self.pane_ptr_at_depth(parent_depth);
             if !parent_ptr.is_null() {
                 let parent = unsafe { &mut *parent_ptr };
@@ -967,17 +1048,19 @@ impl MenuPane {
     fn paint(&mut self) {
         let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
         let hdc = unsafe { BeginPaint(self.hwnd, &mut ps) };
-        if hdc.is_null() {
-            return;
+        if !hdc.is_null() {
+            if self.dcomp_fg.is_some() {
+                self.paint_glass_surface();
+            } else if let Some(ref d2d) = self.d2d {
+                let _ = self.paint_d2d(d2d);
+            }
+            unsafe {
+                EndPaint(self.hwnd, &ps);
+            }
         }
-        if self.dcomp_fg.is_some() {
-            self.paint_glass_surface();
-        } else if let Some(ref d2d) = self.d2d {
-            let _ = self.paint_d2d(d2d);
-        }
-        unsafe {
-            EndPaint(self.hwnd, &ps);
-        }
+        // Mirrors the rows that were just painted; unchanged rows touch no
+        // window, so this stays cheap on every frame.
+        self.sync_accessible();
     }
 
     fn paint_d2d(&self, d2d: &MenuD2d) -> windows::core::Result<()> {
@@ -1054,6 +1137,7 @@ impl Drop for MenuWndProcGuard {
 }
 
 // Modularized facade: implementation lives in the sibling `mod` files below.
+mod accessible;
 mod input;
 mod layout;
 mod model;

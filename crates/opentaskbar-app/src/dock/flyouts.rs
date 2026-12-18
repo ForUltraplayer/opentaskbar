@@ -175,6 +175,9 @@ impl DockState {
         } else {
             self.frame_geometry(now, &mut scratch)
         };
+        // The final placed cells are known: mirror them into the accessible
+        // child windows once per painted frame (never from hit testing).
+        self.sync_accessible(&frame, &scratch.placed_cells);
         let (win_w, win_h) = frame.window;
         let (pill_left, pill_top, pill_w, pill_h) = frame.pill;
         let sm = frame.scroll;

@@ -186,6 +186,10 @@ pub struct MenuLayout {
     pub top_viewport_h: i32,
     /// Pane-local Y coordinate of the fixed divider between top and footer sections, if both exist.
     pub divider_y: Option<i32>,
+    /// Pane-local Y coordinate where the first footer entry starts (below the
+    /// divider), when a fixed footer exists. Separator rects in the footer are
+    /// reconstructed from it.
+    pub footer_start: Option<i32>,
     /// Total height of the fixed footer region (divider + footer rows + bottom padding), 0 if none.
     pub footer_h: i32,
     /// Total pane window height (`top_viewport_h + footer_h`).
@@ -234,6 +238,7 @@ pub fn compute_menu_layout(
             top_content_h: content_h,
             top_viewport_h: viewport_h,
             divider_y: None,
+            footer_start: None,
             footer_h: 0,
             viewport_h,
             top_count: entries.len(),
@@ -301,6 +306,7 @@ pub fn compute_menu_layout(
             top_content_h: full_h,
             top_viewport_h: viewport_h,
             divider_y: None,
+            footer_start: None,
             footer_h: 0,
             viewport_h,
             top_count: top_entries.len() + footer_entries.len(),
@@ -334,6 +340,7 @@ pub fn compute_menu_layout(
         top_content_h,
         top_viewport_h,
         divider_y: Some(divider_y),
+        footer_start: Some(divider_y + sep_h),
         footer_h,
         viewport_h: top_viewport_h + footer_h,
         top_count: top_entries.len(),

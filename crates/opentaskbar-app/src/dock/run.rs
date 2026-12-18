@@ -2273,6 +2273,10 @@ pub fn run(mut settings: DockSettings) {
                     (*ptr).shell_hook_registered = false;
                 }
                 WTSUnRegisterSessionNotification(hwnd);
+                // User data is cleared before DestroyWindow, so WM_DESTROY can
+                // no longer reach DockState: release the accessible children
+                // while the dock and its state still exist.
+                (*ptr).accessible.borrow_mut().clear(hwnd);
                 set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(hwnd);
                 drop(Box::from_raw(ptr));
