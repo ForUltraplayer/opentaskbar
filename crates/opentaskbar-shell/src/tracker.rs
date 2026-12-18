@@ -24,12 +24,13 @@ use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindow,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow,
+    ShowWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -952,65 +953,67 @@ pub fn activate_window(hwnd_val: usize) {
         if IsWindow(hwnd) == 0 {
             return;
         }
-        let initial_fg = GetForegroundWindow();
-        let was_shell_flyout = initial_fg != hwnd && is_shell_flyout_window(initial_fg);
+        let before = gui_input_state();
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
         let initial_set = SetForegroundWindow(hwnd) != 0;
-        let initial_foreground = GetForegroundWindow();
-        if initial_set && initial_foreground == hwnd {
-            log_activation_result(
-                hwnd_val,
-                initial_set,
-                initial_foreground as usize,
-                hwnd_val,
-                false,
-            );
-            return;
-        }
-
         let foreground = GetForegroundWindow();
-        let current_thread = GetCurrentThreadId();
-        let foreground_thread = if foreground.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
-        };
-        let target_thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
-
-        let attached_fg = foreground_thread != 0
-            && foreground_thread != current_thread
-            && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
-        let attached_target = target_thread != 0
-            && target_thread != current_thread
-            && target_thread != foreground_thread
-            && AttachThreadInput(current_thread, target_thread, 1) != 0;
-
-        BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-
-        if attached_target {
-            let _ = AttachThreadInput(current_thread, target_thread, 0);
-        }
-        if attached_fg {
-            let _ = AttachThreadInput(current_thread, foreground_thread, 0);
-        }
-
-        if GetForegroundWindow() != hwnd {
-            SwitchToThisWindow(hwnd, 1);
+        let after_set = gui_input_state();
+        let target_foreground = foreground == hwnd
+            || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) == hwnd);
+        let mut attached = None;
+        let mut previous_focus = None;
+        // A foreground window can still have no keyboard focus. Preserve an
+        // existing focused control, including controls in an owned dialog.
+        if target_foreground
+            && let Some(state) = after_set
+            && !focus_in_window(state.focus, foreground)
+        {
+            let current_thread = GetCurrentThreadId();
+            let target_thread = state.thread;
+            let joined = target_thread != 0
+                && target_thread != current_thread
+                && AttachThreadInput(current_thread, target_thread, 1) != 0;
+            attached = Some(joined);
+            if (target_thread == current_thread || joined) && GetForegroundWindow() == foreground {
+                // Recheck after joining because input state is shared while attached.
+                if let Some(info) = gui_input_state()
+                    && info.thread == target_thread
+                    && !focus_in_window(info.focus, foreground)
+                {
+                    let active = if focus_in_window(info.active, foreground) {
+                        info.active
+                    } else {
+                        let _ = SetActiveWindow(foreground);
+                        foreground as usize
+                    };
+                    if GetForegroundWindow() == foreground
+                        && gui_input_state().is_some_and(|s| {
+                            s.thread == target_thread && !focus_in_window(s.focus, foreground)
+                        })
+                    {
+                        previous_focus = Some(SetFocus(active as HWND) as usize);
+                    }
+                }
+            }
+            if joined {
+                let _ = AttachThreadInput(current_thread, target_thread, 0);
+            }
         }
         let final_fg = GetForegroundWindow();
         log_activation_result(
             hwnd_val,
             initial_set,
-            initial_foreground as usize,
-            final_fg as usize,
-            true,
+            before,
+            after_set,
+            gui_input_state(),
+            attached,
+            previous_focus,
         );
-        if final_fg != hwnd {
+        if !target_foreground {
             opentaskbar_core::log::warn(format!(
-                "activate_window could not focus {hwnd_val:#x} (shell_flyout={was_shell_flyout}, fg={:#x}, attached_fg={attached_fg}).",
+                "activate_window could not foreground {hwnd_val:#x} (fg={:#x}).",
                 final_fg as usize
             ));
         }
@@ -1031,12 +1034,59 @@ pub fn activate_window_verified(hwnd: usize, pid: u32) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct GuiInputState {
+    foreground: usize,
+    thread: u32,
+    active: usize,
+    focus: usize,
+    capture: usize,
+}
+
+fn gui_input_state() -> Option<GuiInputState> {
+    // SAFETY: the initialized structure has the documented size and lives
+    // through the call. Windows may return transient handles during activation.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.is_null() {
+            return None;
+        }
+        let thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+        if thread == 0 {
+            return None;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(thread, &mut info) == 0 || GetForegroundWindow() != foreground {
+            return None;
+        }
+        Some(GuiInputState {
+            foreground: foreground as usize,
+            thread,
+            active: info.hwndActive as usize,
+            focus: info.hwndFocus as usize,
+            capture: info.hwndCapture as usize,
+        })
+    }
+}
+
+fn focus_in_window(window: usize, foreground: HWND) -> bool {
+    // SAFETY: GetAncestor validates the queried handle.
+    window != 0
+        && (window == foreground as usize
+            || unsafe { GetAncestor(window as HWND, GA_ROOT) == foreground })
+}
+
 fn log_activation_result(
     hwnd: usize,
     set: bool,
-    after_set: usize,
-    final_fg: usize,
-    fallback: bool,
+    before: Option<GuiInputState>,
+    after_set: Option<GuiInputState>,
+    after: Option<GuiInputState>,
+    attached: Option<bool>,
+    previous_focus: Option<usize>,
 ) {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *TRACE.get_or_init(|| {
@@ -1045,14 +1095,27 @@ fn log_activation_result(
             !value.is_empty() && value != "0"
         })
     }) {
+        let describe = |state: Option<GuiInputState>| {
+            state.map_or_else(
+                || "unavailable".to_owned(),
+                |s| {
+                    format!(
+                        "fg={:#x},thread={},active={:#x},focus={:#x},capture={:#x}",
+                        s.foreground, s.thread, s.active, s.focus, s.capture
+                    )
+                },
+            )
+        };
         opentaskbar_core::log::event(
             "WindowActivation",
             &[
                 ("hwnd", format!("{hwnd:#x}")),
                 ("set_foreground", set.to_string()),
-                ("after_set", format!("{after_set:#x}")),
-                ("final_foreground", format!("{final_fg:#x}")),
-                ("fallback", fallback.to_string()),
+                ("before", describe(before)),
+                ("after_set", describe(after_set)),
+                ("after", describe(after)),
+                ("attach", format!("{attached:?}")),
+                ("previous_focus", format!("{previous_focus:?}")),
             ],
         );
     }
