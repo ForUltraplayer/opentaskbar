@@ -2557,7 +2557,9 @@ fn resting_input_band(
     pill_top_dips: f32,
     dpi: f32,
 ) -> Option<(i32, i32, i32, i32)> {
-    if edge != DockEdge::Bottom || client.0 <= 0 || client.1 <= 0 {
+    // `Unknown` is the default edge and every layout/metric path lays it out
+    // like `Bottom`, so the input band must treat it the same.
+    if !matches!(edge, DockEdge::Bottom | DockEdge::Unknown) || client.0 <= 0 || client.1 <= 0 {
         return None;
     }
     let top = (((pill_top_dips - INPUT_BAND_MARGIN_DIPS) * dpi).floor() as i32).clamp(0, client.1);
@@ -2588,13 +2590,13 @@ impl DockState {
         // (pointer moved to another window, a flyout took input over, capture
         // changed). While it stays set the whole headroom keeps the window
         // region and, because `HTTRANSPARENT` does not forward clicks to other
-        // processes, the next click there is lost. Validate it against the
-        // live cursor instead of trusting the cache.
-        if self.pointer_over_content && !self.cursor_is_over_window() {
+        // processes, the next click there is lost. Re-run the same hit test
+        // the flag was set from instead of trusting the cache.
+        if self.pointer_over_content && !self.cursor_is_over_content() {
             self.pointer_over_content = false;
             // Bounded to the rare missed-leave transition, never per frame.
             opentaskbar_core::log::debug(
-                "Dock input region: cleared a stale pointer-over-content flag outside the window.",
+                "Dock input region: cleared a stale pointer-over-content flag.",
             );
         }
         let busy = self.edit.active()
@@ -2650,25 +2652,25 @@ impl DockState {
         true
     }
 
-    /// Whether the physical cursor is inside this window's screen rect. A
-    /// failed probe keeps the cached hover state rather than disabling the
-    /// headroom the magnified icons need.
-    fn cursor_is_over_window(&self) -> bool {
-        use windows_sys::Win32::Foundation::{POINT, RECT};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+    /// Whether the physical cursor is still over dock content, using the same
+    /// hit test that set `pointer_over_content`. A failed probe keeps the
+    /// cached hover state rather than disabling the headroom the magnified
+    /// icons need.
+    fn cursor_is_over_content(&self) -> bool {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
         let mut point = POINT::default();
-        let mut rect = RECT::default();
-        // SAFETY: both calls only read the cursor/window state into local values.
-        if self.hwnd == 0
-            || unsafe {
-                GetCursorPos(&raw mut point) == 0
-                    || GetWindowRect(self.hwnd as HWND, &raw mut rect) == 0
-            }
-        {
+        // SAFETY: both calls only read the cursor state and convert a local point.
+        if self.hwnd == 0 || unsafe { GetCursorPos(&raw mut point) } == 0 {
             return true;
         }
-        point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
+        // SAFETY: `self.hwnd` is this dock's live window.
+        if unsafe { ScreenToClient(self.hwnd as HWND, &raw mut point) } == 0 {
+            return true;
+        }
+        self.hit_test_dips(point.x as f32 / self.dpi, point.y as f32 / self.dpi)
     }
 }
 

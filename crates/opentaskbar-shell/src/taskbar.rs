@@ -117,15 +117,22 @@ fn native_taskbar_is_visible() -> bool {
     let Some(tray) = native_tray::try_acquire() else {
         return false;
     };
-    if !native_tray::tray_is_presented(&tray) {
+    if !tray.is_valid_primary() {
+        return false;
+    }
+    // SAFETY: lease-validated Explorer taskbar.
+    if unsafe { IsWindowVisible(tray.hwnd as HWND) } == 0 {
         return false;
     }
     if !has_secondary_trays() {
         return true;
     }
+    // Deliberately the plain visibility test: this answers "is Explorer's UI
+    // up right now" for journal staleness, and a stricter presentation rule
+    // here could discard the user's saved taskbar state at takeover time.
     native_tray::find_secondary_leases()
         .iter()
-        .all(|lease| !lease.is_valid() || native_tray::tray_is_presented(lease))
+        .all(|lease| !lease.is_valid() || unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0)
 }
 
 /// Journal + live shell state, applying stale-journal detection. This replaces
@@ -569,15 +576,19 @@ fn broadcast_taskbar_created(source: &str) {
     }
 }
 
-/// Records what the work area still reserves after a verified restore.
+/// Records what the work area still reserves after a restore.
 ///
 /// A previous process's AppBar registration cannot be removed from here:
 /// `REGISTERED_APPBAR` is process-local and the native watchdog never sends
 /// `ABM_REMOVE`. Whether Explorer drops a dead owner's registration is an
 /// unverified platform assumption, so this event publishes the numbers a live
-/// run needs (reserved vs. the taskbar's own thickness) instead of silently
-/// treating the work area as released.
+/// run needs (reserved vs. the taskbar's own thickness, the taskbar rect and
+/// whether a tray is actually presented) instead of silently treating the work
+/// area as released. It is diagnostic only: other AppBars may legitimately
+/// reserve space, so it cannot decide success.
 fn log_work_area_after_restore(restored_state: u32) {
+    let presented =
+        native_tray::try_acquire().is_some_and(|lease| native_tray::tray_is_presented(&lease));
     let mut data = appbar::create_data(0);
     // SAFETY: properly sized APPBARDATA for a read-only ABM_GETTASKBARPOS
     // through the hung-probe choke point.
@@ -587,6 +598,14 @@ fn log_work_area_after_restore(restored_state: u32) {
         "Restore/GetTaskbarPos",
     ) == 0
     {
+        // Explorer did not answer (hung or absent): publish that instead of
+        // staying silent exactly when the restore is least trustworthy.
+        opentaskbar_core::shell_event!(
+            "WorkAreaAfterRestore",
+            cause = "no-taskbar-pos",
+            state = restored_state,
+            presented = presented
+        );
         return;
     }
     let taskbar = data.rc;
@@ -618,7 +637,6 @@ fn log_work_area_after_restore(restored_state: u32) {
         own
     };
     let extra = (reserved - expected).max(0);
-    let presented = native_tray::find().is_some_and(|lease| native_tray::tray_is_presented(&lease));
     opentaskbar_core::shell_event!(
         "WorkAreaAfterRestore",
         edge = edge,

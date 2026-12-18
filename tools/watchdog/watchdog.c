@@ -54,6 +54,24 @@ static BOOL CALLBACK FindTaskband(HWND hwnd, LPARAM lParam) {
     return TRUE;
 }
 
+// Mirrors native_tray::tray_is_presented on the Rust side: a WS_VISIBLE tray
+// that was parked off every monitor is not a restored taskbar.
+static BOOL IsTaskbarPresented(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return FALSE;
+    RECT rc;
+    if (!GetWindowRect(hwnd, &rc)) return FALSE;
+    if (rc.right <= rc.left || rc.bottom <= rc.top) return FALSE;
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+    if (!monitor) return FALSE;
+    MONITORINFO info;
+    ZeroMemory(&info, sizeof(info));
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info)) return FALSE;
+    RECT bounds = info.rcMonitor;
+    return rc.right > bounds.left && rc.left < bounds.right
+        && rc.bottom > bounds.top && rc.top < bounds.bottom;
+}
+
 // The dock points the tray's "TaskbandHWND" property at its own window to receive ITaskbarList
 // calls (overlay badges). If the dock died or hung while holding it, hand it back to Explorer's
 // band so app overlays, progress and thumbnail buttons reach the native taskbar again.
@@ -210,12 +228,12 @@ static void RestoreNativeTaskbars(DWORD dockPid) {
         if (attempt < 2) Sleep(60);
     }
 
-    // 4. Match the Rust path: two CONSECUTIVE visible observations 60 ms apart.
-    //    Explorer may re-hide the tray right after we show it; one positive
-    //    observation is not enough to delete the only recovery clue.
+    // 4. Match the Rust path: two CONSECUTIVE presented observations 60 ms
+    //    apart. Explorer may re-hide the tray right after we show it; one
+    //    positive observation is not enough to delete the only recovery clue.
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
-        if (IsWindowVisible(hPrimary)) {
+        if (IsTaskbarPresented(hPrimary)) {
             cleanPasses++;
             if (cleanPasses >= 2) break;
         } else {

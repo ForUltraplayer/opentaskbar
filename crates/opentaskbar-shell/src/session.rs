@@ -15,7 +15,7 @@
 #![allow(clippy::struct_excessive_bools)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -279,7 +279,7 @@ pub fn verify_restored_with(
                 ShowWindow(tray_hwnd, SW_SHOW);
             }
         }
-        let mut secondaries_ok = true;
+        let mut presented_secondaries = 0usize;
         for secondary in native_tray::find_secondary_leases() {
             if !secondary.is_valid() {
                 continue;
@@ -289,8 +289,14 @@ pub fn verify_restored_with(
                 ShowWindow(secondary.hwnd as HWND, SW_SHOW);
             }
             // Visible and actually on its monitor, not merely WS_VISIBLE.
-            secondaries_ok &= native_tray::tray_is_presented(&secondary);
+            if native_tray::tray_is_presented(&secondary) {
+                presented_secondaries += 1;
+            }
         }
+        // Every secondary seen at takeover must be back. Comparing only against
+        // the trays that exist now would accept a missing one.
+        let secondaries_ok =
+            presented_secondaries >= SECONDARY_TRAYS_AT_BEGIN.load(Ordering::SeqCst);
         // SAFETY: checking the window we just revealed; `tray_is_presented`
         // also rejects a cloaked or off-monitor taskbar.
         let visible = secondaries_ok && native_tray::tray_is_presented(&tray);
@@ -590,6 +596,11 @@ impl RuntimeState {
 static RUNTIME: Mutex<RuntimeState> = Mutex::new(RuntimeState::new());
 static HIDE_RETRY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEGRADED_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Secondary Explorer taskbars observed when this replacement session took
+/// over. Restore verification must see at least this many of them presented
+/// again: iterating only the trays that currently exist silently accepts one
+/// that Explorer failed to recreate.
+static SECONDARY_TRAYS_AT_BEGIN: AtomicUsize = AtomicUsize::new(0);
 
 /// Clears a worker-active flag on drop so a panic (or early return) inside a
 /// worker closure can never leave retries disabled for the rest of the process.
@@ -720,6 +731,12 @@ pub fn configure_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px
     state.hide_clean = 0;
     state.degraded_attempts = 0;
     drop(state);
+    if dock_hwnd != 0 && !replacement_active() {
+        // Capture the full set once per session; a later begin while a session
+        // is still live must not lower the expectation.
+        SECONDARY_TRAYS_AT_BEGIN
+            .store(native_tray::find_secondary_leases().len(), Ordering::SeqCst);
+    }
     REPLACEMENT_ACTIVE.store(dock_hwnd != 0, Ordering::SeqCst);
 }
 
