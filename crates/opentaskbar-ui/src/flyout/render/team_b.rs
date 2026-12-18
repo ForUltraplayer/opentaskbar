@@ -234,9 +234,22 @@ impl<'a> TeamBPaintCtx<'a> {
     /// Foreground that stays legible on `fill` (an actual painted accent/tint,
     /// not necessarily the palette accent). The authored `AccentText` is
     /// honoured when it meets the contrast target.
+    ///
+    /// Forced high contrast paints every accent fill with the system ink, so
+    /// there the foreground is the maximum-contrast counterpart of that ink and
+    /// the authored theme text is deliberately ignored.
     pub(crate) fn on_fill_fg(&self, fill: Rgb) -> D2D1_COLOR_F {
-        let fill = opentaskbar_design::tokens::Rgba::from_rgb(fill.0, fill.1, fill.2);
-        let fg = fill.best_foreground(self.accent_text, 4.5);
+        let (fill, preferred) = match self.system_ink {
+            Some(ink) => (
+                opentaskbar_design::tokens::Rgba::from_rgb(ink.0, ink.1, ink.2),
+                None,
+            ),
+            None => (
+                opentaskbar_design::tokens::Rgba::from_rgb(fill.0, fill.1, fill.2),
+                self.accent_text,
+            ),
+        };
+        let fg = fill.best_foreground(preferred, 4.5);
         d2d_rgba((fg.r, fg.g, fg.b), 1.0)
     }
 
@@ -510,11 +523,7 @@ pub(crate) fn paint_team_b_calendar_grid(
             let circle_d = ctx.sf(36.0).min(cell_w as f32 - ctx.sf(2.0));
             let circle_r = circle_d * 0.5;
             let sel_bg = ctx.accent_color(ctx.blue, 1.0);
-            let sel_ink = if ctx.is_dark {
-                d2d_rgba((0x11, 0x1d, 0x2a), 1.0)
-            } else {
-                d2d_rgba((0xff, 0xff, 0xff), 1.0)
-            };
+            let sel_ink = ctx.on_fill_fg(ctx.blue);
 
             for cell in 0..(rows * 7) {
                 let ((cy, cm, cd), in_month) = grid.cell_date(year, month, cell);
@@ -2204,11 +2213,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
             } else {
                 d2d_rgba((0x00, 0x00, 0x00), 0.04)
             };
-            let today_ink = if ctx.is_dark {
-                d2d_rgba((0x29, 0x1d, 0x0f), 1.0)
-            } else {
-                d2d_rgba((0xff, 0xff, 0xff), 1.0)
-            };
+            let today_ink = ctx.on_fill_fg(*accent);
 
             for day in 1..=*days_in_month {
                 let slot = usize::from(*leading_blanks) + usize::from(day - 1);

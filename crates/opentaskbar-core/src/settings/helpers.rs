@@ -2526,6 +2526,70 @@ impl DockSettings {
     pub fn apply_full_profile(&mut self, profile: &DockProfile) {
         apply_full_profile(self, profile);
     }
+
+    /// Removes the profile identified by `name`, keeping [`Self::active_profile`] consistent.
+    ///
+    /// `index` is the menu-time position and only a fast path: when the list changed since
+    /// the menu was built (a concurrent settings reload), the profile is re-resolved by its
+    /// stable name so a shifted neighbour can never be deleted instead. Name matching uses
+    /// the same culture-aware key as profile uniqueness validation.
+    ///
+    /// When the removed profile was active, the profile that slid into the removed slot - or
+    /// the last remaining one - becomes active and is returned in
+    /// [`ProfileRemoval::Activate`] so the caller can finish applying its own profile fields.
+    /// An active name that was already dangling is cleared to the default without applying
+    /// an unrelated profile, and with no profiles left the active name is cleared while the
+    /// current settings are kept, preserving the user's last state.
+    pub fn remove_profile(&mut self, index: usize, name: &str) -> ProfileRemoval {
+        let turkish = self.language.trim().to_ascii_lowercase().starts_with("tr");
+        let name_key = culture_ignore_case_key(name, turkish);
+        let matches_name =
+            |profile: &DockProfile| culture_ignore_case_key(&profile.name, turkish) == name_key;
+        let index = if self.profiles.get(index).is_some_and(matches_name) {
+            index
+        } else {
+            match self.profiles.iter().position(matches_name) {
+                Some(index) => index,
+                None => return ProfileRemoval::NotFound,
+            }
+        };
+        let removed = self.profiles.remove(index);
+        let Some(active) = self.active_profile.clone() else {
+            return ProfileRemoval::Removed;
+        };
+        let active_key = culture_ignore_case_key(&active, turkish);
+        if self
+            .profiles
+            .iter()
+            .any(|profile| culture_ignore_case_key(&profile.name, turkish) == active_key)
+        {
+            return ProfileRemoval::Removed;
+        }
+        if culture_ignore_case_key(&removed.name, turkish) != active_key || self.profiles.is_empty()
+        {
+            // Already dangling (do not activate an unrelated profile) or nothing is left.
+            self.active_profile = None;
+            return ProfileRemoval::Cleared;
+        }
+        let fallback = self.profiles[index.min(self.profiles.len() - 1)].clone();
+        self.active_profile = Some(fallback.name.clone());
+        ProfileRemoval::Activate(Box::new(fallback))
+    }
+}
+
+/// Outcome of [`DockSettings::remove_profile`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProfileRemoval {
+    /// No profile with that identity exists any more.
+    NotFound,
+    /// A profile was removed; the active profile did not change.
+    Removed,
+    /// The active profile was removed and this fallback is now active by name. Apply it
+    /// through the full profile path to restore fields [`apply_full_profile`] does not map.
+    Activate(Box<DockProfile>),
+    /// The active profile was removed (or was already dangling) and the active name was
+    /// cleared; the current settings are kept.
+    Cleared,
 }
 
 /// Resolves the dock width in DIPs. `Auto` uses the content-fitted width when one was saved,
@@ -2668,8 +2732,36 @@ pub fn canonical_widget_list(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Applies all profile-scoped fields (the 14 `DockProfile` properties). A profile whose
-/// scoped fields are all unset only activates its name, matching the reference legacy-profile guard.
+impl DockProfile {
+    /// Whether this profile carries every comprehensive field, i.e. it was written by a
+    /// full snapshot save rather than an older/partial profile.
+    ///
+    /// Empty widget lists and `None` custom hotkeys in a full snapshot are explicit
+    /// clears; in a partial profile they mean "not captured" and keep the current value.
+    pub fn is_full_snapshot(&self) -> bool {
+        self.dock_width_mode.is_some()
+            && self.dock_width_pixels.is_some()
+            && self.dock_width_percent.is_some()
+            && self.theme.is_some()
+            && self.theme_pack.is_some()
+            && self.launcher_hotkey.is_some()
+            && self.dock_hotkey.is_some()
+    }
+}
+
+/// Applies the profile-scoped fields of `profile`.
+///
+/// A profile whose scoped fields are all unset only activates its name, matching the
+/// reference legacy-profile guard. Otherwise `position`, `size` and `auto_hide` always
+/// replace the current values and the comprehensive fields follow one of two deliberate
+/// modes:
+///
+/// * A full snapshot ([`DockProfile::is_full_snapshot`], what this app saves) replaces
+///   every comprehensive field. Empty widget lists are explicit clears, so applying an
+///   empty profile cannot keep the previous profile's widget list, theme or shortcuts.
+/// * A partial profile (older builds, hand-edited JSON) merges: a present value replaces
+///   the current one and an absent value keeps it. This is the reference merge behavior
+///   and preserves settings the profile never captured.
 pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
     let legacy = profile.enabled_widgets.is_empty()
         && profile.installed_widgets.is_empty()
@@ -2690,12 +2782,13 @@ pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
         return;
     }
 
+    let full = profile.is_full_snapshot();
     settings.position = profile.position;
     settings.size = profile.size;
-    if !profile.enabled_widgets.is_empty() {
+    if full || !profile.enabled_widgets.is_empty() {
         settings.enabled_widgets = canonical_widget_list(&profile.enabled_widgets);
     }
-    if !profile.installed_widgets.is_empty() {
+    if full || !profile.installed_widgets.is_empty() {
         let mut installed = canonical_widget_list(&profile.installed_widgets);
         for id in &settings.enabled_widgets {
             if !installed.iter().any(|known| known.eq_ignore_ascii_case(id)) {
@@ -2707,10 +2800,10 @@ pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
     if settings.installed_widgets.is_empty() {
         settings.installed_widgets = settings.enabled_widgets.clone();
     }
-    if !profile.widget_order.is_empty() {
+    if full || !profile.widget_order.is_empty() {
         settings.widget_order = canonical_widget_list(&profile.widget_order);
     }
-    if !profile.dock_item_order.is_empty() {
+    if full || !profile.dock_item_order.is_empty() {
         settings
             .dock_item_order
             .clone_from(&profile.dock_item_order);
@@ -2728,7 +2821,8 @@ pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
     if let Some(theme) = profile.theme {
         settings.theme = theme;
     }
-    // A profile without an explicit theme pack must not erase the current one.
+    // A partial profile without an explicit theme pack keeps the current one; a full
+    // snapshot always carries it (possibly empty) and therefore replaces it.
     if let Some(pack) = &profile.theme_pack {
         settings.theme_pack.clone_from(pack);
     }
@@ -2761,6 +2855,20 @@ pub fn apply_full_profile(settings: &mut DockSettings, profile: &DockProfile) {
         &mut settings.enabled_widgets,
         &mut settings.installed_widgets,
     );
+
+    // A full snapshot captured the whole widget list, so the legacy `show_*` mirrors
+    // (`is_widget_enabled` treats them as overrides) must follow it instead of keeping
+    // a widget alive that the profile disabled. Partial profiles leave them untouched.
+    if full {
+        settings.show_clock_widget = settings
+            .enabled_widgets
+            .iter()
+            .any(|id| canonical_widget_setting_id(id).eq_ignore_ascii_case("Clock"));
+        settings.show_system_stats_widget = settings
+            .enabled_widgets
+            .iter()
+            .any(|id| canonical_widget_setting_id(id).eq_ignore_ascii_case("SystemStats"));
+    }
 }
 
 // ---- Legacy migration (reference DockSettingsStore.NormalizeLegacyJson + Migrate*) ----

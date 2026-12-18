@@ -352,6 +352,8 @@ impl SettingsView {
                     .items_center()
                     .justify_end()
                     .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
                     .text_size(px(opentaskbar_design::fonts::scaled_size(
                         opentaskbar_design::tokens::TypeRole::Control
                             .spec()
@@ -723,19 +725,11 @@ impl SettingsView {
         self.auto_save(cx);
     }
 
-    /// Opens the shared Brush Picker modal preloaded with the live color of `token_key`.
+    /// Opens the shared Brush Picker modal preloaded with the live brush of `token_key`.
     pub(crate) fn open_token_brush_picker(&mut self, token_key: &str, cx: &mut Context<Self>) {
         self.token_name = token_key.to_owned();
-        let resolved = ThemeManager::resolve(token_key)
-            .and_then(|val| opentaskbar_design::theme::token_rgba(&val))
-            .unwrap_or_else(|| {
-                let accent = opentaskbar_design::active_palette(self.is_dark()).accent;
-                TokenRgba::from_rgb(accent.0, accent.1, accent.2)
-            });
-        self.brush_mode = BrushMode::Solid;
-        self.brush_hsv = Hsv::from(resolved);
-        self.brush_alpha = resolved.a;
-        self.brush_hex = resolved.hex();
+        let value = ThemeManager::resolve(token_key);
+        self.load_brush_token(value.as_ref());
         self.open_brush_picker(BrushPickerTarget::ThemeToken, cx);
     }
 
@@ -746,7 +740,6 @@ impl SettingsView {
         match target {
             BrushPickerTarget::ThemeToken => {}
             BrushPickerTarget::BorderSurface(index) => {
-                self.brush_mode = BrushMode::Solid;
                 let existing = match index {
                     0 => self.settings.dock_border_color.as_deref(),
                     1 => self.settings.menu_border_color.as_deref(),
@@ -759,12 +752,9 @@ impl SettingsView {
                         let rgb = opentaskbar_design::active_palette(self.is_dark()).border_rgb;
                         opentaskbar_design::tokens::Rgba::from_rgb(rgb.0, rgb.1, rgb.2)
                     });
-                self.brush_hsv = Hsv::from(parsed);
-                self.brush_alpha = parsed.a;
-                self.brush_hex = parsed.hex();
+                self.load_brush_token(Some(&opentaskbar_design::tokens::TokenValue::Solid(parsed)));
             }
             BrushPickerTarget::ShellButton(kind) => {
-                self.brush_mode = BrushMode::Solid;
                 let existing = opentaskbar_ui::chip_spec::shell_button_color(&self.settings, kind);
                 // Start from the theme colour the button has while unset.
                 let parsed = existing.unwrap_or_else(|| {
@@ -776,12 +766,9 @@ impl SettingsView {
                     };
                     opentaskbar_design::tokens::Rgba::from_rgb(r, g, b)
                 });
-                self.brush_hsv = Hsv::from(parsed);
-                self.brush_alpha = parsed.a;
-                self.brush_hex = parsed.hex();
+                self.load_brush_token(Some(&opentaskbar_design::tokens::TokenValue::Solid(parsed)));
             }
             BrushPickerTarget::DynamicIslandBackground => {
-                self.brush_mode = BrushMode::Solid;
                 let parsed = self
                     .settings
                     .dynamic_island_background_hex()
@@ -790,9 +777,7 @@ impl SettingsView {
                         let rgb = opentaskbar_design::active_palette(self.is_dark()).dock_pill;
                         opentaskbar_design::tokens::Rgba::from_rgb(rgb.0, rgb.1, rgb.2)
                     });
-                self.brush_hsv = Hsv::from(parsed);
-                self.brush_alpha = parsed.a;
-                self.brush_hex = parsed.hex();
+                self.load_brush_token(Some(&opentaskbar_design::tokens::TokenValue::Solid(parsed)));
             }
         }
         self.brush_snapshot = Some((
@@ -854,25 +839,21 @@ impl SettingsView {
             BrushPickerTarget::ThemeToken => {
                 let name = self.token_name.trim().to_owned();
                 if !name.is_empty() {
-                    let brush = build_brush(
-                        self.brush_mode,
-                        self.brush_hsv,
-                        self.brush_alpha,
-                        self.brush_angle,
-                        &self.brush_stops,
-                    );
-                    let mut map = self
-                        .settings
-                        .extra
-                        .get("ThemeTokens")
-                        .and_then(Value::as_object)
-                        .cloned()
-                        .unwrap_or_default();
-                    map.insert(name.clone(), brush_to_json(&brush));
-                    persist_theme_tokens(&mut self.settings, map);
-                    self.token_apply_status = loc::t_fmt("BrushTokenSaved", &[&name]);
-                    self.sync_settings_glass(window);
-                    self.auto_save(cx);
+                    let current = ThemeManager::resolve(&name);
+                    if let Some(value) = self.brush_token_override(current.as_ref()) {
+                        let mut map = self
+                            .settings
+                            .extra
+                            .get("ThemeTokens")
+                            .and_then(Value::as_object)
+                            .cloned()
+                            .unwrap_or_default();
+                        map.insert(name.clone(), value);
+                        persist_theme_tokens(&mut self.settings, map);
+                        self.token_apply_status = loc::t_fmt("BrushTokenSaved", &[&name]);
+                        self.sync_settings_glass(window);
+                        self.auto_save(cx);
+                    }
                 }
                 self.close_brush_picker(window, cx);
             }

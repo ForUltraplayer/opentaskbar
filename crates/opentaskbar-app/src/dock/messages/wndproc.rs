@@ -48,15 +48,9 @@ fn apply_dock_profile(settings: &mut DockSettings, profile: &settings::DockProfi
     if profile.enabled_widgets.is_empty() {
         settings.enabled_widgets.clear();
     }
-    // The schema defaults missing lists to empty. Full snapshots always include
-    // these optional settings, so their empty lists represent explicit clears.
-    let full_snapshot = profile.dock_width_mode.is_some()
-        && profile.dock_width_pixels.is_some()
-        && profile.dock_width_percent.is_some()
-        && profile.theme.is_some()
-        && profile.theme_pack.is_some()
-        && profile.launcher_hotkey.is_some()
-        && profile.dock_hotkey.is_some();
+    // The schema defaults missing lists to empty. A full snapshot always includes
+    // these optional settings, so its empty lists represent explicit clears.
+    let full_snapshot = profile.is_full_snapshot();
     if full_snapshot {
         if profile.installed_widgets.is_empty() {
             settings.installed_widgets.clear();
@@ -2041,6 +2035,53 @@ impl DockState {
                         ));
                     }
                     self.reload_settings_live();
+                }
+            }
+            ContextAction::DeleteProfile { index, name } => {
+                let title = loc::t("ProfileDeleteConfirmTitle");
+                let message = loc::t_fmt("ProfileDeleteConfirmMessage", &[&name]);
+                let confirmed = crate::ui::prompt::confirm_replace(&title, &message);
+                self.reassert_taskbar_hidden_after_modal();
+                if !confirmed {
+                    return;
+                }
+                match self.settings.remove_profile(index, &name) {
+                    // The menu was stale (the profile vanished or was renamed): drop it from
+                    // this dock too instead of keeping a name that no longer exists on disk.
+                    settings::ProfileRemoval::NotFound => self.reload_settings_live(),
+                    removal => {
+                        if let settings::ProfileRemoval::Activate(profile) = &removal {
+                            // The core policy only switched the name; finish with the dock's
+                            // full apply path (hidden apps, extra keys, legacy flags).
+                            apply_dock_profile(&mut self.settings, profile);
+                        }
+                        match self.save_settings_change(&settings::settings_path()) {
+                            Ok(_) => {
+                                self.reload_settings_live();
+                                if self.reload_msg != 0 {
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND_BROADCAST,
+                                            self.reload_msg,
+                                            self.hwnd,
+                                            0,
+                                        );
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                opentaskbar_core::log::error(format!(
+                                    "Could not delete profile: {error}"
+                                ));
+                                let _ = crate::platform::toast::show_info_toast(&loc::t(
+                                    "ProfileDeleteFailed",
+                                ));
+                                // Reload even after a failed save so the menu and the dock
+                                // agree with disk.
+                                self.reload_settings_live();
+                            }
+                        }
+                    }
                 }
             }
             ContextAction::AddStack(folder) => {

@@ -3470,11 +3470,9 @@ impl DcompEngine {
                                 ChipPaintData::Storage(ratios) => ratios.get(letter).copied(),
                                 _ => crate::widgets::chip_storage_ratio(letter),
                             };
-                            let bar_col = match used_ratio {
-                                Some(r) if r >= 0.90 => pal.danger,
-                                Some(r) if r >= 0.75 => pal.warning,
-                                _ => pal.accent,
-                            };
+                            let bar_col = used_ratio.map_or(pal.accent, |ratio| {
+                                crate::widgets::storage_used_tone(&pal, ratio)
+                            });
                             let percent_label = used_ratio.map_or_else(
                                 || "—".to_owned(),
                                 |r| crate::widgets::format_percent((r * 100.0).round() as u32),

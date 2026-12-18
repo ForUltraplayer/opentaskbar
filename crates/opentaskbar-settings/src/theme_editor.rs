@@ -1,4 +1,19 @@
 use crate::*;
+use opentaskbar_design::tokens::picker_to_theme_angle;
+
+/// DIP height of the brush colour-bar track and diameter of its round thumb.
+pub const BRUSH_TRACK_DIP: f32 = 14.0;
+
+/// Top-left offset that keeps a `thumb`-wide handle centred on
+/// `fraction * track` while staying inside `0..=track - thumb`.
+///
+/// The visible thumb, the stop markers and the SV marker share this mapping so
+/// the handle is drawn exactly where the pointer fraction says it is, including
+/// both clamped ends.
+pub fn clamped_thumb_offset(fraction: f64, track: f32, thumb: f32) -> f32 {
+    let travel = (track - thumb).max(0.0);
+    (fraction as f32 * track - thumb * 0.5).clamp(0.0, travel)
+}
 
 /// Maps a cell of the 2D saturation/value field to HSV (x = saturation, y = 1 - value).
 pub fn field_cell_hsv(hue: f64, col: usize, row: usize, cols: usize, rows: usize) -> Hsv {
@@ -36,11 +51,22 @@ pub fn reorder_gradient_stop(
 }
 
 /// Nearest stop index for a normalized position on the gradient strip.
+///
+/// Stop `i` of `len` sits at `i / (len - 1)`, so this is the inverse mapping
+/// used by both the stop markers and the pointer hit-test.
 pub fn gradient_stop_at(position: f64, len: usize) -> usize {
-    ((position * len as f64).round() as usize).min(len.saturating_sub(1))
+    let last = len.saturating_sub(1);
+    if last == 0 {
+        return 0;
+    }
+    ((position.clamp(0.0, 1.0) * last as f64).round() as usize).min(last)
 }
 
 /// Builds the brush currently edited by the picker widgets.
+///
+/// Gradient stops carry their own alpha; the single alpha slider edits the
+/// selected stop, so it is not re-applied uniformly here (that would flatten
+/// per-stop alpha authored by a theme pack).
 pub fn build_brush(
     mode: BrushMode,
     hsv: Hsv,
@@ -55,12 +81,17 @@ pub fn build_brush(
             if list.is_empty() {
                 list.push(hsv.to_rgba(alpha));
             }
-            BrushSpec::Gradient(GradientSpec::new(list, angle)).with_alpha(alpha)
+            BrushSpec::Gradient(GradientSpec::new(list, angle))
         }
     }
 }
 
 /// Serializes a brush into the JSON shape understood by `token_overrides_from_json`.
+///
+/// [`GradientSpec::angle_deg`] is a picker angle (`0° = left→right`,
+/// `90° = top→bottom`) while the persisted theme format uses the theme
+/// convention (`0° = bottom→top`, `90° = left→right`), so the angle is converted
+/// here - the single save boundary - instead of storing the raw picker value.
 pub fn brush_to_json(spec: &BrushSpec) -> Value {
     match spec {
         BrushSpec::Solid(color) => json!(color.hex()),
@@ -70,9 +101,41 @@ pub fn brush_to_json(spec: &BrushSpec) -> Value {
                 .iter()
                 .map(|color| color.hex())
                 .collect::<Vec<_>>(),
-            "angle": gradient.angle_deg,
+            "angle": picker_to_theme_angle(gradient.angle_deg),
         }),
     }
+}
+
+/// Serializes a radial brush into the JSON shape understood by
+/// `token_overrides_from_json`, keeping the radial kind and geometry.
+///
+/// The brush picker edits linear brushes; without this, applying a radial token
+/// would replace it with a solid/linear override. `stops` are the colours the
+/// picker can represent (padded to the two-stop minimum the parser accepts).
+pub fn radial_brush_to_json(
+    gradient: &opentaskbar_design::tokens::RadialGradient,
+    stops: &[opentaskbar_design::tokens::Rgba],
+) -> Value {
+    let mut colors: Vec<String> = stops
+        .iter()
+        .take(MAX_GRADIENT_STOPS)
+        .map(|color| color.hex())
+        .collect();
+    // `parse_brush` rejects fewer than two stops.
+    let fill = colors
+        .first()
+        .cloned()
+        .unwrap_or_else(|| opentaskbar_design::tokens::Rgba::new(0, 0, 0, 0).hex());
+    while colors.len() < 2 {
+        colors.push(fill.clone());
+    }
+    json!({
+        "type": "radial",
+        "stops": colors,
+        "center": [gradient.center.0, gradient.center.1],
+        "origin": [gradient.origin.0, gradient.origin.1],
+        "radius": [gradient.radius.0, gradient.radius.1],
+    })
 }
 
 /// Persists manual token overrides under `extra["ThemeTokens"]` and applies them to the

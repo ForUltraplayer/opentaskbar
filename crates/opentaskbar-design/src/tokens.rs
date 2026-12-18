@@ -500,16 +500,58 @@ pub fn gradient_endpoints(angle_deg: f64) -> ((f64, f64), (f64, f64)) {
     )
 }
 
-#[cfg(test)]
+/// Inverse of [`gradient_endpoints`]: the theme angle of a linear gradient
+/// expressed by its relative start/end points. Degenerate endpoints (no
+/// direction) resolve to `0°`.
+pub fn theme_angle_from_endpoints(start: (f64, f64), end: (f64, f64)) -> f64 {
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return 0.0;
+    }
+    dx.atan2(-dy).to_degrees().rem_euclid(360.0)
+}
+
 /// GPUI brush picker (`0° = left→right`, `90° = top→bottom`) → theme angle.
+///
+/// The picker and the theme render gradients in different conventions; every
+/// save/load boundary must convert through this pair instead of storing the
+/// picker angle as a theme angle (or the other way round).
 pub fn picker_to_theme_angle(angle_deg: f64) -> f64 {
     (angle_deg + 90.0).rem_euclid(360.0)
 }
 
-#[cfg(test)]
 /// Theme angle → GPUI brush picker angle.
 pub fn theme_to_picker_angle(angle_deg: f64) -> f64 {
     (angle_deg - 90.0).rem_euclid(360.0)
+}
+
+/// How much of a brush a token role can actually render.
+///
+/// The theme layer stores complete brushes for every role (solid, linear and
+/// radial gradients); this policy only says what the renderers consume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushSupport {
+    /// The complete stop list and direction reach a gradient-capable renderer.
+    FullGradient,
+    /// Only one representative colour is rendered (`theme::token_rgba`).
+    RepresentativeColor,
+}
+
+/// The single policy for which token roles render full gradients.
+///
+/// `WindowsLogoBrush` is the only role whose complete stop list reaches a
+/// gradient-capable renderer today (the dock's Direct2D Windows logo). Every
+/// other role is consumed as a representative colour by DirectComposition,
+/// GDI or GPUI surfaces, so its gradient renders as its first stop. The theme
+/// layer and the theme packs still carry the full brush for those roles: this
+/// policy must never be used to discard or rewrite authored gradient data.
+pub fn brush_support(key: &str) -> BrushSupport {
+    if key.eq_ignore_ascii_case("WindowsLogoBrush") {
+        BrushSupport::FullGradient
+    } else {
+        BrushSupport::RepresentativeColor
+    }
 }
 
 /// `RadialGradientBrush` (used by `WidgetIsland`) data.
@@ -625,6 +667,19 @@ impl TokenValue {
             }),
             Self::RadialGradient(g) => Self::RadialGradient(g.with_alpha(alpha)),
             other => other,
+        }
+    }
+
+    /// Full stop list of a gradient brush, or `None` for solid/colour values.
+    ///
+    /// Consumers that can draw a gradient must use this (or match on the
+    /// variant) instead of [`crate::theme::token_rgba`], which only returns a
+    /// representative colour.
+    pub fn gradient_stops(&self) -> Option<&[GradientStop]> {
+        match self {
+            Self::Gradient(gradient) => Some(&gradient.stops),
+            Self::RadialGradient(gradient) => Some(&gradient.stops),
+            _ => None,
         }
     }
 }

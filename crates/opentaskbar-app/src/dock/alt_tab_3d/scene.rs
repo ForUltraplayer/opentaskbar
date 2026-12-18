@@ -62,10 +62,14 @@ fn place_icon(node: &VisualNode, x: f32, y: f32, side: f32) {
     );
 }
 
-fn icon(engine: &DcompEngine, window: &RunningWindow) -> Result<IDCompositionSurface> {
+fn icon(
+    engine: &DcompEngine,
+    window: &RunningWindow,
+    palette: &design::Palette,
+) -> Result<IDCompositionSurface> {
     let px = icon_cache::ICON_PX;
     if window.hwnd == 0 {
-        return draw_desktop_icon_surface(engine, px);
+        return draw_desktop_icon_surface(engine, px, palette);
     }
     let cached = icon_cache::lookup_memory_cached(&window.exe_path, px)
         .map(|(width, height, pixels)| RawIcon {
@@ -81,16 +85,39 @@ fn icon(engine: &DcompEngine, window: &RunningWindow) -> Result<IDCompositionSur
     }
 }
 
-fn draw_desktop_icon_surface(engine: &DcompEngine, px: u32) -> Result<IDCompositionSurface> {
+fn draw_desktop_icon_surface(
+    engine: &DcompEngine,
+    px: u32,
+    palette: &design::Palette,
+) -> Result<IDCompositionSurface> {
     engine.draw_surface(px.max(16), px.max(16), |dc, w, h| {
         // SAFETY: brushes live strictly within this D2D draw callback.
         unsafe {
-            let bg =
-                dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(44, 62, 92, 0.92)), None)?;
-            let screen = dc
-                .CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(92, 148, 224, 0.92)), None)?;
+            let bg = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(
+                    palette.elevated.0,
+                    palette.elevated.1,
+                    palette.elevated.2,
+                    0.92,
+                )),
+                None,
+            )?;
+            let screen = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(
+                    palette.accent.0,
+                    palette.accent.1,
+                    palette.accent.2,
+                    0.92,
+                )),
+                None,
+            )?;
             let rim = dc.CreateSolidColorBrush(
-                std::ptr::from_ref(&color_rgba(240, 246, 255, 0.92)),
+                std::ptr::from_ref(&color_rgba(
+                    palette.text_primary.0,
+                    palette.text_primary.1,
+                    palette.text_primary.2,
+                    0.92,
+                )),
                 None,
             )?;
             let pad_x = w * 0.14;
@@ -142,20 +169,41 @@ fn draw_desktop_icon_surface(engine: &DcompEngine, px: u32) -> Result<IDComposit
     })
 }
 
-fn draw_close_button_surface(engine: &DcompEngine, side: f32) -> Result<IDCompositionSurface> {
+fn draw_close_button_surface(
+    engine: &DcompEngine,
+    side: f32,
+    palette: &design::Palette,
+) -> Result<IDCompositionSurface> {
     let s = side.ceil().max(16.0);
     let half = s * 0.5;
     engine.draw_surface(s as u32, s as u32, |dc, _, _| {
         // SAFETY: brushes live strictly within this D2D draw callback.
         unsafe {
-            let bg =
-                dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(18, 22, 32, 0.84)), None)?;
+            let bg = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(
+                    palette.surface.0,
+                    palette.surface.1,
+                    palette.surface.2,
+                    0.84,
+                )),
+                None,
+            )?;
             let rim = dc.CreateSolidColorBrush(
-                std::ptr::from_ref(&color_rgba(255, 255, 255, 0.28)),
+                std::ptr::from_ref(&color_rgba(
+                    palette.text_primary.0,
+                    palette.text_primary.1,
+                    palette.text_primary.2,
+                    0.28,
+                )),
                 None,
             )?;
             let glyph = dc.CreateSolidColorBrush(
-                std::ptr::from_ref(&color_rgba(245, 248, 255, 0.96)),
+                std::ptr::from_ref(&color_rgba(
+                    palette.text_primary.0,
+                    palette.text_primary.1,
+                    palette.text_primary.2,
+                    0.96,
+                )),
                 None,
             )?;
             let circle = D2D1_ELLIPSE {
@@ -340,6 +388,7 @@ fn draw_radial_ring(
     r_inner: f32,
     r_outer: f32,
     slices: usize,
+    palette: &design::Palette,
 ) -> Result<IDCompositionSurface> {
     let half = size * 0.5;
     let slices = slices.max(1);
@@ -352,15 +401,30 @@ fn draw_radial_ring(
                 let r_mid = (r_inner + r_outer) * 0.5;
                 let stroke_w = (r_outer - r_inner).max(2.0);
                 let ring_brush = dc.CreateSolidColorBrush(
-                    std::ptr::from_ref(&color_rgba(22, 27, 38, 0.86)),
+                    std::ptr::from_ref(&color_rgba(
+                        palette.elevated.0,
+                        palette.elevated.1,
+                        palette.elevated.2,
+                        0.86,
+                    )),
                     None,
                 )?;
                 let border_brush = dc.CreateSolidColorBrush(
-                    std::ptr::from_ref(&color_rgba(255, 255, 255, 0.24)),
+                    std::ptr::from_ref(&color_rgba(
+                        palette.text_primary.0,
+                        palette.text_primary.1,
+                        palette.text_primary.2,
+                        0.24,
+                    )),
                     None,
                 )?;
                 let divider_brush = dc.CreateSolidColorBrush(
-                    std::ptr::from_ref(&color_rgba(255, 255, 255, 0.14)),
+                    std::ptr::from_ref(&color_rgba(
+                        palette.text_primary.0,
+                        palette.text_primary.1,
+                        palette.text_primary.2,
+                        0.14,
+                    )),
                     None,
                 )?;
                 let mid_ellipse = D2D1_ELLIPSE {
@@ -492,16 +556,32 @@ fn draw_radial_wedge(
     )
 }
 
-fn draw_radial_hub_bg(engine: &DcompEngine, r_inner: f32) -> Result<IDCompositionSurface> {
+fn draw_radial_hub_bg(
+    engine: &DcompEngine,
+    r_inner: f32,
+    palette: &design::Palette,
+) -> Result<IDCompositionSurface> {
     let side = (r_inner * 2.0 + 4.0).ceil().max(8.0);
     let half = side * 0.5;
     engine.draw_surface(side as u32, side as u32, |dc, _, _| {
         // SAFETY: brushes are local to this draw callback.
         unsafe {
-            let fill =
-                dc.CreateSolidColorBrush(std::ptr::from_ref(&color_rgba(16, 20, 30, 0.94)), None)?;
+            let fill = dc.CreateSolidColorBrush(
+                std::ptr::from_ref(&color_rgba(
+                    palette.surface.0,
+                    palette.surface.1,
+                    palette.surface.2,
+                    0.94,
+                )),
+                None,
+            )?;
             let rim = dc.CreateSolidColorBrush(
-                std::ptr::from_ref(&color_rgba(255, 255, 255, 0.22)),
+                std::ptr::from_ref(&color_rgba(
+                    palette.text_primary.0,
+                    palette.text_primary.1,
+                    palette.text_primary.2,
+                    0.22,
+                )),
                 None,
             )?;
             let ellipse = D2D1_ELLIPSE {
@@ -795,7 +875,7 @@ impl Scene {
         };
         let close_btn_surface = if style.uses_live_capture() {
             let (_, _, side, _) = l.close_button_rect();
-            Some(draw_close_button_surface(&engine, side)?)
+            Some(draw_close_button_surface(&engine, side, &palette)?)
         } else {
             None
         };
@@ -816,7 +896,7 @@ impl Scene {
         let mut closable = Vec::with_capacity(windows.len());
         let mut keys = Vec::with_capacity(windows.len());
         for window in windows {
-            icons.push(icon(&engine, window)?);
+            icons.push(icon(&engine, window, &palette)?);
             titles.push(window.title.clone());
             closable.push(window.hwnd != 0);
             keys.push(PreviewKey::new(window.hwnd, window.pid));
@@ -942,7 +1022,8 @@ impl Scene {
         } else if style == AltTabStyle::RadialWheel && !windows.is_empty() {
             let (cx, cy, r_inner, r_outer, slices) = l.radial_metrics(windows.len(), 0);
             let wheel_size = (r_outer * 2.0 + 16.0 * l.dpi).ceil();
-            let ring_surf = draw_radial_ring(&engine, wheel_size, r_inner, r_outer, slices)?;
+            let ring_surf =
+                draw_radial_ring(&engine, wheel_size, r_inner, r_outer, slices, &palette)?;
             let ring = child(&engine, &engine.root, Some(&ring_surf))?;
             ring.set_transform(
                 1.0,
@@ -953,7 +1034,7 @@ impl Scene {
             let wedge_surf =
                 draw_radial_wedge(&engine, wheel_size, r_inner, r_outer, slices, accent)?;
             let wedge = child(&engine, &engine.root, Some(&wedge_surf))?;
-            let hub_bg_surf = draw_radial_hub_bg(&engine, r_inner)?;
+            let hub_bg_surf = draw_radial_hub_bg(&engine, r_inner, &palette)?;
             let hub_side = (r_inner * 2.0 + 4.0).ceil();
             child(&engine, &engine.root, Some(&hub_bg_surf))?.set_transform(
                 1.0,
@@ -1517,7 +1598,14 @@ impl Scene {
                 .radial_state
                 .as_ref()
                 .map_or((r_outer * 2.0 + 16.0 * l.dpi).ceil(), |st| st.wheel_size);
-            let ring_surf = draw_radial_ring(&self.engine, wheel_size, r_inner, r_outer, slices)?;
+            let ring_surf = draw_radial_ring(
+                &self.engine,
+                wheel_size,
+                r_inner,
+                r_outer,
+                slices,
+                &self.palette,
+            )?;
             let wedge_surf = draw_radial_wedge(
                 &self.engine,
                 wheel_size,

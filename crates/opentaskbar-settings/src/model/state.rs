@@ -1626,6 +1626,14 @@ impl SettingsView {
                 self.brush_selected_stop = selected;
                 self.brush_hex = hsv.to_rgba(alpha).hex();
             }
+            // The snapshot does not carry the mode or the angle; re-reading the
+            // authoritative token restores both on cancel (and reflects the
+            // saved value after Apply). Non-token targets have no gradient
+            // editor, so their mode/angle never change while the card is open.
+            if self.brush_picker_target == BrushPickerTarget::ThemeToken {
+                let value = ThemeManager::resolve(&self.token_name);
+                self.load_brush_token(value.as_ref());
+            }
             self.brush_picker_open = false;
             self.brush_modal_offset = (0.0, 0.0);
             self.brush_drag_origin = None;

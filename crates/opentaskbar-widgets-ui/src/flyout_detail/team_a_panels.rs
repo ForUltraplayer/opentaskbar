@@ -699,9 +699,25 @@ pub fn apply_storage_click(state: &mut StorageFlyoutState, id: u32) -> StorageEf
     }
 }
 
+/// Utilization tone for a storage capacity bar, shared by the Storage flyout
+/// and the dock storage chip. Thresholds match the established dock policy:
+/// 90% and above is critical (`danger`), 75% and above is a warning, otherwise
+/// the theme accent. Reclaimable space and genuine success states keep their
+/// own semantic tones instead of being folded into this scale.
+pub fn storage_used_tone(pal: &opentaskbar_design::Palette, used_ratio: f32) -> Rgb {
+    if used_ratio >= 0.90 {
+        pal.danger
+    } else if used_ratio >= 0.75 {
+        pal.warning
+    } else {
+        pal.accent
+    }
+}
+
 /// Builds the Storage / Disk Cleanup (`#storage`) `FlyoutSpec` for any phase.
 pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> FlyoutSpec {
     let tones = gallery_tones(is_dark);
+    let pal = opentaskbar_design::active_palette(is_dark);
     let mut blocks = vec![FlyoutBlock::PanelHeader {
         glyph: 0xE7B8,
         glyph_color: tones.mint,
@@ -725,6 +741,10 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
             let denom = total_gb.max(1.0);
             let used_ratio = ((used_gb - reclaim_gb).max(0.0) / denom) as f32;
             let reclaimable_ratio = (reclaim_gb / denom) as f32;
+            // Utilization drives the shared tone resolver exactly like the dock
+            // chip: reclaimable space is painted as its own segment, not
+            // subtracted from how full the drive is.
+            let utilization = (used_ratio + reclaimable_ratio).clamp(0.0, 1.0);
             blocks.push(FlyoutBlock::DriveCapacity {
                 id: Some(STORAGE_DRIVE_BASE + idx as u32),
                 letter: format!("{letter}:"),
@@ -732,7 +752,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                 free_text: loc::t_fmt("StorageFreeSpace", &[&format_storage_gb(free_gb)]),
                 used_ratio,
                 reclaimable_ratio,
-                used_tone: tones.mint,
+                used_tone: storage_used_tone(&pal, utilization),
                 reclaimable_tone: tones.amber,
                 used_total_text: format!(
                     "{} / {}",

@@ -133,7 +133,7 @@ impl FlyoutState<'_> {
         let border_col = d2d_rgba(pal.border_rgb, if is_dark { 0.85 } else { 1.0 });
         let subtle_border = d2d_rgba(pal.border_rgb, if is_dark { 0.55 } else { 0.85 });
         let accent = d2d_rgba(pal.widget_accent, 1.0);
-        let accent_blue = d2d_rgba(pal.widget_blue, 1.0);
+        let interaction_accent = d2d_rgba(pal.accent, 1.0);
         let sel_fill = d2d_rgba(pal.selected_fill, 1.0);
         let sel_stroke = d2d_rgba(pal.selected_stroke, 1.0);
         let sel_fg = d2d_rgba(pal.selected_fg, 1.0);
@@ -151,14 +151,14 @@ impl FlyoutState<'_> {
         } else if is_dark {
             sel_fill
         } else {
-            accent_blue
+            interaction_accent
         };
         let primary_stroke = if themed {
             d2d_rgba(pal.accent, 1.0)
         } else if is_dark {
             sel_stroke
         } else {
-            accent_blue
+            interaction_accent
         };
         let primary_fg = if is_dark {
             d2d_rgba(pal.text_primary, 1.0)
@@ -962,7 +962,7 @@ impl FlyoutState<'_> {
                         );
                         y += nav_h + s(8.0);
 
-                        let sel_tint = d2d_rgba(pal.widget_blue, if is_dark { 0.16 } else { 0.12 });
+                        let sel_tint = d2d_rgba(pal.accent, if is_dark { 0.16 } else { 0.12 });
                         let amber_dot = d2d_rgba(pal.warning, 1.0);
 
                         match view {
@@ -1029,7 +1029,7 @@ impl FlyoutState<'_> {
                                             b,
                                             cell_r,
                                             sel_tint,
-                                            accent_blue,
+                                            interaction_accent,
                                             1.2,
                                         );
                                     } else if is_hov {
@@ -1063,7 +1063,11 @@ impl FlyoutState<'_> {
                                     let dot_y = b - sf(3.8);
                                     let dot_r = sf(1.8);
                                     let cx = (l + r) / 2.0;
-                                    let note_col = if is_today { primary_fg } else { accent_blue };
+                                    let note_col = if is_today {
+                                        primary_fg
+                                    } else {
+                                        interaction_accent
+                                    };
                                     let has_ics = ics_cells & (1 << cell) != 0;
                                     let rem_col = if is_today && !has_note {
                                         primary_fg
@@ -1141,7 +1145,7 @@ impl FlyoutState<'_> {
                                             b,
                                             tile_r,
                                             sel_tint,
-                                            accent_blue,
+                                            interaction_accent,
                                             1.2,
                                         );
                                     } else if is_hov {
@@ -1279,7 +1283,7 @@ impl FlyoutState<'_> {
                                 yf + row_hf * 0.5,
                                 *ratio,
                                 dpi,
-                                accent_blue,
+                                interaction_accent,
                                 track_col,
                             );
                             d2d.draw_text(
@@ -1380,7 +1384,7 @@ impl FlyoutState<'_> {
                                 dev_glyph,
                                 d2d_rect(pad_f, mute_t, pad_f + mute_sz, mute_t + mute_sz),
                                 sf(18.0),
-                                if *muted { muted_fg } else { accent_blue },
+                                if *muted { muted_fg } else { interaction_accent },
                             );
                             if *muted {
                                 let inset = sf(3.0);
@@ -1412,7 +1416,7 @@ impl FlyoutState<'_> {
                                 row_t + row_h * 0.5,
                                 *ratio,
                                 dpi,
-                                accent_blue,
+                                interaction_accent,
                                 track_col,
                             );
                             let out_l = pad_f + content_wf - sf(AUDIO_OUTPUT_W_DIPS);
@@ -1667,7 +1671,7 @@ impl FlyoutState<'_> {
                                     cx,
                                     top + tile_hf - sf(5.0),
                                     sf(2.0),
-                                    d2d_rgba(pal.widget_blue, 1.0),
+                                    d2d_rgba(pal.accent, 1.0),
                                 );
                             }
                         }
@@ -2536,7 +2540,7 @@ impl FlyoutState<'_> {
                             let wl = left + sf(10.0);
                             let wt = top + (tile_hf - well) * 0.5;
                             let well_bg = if *active {
-                                d2d_rgba(pal.widget_blue, if is_dark { 0.24 } else { 0.16 })
+                                d2d_rgba(pal.accent, if is_dark { 0.24 } else { 0.16 })
                             } else {
                                 d2d_rgba(pal.text_secondary, if is_dark { 0.12 } else { 0.10 })
                             };
@@ -3249,7 +3253,9 @@ impl FlyoutState<'_> {
                                     bat_l + fill_w,
                                     bar_t + bar_h,
                                     bar_h * 0.5,
-                                    accent_blue,
+                                    // Battery level is status data, not an
+                                    // interaction accent.
+                                    d2d_rgba(pal.widget_blue, 1.0),
                                 );
                             }
                         }
@@ -3459,7 +3465,11 @@ impl FlyoutState<'_> {
                         );
                         let slider_l = pad_f + sf(28.0);
                         let slider_w = (pad_f + content_wf - slider_l).max(sf(40.0));
-                        let fill_c = if *enabled { accent_blue } else { muted_fg };
+                        let fill_c = if *enabled {
+                            interaction_accent
+                        } else {
+                            muted_fg
+                        };
                         draw_panel_slider(
                             d2d,
                             slider_l,
@@ -4843,7 +4853,7 @@ impl FlyoutState<'_> {
                                 zone_top + sf(61.0),
                             ),
                             sf(28.0),
-                            accent_blue,
+                            interaction_accent,
                         );
                         d2d.draw_text(
                             label,
@@ -5736,7 +5746,7 @@ impl FlyoutState<'_> {
                                         left + col_wf - sf(2.0),
                                         yf + card_hf,
                                         sf(1.0),
-                                        accent_blue,
+                                        interaction_accent,
                                     );
                                 }
                                 d2d.draw_text(
@@ -6440,7 +6450,7 @@ impl FlyoutState<'_> {
                         let box_h = total_h - s(6.0);
                         let box_hf = box_h as f32;
                         let (glyph, tint) = match kind {
-                            FlyoutStateKind::Loading => ('\u{E895}', pal.widget_blue),
+                            FlyoutStateKind::Loading => ('\u{E895}', pal.accent),
                             FlyoutStateKind::Empty => ('\u{E946}', pal.text_secondary),
                             FlyoutStateKind::Stale => ('\u{E7BA}', pal.warning),
                             FlyoutStateKind::Error => ('\u{EA39}', pal.danger),
@@ -6615,7 +6625,9 @@ impl FlyoutState<'_> {
                                         sf(9.5),
                                         DWRITE_FONT_WEIGHT_MEDIUM,
                                         TextAlign::Center,
-                                        accent_blue,
+                                        // Precipitation is a data readout, not
+                                        // an interaction accent.
+                                        d2d_rgba(pal.widget_blue, 1.0),
                                         true,
                                     );
                                 }

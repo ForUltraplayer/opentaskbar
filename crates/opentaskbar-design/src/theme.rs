@@ -531,8 +531,10 @@ pub fn clamp_opacity(opacity: f64) -> f64 {
 /// not average stops, interpolate at a position, or blend alpha. That is a
 /// documented, lossy fallback for consumers that can only draw one solid colour
 /// (DirectComposition/GDI colour tuples). Gradient-capable renderers must
-/// consume the full [`TokenValue`] instead of calling this helper, and the
-/// theme editor should not offer gradient brushes for solid-only roles.
+/// consume the full [`TokenValue`] instead of calling this helper (see
+/// [`TokenValue::gradient_stops`]), and the theme editor should not discard
+/// stops it cannot preview. [`super::tokens::brush_support`] is the per-role
+/// policy for which consumers render a full gradient.
 ///
 /// # Transparency policy
 ///
@@ -543,8 +545,24 @@ pub fn clamp_opacity(opacity: f64) -> f64 {
 pub fn token_rgba(value: &TokenValue) -> Option<Rgba> {
     match value {
         TokenValue::Solid(color) | TokenValue::Color(color) => Some(*color),
-        TokenValue::Gradient(gradient) => gradient.stops.first().map(|stop| stop.color),
-        TokenValue::RadialGradient(gradient) => gradient.stops.first().map(|stop| stop.color),
+        other => other.gradient_stops()?.first().map(|stop| stop.color),
+    }
+}
+
+/// Direction of a linear-gradient token in the theme angle convention
+/// (`0° = bottom→top`, `90° = left→right`), or `None` for solid colours and
+/// radial gradients.
+///
+/// The brush picker displays angles in its own convention
+/// (`0° = left→right`, `90° = top→bottom`); convert with
+/// [`super::tokens::theme_to_picker_angle`] when loading a token into it and
+/// [`super::tokens::picker_to_theme_angle`] when saving.
+pub fn token_gradient_angle(value: &TokenValue) -> Option<f64> {
+    match value {
+        TokenValue::Gradient(gradient) => Some(super::tokens::theme_angle_from_endpoints(
+            gradient.start,
+            gradient.end,
+        )),
         _ => None,
     }
 }
