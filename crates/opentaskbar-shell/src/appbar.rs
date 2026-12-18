@@ -408,6 +408,7 @@ pub fn set_position(
             "AppBarQueryPosFailed",
             &[("reason", reason.to_owned()), ("edge", edge.to_string())],
         );
+        return None;
     }
     if pin_edge {
         data.rc = pin_rect_to_edge(data.rc, edge, requested);
@@ -436,6 +437,7 @@ pub fn set_position_bottom_exact(hwnd: usize, requested: RECT, reason: &str) -> 
                 ("edge", ABE_BOTTOM.to_string()),
             ],
         );
+        return None;
     }
     let bottom = data.rc.bottom.min(requested.bottom);
     data.rc = bottom_delta_rect(data.rc, requested).unwrap_or(RECT {

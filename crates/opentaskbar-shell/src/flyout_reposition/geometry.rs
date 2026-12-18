@@ -21,6 +21,14 @@ fn edge_band(dpi: u32) -> i32 {
     scale_px(96, dpi)
 }
 
+/// Distance from a work-area edge to the anchor interval. Dock buttons can
+/// lie outside the work area because the dock itself reserves that space.
+fn edge_distance(edge: i32, start: i32, end: i32) -> i64 {
+    (i64::from(start) - i64::from(edge))
+        .max(i64::from(edge) - i64::from(end))
+        .max(0)
+}
+
 /// Edge implied by the anchor geometry when the configured edge disagrees.
 ///
 /// The worker's `edge` comes from the settings file while the anchor comes from
@@ -34,13 +42,13 @@ pub fn edge_implied_by_anchor(anchor: Anchor, work: Anchor, dpi: u32) -> DockEdg
     let band = edge_band(dpi);
     let center_x = i32::midpoint(anchor.left, anchor.right);
     let nearest = [
-        (work.bottom.saturating_sub(anchor.bottom), 0u8),
-        (anchor.left.saturating_sub(work.left), 1),
-        (work.right.saturating_sub(anchor.right), 2),
-        (anchor.top.saturating_sub(work.top), 3),
+        (edge_distance(work.bottom, anchor.top, anchor.bottom), 0u8),
+        (edge_distance(work.left, anchor.left, anchor.right), 1),
+        (edge_distance(work.right, anchor.left, anchor.right), 2),
+        (edge_distance(work.top, anchor.top, anchor.bottom), 3),
     ]
     .into_iter()
-    .filter(|(distance, _)| *distance <= band)
+    .filter(|(distance, _)| *distance <= i64::from(band))
     .min_by_key(|(distance, side)| (*distance, *side))
     .map(|(_, side)| side);
     match nearest {
@@ -70,14 +78,16 @@ pub fn edge_implied_by_anchor(anchor: Anchor, work: Anchor, dpi: u32) -> DockEdg
 #[must_use]
 pub fn anchor_fits_edge(edge: DockEdge, anchor: Anchor, work: Anchor, dpi: u32) -> bool {
     let distance = match edge {
-        DockEdge::Bottom | DockEdge::Unknown => work
-            .bottom
-            .saturating_sub(anchor.bottom)
-            .min(anchor.top.saturating_sub(work.top)),
-        DockEdge::Left => anchor.left.saturating_sub(work.left),
-        DockEdge::Right => work.right.saturating_sub(anchor.right),
+        DockEdge::Bottom | DockEdge::Unknown => edge_distance(
+            work.bottom,
+            anchor.top,
+            anchor.bottom,
+        )
+        .min(edge_distance(work.top, anchor.top, anchor.bottom)),
+        DockEdge::Left => edge_distance(work.left, anchor.left, anchor.right),
+        DockEdge::Right => edge_distance(work.right, anchor.left, anchor.right),
     };
-    distance <= edge_band(dpi)
+    distance <= i64::from(edge_band(dpi))
 }
 
 fn scale_px(dips: i32, dpi: u32) -> i32 {

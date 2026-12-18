@@ -383,9 +383,9 @@ fn monitor_work_area(anchor: Anchor) -> Option<(HMONITOR, Anchor)> {
     }
 }
 
-/// The dock and the Start host may have different DPIs. The button is a
-/// physical screen rect, so resolve both values from its own monitor.
-pub(crate) fn start_display(anchor: Anchor) -> Option<(Anchor, u32)> {
+/// Resolve the work area and Windows DPI from the physical anchor, even when
+/// the native host still lives on another monitor.
+pub(crate) fn anchor_display(anchor: Anchor) -> Option<(Anchor, u32)> {
     let (monitor, work) = monitor_work_area(anchor)?;
     let (mut x, mut y) = (0, 0);
     // SAFETY: monitor comes from MonitorFromRect and both outputs are writable.

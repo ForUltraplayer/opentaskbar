@@ -24,9 +24,10 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::discovery::{
-    apply_position, find_control_center_window, find_search_windows, find_start_window,
-    is_core_window, is_valid_host_hwnd, is_valid_hwnd, is_window_live, largest_window, rect_area,
-    start_display, window_belongs_to, window_pid, window_rect, window_region, work_area,
+    anchor_display, apply_position, find_control_center_window, find_search_windows,
+    find_start_window, is_core_window, is_valid_host_hwnd, is_valid_hwnd, is_window_live,
+    largest_window, rect_area, window_belongs_to, window_pid, window_rect, window_region,
+    work_area,
 };
 use super::geometry::{
     anchor_fits_edge, compute_flyout_target, compute_search_target, edge_implied_by_anchor,
@@ -151,15 +152,12 @@ fn run_reposition_queue(kind: FlyoutKind) {
             writer_token,
         } = request;
         let configured_edge = load_from(&settings_path()).edge;
-        let (work, dpi) = if kind == FlyoutKind::Start {
-            let Some(display) = start_display(anchor) else {
+        let Some((work, dpi)) = anchor_display(anchor) else {
+            if kind == FlyoutKind::Start {
                 let _pending = PendingGuard(token);
-                log::result("StartAnchor", "display-unavailable", false, false, &[]);
-                continue;
-            };
-            display
-        } else {
-            (work_area(anchor), dpi_for(hwnd_hint))
+            }
+            log::result(kind.label(), "display-unavailable", false, false, &[]);
+            continue;
         };
         let edge = consistent_edge(configured_edge, anchor, work, dpi);
         log::info(format!(
@@ -235,21 +233,13 @@ fn journal_original(
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     let (left, top) = if canvas {
-        moved_canvas_origin(hwnd, pid).unwrap_or_else(|| canvas_resting_origin(rect))
+        moved_canvas_origin(hwnd, pid).unwrap_or((rect.left, rect.top))
     } else {
         (rect.left, rect.top)
     };
     flyout_writer::remember(hwnd, pid, left, top, width, height);
     Some((left, top))
 }
-/// The Start canvas rests at the work-area origin of the monitor Windows opened
-/// it on, which is the primary monitor even when Start was requested from a
-/// dock on another monitor.
-fn canvas_resting_origin(host: RECT) -> Position {
-    let work = host_work_area(host);
-    (work.left, work.top)
-}
-
 fn host_work_area(host: RECT) -> Anchor {
     work_area(Anchor {
         left: host.left,
@@ -796,18 +786,26 @@ fn cached_canvas_target(
     allow_cloaked: bool,
 ) -> Option<(CachedCanvasPanel, Position)> {
     let entry = (*CLEAN_CANVAS_PANEL.lock().ok()?)?;
-    if entry.geometry.work != work
-        || window_pid(entry.hwnd) != entry.pid
-        || (!allow_cloaked && !is_valid_hwnd(entry.hwnd))
-    {
+    if window_pid(entry.hwnd) != entry.pid || (!allow_cloaked && !is_valid_hwnd(entry.hwnd)) {
         return None;
     }
     let host = window_rect(entry.hwnd)?;
-    let (current_work, dpi) = start_display(anchor)?;
-    let geometry = CanvasGeometry::read(entry.hwnd, host, current_work, dpi);
+    let (current_work, dpi) = anchor_display(anchor)?;
+    // A translated work area can reuse a measured panel only when its size
+    // and DPI match. The live placement pass still verifies the result.
+    if current_work.width() != entry.geometry.work.width()
+        || current_work.height() != entry.geometry.work.height()
+        || dpi != entry.geometry.dpi
+    {
+        return None;
+    }
+    let geometry = CanvasGeometry::read(entry.hwnd, host, entry.geometry.work, dpi);
     let source = host_work_area(host);
-    let original = moved_canvas_origin(entry.hwnd, entry.pid).unwrap_or((source.left, source.top));
-    if entry.original != original || !fast_canvas_eligible(is_start_canvas(host, source)) {
+    let moved = moved_canvas_origin(entry.hwnd, entry.pid);
+    let original = moved.unwrap_or((host.left, host.top));
+    if entry.original != original
+        || !fast_canvas_eligible(moved.is_some() || is_start_canvas(host, source))
+    {
         return None;
     }
     let placement = StartPlacement {
@@ -845,7 +843,7 @@ pub fn apply_cached_start_canvas(anchor: Anchor) -> bool {
     if !is_enabled() || !anchor.is_valid() {
         return false;
     }
-    let Some((work, dpi)) = start_display(anchor) else {
+    let Some((work, dpi)) = anchor_display(anchor) else {
         return false;
     };
     let configured_edge = load_from(&settings_path()).edge;
@@ -1000,7 +998,7 @@ fn read_start_sample(
     placement: StartPlacement,
     automation: Option<&IUIAutomation>,
 ) -> Result<StartSample, &'static str> {
-    let (work, dpi) = start_display(placement.anchor).ok_or("display-unavailable")?;
+    let (work, dpi) = anchor_display(placement.anchor).ok_or("display-unavailable")?;
     let (panel, source) = if !placement.canvas {
         (
             LockedCanvasPanel::from_host_and_panel(host, host),
@@ -1413,7 +1411,9 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
     if !is_enabled() || !anchor.is_valid() {
         return false;
     }
-    let work = work_area(anchor);
+    let Some((work, dpi)) = anchor_display(anchor) else {
+        return false;
+    };
     let Some(entry) = CACHED_SEARCH_WINDOW.lock().ok().and_then(|slot| *slot) else {
         return false;
     };
@@ -1434,7 +1434,6 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
     if !search_rect_is_panel(width, height, work.width()) {
         return false;
     }
-    let dpi = dpi_for(entry.hwnd);
     if dpi != entry.dpi {
         return false;
     }
@@ -1455,6 +1454,9 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
 /// rect, re-assert across settle frames. Search uses its own generation, so it
 /// never cancels a Start worker running at the same time.
 fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, work: Anchor) {
+    let Some((_, dpi)) = anchor_display(anchor) else {
+        return;
+    };
     let mut stability = SearchStability::default();
     for _ in 0..SEARCH_ATTEMPTS {
         thread::sleep(Duration::from_millis(SEARCH_DELAY_MS));
@@ -1481,7 +1483,6 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
             window_pid(hwnd),
             false,
         );
-        let dpi = dpi_for(hwnd);
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         let (x, y) =
@@ -1609,13 +1610,15 @@ fn monitor_search_while_open(
         let Some(rect) = window_rect(hwnd) else {
             continue;
         };
-        let work = work_area(anchor);
+        let Some((work, dpi)) = anchor_display(anchor) else {
+            return;
+        };
         if let Some(target) = search_monitor_action(
             (rect.left, rect.top, rect.right, rect.bottom),
             anchor,
             work,
             edge,
-            dpi_for(hwnd),
+            dpi,
         ) {
             if cancelled(FlyoutKind::Search, token, writer_token)
                 || !is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES)
@@ -1650,6 +1653,9 @@ fn control_center_worker(
     writer_token: u64,
     work: Anchor,
 ) {
+    let Some((_, dpi)) = anchor_display(anchor) else {
+        return;
+    };
     for _ in 0..CONTROL_CENTER_ATTEMPTS {
         thread::sleep(Duration::from_millis(CONTROL_CENTER_DELAY_MS));
         if cancelled(FlyoutKind::ControlCenter, token, writer_token) {
@@ -1674,7 +1680,6 @@ fn control_center_worker(
             window_pid(hwnd),
             false,
         );
-        let dpi = dpi_for(hwnd);
         let (x, y) = compute_flyout_target(
             FlyoutKind::ControlCenter,
             anchor,
