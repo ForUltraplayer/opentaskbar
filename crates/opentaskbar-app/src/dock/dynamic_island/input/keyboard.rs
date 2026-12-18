@@ -400,14 +400,15 @@ pub unsafe extern "system" fn island_wnd_proc(
                 state.set_input_passthrough(true);
                 return HTTRANSPARENT as LRESULT;
             }
-            if state.settings.dynamic_island_style() == DynamicIslandStyle::Floating {
-                let x = loword_i16(lparam) as i32;
-                let y = hiword_i16(lparam) as i32;
-                let visible = state.visible_island_rect();
-                if x < visible.left || x >= visible.right || y < visible.top || y >= visible.bottom
-                {
-                    return HTTRANSPARENT as LRESULT;
-                }
+            // Only the visible capsule takes input. The HWND also covers the
+            // Floating shadow margin and, while auto-hiding, the strip the
+            // content already slid out of; claiming those would swallow clicks
+            // meant for the app underneath.
+            let x = loword_i16(lparam) as i32;
+            let y = hiword_i16(lparam) as i32;
+            let visible = state.visible_island_rect();
+            if x < visible.left || x >= visible.right || y < visible.top || y >= visible.bottom {
+                return HTTRANSPARENT as LRESULT;
             }
             HTCLIENT as LRESULT
         }

@@ -2584,6 +2584,19 @@ impl DockState {
         if self.hwnd == 0 {
             return true;
         }
+        // The cached hover flag can outlive a mouse-leave that never arrived
+        // (pointer moved to another window, a flyout took input over, capture
+        // changed). While it stays set the whole headroom keeps the window
+        // region and, because `HTTRANSPARENT` does not forward clicks to other
+        // processes, the next click there is lost. Validate it against the
+        // live cursor instead of trusting the cache.
+        if self.pointer_over_content && !self.cursor_is_over_window() {
+            self.pointer_over_content = false;
+            // Bounded to the rare missed-leave transition, never per frame.
+            opentaskbar_core::log::debug(
+                "Dock input region: cleared a stale pointer-over-content flag outside the window.",
+            );
+        }
         let busy = self.edit.active()
             || self.pointer_over_content
             || self.drag.is_some()
@@ -2635,6 +2648,27 @@ impl DockState {
         }
         self.input_band = band;
         true
+    }
+
+    /// Whether the physical cursor is inside this window's screen rect. A
+    /// failed probe keeps the cached hover state rather than disabling the
+    /// headroom the magnified icons need.
+    fn cursor_is_over_window(&self) -> bool {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+        let mut point = POINT::default();
+        let mut rect = RECT::default();
+        // SAFETY: both calls only read the cursor/window state into local values.
+        if self.hwnd == 0
+            || unsafe {
+                GetCursorPos(&raw mut point) == 0
+                    || GetWindowRect(self.hwnd as HWND, &raw mut rect) == 0
+            }
+        {
+            return true;
+        }
+        point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
     }
 }
 

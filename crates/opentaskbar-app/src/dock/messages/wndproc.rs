@@ -1482,6 +1482,9 @@ unsafe extern "system" fn dock_wnd_proc(
             state.note_external_foreground();
             state.check_edit_focus();
             state.reconcile_pointer_after_interaction();
+            // A missed mouse-leave must not leave the full headroom region in
+            // place: this cheap validation runs on the existing poll timer.
+            state.sync_input_region();
             let slots_changed = state.sync_slots(true);
             let tray_changed = state.sync_live_tray_icons();
             state.request_tray_refresh_if_stale(Instant::now());
