@@ -72,6 +72,9 @@ fn analytics_date_label(raw: &str) -> String {
 /// palette so theme packs, editor overrides and the Windows accent reach them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GalleryTones {
+    /// Interaction/selection accent for primary buttons and active controls.
+    pub accent: Rgb,
+    /// Decorative and chart-series blue; never use it for interaction states.
     pub blue: Rgb,
     pub mint: Rgb,
     pub amber: Rgb,
@@ -81,6 +84,7 @@ pub(crate) struct GalleryTones {
 pub(crate) fn gallery_tones(is_dark: bool) -> GalleryTones {
     let pal = opentaskbar_design::active_palette(is_dark);
     GalleryTones {
+        accent: pal.accent,
         blue: pal.widget_blue,
         mint: pal.success,
         amber: pal.warning,
@@ -1445,7 +1449,8 @@ impl WidgetRuntime {
         let elapsed_total_cs =
             self.stopwatch_secs.saturating_mul(100) + u64::from(self.stopwatch_cs);
         let has_elapsed = elapsed_total_cs > 0;
-        let blue = gallery_tones(is_dark).blue;
+        let tones = gallery_tones(is_dark);
+        let blue = tones.blue;
         let decimal = locale_decimal_sep();
         let whole = format_mm_secs(self.stopwatch_secs);
         let fraction = format!("{decimal}{:02}", self.stopwatch_cs);
@@ -1474,7 +1479,7 @@ impl WidgetRuntime {
                 accent: blue,
             },
             FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(1, toggle_label, true).with_accent(blue),
+                FlyoutButton::new(1, toggle_label, true).with_accent(tones.accent),
                 FlyoutButton::new(3, loc::t("StopwatchLap"), false)
                     .with_disabled(!self.stopwatch_running),
                 FlyoutButton::new(2, loc::t("Reset"), false)
@@ -1554,7 +1559,8 @@ impl WidgetRuntime {
         } else {
             0.0
         };
-        let blue = gallery_tones(is_dark).blue;
+        let tones = gallery_tones(is_dark);
+        let blue = tones.blue;
         let mins = (self.countdown_total_secs / 60).max(1);
         let finished = self.countdown_remaining_secs == 0 && !self.countdown_running;
         let paused = !self.countdown_running
@@ -1610,7 +1616,7 @@ impl WidgetRuntime {
                 },
                 FlyoutBlock::ButtonBar(vec![
                     FlyoutButton::new(1, start_label, true)
-                        .with_accent(blue)
+                        .with_accent(tones.accent)
                         .with_disabled(finished || self.countdown_duration_invalid),
                     FlyoutButton::new(2, loc::t("Reset"), false),
                 ]),

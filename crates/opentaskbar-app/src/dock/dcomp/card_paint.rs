@@ -96,7 +96,7 @@ impl Ink<'_> {
             if let Some(result) = converter_result_rect(layout) {
                 let bar = (viewport.0, result.1 - 4.0, viewport.2, result.3 + 4.0);
                 // Drawn first, so the amount and unit buttons sit on it.
-                self.fill(bar, 10.0, self.neutral(), 0.05)?;
+                self.fill(bar, 10.0, self.theme_ink(), 0.05)?;
                 let arrow = (result.0, result.1, result.0 + 16.0, result.3);
                 self.text("\u{2192}", 13.0, false, 1, arrow, muted, 0.92)?;
                 let value = (arrow.2 + 2.0, result.1, result.2 - 8.0, result.3);
@@ -117,7 +117,7 @@ impl Ink<'_> {
         let mid = (row.0 + row.2) * 0.5;
         let text_left = badge.2 + 10.0;
         unsafe {
-            self.fill(badge, 14.0, self.neutral(), 0.07)?;
+            self.fill(badge, 14.0, self.theme_ink(), 0.07)?;
             let logo = (widget_id == "crypto")
                 .then(|| crypto_brand_path(&quote.ticker))
                 .flatten();

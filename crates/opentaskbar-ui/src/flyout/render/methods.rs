@@ -176,7 +176,7 @@ pub fn show_flyout_impl<'a>(
         set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         // Active theme packs tint the glass body and rim; stock themes stay neutral.
         let (tint, rim) =
-            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "DockBorderMaterial");
+            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "MenuStroke");
         let glass_config = border.glass_config.with_theme_tint(tint, rim);
         let mut host = SpatialGlassHost::attach(hwnd as usize, false, glass_config);
         if let Some(ref mut g) = host {

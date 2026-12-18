@@ -7,7 +7,9 @@
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::needless_continue, clippy::redundant_closure_for_method_calls)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
@@ -330,24 +332,93 @@ impl FocusSession {
 }
 
 /// Shared handle used by the dock chip, widget flyout and dynamic island.
-#[derive(Clone, Default)]
-pub struct SharedFocusSession(Arc<Mutex<FocusSession>>);
+#[derive(Clone)]
+pub struct SharedFocusSession(Arc<FocusShared>);
+
+#[derive(Default)]
+struct FocusShared {
+    session: Mutex<FocusSession>,
+    /// Set when one handle is shared by several docks: the session is then
+    /// advanced by the wall clock exactly once instead of once per dock tick.
+    process_shared: AtomicBool,
+    /// Reference point of the last wall-clock advance.
+    advance: Mutex<FocusAdvance>,
+}
+
+#[derive(Default)]
+struct FocusAdvance {
+    at: Option<Instant>,
+    running: bool,
+}
+
+impl Default for SharedFocusSession {
+    fn default() -> Self {
+        Self(Arc::new(FocusShared::default()))
+    }
+}
 
 impl SharedFocusSession {
     pub fn new(session: FocusSession) -> Self {
-        Self(Arc::new(Mutex::new(session)))
+        Self(Arc::new(FocusShared {
+            session: Mutex::new(session),
+            ..FocusShared::default()
+        }))
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&FocusSession) -> R) -> Option<R> {
-        self.0.lock().ok().map(|g| f(&g))
+        self.0.session.lock().ok().map(|g| f(&g))
     }
 
     pub fn with_mut<R>(&self, f: impl FnOnce(&mut FocusSession) -> R) -> Option<R> {
-        self.0.lock().ok().map(|mut g| f(&mut g))
+        self.0.session.lock().ok().map(|mut g| f(&mut g))
     }
 
     pub fn snapshot(&self) -> FocusSession {
         self.with(Clone::clone).unwrap_or_default()
+    }
+
+    /// Marks the handle as shared between docks (see [`Self::advance`]).
+    pub fn mark_process_shared(&self) {
+        self.0.process_shared.store(true, Ordering::Relaxed);
+    }
+
+    /// Advances a running session. A private handle consumes exactly `secs`
+    /// (tests and previews drive it deterministically); a process-shared handle
+    /// consumes each wall-clock slice once, so two docks cannot run it twice as
+    /// fast. The caller's `secs` is still used for the first tick after a
+    /// start/resume, so no time is lost at the transition.
+    pub fn advance(&self, secs: u64, now: Instant) -> FocusEvent {
+        if !self.0.process_shared.load(Ordering::Relaxed) {
+            return self
+                .with_mut(|s| crate::island::advance_focus(s, secs))
+                .unwrap_or(FocusEvent::None);
+        }
+        let running = self.with(|s| s.running).unwrap_or(false);
+        let mut clock = self
+            .0
+            .advance
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !running {
+            clock.running = false;
+            clock.at = Some(now);
+            return FocusEvent::None;
+        }
+        if !clock.running {
+            clock.running = true;
+            clock.at = Some(now.checked_sub(Duration::from_secs(secs)).unwrap_or(now));
+        }
+        let at = clock.at.unwrap_or(now);
+        let whole = now.saturating_duration_since(at).as_secs();
+        if whole > 0 {
+            clock.at = Some(at + Duration::from_secs(whole));
+        }
+        drop(clock);
+        if whole == 0 {
+            return FocusEvent::None;
+        }
+        self.with_mut(|s| crate::island::advance_focus(s, whole))
+            .unwrap_or(FocusEvent::None)
     }
 }
 

@@ -163,23 +163,24 @@ impl DockState {
             let natural_w = if vertical {
                 layout::side_dock_height_dips(
                     self.slots.len() + 3,
-                    self.size_profile().cell + slot_gap(&self.settings),
+                    self.size_profile().cell + self.slot_gap(),
                     22.0,
                     self.settings.show_desktop_button,
                     self.monitor.height() as f32 / self.dpi - 24.0,
                 )
             } else {
-                content_min_with_widgets(
+                content_min_with_widgets_with_profile(
                     &self.settings,
                     self.slots.len(),
                     self.mon_w_dips(),
                     self.effective.active_widgets.as_deref().unwrap_or_default(),
+                    self.size_profile(),
                 )
             };
             let min_w = if vertical {
                 layout::MIN_CELL_SIZE_DIPS * 2.0
             } else {
-                scroll_min_pill_width(&self.settings).min(natural_w)
+                scroll_min_pill_width_with(self.size_profile()).min(natural_w)
             };
             let max_w = if vertical {
                 self.monitor.height() as f32 / self.dpi - 24.0
@@ -588,7 +589,9 @@ impl DockState {
             return false;
         };
         let top = unsafe { WindowFromPoint(pt) } as usize;
-        if top == 0 || top == self.hwnd {
+        // Pooled accessible children belong to this dock; they must never
+        // read as a foreign window covering it.
+        if top == 0 || top == self.hwnd || self.accessible.borrow().owns_window(top) {
             return false;
         }
         let over_preview = self
@@ -1069,14 +1072,7 @@ impl DockState {
             self.ensure_animation();
             self.update_visuals();
             if self.hit_shell_button(mx, my) == Some(shell) {
-                // Re-publish the resting-layout anchors so the Start/Search flyout
-                // lands on the button even if the strip was magnified (P1-7).
-                self.refresh_shell_button_anchors();
-                match shell {
-                    ShellButton::Start => self.toggle_start_menu(false),
-                    ShellButton::Search => self.toggle_search_menu(),
-                    ShellButton::TaskView => opentaskbar_shell::taskbar::open_task_view(),
-                }
+                self.invoke_shell_button(shell);
             }
             return;
         }
@@ -1373,6 +1369,20 @@ impl DockState {
             }
         } else {
             self.update_visuals();
+        }
+    }
+
+    /// Runs a shell button's action for the pointer path and for accessible
+    /// invocation. Re-publishes the resting-layout anchors first so the
+    /// Start/Search flyout lands on the button even if the strip was magnified
+    /// (P1-7). Kept next to `handle_lbutton_up` so both callers share one
+    /// action table.
+    pub(crate) fn invoke_shell_button(&mut self, shell: ShellButton) {
+        self.refresh_shell_button_anchors();
+        match shell {
+            ShellButton::Start => self.toggle_start_menu(false),
+            ShellButton::Search => self.toggle_search_menu(),
+            ShellButton::TaskView => opentaskbar_shell::taskbar::open_task_view(),
         }
     }
 
@@ -1830,7 +1840,7 @@ impl DockState {
         }
         if scrollable {
             self.last_dock_scroll_at = Some(now);
-            let step = wheel_scroll_step(self.size_profile().cell, slot_gap(&self.settings));
+            let step = wheel_scroll_step(self.size_profile().cell, self.slot_gap());
             let signed =
                 wheel_to_axis_delta(delta, horizontal, effective_edge(&self.settings), step);
             let base = if (self.scroll_offset - self.scroll_target).abs() > 1.0

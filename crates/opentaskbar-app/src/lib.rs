@@ -334,6 +334,8 @@ pub(crate) fn apply_native_flyout_reposition(settings: &opentaskbar_core::settin
 /// Shared startup wiring for the Settings process and the dock process.
 #[cfg(windows)]
 fn apply_startup_context(settings: &opentaskbar_core::settings::DockSettings) {
+    // A bundled-theme refresh rewrites the built-in packs on disk; the sync
+    // below must run afterwards so the selected pack picks up the new tokens.
     let _ = platform::theme_packs::install_bundled();
     crate::design::theme::sync_from_settings(settings);
 }

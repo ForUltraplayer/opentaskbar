@@ -1747,7 +1747,7 @@ impl DcompEngine {
                         let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
                         dc.FillRoundedRectangle(&bounds, &brush);
                     }
-                    draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), radius, sky, dark_sky, interaction, border_rgb)?;
+                    draw_atmospheric_chip_backdrop(dc, (width_dips, height_dips), radius, sky, dark_sky, interaction, ChipBorder::resolve(border_rgb, border_width_dips))?;
                 }
             } else if has_sky_chrome
                 && !matches!(spec, WidgetChipSpec::Prayer { .. })
@@ -3470,11 +3470,9 @@ impl DcompEngine {
                                 ChipPaintData::Storage(ratios) => ratios.get(letter).copied(),
                                 _ => crate::widgets::chip_storage_ratio(letter),
                             };
-                            let bar_col = match used_ratio {
-                                Some(r) if r >= 0.90 => pal.danger,
-                                Some(r) if r >= 0.75 => pal.warning,
-                                _ => pal.accent,
-                            };
+                            let bar_col = used_ratio.map_or(pal.accent, |ratio| {
+                                crate::widgets::storage_used_tone(&pal, ratio)
+                            });
                             let percent_label = used_ratio.map_or_else(
                                 || "—".to_owned(),
                                 |r| crate::widgets::format_percent((r * 100.0).round() as u32),
@@ -5507,7 +5505,7 @@ fn draw_atmospheric_chip_backdrop(
     sky: crate::widgets::media_ambient::AmbientPalette,
     dark_sky: bool,
     interaction: WidgetInteraction,
-    border_rgb: Option<Rgb>,
+    border: ChipBorder,
 ) -> Result<()> {
     // SAFETY: all device-dependent brushes are local to this chip's device context.
     unsafe {
@@ -5527,21 +5525,25 @@ fn draw_atmospheric_chip_backdrop(
             &[(0.0, a), (0.52, b), (1.0, c)],
         )?;
         dc.FillRoundedRectangle(&rrect(0.0, 0.0, width_dips, height_dips, radius), &wash);
-        // Accent hairline rim (an explicit custom border color wins).
-        let rim_col = border_rgb.unwrap_or(sky.accent);
-        let rim_a = match interaction {
-            WidgetInteraction::Idle => 0.30,
-            WidgetInteraction::Hovered(_) => 0.48,
-            WidgetInteraction::Pressed(_) => 0.62,
-        };
-        let rim =
-            dc.CreateSolidColorBrush(&color_rgba(rim_col.0, rim_col.1, rim_col.2, rim_a), None)?;
-        dc.DrawRoundedRectangle(
-            &rrect(0.5, 0.5, width_dips - 0.5, height_dips - 0.5, radius),
-            &rim,
-            1.0,
-            None,
-        );
+        // Accent hairline rim (an explicit custom border color wins). The
+        // shared border policy suppresses it when the user disabled the
+        // widget border; the atmosphere wash above is unaffected.
+        if border.enabled() {
+            let rim_col = border.rgb.unwrap_or(sky.accent);
+            let rim_a = match interaction {
+                WidgetInteraction::Idle => 0.30,
+                WidgetInteraction::Hovered(_) => 0.48,
+                WidgetInteraction::Pressed(_) => 0.62,
+            };
+            let rim = dc
+                .CreateSolidColorBrush(&color_rgba(rim_col.0, rim_col.1, rim_col.2, rim_a), None)?;
+            dc.DrawRoundedRectangle(
+                &rrect(0.5, 0.5, width_dips - 0.5, height_dips - 0.5, radius),
+                &rim,
+                1.0,
+                None,
+            );
+        }
     }
     Ok(())
 }

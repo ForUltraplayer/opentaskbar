@@ -9,7 +9,7 @@ use crate::*;
 use opentaskbar_platform::quick_network;
 use opentaskbar_ui::flyout::{FlyoutButton, QuickTile};
 use std::ops::{Range, RangeInclusive};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -325,6 +325,47 @@ fn quick_bluetooth_rows(
 
 static QUICK_NETWORK_SCANNING: AtomicBool = AtomicBool::new(false);
 static QUICK_BLUETOOTH_SCANNING: AtomicBool = AtomicBool::new(false);
+/// Hard cap on quick-Bluetooth scan threads alive at once. A scan stuck in
+/// WinRT is abandoned after the 12 s supervision window, so the scanning flag
+/// alone does not bound threads; each live thread holds WinRT objects.
+const QUICK_BLUETOOTH_LIVE_MAX: usize = 3;
+/// Scan threads that hold a [`QuickBluetoothLive`] and have not exited yet.
+static QUICK_BLUETOOTH_LIVE: AtomicUsize = AtomicUsize::new(0);
+/// Spawns refused because [`QUICK_BLUETOOTH_LIVE`] was at the hard cap (diagnostics).
+static QUICK_BLUETOOTH_LIMIT_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// One live quick-Bluetooth scan thread slot, released on drop (normal exit,
+/// panic or a failed spawn).
+struct QuickBluetoothLive;
+
+impl QuickBluetoothLive {
+    fn try_acquire() -> Option<Self> {
+        QUICK_BLUETOOTH_LIVE
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+                (live < QUICK_BLUETOOTH_LIVE_MAX).then_some(live + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for QuickBluetoothLive {
+    fn drop(&mut self) {
+        QUICK_BLUETOOTH_LIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Logs the first few refusals and then powers of two so repeated clicks cannot
+/// flood the log while still leaving a trail of how many were refused.
+fn note_quick_bluetooth_limit() {
+    let total = QUICK_BLUETOOTH_LIMIT_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+    if total <= 4 || total.is_power_of_two() {
+        opentaskbar_core::log::warn(format!(
+            "Quick Bluetooth: live scan thread limit reached (live={}, total={total})",
+            QUICK_BLUETOOTH_LIVE.load(Ordering::Relaxed)
+        ));
+    }
+}
 
 fn start_quick_network_scan(
     update: flyout::LiveUpdateHandle,
@@ -414,25 +455,34 @@ fn start_quick_network_scan(
                 let (tx, rx) = std::sync::mpsc::channel();
                 let cancel = Arc::new(AtomicBool::new(false));
                 let worker_cancel = Arc::clone(&cancel);
-                let inner = std::thread::Builder::new()
-                    .name("opentaskbar-quick-bluetooth-scan".to_owned())
-                    .spawn(move || {
-                        let battery = telemetry::query_bluetooth_battery_unified(
-                            &worker_cancel,
-                            &bt_live_battery,
-                        );
-                        let rows = quick_bluetooth_rows(quick_network::bluetooth_peers(), &battery);
-                        let _ = tx.send(rows);
-                    });
+                let live = QuickBluetoothLive::try_acquire();
+                if live.is_none() {
+                    note_quick_bluetooth_limit();
+                }
+                let inner = live.and_then(|live| {
+                    std::thread::Builder::new()
+                        .name("opentaskbar-quick-bluetooth-scan".to_owned())
+                        .spawn(move || {
+                            let _live = live;
+                            let battery = telemetry::query_bluetooth_battery_unified(
+                                &worker_cancel,
+                                &bt_live_battery,
+                            );
+                            let rows =
+                                quick_bluetooth_rows(quick_network::bluetooth_peers(), &battery);
+                            let _ = tx.send(rows);
+                        })
+                        .ok()
+                });
                 let rows = match inner {
-                    Ok(_) => {
+                    Some(_) => {
                         let rows = rx.recv_timeout(Duration::from_secs(12)).ok();
                         if rows.is_none() {
                             cancel.store(true, Ordering::SeqCst);
                         }
                         rows
                     }
-                    Err(_) => None,
+                    None => None,
                 };
                 let (handle, changed) = {
                     let mut state = quick_network_snapshot()
@@ -2840,12 +2890,18 @@ impl WidgetRuntime {
                 }
                 flyout::set_next_live_update_handle(Some(live_handle));
                 let snap = self.brightness.snapshot();
-                if !snap.initialized
-                    || self
+                let stale = {
+                    let last_poll = self
                         .last_brightness_poll
-                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-                {
-                    self.last_brightness_poll = Some(Instant::now());
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    last_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                };
+                if !snap.initialized || stale {
+                    *self
+                        .last_brightness_poll
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
                     self.brightness
                         .refresh_async(false, Some(self.brightness_live_notify_cb()));
                 }

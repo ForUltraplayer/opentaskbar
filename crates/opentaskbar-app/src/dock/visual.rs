@@ -424,6 +424,40 @@ impl DockState {
     }
 
     fn has_dock_motion(&self, now: Instant) -> bool {
+        self.has_cheap_motion(now) || self.has_fisheye_motion(now)
+    }
+
+    /// Paints the final theme snapshot once the dock is visible again.
+    ///
+    /// A theme change while the dock was hidden defers its final repaint (see
+    /// `step_animations`), and some reveal paths - the native hide settle and
+    /// the auto-hide evaluation - do not request a producer frame themselves.
+    /// Calling this from those paths makes the deferred repaint deterministic:
+    /// it wakes the VSync loop, whose next frame paints the fade (or the final
+    /// snapshot) and records the painted generation.
+    pub(crate) fn sync_deferred_theme_repaint(&mut self) {
+        if !self.widget_anim_gate_open() {
+            return;
+        }
+        if design::theme::ThemeManager::theme_transition_active()
+            || self.theme_painted_generation != Some(design::theme::ThemeManager::generation())
+        {
+            self.ensure_animation();
+        }
+    }
+
+    /// Motion decided without a layout pass: springs, slides, timers and
+    /// effects already carry their own settled state.
+    fn has_cheap_motion(&self, now: Instant) -> bool {
+        // A running theme transition needs frames only while this dock can show
+        // them; an expired one needs exactly one final repaint (deferred while
+        // the dock is hidden).
+        if self.widget_anim_gate_open()
+            && (design::theme::ThemeManager::theme_transition_active()
+                || self.theme_painted_generation != Some(design::theme::ThemeManager::generation()))
+        {
+            return true;
+        }
         if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
             return true;
         }
@@ -458,10 +492,6 @@ impl DockState {
             return true;
         }
         let active_drag = self.drag.filter(|d| d.active);
-        let merge_target = active_drag.and_then(|d| d.merge_target);
-        let mut hover = HoverScratch::default();
-        self.fisheye_targets(now, &mut hover, &mut None);
-        let (scale_targets, stack_targets) = (hover.apps, hover.stacks);
 
         for (idx, slot) in self.slots.iter().enumerate() {
             if slot.exit_finished(now) {
@@ -513,14 +543,6 @@ impl DockState {
             {
                 return true;
             }
-            let scale_target = if merge_target == Some(idx) {
-                MERGE_TARGET_SCALE
-            } else {
-                scale_targets.get(idx).copied().unwrap_or(1.0)
-            };
-            if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
-                return true;
-            }
         }
 
         for kind in ShellButton::ALL {
@@ -550,10 +572,6 @@ impl DockState {
         }
         if !self.stack_visuals.is_empty() {
             for (idx, sv) in self.stack_visuals.iter().enumerate() {
-                let target = stack_targets.get(idx).copied().unwrap_or(1.0);
-                if (sv.scale - target).abs() >= 0.004 || sv.scale_velocity.abs() >= 0.02 {
-                    return true;
-                }
                 let press_t = if self.pressed_stack == Some(idx) {
                     0.86
                 } else {
@@ -616,6 +634,37 @@ impl DockState {
         false
     }
 
+    /// The fisheye arch is the only target that needs a layout pass. Runs only
+    /// after the cheap channels are settled, so a burst of pointer events
+    /// cannot repeat it (see `ensure_animation`).
+    fn has_fisheye_motion(&self, now: Instant) -> bool {
+        let mut hover = self.hover_scratch.borrow_mut();
+        self.fisheye_targets(now, &mut hover, &mut None);
+        let (scale_targets, stack_targets) = (&hover.apps, &hover.stacks);
+        let active_drag = self.drag.filter(|d| d.active);
+        let merge_target = active_drag.and_then(|d| d.merge_target);
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if slot.exit_finished(now) {
+                continue;
+            }
+            let scale_target = if merge_target == Some(idx) {
+                MERGE_TARGET_SCALE
+            } else {
+                scale_targets.get(idx).copied().unwrap_or(1.0)
+            };
+            if (slot.scale - scale_target).abs() >= 0.004 || slot.scale_velocity.abs() >= 0.02 {
+                return true;
+            }
+        }
+        for (idx, sv) in self.stack_visuals.iter().enumerate() {
+            let target = stack_targets.get(idx).copied().unwrap_or(1.0);
+            if (sv.scale - target).abs() >= 0.004 || sv.scale_velocity.abs() >= 0.02 {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn ensure_animation(&mut self) {
         if self.is_suspended() {
             self.set_animating(false);
@@ -638,9 +687,26 @@ impl DockState {
         }
 
         let now = Instant::now();
-        self.dock_frame_due |= self.has_dock_motion(now);
-        if !self.dock_frame_due && self.genie.is_none() {
-            return;
+        if !self.dock_frame_due {
+            if self.genie.is_none() {
+                // Cheap channels always win: they need no layout pass and
+                // must wake the producer even when the rate limit would drop
+                // this request. Only the fisheye target pass is worth
+                // skipping: a pending VSync tick recomputes it before drawing.
+                self.dock_frame_due = self.has_cheap_motion(now);
+                if !self.dock_frame_due
+                    && self.is_animating()
+                    && !layout::animation_request_due(self.last_animation_request, now)
+                {
+                    return;
+                }
+                self.dock_frame_due |= self.has_fisheye_motion(now);
+                if !self.dock_frame_due {
+                    return;
+                }
+            } else {
+                self.dock_frame_due = self.has_dock_motion(now);
+            }
         }
         // Rate-limit repeated wake-ups only while the VSync loop is already running;
         // if VSync is idle, never drop a wake-up (e.g. a window close right after hover).
@@ -681,6 +747,7 @@ impl DockState {
     }
 
     pub(crate) fn rebuild_visual_tree(&mut self) {
+        self.bump_layout_revision();
         self.dcomp.remove_all_children(&self.dcomp.root);
         self.dcomp.add_child(&self.dcomp.root, &self.pill.left);
         self.dcomp.add_child(&self.dcomp.root, &self.pill.center);
@@ -864,8 +931,13 @@ impl DockState {
         }
 
         self.pill_scroll_container.add_child(&self.widget_divider);
-        let count = visible_tray_pin_count(&self.settings, self.slots.len(), self.mon_w_dips())
-            .min(self.active_tray_pins.len());
+        let count = visible_tray_pin_count_with(
+            &self.settings,
+            self.slots.len(),
+            self.mon_w_dips(),
+            self.size_profile(),
+        )
+        .min(self.active_tray_pins.len());
         self.tray_pin_visuals.truncate(count);
         if self.hovered_tray_pin.is_some_and(|index| index >= count) {
             self.hovered_tray_pin = None;
@@ -1367,11 +1439,12 @@ impl DockState {
     /// hides the tray button) must rebuild before `update_tray_pin_visuals`
     /// walks the visuals against the pinned-apps list.
     pub(crate) fn tray_pin_visuals_stale(&self) -> bool {
-        tray_pin_visual_count_stale(
+        tray_pin_visual_count_stale_with(
             self.tray_pin_visuals.len(),
             &self.settings,
             self.slots.len(),
             self.mon_w_dips(),
+            self.size_profile(),
         )
     }
 
@@ -1683,6 +1756,240 @@ pub(super) fn dock_renders_no_widgets(
     light_strip || (is_secondary && !secondary_widgets)
 }
 
+/// Everything the dock's theme-dependent surfaces need, resolved once from the
+/// live theme snapshot: colours, radii and the pill's paint policy.
+///
+/// Both the initial window setup (`DockState::new`) and every live theme
+/// rebuild (`rebuild_theme_surfaces`) consume this snapshot, so a cold start
+/// paints exactly what reloading the same settings would paint. There is no
+/// separate fixed colour tuple for the initial surfaces and no second copy of
+/// the background/border alpha policy. Two runtime inputs stay explicit: the
+/// effective dock background is passed in (the caller owns the Bare shell style
+/// and OLED state) and [`Self::paint`] takes whether the Clear Crystal host
+/// actually attached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DockRenderSnapshot {
+    /// Final pill radius in DIPs (user override > theme token > profile, then
+    /// shrink for small docks and clamp to half the pill height).
+    pub(crate) radius: f32,
+    pub(crate) pill_rgb: design::Rgb,
+    pub(crate) bd_rgba: (u8, u8, u8, f32),
+    pub(crate) hover_rgba: (u8, u8, u8, f32),
+    pub(crate) press_rgba: (u8, u8, u8, f32),
+    pub(crate) div_rgba: (u8, u8, u8, f32),
+    pub(crate) dot_act_rgba: (u8, u8, u8, f32),
+    pub(crate) accent: design::Rgb,
+    /// Effective dock background for this frame (Bare shell style and OLED care
+    /// already applied by the caller).
+    pub(crate) dock_background: SurfaceBackground,
+    /// `dock_background` after the opacity→mode decision.
+    pub(crate) effective_background: SurfaceBackground,
+    custom_border_rgb: Option<design::Rgb>,
+    has_custom_border: bool,
+}
+
+/// Paint values derived from a [`DockRenderSnapshot`] for the pill surface.
+///
+/// The same policy serves the initial setup and the live rebuild;
+/// `glass_host_active` is the only runtime input (whether the Clear Crystal
+/// host attached and is enabled).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DockSurfacePaint {
+    pub(crate) true_black: bool,
+    pub(crate) bg_alpha: f32,
+    pub(crate) bd_alpha: f32,
+    pub(crate) user_bd: design::Rgb,
+    pub(crate) pill_bg: design::Rgb,
+}
+
+impl DockRenderSnapshot {
+    /// Resolves the snapshot from the same inputs on every path.
+    ///
+    /// Colours keep the stock dock look until a token actually diverges from
+    /// the default palette; the radius follows explicit user styles first and
+    /// the theme-pack `DockRadius` only when the style is `Theme` and no
+    /// explicit radius is set.
+    pub(crate) fn resolve(
+        settings: &DockSettings,
+        is_dark: bool,
+        pill_h: f32,
+        materials: &design::theme::SurfaceMaterials,
+        dock_background: SurfaceBackground,
+    ) -> Self {
+        // Use the same opacity→mode decision as the theme/material layer so the
+        // generated materials and the DComp pill can never disagree.
+        let effective_background =
+            design::theme::background_for_opacity(dock_background, settings.dock_opacity);
+        let custom_border_rgb = settings
+            .dock_border_color
+            .as_deref()
+            .and_then(design::parse_hex_rgb);
+        let has_custom_border =
+            custom_border_rgb.is_some() || (settings.dock_border_thickness - 1.0).abs() > 0.05;
+        let tokens = &materials.tokens;
+        let themed_rgb = |key: &str, legacy: design::Rgb| -> design::Rgb {
+            tokens
+                .get(key)
+                .filter(|value| !design::theme::is_default_token(key, is_dark, value))
+                .and_then(design::theme::token_rgba)
+                .map(|color| (color.r, color.g, color.b))
+                .unwrap_or(legacy)
+        };
+        // Authored alpha modulates the role's stock alpha with one monotonic
+        // rule: 0 -> invisible, 255 -> the stock interaction weight. An opaque
+        // token therefore keeps today's look while a translucent one is not
+        // rounded up to it.
+        let themed_rgba =
+            |key: &str, legacy: design::Rgb, legacy_alpha: f32| -> (u8, u8, u8, f32) {
+                match tokens
+                    .get(key)
+                    .filter(|value| !design::theme::is_default_token(key, is_dark, value))
+                    .and_then(design::theme::token_rgba)
+                {
+                    Some(color) => (
+                        color.r,
+                        color.g,
+                        color.b,
+                        legacy_alpha * f32::from(color.a) / 255.0,
+                    ),
+                    None => (legacy.0, legacy.1, legacy.2, legacy_alpha),
+                }
+            };
+        let resolved_radius = design::shell_style::resolve_dock_corner_radius(settings, pill_h);
+        let radius = if settings.dock_corner_style != DockCornerStyle::Theme
+            || settings.dock_corner_radius.is_some()
+        {
+            resolved_radius
+        } else {
+            // Theme pack / editor `DockRadius` wins over the size profile.
+            dcomp::custom_token_radius(&["DockRadius"])
+                .or_else(|| {
+                    materials
+                        .radii
+                        .get("DockRadius")
+                        .map(|corner| corner.top_left as f32)
+                        // Stock reference radius: a pack that keeps the default
+                        // value must not override the size profile.
+                        .filter(|value| {
+                            (*value
+                                - design::radius::RadiusManager::DEFAULT_REFERENCE_DOCK_RADIUS
+                                    as f32)
+                                .abs()
+                                > 0.5
+                        })
+                })
+                .map(|value| value.clamp(0.0, 32.0))
+                .unwrap_or(resolved_radius)
+        };
+        // Corners shrink with the dock and never exceed half its height.
+        let radius = (radius * layout::small_dock_factor(pill_h)).min(pill_h * 0.5);
+        let pill_rgb = design::theme::token_rgba(&materials.fill)
+            .map(|color| (color.r, color.g, color.b))
+            .unwrap_or_else(|| {
+                themed_rgb("DockMaterial", design::active_palette(is_dark).dock_pill)
+            });
+        let (bd_rgba, hover_rgba, press_rgba, div_rgba, dot_act_legacy) = if is_dark {
+            (
+                themed_rgba("DockBorderMaterial", (0xff, 0xff, 0xff), 0.11),
+                themed_rgba("WidgetCardHover", (0xff, 0xff, 0xff), 0.10),
+                themed_rgba("WidgetCardPressed", (0xff, 0xff, 0xff), 0.16),
+                themed_rgba("DockHighlight", (0xff, 0xff, 0xff), 0.14),
+                (0xff, 0xff, 0xff, 1.0),
+            )
+        } else {
+            (
+                themed_rgba("DockBorderMaterial", (0x18, 0x18, 0x1b), 0.11),
+                themed_rgba("WidgetCardHover", (0x18, 0x18, 0x1b), 0.07),
+                themed_rgba("WidgetCardPressed", (0x18, 0x18, 0x1b), 0.13),
+                themed_rgba("DockHighlight", (0x18, 0x18, 0x1b), 0.14),
+                (0x18, 0x18, 0x1b, 0.95),
+            )
+        };
+        let accent = themed_rgb("AccentBrush", design::active_palette(is_dark).accent);
+        // Running / active indicator dots follow `IndicatorBrush` and
+        // `IndicatorForegroundBrush` (or the accent) of an active theme pack.
+        let indicator_rgb = |keys: &[&str]| {
+            dcomp::custom_token_rgba(keys)
+                .map(|c| (c.r, c.g, c.b, (f32::from(c.a) / 255.0).max(0.55)))
+        };
+        let dot_run_theme = indicator_rgb(&["IndicatorBrush"]);
+        let dot_act_theme = indicator_rgb(&["IndicatorForegroundBrush", "AccentBrush"]);
+        let dot_act_rgba = if settings.active_indicator_style == ActiveIndicatorStyle::Dot {
+            dot_act_theme.or(dot_run_theme).unwrap_or(dot_act_legacy)
+        } else {
+            (accent.0, accent.1, accent.2, 1.0)
+        };
+        Self {
+            radius,
+            pill_rgb,
+            bd_rgba,
+            hover_rgba,
+            press_rgba,
+            div_rgba,
+            dot_act_rgba,
+            accent,
+            dock_background,
+            effective_background,
+            custom_border_rgb,
+            has_custom_border,
+        }
+    }
+
+    /// Pill paint policy for this snapshot.
+    ///
+    /// Shared by the initial setup and the live rebuild so background opacity,
+    /// border weight, custom border colour and the OLED black pill cannot drift
+    /// between the two paths. `glass_host_active` decides whether the Clear
+    /// Crystal host owns the rim instead of the DComp border.
+    pub(crate) fn paint(
+        &self,
+        settings: &DockSettings,
+        glass_host_active: bool,
+    ) -> DockSurfacePaint {
+        let true_black = self.dock_background == SurfaceBackground::TrueBlack;
+        // Opacity is general: Solid/TrueBlack draw the pill at the surface
+        // opacity instead of forcing it opaque (only `None` is frameless).
+        let bg_alpha = match self.dock_background {
+            SurfaceBackground::None => 0.0_f32,
+            SurfaceBackground::Solid => settings.dock_opacity.clamp(0.0, 1.0) as f32,
+            SurfaceBackground::Glass | SurfaceBackground::Unknown if glass_host_active => 0.0_f32,
+            SurfaceBackground::Glass | SurfaceBackground::Unknown => {
+                match self.effective_background {
+                    SurfaceBackground::None => 0.0_f32,
+                    SurfaceBackground::Solid => 1.0_f32,
+                    _ => (settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32,
+                }
+            }
+            SurfaceBackground::TrueBlack => settings.dock_opacity.clamp(0.0, 1.0) as f32,
+        };
+        let bd_alpha = if self.dock_background == SurfaceBackground::None
+            || true_black
+            || (glass_host_active && !self.has_custom_border)
+        {
+            0.0
+        } else if self.custom_border_rgb.is_some() {
+            0.65
+        } else {
+            self.bd_rgba.3
+        };
+        let user_bd =
+            self.custom_border_rgb
+                .unwrap_or((self.bd_rgba.0, self.bd_rgba.1, self.bd_rgba.2));
+        let pill_bg = if true_black {
+            (0_u8, 0_u8, 0_u8)
+        } else {
+            self.pill_rgb
+        };
+        DockSurfacePaint {
+            true_black,
+            bg_alpha,
+            bd_alpha,
+            user_bd,
+            pill_bg,
+        }
+    }
+}
+
 impl DockState {
     /// Dock background after OLED care triggers (see `effective_dock_background`).
     pub(crate) fn effective_background(&self) -> SurfaceBackground {
@@ -1755,83 +2062,34 @@ impl DockState {
 
         // The DComp dock used to ignore `ThemeManager` entirely: editor/pack changes
         // to DockMaterial, DockBorderMaterial, WidgetCard(Hover/Pressed), DockHighlight
-        // and DockRadius were invisible here. Resolve those materials now while
-        // keeping the stock dock look until a token actually diverges from default.
-        let materials = design::theme::ThemeManager::materials(design::theme::SurfaceKind::Dock);
-        let tokens = &materials.tokens;
-        let themed_rgb = |key: &str, legacy: design::Rgb| -> design::Rgb {
-            tokens
-                .get(key)
-                .filter(|value| !design::theme::is_default_token(key, is_dark, value))
-                .and_then(design::theme::token_rgba)
-                .map(|color| (color.r, color.g, color.b))
-                .unwrap_or(legacy)
-        };
-        let resolved_radius =
-            design::shell_style::resolve_dock_corner_radius(&self.settings, pill_h);
-        let radius = if self.settings.dock_corner_style != DockCornerStyle::Theme
-            || self.settings.dock_corner_radius.is_some()
-        {
-            resolved_radius
-        } else {
-            // Theme pack / editor `DockRadius` wins over the size profile.
-            dcomp::custom_token_radius(&["DockRadius"])
-                .or_else(|| {
-                    materials
-                        .radii
-                        .get("DockRadius")
-                        .map(|corner| corner.top_left as f32)
-                        .filter(|value| (*value - 20.0).abs() > 0.5) // stock reference radius
-                })
-                .map(|value| value.clamp(0.0, 32.0))
-                .unwrap_or(resolved_radius)
-        };
-        // Corners shrink with the dock and never exceed half its height.
-        let radius = (radius * layout::small_dock_factor(pill_h)).min(pill_h * 0.5);
-        self.pill_radius_dips = radius;
+        // and DockRadius were invisible here. One resolved snapshot now feeds every
+        // theme-dependent surface, shared with `DockState::new` so a cold start and a
+        // live rebuild can never resolve different values.
         // OLED care can force `TrueBlack` (low battery / Night Light triggers).
         let dock_background = if self.settings.dock_shell_style == DockShellStyle::Bare {
             SurfaceBackground::None
         } else {
             self.effective_background()
         };
-        // Running / active indicator dots follow `IndicatorBrush` and
-        // `IndicatorForegroundBrush` (or the accent) of an active theme pack.
-        let indicator_rgb = |keys: &[&str]| {
-            dcomp::custom_token_rgba(keys)
-                .map(|c| (c.r, c.g, c.b, (f32::from(c.a) / 255.0).max(0.55)))
-        };
-        let dot_run_theme = indicator_rgb(&["IndicatorBrush"]);
-        let dot_act_theme = indicator_rgb(&["IndicatorForegroundBrush", "AccentBrush"]);
-        let pill_rgb = design::theme::token_rgba(&materials.fill)
-            .map(|color| (color.r, color.g, color.b))
-            .unwrap_or_else(|| {
-                themed_rgb("DockMaterial", design::active_palette(is_dark).dock_pill)
-            });
+        let materials = design::theme::ThemeManager::materials(design::theme::SurfaceKind::Dock);
+        let snapshot = DockRenderSnapshot::resolve(
+            &self.settings,
+            is_dark,
+            pill_h,
+            &materials,
+            dock_background,
+        );
+        let radius = snapshot.radius;
+        self.pill_radius_dips = radius;
+        let pill_rgb = snapshot.pill_rgb;
         let rgba = |rgb: design::Rgb, alpha: f32| (rgb.0, rgb.1, rgb.2, alpha);
-        let (bd_rgb, hover_rgb, press_rgb, div_rgb, dot_act_rgb) = if is_dark {
-            (
-                rgba(themed_rgb("DockBorderMaterial", (0xff, 0xff, 0xff)), 0.11),
-                rgba(themed_rgb("WidgetCardHover", (0xff, 0xff, 0xff)), 0.10),
-                rgba(themed_rgb("WidgetCardPressed", (0xff, 0xff, 0xff)), 0.16),
-                rgba(themed_rgb("DockHighlight", (0xff, 0xff, 0xff)), 0.14),
-                (0xff, 0xff, 0xff, 1.0),
-            )
-        } else {
-            (
-                rgba(themed_rgb("DockBorderMaterial", (0x18, 0x18, 0x1b)), 0.11),
-                rgba(themed_rgb("WidgetCardHover", (0x18, 0x18, 0x1b)), 0.07),
-                rgba(themed_rgb("WidgetCardPressed", (0x18, 0x18, 0x1b)), 0.13),
-                rgba(themed_rgb("DockHighlight", (0x18, 0x18, 0x1b)), 0.14),
-                (0x18, 0x18, 0x1b, 0.95),
-            )
-        };
-        let accent = themed_rgb("AccentBrush", design::active_palette(is_dark).accent);
-        let dot_act_rgb = if self.settings.active_indicator_style == ActiveIndicatorStyle::Dot {
-            dot_act_theme.or(dot_run_theme).unwrap_or(dot_act_rgb)
-        } else {
-            rgba(accent, 1.0)
-        };
+        let (hover_rgb, press_rgb, div_rgb, dot_act_rgb) = (
+            snapshot.hover_rgba,
+            snapshot.press_rgba,
+            snapshot.div_rgba,
+            snapshot.dot_act_rgba,
+        );
+        let accent = snapshot.accent;
 
         let mut glass_cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
             &self.settings,
@@ -1871,48 +2129,15 @@ impl DockState {
             .spatial_glass
             .as_ref()
             .is_some_and(design::spatial_glass::SpatialGlassHost::is_enabled);
-        let custom_border_rgb = self
-            .settings
-            .dock_border_color
-            .as_deref()
-            .and_then(design::parse_hex_rgb);
-        let has_custom_border =
-            custom_border_rgb.is_some() || (self.settings.dock_border_thickness - 1.0).abs() > 0.05;
 
-        let true_black = dock_background == SurfaceBackground::TrueBlack;
-        // Use the same opacity→mode decision as the theme/material layer so the
-        // generated materials and the DComp pill can never disagree.
-        let effective_background =
-            design::theme::background_for_opacity(dock_background, self.settings.dock_opacity);
-        // Opacity is general: Solid/TrueBlack draw the pill at the surface
-        // opacity instead of forcing it opaque (only `None` is frameless).
-        let bg_alpha = match dock_background {
-            SurfaceBackground::None => 0.0_f32,
-            SurfaceBackground::Solid => self.settings.dock_opacity.clamp(0.0, 1.0) as f32,
-            SurfaceBackground::Glass | SurfaceBackground::Unknown if glass_host_active => 0.0_f32,
-            SurfaceBackground::Glass | SurfaceBackground::Unknown => match effective_background {
-                SurfaceBackground::None => 0.0_f32,
-                SurfaceBackground::Solid => 1.0_f32,
-                _ => (self.settings.dock_opacity.clamp(0.1, 1.0) * 0.88) as f32,
-            },
-            SurfaceBackground::TrueBlack => self.settings.dock_opacity.clamp(0.0, 1.0) as f32,
-        };
-        let bd_alpha = if dock_background == SurfaceBackground::None
-            || true_black
-            || (glass_host_active && !has_custom_border)
-        {
-            0.0
-        } else if custom_border_rgb.is_some() {
-            0.65
-        } else {
-            bd_rgb.3
-        };
-        let user_bd = custom_border_rgb.unwrap_or((bd_rgb.0, bd_rgb.1, bd_rgb.2));
-        let pill_bg = if true_black {
-            (0_u8, 0_u8, 0_u8)
-        } else {
-            (pill_rgb.0, pill_rgb.1, pill_rgb.2)
-        };
+        // One paint policy for the pill, shared with the initial setup: no
+        // second copy of the background/border alpha rules can drift here.
+        let paint = snapshot.paint(&self.settings, glass_host_active);
+        let true_black = paint.true_black;
+        let bg_alpha = paint.bg_alpha;
+        let bd_alpha = paint.bd_alpha;
+        let user_bd = paint.user_bd;
+        let pill_bg = paint.pill_bg;
         let create_pill = || {
             self.dcomp.create_pill_nodes(
                 radius * dpi,
@@ -1922,7 +2147,7 @@ impl DockState {
                 dpi,
                 self.settings.dock_border_thickness.clamp(0.0, 8.0) as f32,
                 true_black
-                    || effective_background == SurfaceBackground::Solid
+                    || snapshot.effective_background == SurfaceBackground::Solid
                     || self.settings.glass_rim_style == GlassRimStyle::None,
             )
         };
@@ -1934,7 +2159,7 @@ impl DockState {
         } else {
             None
         };
-        let bubble_px = (icon_container_size_dips(&self.settings) * dpi).ceil() as u32;
+        let bubble_px = (icon_container_size_dips_with(self.size_profile()) * dpi).ceil() as u32;
         let bubble_radius = match self.settings.dock_corner_style {
             DockCornerStyle::Capsule
                 if self.settings.active_shell_preset.as_deref() == Some("os26_liquid_glass") =>

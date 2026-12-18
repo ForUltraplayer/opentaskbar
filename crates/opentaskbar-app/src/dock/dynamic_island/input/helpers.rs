@@ -95,6 +95,9 @@ impl DynamicIslandWindow {
         if let Some(ref glass) = self.spatial_glass {
             glass.set_root_offset(0.0, offset_y);
         }
+        // The accessible children are separate HWNDs and cannot follow the
+        // DirectComposition slide, so they hide while the capsule animates.
+        self.accessible.set_shown(self.hide_progress <= 0.001);
         self.dcomp.commit_if_dirty();
     }
 

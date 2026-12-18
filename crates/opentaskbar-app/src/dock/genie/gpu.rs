@@ -88,7 +88,9 @@ pub(super) fn genie_scissor(
     // the span toward the far edge, plus a DPI-scaled margin for the neck
     // curve and for the final fade frame at progress ~1.
     let end = mouth - direction * span;
-    let axial_pad = (8.0 * dpi.max(1.0)).ceil();
+    // Same 0.5 DPI floor as the rest of the dock geometry: a 50% dock scale
+    // must shrink the morph padding proportionally, not keep it at 100%.
+    let axial_pad = (8.0 * dpi.max(0.5)).ceil();
     let lo = (mouth.min(end) - axial_pad).floor();
     let hi = (mouth.max(end) + axial_pad).ceil();
     let mouth_margin = super::mouth_margin(dpi);
@@ -665,101 +667,114 @@ impl Drop for Capture {
     }
 }
 
-/// Checks whether a captured texture has at least one non-zero pixel by sampling
-/// a small 4x4 grid into a staging texture. Used for offscreen DWM thumbnail
-/// captures so an unpopulated minimized thumbnail never animates as a blank box.
-pub(super) fn snapshot_has_visible_pixels(gpu: &Gpu, snapshot: &Snapshot) -> bool {
-    let (w, h) = snapshot.size;
-    if w <= 0 || h <= 0 {
-        return false;
+/// Reusable CPU readback probe for blank-frame checks on offscreen DWM
+/// thumbnail captures.
+///
+/// Keeps one 1x1 staging texture per source format and reads back a single
+/// pixel: a full mip chain ends at 1x1 (a box-filtered average of the whole
+/// frame), so copying the last mip covers the frame; a texture without a usable
+/// last mip probes its center pixel. Previously every candidate frame allocated
+/// a staging texture and mapped up to four sample points, and each map
+/// synchronizes with the GPU.
+pub(super) struct PixelProbe {
+    staging: Option<(ID3D11Texture2D, DXGI_FORMAT)>,
+}
+
+impl PixelProbe {
+    pub(super) fn new() -> Self {
+        Self { staging: None }
     }
-    // SAFETY: reads the backing resource of `snapshot.view` and copies a tiny 1x1
-    // probe at up to 4 sample locations into a CPU-readable staging texture.
-    unsafe {
-        let Ok(resource) = snapshot.view.GetResource() else {
-            return false;
-        };
-        let Ok(src_tex) = resource.cast::<ID3D11Texture2D>() else {
-            return false;
-        };
-        let mut src_desc = D3D11_TEXTURE2D_DESC::default();
-        src_tex.GetDesc(&raw mut src_desc);
-        let staging_desc = D3D11_TEXTURE2D_DESC {
-            Width: 1,
-            Height: 1,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: src_desc.Format,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut staging = None;
-        if gpu
-            .device
-            .CreateTexture2D(&raw const staging_desc, None, Some(&raw mut staging))
-            .is_err()
-        {
+
+    /// Whether `snapshot` has at least one non-zero pixel.
+    pub(super) fn has_visible_pixels(&mut self, gpu: &Gpu, snapshot: &Snapshot) -> bool {
+        let (w, h) = snapshot.size;
+        if w <= 0 || h <= 0 {
             return false;
         }
-        let Some(staging) = staging else {
-            return false;
-        };
-        let Ok(context) = gpu.context() else {
-            return false;
-        };
-        let samples = [
-            ((w as u32) / 2, (h as u32) / 2),
-            ((w as u32) / 4, (h as u32) / 4),
-            (((w as u32) * 3) / 4, ((h as u32) * 3) / 4),
-            (
-                (w as u32) / 2,
-                ((h as u32) / 8).min((h as u32).saturating_sub(1)),
-            ),
-        ];
-        for (sx, sy) in samples {
-            let sx = sx.min((w as u32).saturating_sub(1));
-            let sy = sy.min((h as u32).saturating_sub(1));
-            let region = D3D11_BOX {
-                left: sx,
-                top: sy,
-                right: sx + 1,
-                bottom: sy + 1,
+        // SAFETY: reads the backing resource of `snapshot.view`, copies one
+        // pixel-sized region into our own staging texture, and maps it for a
+        // single CPU read.
+        unsafe {
+            let Ok(resource) = snapshot.view.GetResource() else {
+                return false;
+            };
+            let Ok(src_tex) = resource.cast::<ID3D11Texture2D>() else {
+                return false;
+            };
+            let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+            src_tex.GetDesc(&raw mut src_desc);
+            if self
+                .staging
+                .as_ref()
+                .is_none_or(|(_, format)| *format != src_desc.Format)
+            {
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Width: 1,
+                    Height: 1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: src_desc.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut staging = None;
+                if gpu
+                    .device
+                    .CreateTexture2D(&raw const staging_desc, None, Some(&raw mut staging))
+                    .is_err()
+                {
+                    return false;
+                }
+                let Some(staging) = staging else {
+                    return false;
+                };
+                self.staging = Some((staging, src_desc.Format));
+            }
+            let Some((staging, _)) = &self.staging else {
+                return false;
+            };
+            let Ok(context) = gpu.context() else {
+                return false;
+            };
+            let last_mip = src_desc.MipLevels.saturating_sub(1);
+            let last_w = (w as u32).checked_shr(last_mip).unwrap_or(0).max(1);
+            let last_h = (h as u32).checked_shr(last_mip).unwrap_or(0).max(1);
+            let downsample = last_mip > 0 && last_w == 1 && last_h == 1;
+            let center = D3D11_BOX {
+                left: (w as u32) / 2,
+                top: (h as u32) / 2,
+                right: (w as u32) / 2 + 1,
+                bottom: (h as u32) / 2 + 1,
                 front: 0,
                 back: 1,
             };
-            context.CopySubresourceRegion(
-                &staging,
-                0,
-                0,
-                0,
-                0,
-                &src_tex,
-                0,
-                Some(&raw const region),
-            );
+            let (mip, region) = if downsample {
+                (last_mip, None)
+            } else {
+                (0, Some(&raw const center))
+            };
+            context.CopySubresourceRegion(staging, 0, 0, 0, 0, &src_tex, mip, region);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             if context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))
-                .is_ok()
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))
+                .is_err()
             {
-                let pixel = if mapped.pData.is_null() {
-                    0u32
-                } else {
-                    std::ptr::read_unaligned(mapped.pData.cast::<u32>())
-                };
-                context.Unmap(&staging, 0);
-                if pixel != 0 {
-                    return true;
-                }
+                return false;
             }
+            let pixel = if mapped.pData.is_null() {
+                0u32
+            } else {
+                std::ptr::read_unaligned(mapped.pData.cast::<u32>())
+            };
+            context.Unmap(staging, 0);
+            pixel != 0
         }
-        false
     }
 }
 
@@ -870,9 +885,10 @@ pub(super) fn capture_window_thumbnail(
         return Ok(None);
     }
     let capture = Capture::start(gpu, host.0)?;
+    let mut probe = PixelProbe::new();
     while Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
         if let Some(snapshot) = capture.snapshot(gpu)?
-            && snapshot_has_visible_pixels(gpu, &snapshot)
+            && probe.has_visible_pixels(gpu, &snapshot)
         {
             return Ok(Some(snapshot));
         }

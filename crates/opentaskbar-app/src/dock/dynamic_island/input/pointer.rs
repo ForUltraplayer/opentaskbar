@@ -822,20 +822,7 @@ impl DynamicIslandWindow {
         if let Some(btn) = self.pressed_btn.take() {
             self.render_all();
             if self.hit_button(mx, my) == Some(btn) {
-                match island_button_click_action(btn) {
-                    IslandClickAction::PrevPage => self.move_page(-1),
-                    IslandClickAction::NextPage => self.move_page(1),
-                    IslandClickAction::GoToPage(page) => {
-                        if page != self.current_page {
-                            self.set_current_page(page, true);
-                        }
-                    }
-                    IslandClickAction::ToggleDetails => {
-                        let expanded = self.island.expanded;
-                        self.set_expanded(!expanded);
-                    }
-                    IslandClickAction::TogglePin => self.toggle_pin(),
-                }
+                self.activate_island_button(btn);
             }
             return;
         }

@@ -1994,8 +1994,8 @@ pub fn format_reset_iso(iso: &str) -> String {
     }
     if let Some((date_part, time_part)) = iso.split_once('T') {
         let hm: String = time_part.chars().take(5).collect();
-        if date_part.len() >= 10 {
-            return format!("{} {hm}", &date_part[5..10]);
+        if let Some(month_day) = date_part.get(5..10) {
+            return format!("{month_day} {hm}");
         }
         return hm;
     }
@@ -2660,7 +2660,7 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     }
 
     let pct = (detail.used * 100.0).round() as u32;
-    let pct_str = loc::t_fmt("OpacityPercent", &[&pct.to_string()]);
+    let pct_str = loc::t_fmt("Percent", &[&pct.to_string()]);
     let mut parts = vec![loc::t("AiUsageAccountConnected")];
     if let Some(plan) = detail.plan.as_deref().filter(|p| !p.is_empty()) {
         parts.push(plan.to_owned());

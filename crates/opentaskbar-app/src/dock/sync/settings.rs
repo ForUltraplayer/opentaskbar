@@ -13,6 +13,7 @@ impl DockState {
         if self.settings != next {
             self.cancel_genie(true);
         }
+        self.bump_layout_revision();
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
@@ -54,41 +55,45 @@ impl DockState {
     pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<DockSettings> {
         // Local edits (including widget removal and reorder) precede the save.
         self.effective.refresh_widget_list(&self.settings);
-        // A rejected settings file stays rejected for the session: replacing it with
-        // the defaults this dock runs on would discard every stored preference.
+        // A file that is still unreadable must not be replaced by the defaults
+        // this dock runs on: that would discard every stored preference. A
+        // readable file clears the flag again in `reload_settings_live`.
         if self.settings_unreadable.is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "settings file is unreadable; refusing to overwrite it",
             ));
         }
-        let merged = match settings::try_load_from(path) {
-            Ok(latest) if latest != self.settings_baseline => {
-                let merged = settings::merge_edited_settings(
-                    &self.settings_baseline,
-                    &self.settings,
-                    latest,
-                )
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-                self.settings = merged.clone();
-                self.effective.refresh_widget_list(&self.settings);
-                merged
-            }
-            Ok(_) => self.settings.clone(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => self.settings.clone(),
-            // The file became unreadable between load and save. Writing the in-memory
-            // snapshot would replace a recoverable file (and its `extra` keys) with
-            // defaults, so refuse until the user chooses to overwrite it.
-            Err(err) => {
-                return Err(std::io::Error::new(
-                    err.kind(),
-                    format!("settings file became unreadable; refusing to overwrite it ({err})"),
-                ));
-            }
-        };
+        // Read, merge and write under one lock: an unlocked read followed by a
+        // separate write let a concurrent Settings/island save land in between and
+        // be silently overwritten by this dock's merged snapshot.
+        let merged = settings::update_settings(path, |latest| {
+            let merged = match latest {
+                Ok(latest) if latest != self.settings_baseline => {
+                    settings::merge_edited_settings(&self.settings_baseline, &self.settings, latest)
+                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
+                }
+                Ok(_) => self.settings.clone(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => self.settings.clone(),
+                // The file became unreadable between load and save. Writing the in-memory
+                // snapshot would replace a recoverable file (and its `extra` keys) with
+                // defaults, so refuse until the user chooses to overwrite it.
+                Err(err) => {
+                    return Err(std::io::Error::new(
+                        err.kind(),
+                        format!(
+                            "settings file became unreadable; refusing to overwrite it ({err})"
+                        ),
+                    ));
+                }
+            };
+            Ok(Some(merged))
+        })?
+        .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
+        self.settings = merged.clone();
+        self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
-        settings::save_to(path, &merged)?;
         self.settings_baseline = merged.clone();
         Ok(merged)
     }
@@ -110,9 +115,12 @@ impl DockState {
             // persisted snapshot, including any concurrently saved Settings edits.
             loaded = settings::load_with_recovery(&path);
         }
-        // Keep the protection session-wide: once the file was rejected, this dock
-        // must never replace it with the defaults it is running on.
-        self.settings_unreadable = self.settings_unreadable.or(loaded.unreadable);
+        // Clear the sticky rejection once the file loads again (for example
+        // after Settings repaired it): the dock then runs on the file's
+        // content, so saving is safe. While it stays unreadable, keep the
+        // protection session-wide: this dock must never replace it with the
+        // defaults it is running on.
+        self.settings_unreadable = loaded.unreadable;
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);
@@ -169,8 +177,11 @@ impl DockState {
         loc::set_language(&self.settings.language);
         design::fonts::apply_settings(&self.settings);
         // Live theme engine: theme pack, Windows accent layer and editor
-        // token overrides are re-synced before any surface is rebuilt.
-        crate::design::theme::sync_from_settings(&self.settings);
+        // token overrides are re-synced in one atomic snapshot before any
+        // surface is rebuilt. The animated variant eases colour-source
+        // changes over the shared motion token (reduced motion applies them
+        // instantly).
+        crate::design::theme::sync_from_settings_animated(&self.settings);
         // `ui_font_family` / `ui_font_size` / `InterfaceFont` apply immediately.
         self.dcomp.clear_text_format_cache();
         self.sample_oled_inputs();
@@ -198,7 +209,16 @@ impl DockState {
             wv.last_key.clear();
         }
         self.tooltip_cache = None;
+        // An expired transition record lingers until the next commit, so the
+        // activity (not mere existence) decides whether this rebuild is final.
+        let theme_generation = design::theme::ThemeManager::generation();
+        let theme_fading = design::theme::ThemeManager::theme_transition_active();
         self.rebuild_theme_surfaces();
+        // An immediate sync left no running transition: this rebuild is final.
+        // While a fade runs, the VSync loop paints the remaining frames.
+        if !theme_fading {
+            self.theme_painted_generation = Some(theme_generation);
+        }
         self.sync_shell_reservation();
         // Preserve the user's current scroll position across widget additions/removals so
         // removing a widget never snaps the taskbar back to the leading edge; clamp safely
@@ -234,6 +254,11 @@ impl DockState {
         let _ = self.refresh_widgets();
         self.evaluate_auto_hide();
         self.update_visuals();
+        // A theme-source change may have started a transition; wake the VSync
+        // producer so its frames are actually driven (no-op when settled).
+        if design::theme::ThemeManager::theme_transition_active() {
+            self.ensure_animation();
+        }
         // The rebuild settled: reclaim the transient D2D/DComp/GDI working-set pages
         // it touched (throttled to once per WORKING_SET_TRIM_INTERVAL).
         maybe_trim_working_set();
@@ -387,15 +412,7 @@ impl DockState {
     fn sync_shell_reservation(&mut self) {
         let corner_visible = self.desired_show_desktop_visible();
         if let Some(ref corner) = self.show_desktop_corner {
-            let corner_h = self
-                .effective
-                .height_dips
-                .unwrap_or_else(|| pill_height_dips(&self.settings))
-                + if self.settings.dock_height_mode == DockHeightMode::Fill {
-                    0.0
-                } else {
-                    self.settings.dock_bottom_gap_pixels.max(0) as f32
-                };
+            let corner_h = self.effective.corner_height_dips(&self.settings);
             if corner.update_for_edge(
                 effective_edge(&self.settings),
                 self.monitor.clone(),
@@ -462,26 +479,7 @@ impl DockState {
         }
         let edge = effective_edge(&self.settings);
         let (_, _, width, _) = self.window_rect_for_layout();
-        let requested = match edge {
-            DockEdge::Left => RECT {
-                left: self.monitor.left,
-                top: self.monitor.top,
-                right: self.monitor.left + width,
-                bottom: self.monitor.bottom,
-            },
-            DockEdge::Right => RECT {
-                left: self.monitor.right - width,
-                top: self.monitor.top,
-                right: self.monitor.right,
-                bottom: self.monitor.bottom,
-            },
-            DockEdge::Bottom | DockEdge::Unknown => RECT {
-                left: self.monitor.left,
-                top: (self.monitor.bottom - strip_px).max(self.monitor.top),
-                right: self.monitor.right,
-                bottom: self.monitor.bottom,
-            },
-        };
+        let requested = monitor_appbar_rect(edge, &self.monitor, width, strip_px);
         opentaskbar_shell::appbar::set_position_pinned(
             self.hwnd,
             layout::appbar_position_flags(edge),
@@ -490,36 +488,60 @@ impl DockState {
         );
     }
 
-    /// Resizes the strip of a bottom dock that holds its own per-monitor
-    /// `AppBar` (a mirror dock, or the main dock on a non-primary display).
+    /// Resizes the per-monitor `AppBar` of every owner that reserves its own
+    /// edge (mirror dock, main dock on a target display, secondary light
+    /// strip) so the work area follows the dock's current edge and thickness
+    /// without a restart.
     fn sync_monitor_appbar(&mut self, strip_px: i32) {
         if !self.appbar_registered
-            || !matches!(
-                self.appbar_reason,
-                "secondary-mirror-dock" | "main-target-display"
-            )
+            || !is_monitor_appbar_reason(self.appbar_reason)
             || self.settings.auto_hide != AutoHideMode::Disabled
-            || effective_edge(&self.settings) != DockEdge::Bottom
         {
             return;
         }
-        let edge = layout::appbar_position_flags(DockEdge::Bottom);
-        let requested = windows_sys::Win32::Foundation::RECT {
-            left: self.monitor.left,
-            top: (self.monitor.bottom - strip_px).max(self.monitor.top),
-            right: self.monitor.right,
-            bottom: self.monitor.bottom,
+        let edge_kind = effective_edge(&self.settings);
+        let edge = layout::appbar_position_flags(edge_kind);
+        let window = self.window_rect_for_layout();
+        let requested = if self.appbar_reason == SECONDARY_LIGHT_STRIP_APPBAR {
+            let shelf_dips = layout::size_profile(&self.settings).secondary_shelf;
+            let existing_px = if self.monitor.is_primary {
+                opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
+            } else {
+                0
+            };
+            let missing = layout::missing_shelf_pixels(shelf_dips, existing_px, self.dpi);
+            light_strip_appbar_rect(edge_kind, window, missing)
+        } else {
+            monitor_appbar_rect(edge_kind, &self.monitor, window.2, strip_px)
         };
         if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
             return;
         }
-        if opentaskbar_shell::appbar::set_position_bottom_exact(
-            self.hwnd,
-            requested,
-            self.appbar_reason,
-        )
-        .is_some()
-        {
+        let committed = if self.appbar_reason == SECONDARY_LIGHT_STRIP_APPBAR {
+            opentaskbar_shell::appbar::set_position_pinned(
+                self.hwnd,
+                edge,
+                requested,
+                self.appbar_reason,
+            )
+        } else {
+            match edge_kind {
+                DockEdge::Bottom | DockEdge::Unknown => {
+                    opentaskbar_shell::appbar::set_position_bottom_exact(
+                        self.hwnd,
+                        requested,
+                        self.appbar_reason,
+                    )
+                }
+                DockEdge::Left | DockEdge::Right => opentaskbar_shell::appbar::set_position_pinned(
+                    self.hwnd,
+                    edge,
+                    requested,
+                    self.appbar_reason,
+                ),
+            }
+        };
+        if committed.is_some() {
             self.last_monitor_appbar = Some((edge, requested));
         }
     }

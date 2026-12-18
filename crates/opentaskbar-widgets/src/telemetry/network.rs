@@ -15,6 +15,8 @@ pub struct NetSpeedSampler {
     pub(crate) prev_rx: u64,
     pub(crate) prev_tx: u64,
     pub(crate) prev_at: Option<Instant>,
+    /// Last time a real adapter read was attempted (shared-cache throttle).
+    last_attempt: Option<Instant>,
     pub rx_bps: Option<u64>,
     pub tx_bps: Option<u64>,
     pub session_rx: Option<u64>,
@@ -26,6 +28,21 @@ pub struct NetSpeedSampler {
 impl NetSpeedSampler {
     pub fn sample(&mut self) -> Option<(u64, u64)> {
         self.apply_sample(read_total_net_bytes(), Instant::now())
+    }
+
+    /// Samples at most once per `min_interval`; repeated calls in between reuse the
+    /// last readings. Two dock runtimes sharing one sampler therefore read the
+    /// adapter once per interval instead of once per dock tick.
+    pub fn sample_shared(&mut self, min_interval: Duration) -> Option<(u64, u64)> {
+        let now = Instant::now();
+        if self
+            .last_attempt
+            .is_some_and(|at| now.duration_since(at) < min_interval)
+        {
+            return self.rx_bps.zip(self.tx_bps);
+        }
+        self.last_attempt = Some(now);
+        self.apply_sample(read_total_net_bytes(), now)
     }
 
     pub(crate) fn apply_sample(

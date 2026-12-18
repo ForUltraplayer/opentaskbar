@@ -279,7 +279,7 @@ pub fn chip_storage_ratio(letter: &str) -> Option<f32> {
 
 /// Locale-aware percentage formatting (`"{0}%"` in English, `"%{0}"` in Turkish, etc.).
 pub fn format_percent(n: u32) -> String {
-    loc::t_fmt("OpacityPercent", &[&n.to_string()])
+    loc::t_fmt("Percent", &[&n.to_string()])
 }
 
 /// Compact unread-count label for email chips (`—` when unknown).

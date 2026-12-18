@@ -450,6 +450,15 @@ fn msix_worker_loop(rx: Receiver<()>, shared: Arc<MsixWorkerShared>) {
         }
     }
 
+    // This is a plain std thread, so it starts without a COM apartment. WinRT
+    // activation (`UserNotificationListener::Current`) fails with
+    // CO_E_NOTINITIALIZED without one, which used to trip the permanent shell
+    // fallback before a single toast could be read.
+    let Some(_apartment) = crate::com::ComApartment::mta() else {
+        shared.fallback_to_shell.store(true, Ordering::Release);
+        return;
+    };
+
     let mut listener: Option<UserNotificationListener> = None;
     let mut access = AccessState::Unknown;
     let mut seen_ids: VecDeque<u32> = VecDeque::new();

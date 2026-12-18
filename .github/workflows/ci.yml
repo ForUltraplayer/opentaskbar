@@ -156,7 +156,7 @@ jobs:
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
 
       - name: Run Rust test suite
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Compiler cache statistics
         if: always() && github.event_name == 'workflow_dispatch' && inputs.compiler_cache

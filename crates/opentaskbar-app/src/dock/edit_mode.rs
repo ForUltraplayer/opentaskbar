@@ -1028,11 +1028,9 @@ impl DockState {
         };
         let base = self.size_profile().cell;
         match &r.item {
-            RemovableItem::PinnedApp { running: false, .. } => {
-                r.gap(base, slot_gap(&self.settings))
-            }
-            RemovableItem::Group { .. } => r.gap(base, slot_gap(&self.settings)),
-            RemovableItem::Stack { .. } => r.gap(base, widget_gap(&self.settings)),
+            RemovableItem::PinnedApp { running: false, .. } => r.gap(base, self.slot_gap()),
+            RemovableItem::Group { .. } => r.gap(base, self.slot_gap()),
+            RemovableItem::Stack { .. } => r.gap(base, self.widget_gap()),
             _ => 0.0,
         }
     }
@@ -1078,8 +1076,8 @@ impl DockState {
             };
             if matches_removed {
                 let spacing = match cell.item {
-                    ContentItem::App(_) => slot_gap(&self.settings),
-                    _ => widget_gap(&self.settings),
+                    ContentItem::App(_) => self.slot_gap(),
+                    _ => self.widget_gap(),
                 };
                 delta = r.gap(rgt - l, spacing);
             } else if delta > 0.0 {
@@ -1126,8 +1124,8 @@ impl DockState {
             };
             if matches_removed {
                 let spacing = match cell.item {
-                    ContentItem::App(_) => slot_gap(&self.settings),
-                    _ => widget_gap(&self.settings),
+                    ContentItem::App(_) => self.slot_gap(),
+                    _ => self.widget_gap(),
                 };
                 delta = r.gap(rgt - l, spacing);
             } else if delta > 0.0 {

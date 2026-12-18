@@ -315,6 +315,32 @@ pub fn kick_chip_label(
 /// been added, or in `extra` otherwise. Falls back to a direct `extra` insert if
 /// the round-trip fails.
 pub fn set_setting(settings: &mut DockSettings, key: &str, value: serde_json::Value) {
+    // `extra`-backed widget settings are the common case: write the stored key
+    // in place instead of serializing and rebuilding every field. A one-key
+    // probe decides it, so a typed field with the same name keeps winning
+    // exactly like it does in the round-trip below. The typed-authority keys of
+    // `setting_value` are excluded because a stale `extra` copy may shadow them.
+    let mut buf = [0u8; 64];
+    let typed_authority = compact_ascii_key(key, &mut buf).is_some_and(|compact| {
+        matches!(
+            compact,
+            "weatherunit" | "aiusagering" | "ignoredwirelessdevices" | "wirelessbatterylistenonly"
+        )
+    });
+    if !typed_authority {
+        let mut probe = serde_json::Map::new();
+        probe.insert(key.to_owned(), value.clone());
+        if serde_json::from_value::<DockSettings>(serde_json::Value::Object(probe))
+            .is_ok_and(|probe| probe.extra.contains_key(key))
+        {
+            // No typed field claims the key: keep an existing spelling of it.
+            let existing = settings.extra.keys().find(|k| keys_match(k, key)).cloned();
+            settings
+                .extra
+                .insert(existing.unwrap_or_else(|| key.to_owned()), value);
+            return;
+        }
+    }
     if let Ok(mut v) = serde_json::to_value(&*settings) {
         let actual = v
             .as_object()

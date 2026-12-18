@@ -6,15 +6,60 @@ use std::rc::Rc;
 
 use crate::*;
 
-const SV_FIELD_COLS: usize = 24;
-const SV_FIELD_ROWS: usize = 12;
-const SV_FIELD_W: f32 = 312.0;
+const SV_FIELD_W: f32 = 384.0;
 const SV_FIELD_H: f32 = 144.0;
-/// Width of the colour bars inside the picker card.
-const BAR_W: f32 = 312.0;
+#[cfg(test)]
+const SV_FIELD_COLS: usize = 24;
+#[cfg(test)]
+const SV_FIELD_ROWS: usize = 12;
+/// Width of the colour bars inside the picker card. Matches the modal's
+/// content box (`420 - 2 * 18`) so every row shares one left/right edge.
+const BAR_W: f32 = 384.0;
+/// Height of the gradient stop strip.
+const STRIP_H: f32 = 24.0;
+/// Hairline border around the picker tracks. Absolute children (canvas,
+/// thumb, markers, slider overlay) are positioned inside it, so their
+/// coordinate space is the content box, not the outer `*_W` constants.
+const TRACK_BORDER_DIP: f32 = 1.0;
+/// Content width shared by the colour bars, the strip track and their handles.
+const BAR_TRACK_W: f32 = BAR_W - 2.0 * TRACK_BORDER_DIP;
+/// Content box of the SV field (the canvas and its marker).
+const SV_TRACK_W: f32 = SV_FIELD_W - 2.0 * TRACK_BORDER_DIP;
+const SV_TRACK_H: f32 = SV_FIELD_H - 2.0 * TRACK_BORDER_DIP;
 
-/// Height of the hue and opacity pills; the input slider's hit area matches it.
-const BRUSH_TRACK_H: f32 = 14.0;
+/// Scrim alpha of the brush-picker layer. The per-layer scrim policy (Theme
+/// Studio `0xc0`, widget/email editors `0x99`, brush picker `0x78`) lives in
+/// [`opentaskbar_design::tokens::ModalScrim`] and is recorded in
+/// DESIGN_SYSTEM.md; the picker is the lightest layer because it can open on
+/// top of the Theme Studio scrim.
+const BRUSH_PICKER_SCRIM_ALPHA: u8 = opentaskbar_design::tokens::ModalScrim::Picker.alpha();
+
+/// A modal may use a translucent background material, but the composite of
+/// that material over its scrim must stay at least this opaque.
+const MODAL_MIN_COMPOSITE_ALPHA: f32 =
+    opentaskbar_design::tokens::ModalScrim::MIN_MATERIAL_COMPOSITE_ALPHA;
+
+/// Keeps a modal's background material separate from its scrim.
+///
+/// `fill` is the material the modal would paint (colour and alpha from the
+/// theme/menu policy) and `scrim` is the dimming layer behind it. When the
+/// composite is already at [`MODAL_MIN_COMPOSITE_ALPHA`] the material is
+/// unchanged; otherwise its alpha is raised - never the scrim's - so the card
+/// keeps its hue and the glass look while opaque ink stays legible. A fully
+/// transparent material still becomes a surface: a modal is never see-through.
+fn modal_material(fill: TokenRgba, scrim: TokenRgba) -> TokenRgba {
+    let scrim_alpha = f32::from(scrim.a) / 255.0;
+    let fill_alpha = f32::from(fill.a) / 255.0;
+    let composite_alpha = 1.0 - (1.0 - scrim_alpha) * (1.0 - fill_alpha);
+    if composite_alpha >= MODAL_MIN_COMPOSITE_ALPHA {
+        return fill;
+    }
+    let needed = ((MODAL_MIN_COMPOSITE_ALPHA - scrim_alpha)
+        / (1.0 - scrim_alpha).max(f32::EPSILON))
+    .clamp(0.0, 1.0);
+    fill.with_alpha((needed * 255.0).round() as u8)
+}
+
 #[cfg(test)]
 pub(crate) const BRUSH_HUE_MAX: f32 = 359.0;
 #[cfg(test)]
@@ -35,6 +80,15 @@ pub(crate) fn brush_alpha_from_slider(value: f32) -> u8 {
 /// PlainUI theme for the hue/opacity input layer. Every role the slider paints
 /// is transparent so the hand-painted gradient and thumb stay as they are; only
 /// the keyboard focus ring shows, shaped like the 14 DIP pill.
+///
+/// BUG-05 upstream remainder (BLOCKED): in the pinned PlainUI revision
+/// (`e800a24`, `components/forms/slider.rs`) the fill spans the whole track
+/// while the thumb is clamped inside it, and hit-testing uses the unclamped
+/// fraction, so track/fill/thumb/hit-test disagree at both ends. This overlay
+/// hides the stock track and thumb, so the brush bars are unaffected; other
+/// settings sliders stay blocked until PlainUI derives fill end, thumb centre
+/// and hit-test from one geometry. Bump the `plainui` rev in the root
+/// `Cargo.toml` after that fix lands.
 fn brush_track_slider_theme() -> plainui::theme::Theme {
     use plainui::semantic::SemanticColor;
     let mut theme = plainui::theme::global_theme().unwrap_or_default();
@@ -51,8 +105,8 @@ fn brush_track_slider_theme() -> plainui::theme::Theme {
     }
     theme.colors.hover = clear;
     let density = theme.tokens.density.factor().max(f32::EPSILON);
-    theme.tokens.control_sm = BRUSH_TRACK_H / density;
-    theme.tokens.radius_sm = BRUSH_TRACK_H * 0.5 / density;
+    theme.tokens.control_sm = BRUSH_TRACK_DIP / density;
+    theme.tokens.radius_sm = BRUSH_TRACK_DIP * 0.5 / density;
     theme
 }
 
@@ -93,9 +147,48 @@ fn ramp_between(
     )
 }
 
-/// One colour bar: ramp, thumb and an invisible PlainUI slider that drags and
-/// keys the component. Styled with the settings theme so the card matches the
-/// rest of the app.
+/// Paints `steps` side-by-side horizontal gradient quads sampled from `ramp`.
+///
+/// Adjacent quads share their edge coordinate and endpoint colour, so the
+/// result is a continuous ramp instead of `steps` solid cells, and the paint
+/// path allocates no per-segment elements.
+fn paint_horizontal_ramp(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    steps: usize,
+    ramp: &impl Fn(f32) -> opentaskbar_design::tokens::Rgba,
+    window: &mut Window,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if steps == 0 || !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let origin_x = f32::from(bounds.origin.x);
+    let origin_y = f32::from(bounds.origin.y);
+    let steps_f = steps as f32;
+    for step in 0..steps {
+        let f0 = step as f32 / steps_f;
+        let f1 = (step + 1) as f32 / steps_f;
+        let x0 = origin_x + width * f0;
+        let x1 = origin_x + width * f1;
+        let segment = gpui::Bounds::new(
+            gpui::point(px(x0), px(origin_y)),
+            gpui::size(px(x1 - x0), px(height)),
+        );
+        window.paint_quad(gpui::fill(
+            segment,
+            gpui::linear_gradient(
+                90.0,
+                gpui::linear_color_stop(rgba(ramp(f0).to_gpui()), 0.0),
+                gpui::linear_color_stop(rgba(ramp(f1).to_gpui()), 1.0),
+            ),
+        ));
+    }
+}
+
+/// One colour bar: continuous ramp, thumb and an invisible PlainUI slider that
+/// drags and keys the component. Styled with the settings theme so the card
+/// matches the rest of the app.
 #[allow(clippy::too_many_arguments)]
 fn color_bar(
     id: &'static str,
@@ -106,42 +199,50 @@ fn color_bar(
     steps: usize,
     ramp: impl Fn(f32) -> opentaskbar_design::tokens::Rgba + 'static,
     component: BrushComponent,
+    label: Option<SharedString>,
     focus: gpui::FocusHandle,
     entity: gpui::WeakEntity<SettingsView>,
 ) -> gpui::AnyElement {
-    let mut bar = div()
+    let bar = div()
         .id(id)
         .relative()
         .w(px(BAR_W))
-        .h(px(14.0))
-        .rounded(px(7.0))
+        .h(px(BRUSH_TRACK_DIP))
+        .rounded(px(BRUSH_TRACK_DIP * 0.5))
         .border_1()
         .border_color(rgba(t.border))
         .overflow_hidden()
-        .flex();
-    for i in 0..steps {
-        let f = i as f32 / (steps.max(2) - 1) as f32;
-        bar = bar.child(div().flex_1().h_full().bg(rgba(ramp(f).to_gpui())));
-    }
-    let thumb_x = (frac * BAR_W - 7.0).clamp(0.0, BAR_W - 14.0);
-    bar = bar.child(
-        div()
-            .absolute()
-            .left(px(thumb_x))
-            .top(px(0.0))
-            .w(px(14.0))
-            .h(px(14.0))
-            .rounded(px(7.0))
-            .border_2()
-            .border_color(rgba(t.text_primary))
-            .bg(rgba(thumb.to_gpui())),
-    );
+        .flex()
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| paint_horizontal_ramp(bounds, steps, &ramp, window),
+            )
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(clamped_thumb_offset(
+                    f64::from(frac),
+                    BAR_TRACK_W,
+                    BRUSH_TRACK_DIP,
+                )))
+                .top(px(0.0))
+                .w(px(BRUSH_TRACK_DIP))
+                .h(px(BRUSH_TRACK_DIP))
+                .rounded(px(BRUSH_TRACK_DIP * 0.5))
+                .border_2()
+                .border_color(rgba(t.text_primary))
+                // Opaque ink: a translucent thumb would let the ramp show through it.
+                .bg(rgba(thumb.with_alpha(255).to_gpui())),
+        );
     bar.child(div().absolute().inset_0().child(brush_track_slider(
         slider_id,
         100.0,
         frac * 100.0,
         focus,
-        None,
+        label,
         move |value, _, app| {
             let _ = entity.update(app, |this, cx| {
                 this.set_brush_component(component, value / 100.0, cx);
@@ -157,15 +258,29 @@ impl SettingsView {
     pub(crate) fn render_brush_picker_overlay(
         &self,
         t: &UiTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.brush_picker_open {
             return None;
         }
-        let allow_gradient = self.brush_picker_target == BrushPickerTarget::ThemeToken;
+        // Gradient editing stays available for roles that render a full
+        // gradient and for tokens that already carry gradient data (a pack
+        // gradient must never be flattened on apply). `brush_support` is the
+        // single policy for which roles render the complete brush; the others
+        // draw the representative first stop through `theme::token_rgba`.
+        let renders_gradient =
+            opentaskbar_design::tokens::brush_support(&self.token_name).renders_full_gradient();
+        let has_gradient_data = self.brush_mode == BrushMode::Gradient
+            || self.brush_stops.len() > 2
+            || self.brush_stops.windows(2).any(|pair| pair[0] != pair[1]);
+        let allow_gradient = self.brush_picker_target == BrushPickerTarget::ThemeToken
+            && (renders_gradient || has_gradient_data);
         let is_gradient = allow_gradient && self.brush_mode == BrushMode::Gradient;
         let active_color = self.brush_active_color();
-        let active_hsv = Hsv::from(active_color);
+        // `brush_hsv` is the authoritative hue (HSV hue is undefined for gray,
+        // so deriving it from the rounded RGBA would reset the field).
+        let active_hsv = self.brush_hsv;
         let alpha_pct = ((f32::from(self.brush_alpha) / 255.0) * 100.0).round() as i32;
 
         let modal_title = match self.brush_picker_target {
@@ -181,10 +296,9 @@ impl SettingsView {
         let prepaint_bounds = sv_bounds.clone();
         let down_bounds = sv_bounds.clone();
         let move_bounds = sv_bounds;
-        let marker_x = (active_hsv.s * f64::from(SV_FIELD_W) - 7.0)
-            .clamp(0.0, f64::from(SV_FIELD_W) - 14.0) as f32;
-        let marker_y = ((1.0 - active_hsv.v) * f64::from(SV_FIELD_H) - 7.0)
-            .clamp(0.0, f64::from(SV_FIELD_H) - 14.0) as f32;
+        let marker_x = clamped_thumb_offset(active_hsv.s, SV_TRACK_W, BRUSH_TRACK_DIP);
+        let marker_y = clamped_thumb_offset(1.0 - active_hsv.v, SV_TRACK_H, BRUSH_TRACK_DIP);
+        let sv_focus = self.switch_focus_handle(&gpui::ElementId::from("figma-sv-field"), cx);
         let sv_field = div()
             .id("figma-sv-field")
             .relative()
@@ -195,20 +309,44 @@ impl SettingsView {
             .border_color(rgba(t.border))
             .overflow_hidden()
             .cursor_pointer()
+            .track_focus(&sv_focus)
+            .tab_index(0)
+            .role(gpui::Role::Slider)
+            .aria_label(modal_title.clone())
+            .aria_value(active_color.hex())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                // The SV field is the keyboard path for saturation/value now
+                // that the dedicated S/V bars are gone: arrows move one
+                // coarse step, Shift one fine step, Home/End jump saturation.
+                let step = if event.keystroke.modifiers.shift {
+                    0.01
+                } else {
+                    0.02
+                };
+                let (mut saturation, mut value) = (this.brush_hsv.s, this.brush_hsv.v);
+                match event.keystroke.key.as_str() {
+                    "left" => saturation = (saturation - step).max(0.0),
+                    "right" => saturation = (saturation + step).min(1.0),
+                    "down" => value = (value - step).max(0.0),
+                    "up" => value = (value + step).min(1.0),
+                    "home" => saturation = 0.0,
+                    "end" => saturation = 1.0,
+                    _ => return,
+                }
+                this.set_brush_hsv(Hsv::new(this.brush_hsv.h, saturation, value), cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     if let Some(rect) = down_bounds.get() {
                         let hue = sv_field_hue(this.brush_hsv, this.brush_active_color());
-                        if let Some(cell) = sv_field_hsv_at(
+                        if let Some(hsv) = sv_field_hsv_continuous(
                             hue,
                             f32::from(ev.position.x),
                             f32::from(ev.position.y),
                             rect,
-                            SV_FIELD_COLS,
-                            SV_FIELD_ROWS,
                         ) {
-                            this.set_brush_hsv(cell, cx);
+                            this.set_brush_hsv(hsv, cx);
                         }
                     }
                 }),
@@ -218,17 +356,15 @@ impl SettingsView {
                     && let Some(rect) = move_bounds.get()
                 {
                     let hue = sv_field_hue(this.brush_hsv, this.brush_active_color());
-                    if let Some(cell) = sv_field_hsv_at(
+                    if let Some(hsv) = sv_field_hsv_continuous(
                         hue,
                         f32::from(ev.position.x),
                         f32::from(ev.position.y),
                         rect,
-                        SV_FIELD_COLS,
-                        SV_FIELD_ROWS,
-                    ) && (this.brush_hsv != cell
-                        || this.brush_active_color() != cell.to_rgba(this.brush_alpha))
+                    ) && (this.brush_hsv != hsv
+                        || this.brush_active_color() != hsv.to_rgba(this.brush_alpha))
                     {
-                        this.set_brush_hsv(cell, cx);
+                        this.set_brush_hsv(hsv, cx);
                     }
                 }
             }))
@@ -238,13 +374,7 @@ impl SettingsView {
                         prepaint_bounds.set(Some(SvFieldRect::from_bounds(bounds)));
                     },
                     move |bounds, (), window, _| {
-                        paint_sv_field_grid(
-                            bounds,
-                            field_hue,
-                            SV_FIELD_COLS,
-                            SV_FIELD_ROWS,
-                            window,
-                        );
+                        paint_sv_field(bounds, field_hue, window);
                     },
                 )
                 .size_full(),
@@ -254,22 +384,20 @@ impl SettingsView {
                     .absolute()
                     .left(px(marker_x))
                     .top(px(marker_y))
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .rounded(px(7.0))
+                    .w(px(BRUSH_TRACK_DIP))
+                    .h(px(BRUSH_TRACK_DIP))
+                    .rounded(px(BRUSH_TRACK_DIP * 0.5))
                     .border_2()
                     .border_color(rgba(t.text_primary))
-                    .bg(rgba(active_color.to_gpui())),
+                    // Opaque ink: the field must not show through the marker.
+                    .bg(rgba(active_color.with_alpha(255).to_gpui())),
             );
+        let sv_field = apply_focus_ring(sv_field, t, FocusPolicy::FocusVisible);
 
-        // Hue / Saturation / Brightness / Alpha ramps share one builder.
+        // Hue and opacity ramps share the colour-bar builder; saturation and
+        // value are edited directly on the continuous SV field above.
         const RAMP_STEPS: usize = 36;
         let hue = active_hsv.h;
-        let (sat, val) = (active_hsv.s, active_hsv.v);
-        let gray_end = Hsv::new(hue, 0.0, val).to_rgba(255);
-        let sat_end = Hsv::new(hue, 1.0, val).to_rgba(255);
-        let black_end = Hsv::new(hue, sat, 0.0).to_rgba(255);
-        let bright_end = Hsv::new(hue, sat, 1.0).to_rgba(255);
         let alpha_end = opentaskbar_design::tokens::Rgba::new(
             active_color.r,
             active_color.g,
@@ -296,31 +424,8 @@ impl SettingsView {
                 RAMP_STEPS,
                 move |f| Hsv::new(f64::from(f) * 359.0, 1.0, 1.0).to_rgba(255),
                 BrushComponent::Hue,
+                None,
                 self.switch_focus_handle(&gpui::ElementId::from("figma-hue-slider"), cx),
-                cx.entity().downgrade(),
-            ))
-            .child(color_bar(
-                "figma-sat-bar",
-                "figma-sat-slider",
-                t,
-                sat as f32,
-                active_color,
-                RAMP_STEPS,
-                move |f| ramp_between(gray_end, sat_end, f),
-                BrushComponent::Saturation,
-                self.switch_focus_handle(&gpui::ElementId::from("figma-sat-slider"), cx),
-                cx.entity().downgrade(),
-            ))
-            .child(color_bar(
-                "figma-val-bar",
-                "figma-val-slider",
-                t,
-                val as f32,
-                active_color,
-                RAMP_STEPS,
-                move |f| ramp_between(black_end, bright_end, f),
-                BrushComponent::Value,
-                self.switch_focus_handle(&gpui::ElementId::from("figma-val-slider"), cx),
                 cx.entity().downgrade(),
             ))
             .child(color_bar(
@@ -332,6 +437,7 @@ impl SettingsView {
                 RAMP_STEPS,
                 move |f| ramp_between(alpha_start, alpha_end, f),
                 BrushComponent::Alpha,
+                Some(loc::t("SurfaceOpacityLabel").into()),
                 self.switch_focus_handle(&gpui::ElementId::from("figma-alpha-slider"), cx),
                 cx.entity().downgrade(),
             ));
@@ -339,24 +445,32 @@ impl SettingsView {
         // Match the popup menus: their surface token at the configured menu
         // opacity, the menu border settings and a soft elevation shadow, so the
         // card reads as the same glass material instead of a solid panel.
+        // The material stays translucent, but it is resolved against the modal
+        // scrim (see `modal_material`) so the card never becomes a transparent
+        // sheet over the page; ink and focus colours inside stay opaque.
         let is_dark = self.is_dark();
         let pal = opentaskbar_design::active_palette(is_dark);
         let menu_base =
             crate::pages::themes::resolved_theme_token_rgba("MenuMaterial", pal.surface);
-        let menu_fill = match self.settings.menu_background {
-            SurfaceBackground::None => 0x0000_0000,
-            SurfaceBackground::TrueBlack => 0x0000_00ff,
-            SurfaceBackground::Solid => {
-                TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 255).to_gpui()
-            }
+        let scrim_packed = crate::components::modal_scrim(t, BRUSH_PICKER_SCRIM_ALPHA);
+        let scrim = TokenRgba::new(
+            (scrim_packed >> 24) as u8,
+            (scrim_packed >> 16) as u8,
+            (scrim_packed >> 8) as u8,
+            scrim_packed as u8,
+        );
+        let material = match self.settings.menu_background {
+            SurfaceBackground::None => TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 0),
+            SurfaceBackground::TrueBlack => TokenRgba::new(0, 0, 0, 255),
+            SurfaceBackground::Solid => TokenRgba::new(menu_base.r, menu_base.g, menu_base.b, 255),
             SurfaceBackground::Glass | SurfaceBackground::Unknown => TokenRgba::new(
                 menu_base.r,
                 menu_base.g,
                 menu_base.b,
                 ((self.settings.menu_opacity.clamp(0.25, 1.0)) * 255.0).round() as u8,
-            )
-            .to_gpui(),
+            ),
         };
+        let menu_fill = modal_material(material, scrim).to_gpui();
         let menu_border = self
             .settings
             .menu_border_color
@@ -397,19 +511,7 @@ impl SettingsView {
                 cx.stop_propagation();
             });
 
-        // Header
-        modal = modal
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(12.0))
-                    .right(px(12.0))
-                    .h(px(1.0))
-                    .bg(rgba(t.separator)),
-            )
-            .track_focus(&self.brush_picker_focus)
-            .tab_group();
+        modal = modal.track_focus(&self.brush_picker_focus).tab_group();
         let hover_bg = t.surface_hover;
         modal = modal.child(
             div()
@@ -472,141 +574,153 @@ impl SettingsView {
                 ),
         );
 
-        // Mode segmented bar (Solid | Gradient) — Figma fill-type switcher
+        // Mode switcher (Solid | Gradient) on the shared PlainUI segmented
+        // control instead of a hand-built track.
         if allow_gradient {
-            modal = modal.child(
-                div()
-                    .w_full()
-                    .p(px(3.0))
-                    .rounded(px(9.0))
-                    .bg(rgba(t.surface_muted))
-                    .border_1()
-                    .border_color(rgba(t.border))
-                    .flex()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .id("figma-mode-solid")
-                            .flex_1()
-                            .h(px(28.0))
-                            .rounded(px(6.0))
-                            .bg(rgba(if !is_gradient { t.accent } else { 0x0000_0000 }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(if !is_gradient {
-                                t.accent_fg
-                            } else {
-                                t.text_secondary
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.brush_mode = BrushMode::Solid;
-                                cx.notify();
-                            }))
-                            .child(loc::t("SurfaceSolid")),
-                    )
-                    .child(
-                        div()
-                            .id("figma-mode-gradient")
-                            .flex_1()
-                            .h(px(28.0))
-                            .rounded(px(6.0))
-                            .bg(rgba(if is_gradient { t.accent } else { 0x0000_0000 }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(if is_gradient {
-                                t.accent_fg
-                            } else {
-                                t.text_secondary
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.brush_mode = BrushMode::Gradient;
-                                cx.notify();
-                            }))
-                            .child(loc::t("Gradient")),
-                    ),
-            );
+            let mode_focus =
+                self.switch_focus_handle(&gpui::ElementId::from("figma-brush-mode"), cx);
+            let select_mode = cx.listener(|this, index: &usize, _, cx| {
+                let mode = if *index == 0 {
+                    BrushMode::Solid
+                } else {
+                    BrushMode::Gradient
+                };
+                this.set_brush_mode(mode, cx);
+            });
+            modal = modal.child(segmented_item(
+                t,
+                is_dark,
+                loc::t("Gradient"),
+                mode_focus,
+                usize::from(is_gradient),
+                [
+                    ("figma-mode-solid", loc::t("SurfaceSolid")),
+                    ("figma-mode-gradient", loc::t("Gradient")),
+                ],
+                move |index, window, app| select_mode(&index, window, app),
+            ));
         }
 
         // Gradient stop strip + stop add/remove + angle slider (when Gradient is selected)
         if is_gradient {
-            let stop_count = self.brush_stops.len().max(2);
+            // Evenly spaced editor stops: the picker format has no per-stop
+            // positions, so the strip and the markers share `index / (n - 1)`.
+            let stops: Vec<opentaskbar_design::tokens::Rgba> = match self.brush_stops.len() {
+                0 => vec![active_color, active_color],
+                1 => vec![self.brush_stops[0], self.brush_stops[0]],
+                _ => self.brush_stops.clone(),
+            };
+            let strip_bounds: Rc<Cell<Option<SvFieldRect>>> = Rc::new(Cell::new(None));
+            let prepaint_bounds = strip_bounds.clone();
+            let down_bounds = strip_bounds.clone();
+            let move_bounds = strip_bounds;
+            let paint_stops = stops.clone();
+            let stop_count = stops.len();
+            let strip_focus =
+                self.switch_focus_handle(&gpui::ElementId::from("figma-gradient-strip"), cx);
+            let selected_color = stops
+                .get(self.brush_selected_stop)
+                .copied()
+                .unwrap_or(active_color);
             let mut strip = div()
                 .id("figma-gradient-strip")
                 .relative()
                 .w(px(BAR_W))
-                .h(px(24.0))
+                .h(px(STRIP_H))
                 .rounded(px(7.0))
                 .border_1()
                 .border_color(rgba(t.border))
-                .overflow_hidden()
-                .flex();
-            const STRIP_SEGMENTS: usize = 48;
-            for segment in 0..STRIP_SEGMENTS {
-                let pos = (segment as f64 + 0.5) / STRIP_SEGMENTS as f64;
-                let scaled = pos * (stop_count - 1) as f64;
-                let index = scaled.floor() as usize;
-                let frac = scaled - index as f64;
-                let a = self.brush_stops.get(index).copied().unwrap_or_default();
-                let b = self
-                    .brush_stops
-                    .get((index + 1).min(stop_count - 1))
-                    .copied()
-                    .unwrap_or(a);
-                let target = gradient_stop_at(pos, stop_count);
-                let segment_color = a.mix(b, frac).to_gpui();
-                strip = strip.child(
-                    div()
-                        .id(SharedString::from(format!("figma-strip-{segment}")))
-                        .flex_1()
-                        .h_full()
-                        .cursor_pointer()
-                        .bg(rgba(segment_color))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(stop) = this.brush_stops.get(target).copied() {
-                                    this.brush_selected_stop = target;
-                                    this.brush_hsv = Hsv::from(stop);
-                                    this.brush_alpha = stop.a;
-                                    this.brush_hex = stop.hex();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .on_mouse_move(cx.listener(
-                            move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                                if ev.dragging() {
-                                    let from = this.brush_selected_stop;
-                                    this.move_brush_stop(from, target, cx);
-                                }
-                            },
-                        )),
-                );
-            }
-            for (index, color) in self.brush_stops.iter().enumerate() {
-                let left = (index as f32 / (stop_count - 1) as f32) * (BAR_W - 14.0);
+                .overflow_hidden();
+            strip = strip.child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        prepaint_bounds.set(Some(SvFieldRect::from_bounds(bounds)));
+                    },
+                    move |bounds, (), window, _| {
+                        paint_gradient_strip(bounds, &paint_stops, window);
+                    },
+                )
+                .size_full(),
+            );
+            for (index, color) in stops.iter().enumerate() {
+                // The selected stop is twice as wide and fully outlined, so the
+                // strip reads as one selected handle among the others instead of
+                // sixteen equal hairlines.
                 let selected = index == self.brush_selected_stop;
+                let marker_w = if selected {
+                    BRUSH_TRACK_DIP * 0.5
+                } else {
+                    BRUSH_TRACK_DIP * 0.25
+                };
+                let left = strip_stop_center(index, stop_count) - marker_w * 0.5;
                 strip = strip.child(
                     div()
                         .absolute()
                         .left(px(left))
                         .top(px(0.0))
-                        .w(px(14.0))
-                        .h(px(24.0))
-                        .rounded(px(4.0))
-                        .border_2()
+                        .w(px(marker_w))
+                        .h_full()
+                        .rounded(px(marker_w * 0.5))
+                        .border(px(if selected { 2.0 } else { 1.0 }))
                         .border_color(rgba(if selected { t.text_primary } else { t.border }))
-                        .bg(rgba(color.to_gpui())),
+                        .bg(rgba(color.with_alpha(255).to_gpui())),
                 );
             }
+            // One focusable pointer surface for select + drag instead of one
+            // handler per painted segment; the markers stay separate visual
+            // elements and are exposed as a slider position.
+            let hit_surface = div()
+                .id("figma-strip-hit")
+                .absolute()
+                .inset_0()
+                .track_focus(&strip_focus)
+                .tab_index(0)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .role(gpui::Role::Slider)
+                .aria_label(loc::t("Gradient"))
+                .aria_value(selected_color.hex())
+                .aria_numeric_value(self.brush_selected_stop as f64)
+                .aria_min_numeric_value(0.0)
+                .aria_max_numeric_value(stop_count.saturating_sub(1) as f64)
+                .aria_position_in_set((self.brush_selected_stop + 1).min(stop_count))
+                .aria_size_of_set(stop_count)
+                .cursor_pointer()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    let count = this.brush_stops.len();
+                    if count == 0 {
+                        return;
+                    }
+                    let selected = this.brush_selected_stop.min(count - 1);
+                    match event.keystroke.key.as_str() {
+                        "left" => this.select_brush_stop(selected.saturating_sub(1), cx),
+                        "right" => this.select_brush_stop((selected + 1).min(count - 1), cx),
+                        "home" => this.select_brush_stop(0, cx),
+                        "end" => this.select_brush_stop(count - 1, cx),
+                        "delete" | "backspace" => this.remove_brush_stop(cx),
+                        "insert" | "=" | "+" => this.add_brush_stop(cx),
+                        _ => {}
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        if let Some(rect) = down_bounds.get() {
+                            let target = strip_stop_at(f32::from(ev.position.x), rect, stop_count);
+                            this.select_brush_stop(target, cx);
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if ev.dragging()
+                        && let Some(rect) = move_bounds.get()
+                    {
+                        let target = strip_stop_at(f32::from(ev.position.x), rect, stop_count);
+                        let from = this.brush_selected_stop;
+                        this.move_brush_stop(from, target, cx);
+                    }
+                }));
+            strip = strip.child(apply_focus_ring(hit_surface, t, FocusPolicy::Always));
 
             modal = modal
                 .child(strip)
@@ -622,18 +736,20 @@ impl SettingsView {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(button(
+                                .child(button_with_state(
                                     "figma-stop-add",
                                     t,
                                     loc::t("ColorAddStop"),
                                     ButtonVariant::Secondary,
+                                    self.brush_stops.len() < MAX_GRADIENT_STOPS,
                                     cx.listener(|this, _, _, cx| this.add_brush_stop(cx)),
                                 ))
-                                .child(button(
+                                .child(button_with_state(
                                     "figma-stop-remove",
                                     t,
                                     loc::t("ColorRemove"),
                                     ButtonVariant::DangerSubtle,
+                                    self.brush_stops.len() > 2,
                                     cx.listener(|this, _, _, cx| this.remove_brush_stop(cx)),
                                 )),
                         )
@@ -679,7 +795,44 @@ impl SettingsView {
         modal = modal.child(sv_field).child(bars);
 
         // Editable HEX box + Opacity % readout
-        let hex_focus = self.brush_hex_focus.clone();
+        let hex_focused = self.brush_hex_focus.is_focused(window);
+        let (hex_before, hex_selected, hex_after) = opentaskbar_ui::text_input::selection_slices(
+            &self.brush_hex,
+            self.brush_hex_selection.clone(),
+        );
+        let hex_span = |content: &str| {
+            div()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgba(t.text_primary))
+                .child(content.to_owned())
+        };
+        let mut hex_line = div()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(hex_span(hex_before));
+        if hex_selected.is_empty() {
+            if hex_focused {
+                hex_line = hex_line.child(opentaskbar_ui::text_input::blinking_caret(
+                    "figma-hex-caret",
+                    t.text_primary,
+                    true,
+                ));
+            }
+        } else {
+            hex_line = hex_line
+                .child(hex_span(hex_selected).bg(rgba(t.accent_soft)))
+                .when(hex_focused, |line| {
+                    line.child(opentaskbar_ui::text_input::blinking_caret(
+                        "figma-hex-caret",
+                        t.text_primary,
+                        true,
+                    ))
+                });
+        }
+        hex_line = hex_line.child(hex_span(hex_after));
         modal = modal.child(
             div()
                 .w_full()
@@ -707,39 +860,21 @@ impl SettingsView {
                         t,
                         FocusPolicy::Always,
                     )
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        hex_focus.focus(window, cx);
-                    })
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        let mut buffer = this.brush_hex.clone();
-                        if apply_keystroke(
-                            &mut buffer,
-                            &event.keystroke.key,
-                            event.keystroke.key_char.as_deref(),
-                            false,
-                        ) {
-                            this.brush_hex = buffer;
-                            if let Some(hsla) =
-                                plainui::components::parse_hex_color(&this.brush_hex)
-                            {
-                                let rgba: gpui::Rgba = hsla.into();
-                                let color = opentaskbar_design::tokens::Rgba::new(
-                                    (rgba.r * 255.0).round() as u8,
-                                    (rgba.g * 255.0).round() as u8,
-                                    (rgba.b * 255.0).round() as u8,
-                                    (rgba.a * 255.0).round() as u8,
-                                );
-                                this.brush_hsv = Hsv::from(color);
-                                this.brush_alpha = color.a;
-                                if this.brush_mode == BrushMode::Gradient
-                                    && let Some(stop) =
-                                        this.brush_stops.get_mut(this.brush_selected_stop)
-                                {
-                                    *stop = color;
-                                }
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            if !this.brush_hex_focus.is_focused(window) {
+                                let len = this.brush_hex.encode_utf16().count();
+                                this.brush_hex_selection = len..len;
                             }
+                            this.brush_hex_focus.focus(window, cx);
                             cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if this.handle_brush_hex_key_down(event, cx) {
+                            cx.stop_propagation();
                         }
                     }))
                     .child(
@@ -748,13 +883,7 @@ impl SettingsView {
                             .text_color(rgba(t.text_secondary))
                             .child(loc::t("ColorHEX")),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(t.text_primary))
-                            .child(self.brush_hex.clone()),
-                    ),
+                    .child(hex_line),
                 )
                 .child(
                     div()
@@ -920,7 +1049,10 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(crate::components::modal_scrim(t, 0x78)))
+                .bg(rgba(crate::components::modal_scrim(
+                    t,
+                    BRUSH_PICKER_SCRIM_ALPHA,
+                )))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -1006,8 +1138,134 @@ fn sv_field_hue(brush_hsv: Hsv, active_color: opentaskbar_design::tokens::Rgba) 
     }
 }
 
+/// Normalized `(saturation, value)` for a window-space pointer position inside
+/// the SV field: x maps to saturation, y maps to `1 - value`, clamped to the
+/// field. This is the continuous mapping the field paints and hit-tests with.
+fn sv_field_normalized(pointer_x: f32, pointer_y: f32, rect: SvFieldRect) -> Option<(f64, f64)> {
+    if !pointer_x.is_finite()
+        || !pointer_y.is_finite()
+        || !rect.origin_x.is_finite()
+        || !rect.origin_y.is_finite()
+        || !rect.width.is_finite()
+        || !rect.height.is_finite()
+        || rect.width <= 0.0
+        || rect.height <= 0.0
+    {
+        return None;
+    }
+    let saturation = ((pointer_x - rect.origin_x) / rect.width).clamp(0.0, 1.0);
+    let value = 1.0 - ((pointer_y - rect.origin_y) / rect.height).clamp(0.0, 1.0);
+    Some((f64::from(saturation), f64::from(value)))
+}
+
+/// Converts a window-space pointer position to the SV field's continuous HSV.
+fn sv_field_hsv_continuous(
+    hue: f64,
+    pointer_x: f32,
+    pointer_y: f32,
+    rect: SvFieldRect,
+) -> Option<Hsv> {
+    let (saturation, value) = sv_field_normalized(pointer_x, pointer_y, rect)?;
+    Some(Hsv::new(hue, saturation, value))
+}
+
+/// Centre of stop `index` of `count` on the strip track, clamped so the
+/// handle stays fully inside it. [`strip_stop_at`] is its exact inverse.
+fn strip_stop_center(index: usize, count: usize) -> f32 {
+    let fraction = if count <= 1 {
+        0.0
+    } else {
+        index as f64 / (count - 1) as f64
+    };
+    let half = BRUSH_TRACK_DIP * 0.5;
+    (fraction as f32 * BAR_TRACK_W).clamp(half, (BAR_TRACK_W - half).max(half))
+}
+
+/// Nearest stop index for a pointer x inside the strip canvas `rect` - the
+/// inverse of [`strip_stop_center`] over the same track.
+fn strip_stop_at(pointer_x: f32, rect: SvFieldRect, count: usize) -> usize {
+    if count <= 1 || !pointer_x.is_finite() || !rect.width.is_finite() || rect.width <= 0.0 {
+        return 0;
+    }
+    let half = BRUSH_TRACK_DIP * 0.5;
+    let center = (pointer_x - rect.origin_x).clamp(half, (rect.width - half).max(half));
+    gradient_stop_at(f64::from(center / rect.width), count)
+}
+
+/// Paints the continuous SV field: a white→hue saturation ramp with a
+/// transparent→black value overlay on top.
+fn paint_sv_field(bounds: gpui::Bounds<gpui::Pixels>, field_hue: f64, window: &mut Window) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let white = opentaskbar_design::tokens::Rgba::from_rgb(255, 255, 255);
+    let hue = Hsv::new(field_hue, 1.0, 1.0).to_rgba(255);
+    window.paint_quad(gpui::fill(
+        bounds,
+        gpui::linear_gradient(
+            90.0,
+            gpui::linear_color_stop(rgba(white.to_gpui()), 0.0),
+            gpui::linear_color_stop(rgba(hue.to_gpui()), 1.0),
+        ),
+    ));
+    let transparent = opentaskbar_design::tokens::Rgba::new(0, 0, 0, 0);
+    let black = opentaskbar_design::tokens::Rgba::new(0, 0, 0, 255);
+    window.paint_quad(gpui::fill(
+        bounds,
+        gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(rgba(transparent.to_gpui()), 0.0),
+            gpui::linear_color_stop(rgba(black.to_gpui()), 1.0),
+        ),
+    ));
+}
+
+/// Paints evenly spaced gradient stops as continuous linear segments.
+fn paint_gradient_strip(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    stops: &[opentaskbar_design::tokens::Rgba],
+    window: &mut Window,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let origin_x = f32::from(bounds.origin.x);
+    let origin_y = f32::from(bounds.origin.y);
+    match stops {
+        [] => {}
+        [only] => window.paint_quad(gpui::fill(bounds, rgba(only.with_alpha(255).to_gpui()))),
+        _ => {
+            let segments = (stops.len() - 1) as f32;
+            for (index, pair) in stops.windows(2).enumerate() {
+                let x0 = origin_x + width * index as f32 / segments;
+                let x1 = origin_x + width * (index + 1) as f32 / segments;
+                let segment = gpui::Bounds::new(
+                    gpui::point(px(x0), px(origin_y)),
+                    gpui::size(px(x1 - x0), px(height)),
+                );
+                window.paint_quad(gpui::fill(
+                    segment,
+                    gpui::linear_gradient(
+                        90.0,
+                        gpui::linear_color_stop(rgba(pair[0].to_gpui()), 0.0),
+                        gpui::linear_color_stop(rgba(pair[1].to_gpui()), 1.0),
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 /// Maps a window-space pointer position inside the SV field bounds to a clamped
 /// `(col, row)` cell index on the `cols × rows` discrete grid.
+///
+/// Retained as the reference for the pre-continuous mapping tests; the live
+/// field uses [`sv_field_normalized`].
+#[cfg(test)]
 fn sv_field_cell_at(
     pointer_x: f32,
     pointer_y: f32,
@@ -1036,6 +1294,7 @@ fn sv_field_cell_at(
 }
 
 /// Converts a window-space pointer position to the discrete SV grid's HSV value.
+#[cfg(test)]
 fn sv_field_hsv_at(
     hue: f64,
     pointer_x: f32,
@@ -1046,43 +1305,6 @@ fn sv_field_hsv_at(
 ) -> Option<Hsv> {
     let (col, row) = sv_field_cell_at(pointer_x, pointer_y, rect, cols, rows)?;
     Some(field_cell_hsv(hue, col, row, cols, rows))
-}
-
-/// Paints the `cols × rows` discrete SV cells directly into the canvas bounds
-/// using shared cell edges so adjacent quads never leave subpixel seams.
-fn paint_sv_field_grid(
-    bounds: gpui::Bounds<gpui::Pixels>,
-    field_hue: f64,
-    cols: usize,
-    rows: usize,
-    window: &mut Window,
-) {
-    let rect = SvFieldRect::from_bounds(bounds);
-    if cols == 0
-        || rows == 0
-        || !rect.width.is_finite()
-        || !rect.height.is_finite()
-        || rect.width <= 0.0
-        || rect.height <= 0.0
-    {
-        return;
-    }
-    let cols_f = cols as f32;
-    let rows_f = rows as f32;
-    for row in 0..rows {
-        let y0 = rect.origin_y + (row as f32 * rect.height) / rows_f;
-        let y1 = rect.origin_y + ((row + 1) as f32 * rect.height) / rows_f;
-        for col in 0..cols {
-            let x0 = rect.origin_x + (col as f32 * rect.width) / cols_f;
-            let x1 = rect.origin_x + ((col + 1) as f32 * rect.width) / cols_f;
-            let cell = field_cell_hsv(field_hue, col, row, cols, rows);
-            let cell_bounds = gpui::Bounds::new(
-                gpui::point(px(x0), px(y0)),
-                gpui::size(px(x1 - x0), px(y1 - y0)),
-            );
-            window.paint_quad(gpui::fill(cell_bounds, rgba(cell.to_rgba(255).to_gpui())));
-        }
-    }
 }
 
 #[cfg(test)]

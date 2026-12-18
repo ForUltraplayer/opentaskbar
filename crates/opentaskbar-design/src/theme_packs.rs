@@ -12,19 +12,20 @@
     clippy::unnecessary_debug_formatting
 )]
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 use zip::write::SimpleFileOptions;
 
-use opentaskbar_core::json::{json_get_ci, relaxed_json, string_ci};
+use opentaskbar_core::json::{json_get_ci, parse_json_lenient, relaxed_json, string_ci};
+use opentaskbar_core::settings::AppTheme;
 
 use crate::fonts::{BUNDLED_THEME_IDS, embedded_asset_bytes, embedded_asset_paths};
-use crate::tokens::{Rgba as TokenRgba, TokenMap};
+use crate::tokens::{Gradient, RadialGradient, Rgba as TokenRgba, TokenMap, TokenValue};
 use crate::widget_pack::{WidgetPackManifest, WidgetTokenResolution};
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -35,12 +36,41 @@ pub const WIDGET_FOLDER: &str = "widgets";
 pub const MAX_AUTHOR_LEN: usize = 200;
 pub const MAX_DESCRIPTION_LEN: usize = 1000;
 
+/// Top-level keys modeled in `theme.json`.
+const THEME_MANIFEST_FIELDS: &[&str] = &["name", "author", "description", "version"];
+
 const MAX_FILE_COUNT: usize = 512;
 const MAX_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_WIDGET_BYTES: u64 = 128 * 1024;
 const MAX_ID_LEN: usize = 120;
+
+/// Generation of the embedded built-in theme packs.
+///
+/// Bump whenever anything under `resources/themes` changes. The installed
+/// generation is recorded in [`BUNDLED_GENERATION_FILE`]: an older, missing or
+/// corrupt marker triggers a refresh, while a newer marker is never refreshed
+/// and never lowered, so a downgraded build cannot overwrite newer packs.
+const BUNDLED_THEME_GENERATION: u64 = 1;
+
+/// Records the bundled generation installed in the user themes folder.
+const BUNDLED_GENERATION_FILE: &str = ".bundled-generation";
+/// Guards concurrent refreshes (the dock and settings processes start together).
+const BUNDLED_LOCK_FILE: &str = ".bundled-install.lock";
+/// Staging folder for a refresh; fixed because the lock serializes refreshes.
+const BUNDLED_STAGING_FOLDER: &str = ".bundled-stage";
+/// Holds the previous built-in folders until a refresh commits.
+const BUNDLED_BACKUP_FOLDER: &str = ".bundled-backup";
+/// The generation marker is a short decimal number; anything bigger is corrupt.
+const MAX_GENERATION_BYTES: u64 = 32;
+/// Lock tokens are a pid plus a nonce.
+const MAX_LOCK_BYTES: u64 = 128;
+/// A lock older than this was left behind by a crashed process.
+const BUNDLED_LOCK_STALE: Duration = Duration::from_secs(300);
+/// How long a second process waits for the refresh lock before giving up.
+const BUNDLED_LOCK_WAIT_STEP: Duration = Duration::from_millis(25);
+const BUNDLED_LOCK_WAIT_STEPS: u32 = 20;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     ".json", ".png", ".ico", ".jpg", ".jpeg", ".bmp", ".md", ".txt",
@@ -205,6 +235,48 @@ fn read_json_object(path: &Path, max_bytes: u64) -> Option<Value> {
         serde_json::from_str(&relaxed_json(text.trim_start_matches('\u{feff}'))).ok()?;
     value.as_object()?;
     Some(value)
+}
+
+/// Reads the existing manifest a save merges into. A missing file is absent,
+/// but a present one that cannot be read as a JSON object is an error: treating
+/// it as absent would silently drop its unmodelled keys on save.
+fn read_merge_base(
+    base: Option<&Path>,
+    relative: &Path,
+    max_bytes: u64,
+) -> Result<Option<Value>, String> {
+    let Some(directory) = base else {
+        return Ok(None);
+    };
+    let path = directory.join(relative);
+    let meta = match fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("ErrorThemeInstall: {}: {error}", path.display())),
+    };
+    if !meta.is_file() {
+        return Err(format!(
+            "ErrorThemeInvalid: {} is not a file",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "ErrorThemeInvalid: {} exceeds the {max_bytes}-byte limit",
+            path.display()
+        ));
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("ErrorThemeInstall: {}: {error}", path.display()))?;
+    let value: Value = serde_json::from_str(&relaxed_json(text.trim_start_matches('\u{feff}')))
+        .map_err(|error| format!("ErrorThemeInvalid: {}: {error}", path.display()))?;
+    if !value.is_object() {
+        return Err(format!(
+            "ErrorThemeInvalid: {} is not a JSON object",
+            path.display()
+        ));
+    }
+    Ok(Some(value))
 }
 
 fn load_manifest(directory: &Path) -> Option<ThemeManifest> {
@@ -376,15 +448,9 @@ pub fn export_theme(root: &Path, id: &str, destination: &Path) -> Result<(), Str
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    // std::fs::rename cannot replace an existing file on Windows.
-    if destination.exists() {
-        fs::remove_file(destination).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
-    }
-    if let Err(error) = fs::rename(&temporary, destination) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("ErrorThemeInstall: {error}"));
-    }
-    Ok(())
+    // The previous archive stays until the new one is in place: a failed
+    // rename (AV lock, permissions, volume) must never lose the old export.
+    replace_file(&temporary, destination)
 }
 
 fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<(), String> {
@@ -496,6 +562,14 @@ fn find_theme_dir(staging: &Path) -> Option<PathBuf> {
 
 /// Validates the manifests the same way `ThemePackTransfer.Validate` does.
 fn validate_theme(directory: &Path) -> Result<(), String> {
+    let manifest_value = read_json_object(&directory.join(MANIFEST_FILE_NAME), MAX_MANIFEST_BYTES)
+        .ok_or("ErrorThemeInvalid")?;
+    crate::widget_pack::check_manifest_compatibility(
+        &manifest_value,
+        "theme.json",
+        THEME_MANIFEST_FIELDS,
+    )
+    .map_err(|error| format!("ErrorThemeInvalid: {error}"))?;
     let manifest = load_manifest(directory).ok_or("ErrorThemeInvalid")?;
     if manifest.author.chars().count() > MAX_AUTHOR_LEN
         || manifest.description.chars().count() > MAX_DESCRIPTION_LEN
@@ -507,6 +581,12 @@ fn validate_theme(directory: &Path) -> Result<(), String> {
     if widgets.is_file() {
         let value = read_json_object(&widgets, MAX_WIDGET_BYTES)
             .ok_or_else(|| "ErrorThemeInvalid: widgets/pack.json".to_string())?;
+        crate::widget_pack::check_manifest_compatibility(
+            &value,
+            "widgets/pack.json",
+            crate::widget_pack::WIDGET_PACK_FIELDS,
+        )
+        .map_err(|error| format!("ErrorThemeInvalid: {error}"))?;
         for key in ["tokens", "dark", "light"] {
             if json_get_ci(&value, key)
                 .and_then(Value::as_object)
@@ -602,10 +682,14 @@ pub struct ThemePackManifest {
 impl ThemePackManifest {
     pub(crate) fn from_str(text: &str) -> Result<Self, String> {
         let value = crate::widget_pack::parse_json_lenient(text)?;
-        let Some(object) = value.as_object() else {
+        if value.as_object().is_none() {
             return Err("theme.json must be an object".into());
+        }
+        let string = |key: &str| {
+            json_get_ci(&value, key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         };
-        let string = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
         Ok(Self {
             name: string("name"),
             author: string("author"),
@@ -637,6 +721,16 @@ impl ThemePack {
         let manifest_path = directory.join(MANIFEST_FILE_NAME);
         let text = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+        // Version gate: a manifest authored for a newer schema is rejected as
+        // a whole instead of applying only the fields this build understands.
+        if let Ok(value) = parse_json_lenient(text.trim_start_matches('\u{feff}')) {
+            crate::widget_pack::check_manifest_compatibility(
+                &value,
+                "theme.json",
+                THEME_MANIFEST_FIELDS,
+            )
+            .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
+        }
         // The strict parser is tried first. WIP manifests allow block comments and
         // case-insensitive keys, so fall back to the lenient reader when needed.
         let manifest = ThemePackManifest::from_str(&text)
@@ -704,16 +798,151 @@ pub fn root() -> PathBuf {
     opentaskbar_core::paths::theme_root()
 }
 
-/// Copies bundled themes into the user themes folder on first launch. Returns the number of
-/// files written; existing files are never replaced.
-pub fn install_bundled() -> Result<usize, String> {
-    let destination_root = root();
-    fs::create_dir_all(&destination_root).map_err(|e| e.to_string())?;
+/// Reads a small text file without ever reading more than `max_bytes`.
+fn read_bounded_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    // Bounded even if the file is replaced between the metadata check and the read.
+    let mut limited = File::open(path).ok()?.take(max_bytes + 1);
+    let mut text = String::new();
+    limited.read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= max_bytes).then_some(text)
+}
+
+/// Generation recorded in the themes folder, or `None` when the marker is
+/// missing, unreadable or corrupt. Every `None` case is treated as "refresh".
+fn installed_bundled_generation(root: &Path) -> Option<u64> {
+    read_bounded_text(&root.join(BUNDLED_GENERATION_FILE), MAX_GENERATION_BYTES)?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Whether the bundled packs on disk must be installed again.
+///
+/// A newer marker belongs to a newer build and is never refreshed, so a
+/// downgrade cannot overwrite it. An equal marker only repairs a missing
+/// built-in folder; anything else is refreshed.
+fn bundled_refresh_needed(root: &Path, installed: Option<u64>) -> bool {
+    match installed {
+        Some(generation) if generation > BUNDLED_THEME_GENERATION => false,
+        Some(generation) if generation == BUNDLED_THEME_GENERATION => {
+            BUNDLED_THEME_IDS.iter().any(|id| !root.join(*id).is_dir())
+        }
+        _ => true,
+    }
+}
+
+/// Refresh lock; releases its file when dropped, but only if it still owns it.
+struct BundledLock {
+    path: PathBuf,
+    token: String,
+}
+
+impl BundledLock {
+    /// Creates the lock file when it is free; never waits.
+    fn try_acquire(root: &Path) -> Result<Option<Self>, String> {
+        let path = root.join(BUNDLED_LOCK_FILE);
+        let token = format!("{} {}", std::process::id(), unique_suffix());
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(token.as_bytes()) {
+                    drop(file);
+                    let _ = fs::remove_file(&path);
+                    return Err(format!("ErrorThemeInstall: {error}"));
+                }
+                Ok(Some(Self { path, token }))
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+            Err(error) => Err(format!("ErrorThemeInstall: {error}")),
+        }
+    }
+
+    /// Acquires the refresh lock, taking over one abandoned by a crashed
+    /// process and waiting briefly for a live owner to finish.
+    ///
+    /// `Ok(None)` means the lock stayed busy; the caller keeps its current pack.
+    fn acquire(root: &Path) -> Result<Option<Self>, String> {
+        let path = root.join(BUNDLED_LOCK_FILE);
+        let mut waited = false;
+        for _ in 0..4 {
+            if let Some(lock) = Self::try_acquire(root)? {
+                return Ok(Some(lock));
+            }
+            if lock_is_stale(&path) {
+                take_over_stale_lock(root, &path)?;
+                continue;
+            }
+            if waited {
+                break;
+            }
+            wait_for_lock_release(&path);
+            waited = true;
+        }
+        Ok(None)
+    }
+}
+
+/// Atomically moves a stale lock aside before it is deleted.
+fn take_over_stale_lock(root: &Path, path: &Path) -> Result<(), String> {
+    let stale = temp_path(root, "stale-lock");
+    match fs::rename(path, &stale) {
+        Ok(()) => {
+            // The owner may have replaced the stale file just before the rename;
+            // only discard it when it is still stale, otherwise put it back.
+            if lock_is_stale(&stale) {
+                let _ = fs::remove_file(&stale);
+            } else {
+                let _ = fs::rename(&stale, path);
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("ErrorThemeInstall: {error}")),
+    }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age > BUNDLED_LOCK_STALE)
+}
+
+/// Bounded wait for the owning process to remove its lock.
+fn wait_for_lock_release(path: &Path) {
+    for _ in 0..BUNDLED_LOCK_WAIT_STEPS {
+        if !path.exists() {
+            return;
+        }
+        std::thread::sleep(BUNDLED_LOCK_WAIT_STEP);
+    }
+}
+
+impl Drop for BundledLock {
+    fn drop(&mut self) {
+        // A takeover may have replaced the lock in the meantime; never remove
+        // a lock this process no longer owns.
+        if read_bounded_text(&self.path, MAX_LOCK_BYTES).as_deref() == Some(self.token.as_str()) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Writes every embedded theme file into `staging` under its built-in id.
+///
+/// Paths are validated like the old direct installer, and one that is not under
+/// a built-in id is rejected, so a bad asset table can never touch a custom
+/// theme folder.
+fn stage_bundled(staging: &Path) -> Result<usize, String> {
     let paths = embedded_asset_paths("themes");
     if paths.is_empty() {
         return Err("No built-in theme resources were found.".into());
     }
-    let mut installed = 0usize;
+    let mut written = 0usize;
     for path in paths {
         let relative: &str = path
             .strip_prefix("themes/")
@@ -724,19 +953,226 @@ pub fn install_bundled() -> Result<usize, String> {
                 "Built-in theme resource path was rejected: {relative:?}"
             ));
         }
-        let destination = destination_root.join(relative);
-        if destination.exists() {
-            continue;
-        }
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let Some(Component::Normal(id)) = relative.components().next() else {
+            return Err(format!("Unexpected asset path: {path}"));
+        };
+        let id = id.to_string_lossy();
+        if !is_built_in(&id) {
+            return Err(format!(
+                "Built-in theme resource path was rejected: {relative:?}"
+            ));
         }
         let bytes = embedded_asset_bytes(path)
             .ok_or_else(|| format!("Built-in theme resource '{path}' is missing."))?;
-        fs::write(&destination, bytes).map_err(|e| e.to_string())?;
-        installed += 1;
+        let destination = staging.join(relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        }
+        fs::write(&destination, bytes).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        written += 1;
     }
-    Ok(installed)
+    // A missing id would leave a half-installed set after the swap.
+    for id in BUNDLED_THEME_IDS {
+        if !staging.join(id).join(MANIFEST_FILE_NAME).is_file() {
+            return Err(format!("Built-in theme '{id}' is incomplete."));
+        }
+    }
+    Ok(written)
+}
+
+/// Moves the staged built-in folders into place, keeping the previous ones in
+/// [`BUNDLED_BACKUP_FOLDER`] until the generation marker is committed.
+fn swap_bundled(root: &Path, staging: &Path) -> Result<(), String> {
+    let backup_root = root.join(BUNDLED_BACKUP_FOLDER);
+    fs::create_dir_all(&backup_root).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    let mut swapped: Vec<&str> = Vec::new();
+    for id in BUNDLED_THEME_IDS {
+        if let Err(error) = swap_one(root, staging, &backup_root, id) {
+            return Err(match restore_bundled(root, &backup_root, &swapped) {
+                Ok(()) => error,
+                Err(rollback) => format!("{error}; rollback: {rollback}"),
+            });
+        }
+        swapped.push(id);
+    }
+    Ok(())
+}
+
+/// Replaces one built-in folder; the old folder is left in `backup_root`.
+fn swap_one(root: &Path, staging: &Path, backup_root: &Path, id: &str) -> Result<(), String> {
+    let target = root.join(id);
+    let staged = staging.join(id);
+    let backup = backup_root.join(id);
+    let moved_old = if target.exists() {
+        fs::rename(&target, &backup).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        true
+    } else {
+        false
+    };
+    if let Err(error) = fs::rename(&staged, &target) {
+        let restore = if moved_old {
+            fs::rename(&backup, &target).err()
+        } else {
+            None
+        };
+        return Err(match restore {
+            Some(restore) => format!("ErrorThemeInstall: {error}; restore {id}: {restore}"),
+            None => format!("ErrorThemeInstall: {error}"),
+        });
+    }
+    Ok(())
+}
+
+/// Restores the folders captured before a failed refresh.
+///
+/// A folder without a previous copy is removed again so the set matches the
+/// pre-refresh state. Backups stay on disk when a restore fails, so no theme
+/// content is ever lost.
+fn restore_bundled(root: &Path, backup_root: &Path, ids: &[&str]) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for id in ids.iter().rev() {
+        let target = root.join(id);
+        let backup = backup_root.join(id);
+        if let Err(error) = remove_path(&target) {
+            problems.push(format!("{id}: {error}"));
+            continue;
+        }
+        if backup.exists()
+            && let Err(error) = fs::rename(&backup, &target)
+        {
+            problems.push(format!("{id}: {error}"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Removes a file or directory, treating an already missing path as success.
+fn remove_path(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => fs::remove_file(path),
+    }
+}
+
+/// Restores folders left half-swapped by a crash and drops superseded backups.
+///
+/// Entries that cannot be restored are kept so a later run can retry; the
+/// backup folder is removed only once it is empty.
+fn recover_bundled(root: &Path) {
+    let backup_root = root.join(BUNDLED_BACKUP_FOLDER);
+    if !backup_root.is_dir() {
+        return;
+    }
+    for id in BUNDLED_THEME_IDS {
+        let target = root.join(id);
+        let backup = backup_root.join(id);
+        if !backup.exists() {
+            continue;
+        }
+        if target.exists() {
+            // The swap for this id completed; the backup is superseded.
+            let _ = remove_path(&backup);
+        } else {
+            let _ = fs::rename(&backup, &target);
+        }
+    }
+    let empty = fs::read_dir(&backup_root).is_ok_and(|mut entries| entries.next().is_none());
+    if empty {
+        let _ = fs::remove_dir(&backup_root);
+    }
+}
+
+/// Records the installed generation atomically, never lowering a marker that a
+/// newer build already wrote.
+fn write_bundled_generation(root: &Path, installed: Option<u64>) -> Result<(), String> {
+    if installed.is_some_and(|generation| generation >= BUNDLED_THEME_GENERATION) {
+        return Ok(());
+    }
+    write_file_atomic(
+        &root.join(BUNDLED_GENERATION_FILE),
+        &format!("{BUNDLED_THEME_GENERATION}\n"),
+    )
+}
+
+/// Installs the bundled themes into the user themes folder, refreshing them when
+/// the embedded generation changed. Returns the number of files written.
+///
+/// An existing install is updated in place, but only the twelve built-in ids are
+/// touched: custom theme folders are never read, moved or removed. A refresh
+/// that fails leaves the previous packs in place and keeps the old marker, so
+/// it is retried on the next start.
+pub fn install_bundled() -> Result<usize, String> {
+    let destination_root = root();
+    fs::create_dir_all(&destination_root).map_err(|e| e.to_string())?;
+    if !bundled_refresh_needed(
+        &destination_root,
+        installed_bundled_generation(&destination_root),
+    ) {
+        // Common path: only pay for cleanup when a crash left something behind.
+        if bundled_leftovers_exist(&destination_root)
+            && let Some(_lock) = BundledLock::try_acquire(&destination_root)?
+        {
+            return refresh_bundled_locked(&destination_root);
+        }
+        return Ok(0);
+    }
+    let Some(_lock) = BundledLock::acquire(&destination_root)? else {
+        // The winner owns the refresh; this process keeps its current pack.
+        return Ok(0);
+    };
+    refresh_bundled_locked(&destination_root)
+}
+
+/// Refreshes the built-in packs while the caller owns the refresh lock.
+///
+/// The marker is re-checked first: another process may have refreshed while
+/// this one waited for the lock. Crash leftovers are removed before staging.
+fn refresh_bundled_locked(root: &Path) -> Result<usize, String> {
+    let installed = installed_bundled_generation(root);
+    if !bundled_refresh_needed(root, installed) {
+        clean_bundled_leftovers(root);
+        return Ok(0);
+    }
+    recover_bundled(root);
+    let staging = root.join(BUNDLED_STAGING_FOLDER);
+    let _ = remove_path(&staging);
+    let result = (|| -> Result<usize, String> {
+        fs::create_dir_all(&staging).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+        let written = stage_bundled(&staging)?;
+        swap_bundled(root, &staging)?;
+        if let Err(error) = write_bundled_generation(root, installed) {
+            // The marker is the commit point: a failed write restores the old packs.
+            let backup_root = root.join(BUNDLED_BACKUP_FOLDER);
+            let rollback = restore_bundled(root, &backup_root, &BUNDLED_THEME_IDS);
+            if rollback.is_ok() {
+                let _ = remove_path(&backup_root);
+            }
+            return Err(match rollback {
+                Ok(()) => error,
+                Err(rollback) => format!("{error}; rollback: {rollback}"),
+            });
+        }
+        let _ = remove_path(&root.join(BUNDLED_BACKUP_FOLDER));
+        Ok(written)
+    })();
+    let _ = remove_path(&staging);
+    result
+}
+
+/// Whether a crashed refresh left its staging or backup folder behind.
+fn bundled_leftovers_exist(root: &Path) -> bool {
+    root.join(BUNDLED_STAGING_FOLDER).exists() || root.join(BUNDLED_BACKUP_FOLDER).exists()
+}
+
+/// Removes crash leftovers; the caller must own the refresh lock.
+fn clean_bundled_leftovers(root: &Path) {
+    let _ = remove_path(&root.join(BUNDLED_STAGING_FOLDER));
+    let _ = remove_path(&root.join(BUNDLED_BACKUP_FOLDER));
 }
 
 fn is_safe_relative(path: &Path) -> bool {
@@ -827,64 +1263,294 @@ pub fn resolve_widget_tokens(
 }
 
 /// Applies a selected theme pack's widget tokens as a layered `TokenMap` for `ThemeManager`.
+///
+/// This is the runtime bridge, so resolution problems (unknown token, wrong
+/// type, too many tokens) are published to the diagnostic log here instead of
+/// being discarded. Unknown keys are still rejected and never applied.
 pub fn widgets_override(pack: &ThemePack, theme: opentaskbar_core::settings::AppTheme) -> TokenMap {
-    pack.resolve_widgets(theme).tokens
+    let resolution = pack.resolve_widgets(theme);
+    if !resolution.problems.is_empty() {
+        resolution.report_problems(&format!("Theme '{}'", pack.id));
+    }
+    resolution.tokens
 }
 
 /// Five representative swatches extracted from a theme pack for settings cards and pickers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The `Rgba` fields are the compact summary contract: a gradient is flattened
+/// to its first stop and an authored transparent value stays transparent
+/// (alpha 0) instead of being replaced with a stock colour. `detail` keeps the
+/// full resolved brushes for consumers that can render gradients and
+/// transparency faithfully.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThemePreviewSwatches {
-    pub surface: crate::tokens::Rgba,
-    pub card: crate::tokens::Rgba,
-    pub accent: crate::tokens::Rgba,
-    pub text: crate::tokens::Rgba,
-    pub border: crate::tokens::Rgba,
+    pub surface: TokenRgba,
+    pub card: TokenRgba,
+    pub accent: TokenRgba,
+    pub text: TokenRgba,
+    pub border: TokenRgba,
+    pub detail: ThemePreviewDetail,
 }
 
-/// Resolves five representative preview swatches from `pack`'s widget tokens for `theme`,
-/// falling back cleanly to `design::palette` for any unset token.
-pub fn preview_swatches(
-    pack: &ThemePack,
-    theme: opentaskbar_core::settings::AppTheme,
-) -> ThemePreviewSwatches {
-    let effective = match theme {
-        opentaskbar_core::settings::AppTheme::Dark => opentaskbar_core::settings::AppTheme::Dark,
-        opentaskbar_core::settings::AppTheme::Light => opentaskbar_core::settings::AppTheme::Light,
-        opentaskbar_core::settings::AppTheme::System
-        | opentaskbar_core::settings::AppTheme::Unknown => {
+impl ThemePreviewSwatches {
+    fn from_detail(detail: ThemePreviewDetail) -> Self {
+        Self {
+            surface: detail.surface.summary_rgba(),
+            card: detail.card.summary_rgba(),
+            accent: detail.accent.summary_rgba(),
+            text: detail.text.summary_rgba(),
+            border: detail.border.summary_rgba(),
+            detail,
+        }
+    }
+}
+
+/// One resolved preview brush. Unlike a flat summary colour it keeps the
+/// authored gradient stops and an explicit transparent value, so a card can
+/// show what the theme would actually paint.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreviewSwatch {
+    Solid(TokenRgba),
+    Gradient(Gradient),
+    Radial(RadialGradient),
+}
+
+impl Default for PreviewSwatch {
+    fn default() -> Self {
+        Self::Solid(TokenRgba::new(0, 0, 0, 0))
+    }
+}
+
+impl PreviewSwatch {
+    /// Lossy single-colour summary: a solid colour as authored (alpha
+    /// included), or a gradient's first stop. Gradients keep their full stops
+    /// in the variant; transparent is never replaced with a stock colour.
+    pub fn summary_rgba(&self) -> TokenRgba {
+        match self {
+            Self::Solid(color) => *color,
+            Self::Gradient(gradient) => gradient
+                .stops
+                .first()
+                .map_or(TokenRgba::default(), |stop| stop.color),
+            Self::Radial(gradient) => gradient
+                .stops
+                .first()
+                .map_or(TokenRgba::default(), |stop| stop.color),
+        }
+    }
+
+    /// Fully transparent paint (every stop has alpha 0).
+    pub fn is_transparent(&self) -> bool {
+        match self {
+            Self::Solid(color) => color.a == 0,
+            Self::Gradient(gradient) => gradient.stops.iter().all(|stop| stop.color.a == 0),
+            Self::Radial(gradient) => gradient.stops.iter().all(|stop| stop.color.a == 0),
+        }
+    }
+
+    /// CSS/GPUI angle for a linear gradient (`0` = up, clockwise). `None` for
+    /// other swatches. Derived from the resolved endpoints so `direction`-based
+    /// packs and angle-based packs behave the same.
+    pub fn linear_angle_deg(&self) -> Option<f32> {
+        let Self::Gradient(gradient) = self else {
+            return None;
+        };
+        let dx = gradient.end.0 - gradient.start.0;
+        let dy = gradient.end.1 - gradient.start.1;
+        Some(dx.atan2(-dy).to_degrees().rem_euclid(360.0) as f32)
+    }
+}
+
+/// Full resolved brushes behind a theme card's compact swatch summary.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemePreviewDetail {
+    pub surface: PreviewSwatch,
+    pub card: PreviewSwatch,
+    pub accent: PreviewSwatch,
+    pub text: PreviewSwatch,
+    pub border: PreviewSwatch,
+}
+
+fn effective_preview_theme(theme: AppTheme) -> AppTheme {
+    match theme {
+        AppTheme::Dark | AppTheme::Light => theme,
+        AppTheme::System | AppTheme::Unknown => {
             if crate::windows_palette::system_is_dark() {
-                opentaskbar_core::settings::AppTheme::Dark
+                AppTheme::Dark
             } else {
-                opentaskbar_core::settings::AppTheme::Light
+                AppTheme::Light
             }
         }
-    };
-    let is_dark = effective == opentaskbar_core::settings::AppTheme::Dark;
-    let fallback = crate::palette(is_dark);
-    let tokens = widgets_override(pack, effective);
-    let pick = |keys: &[&str], default_rgb: crate::Rgb| -> TokenRgba {
-        keys.iter()
-            .find_map(|key| {
-                tokens
-                    .get(*key)
-                    .and_then(crate::theme::token_rgba)
-                    .filter(|color| color.a > 0)
-            })
-            .unwrap_or_else(|| TokenRgba::from_rgb(default_rgb.0, default_rgb.1, default_rgb.2))
-    };
-    ThemePreviewSwatches {
-        surface: pick(&["DockMaterial"], fallback.dock_pill),
-        card: pick(
-            &["SettingsControl", "WidgetCard", "SettingsBackground"],
-            fallback.elevated,
-        ),
-        accent: pick(&["AccentBrush", "WidgetAccent"], fallback.accent),
-        text: pick(&["TextPrimary"], fallback.text_primary),
-        border: pick(
-            &["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"],
-            fallback.border_rgb,
-        ),
     }
+}
+
+/// Stock palette layer for the preview. It mirrors the roles
+/// `theme::default_palette` seeds from `palette()`; that full reference default
+/// map is private to `theme`, so this layer covers the keys a card summarizes.
+fn preview_base_tokens(is_dark: bool) -> TokenMap {
+    let palette = crate::palette(is_dark);
+    let solid =
+        |color: crate::Rgb| TokenValue::Solid(TokenRgba::from_rgb(color.0, color.1, color.2));
+    let mut tokens = TokenMap::new();
+    let dock = TokenRgba::from_rgb(
+        palette.dock_pill.0,
+        palette.dock_pill.1,
+        palette.dock_pill.2,
+    );
+    let canvas = TokenRgba::from_rgb(palette.canvas.0, palette.canvas.1, palette.canvas.2);
+    tokens.insert(
+        "DockMaterial".to_owned(),
+        TokenValue::Gradient(Gradient::vertical(dock, canvas)),
+    );
+    for (key, color) in [
+        ("SettingsBackground", palette.canvas),
+        ("SettingsControl", palette.elevated),
+        ("WidgetCard", palette.elevated),
+        ("AccentBrush", palette.accent),
+        ("WidgetAccent", palette.widget_accent),
+        ("TextPrimary", palette.text_primary),
+        ("DockBorderMaterial", palette.border_rgb),
+        ("StrokeSubtle", palette.border_rgb),
+        ("WidgetCardStroke", palette.border_rgb),
+    ] {
+        tokens.insert(key.to_owned(), solid(color));
+    }
+    tokens
+}
+
+/// Dock chrome keys hidden when `DockBackgroundMode = None`.
+const PREVIEW_DOCK_CHROME_KEYS: [&str; 2] = ["DockBorderMaterial", "DockHighlight"];
+
+/// Reusable preview inputs for one theme polarity: the stock palette layer and
+/// the Windows personalization layer. Build it once per gallery fill and
+/// resolve any number of candidate packs without re-reading the registry or
+/// touching global theme state.
+#[derive(Clone, Debug)]
+pub struct ThemePreviewLayers {
+    theme: AppTheme,
+    base: TokenMap,
+    windows: TokenMap,
+}
+
+impl ThemePreviewLayers {
+    /// Resolves the polarity once and reads the Windows palette once.
+    pub fn new(theme: AppTheme) -> Self {
+        let theme = effective_preview_theme(theme);
+        let is_dark = theme == AppTheme::Dark;
+        Self {
+            theme,
+            base: preview_base_tokens(is_dark),
+            windows: crate::windows_palette::read_for(is_dark).tokens().clone(),
+        }
+    }
+
+    /// Full preview detail for `pack` (gradients and transparency preserved).
+    ///
+    /// This is the render-side resolver: it never reports token problems and
+    /// never writes diagnostics. Only the runtime bridge
+    /// [`widgets_override`] reports them.
+    pub fn detail(&self, pack: &ThemePack) -> ThemePreviewDetail {
+        let pack_tokens = pack.resolve_widgets(self.theme).tokens;
+        self.resolve(&pack_tokens)
+    }
+
+    /// Compact swatches for `pack`.
+    pub fn swatches(&self, pack: &ThemePack) -> ThemePreviewSwatches {
+        ThemePreviewSwatches::from_detail(self.detail(pack))
+    }
+
+    /// Swatches for the "Windows appearance" card: no theme pack applied.
+    pub fn windows_swatches(&self) -> ThemePreviewSwatches {
+        ThemePreviewSwatches::from_detail(self.resolve(&TokenMap::new()))
+    }
+
+    fn resolve(&self, pack: &TokenMap) -> ThemePreviewDetail {
+        let layers = [&self.base, &self.windows, pack];
+        ThemePreviewDetail {
+            surface: resolve_preview_swatch(&layers, &["DockMaterial"], false),
+            card: resolve_preview_swatch(
+                &layers,
+                &["SettingsControl", "WidgetCard", "SettingsBackground"],
+                false,
+            ),
+            accent: resolve_preview_swatch(&layers, &["AccentBrush", "WidgetAccent"], true),
+            text: resolve_preview_swatch(&layers, &["TextPrimary"], true),
+            border: resolve_preview_swatch(
+                &layers,
+                &["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"],
+                false,
+            ),
+        }
+    }
+}
+
+fn preview_layer_value<'a>(layers: &[&'a TokenMap], key: &str) -> Option<&'a TokenValue> {
+    layers.iter().rev().find_map(|layer| layer.get(key))
+}
+
+fn resolve_preview_swatch(layers: &[&TokenMap], keys: &[&str], visible: bool) -> PreviewSwatch {
+    // Mirrors `ThemeState::dock_chrome_suppressed`: `DockBackgroundMode = None`
+    // removes dock chrome whichever layer authored it.
+    let dock_chrome_suppressed = matches!(
+        preview_layer_value(layers, "DockBackgroundMode"),
+        Some(TokenValue::Mode(mode)) if mode == "None"
+    );
+    let mut suppressed = false;
+    for layer in layers.iter().rev() {
+        for key in keys {
+            if dock_chrome_suppressed && PREVIEW_DOCK_CHROME_KEYS.contains(key) {
+                suppressed = true;
+                continue;
+            }
+            let Some(value) = layer.get(*key) else {
+                continue;
+            };
+            let swatch = match value {
+                TokenValue::Solid(color) | TokenValue::Color(color) => PreviewSwatch::Solid(*color),
+                TokenValue::Gradient(gradient) => PreviewSwatch::Gradient(gradient.clone()),
+                TokenValue::RadialGradient(gradient) => PreviewSwatch::Radial(gradient.clone()),
+                _ => continue,
+            };
+            // Ink roles (accent/text) cannot render alpha 0. The live resolver
+            // decides that from `token_rgba`, i.e. a gradient's first stop, so
+            // use the same summary here instead of inspecting every stop.
+            if visible && swatch.summary_rgba().a == 0 {
+                continue;
+            }
+            return swatch;
+        }
+    }
+    if suppressed {
+        PreviewSwatch::Solid(TokenRgba::new(0, 0, 0, 0))
+    } else {
+        PreviewSwatch::default()
+    }
+}
+
+/// Full preview detail for `pack` (gradients and transparency preserved).
+pub fn preview_detail(pack: &ThemePack, theme: AppTheme) -> ThemePreviewDetail {
+    ThemePreviewLayers::new(theme).detail(pack)
+}
+
+/// Resolves five representative preview swatches from `pack` for `theme`
+/// through the real layer chain (stock palette, Windows personalization,
+/// candidate pack) without mutating global state.
+pub fn preview_swatches(pack: &ThemePack, theme: AppTheme) -> ThemePreviewSwatches {
+    ThemePreviewLayers::new(theme).swatches(pack)
+}
+
+/// Swatches for the "Windows appearance" card: stock palette plus Windows
+/// personalization, with no theme pack applied.
+pub fn preview_windows_swatches(theme: AppTheme) -> ThemePreviewSwatches {
+    ThemePreviewLayers::new(theme).windows_swatches()
+}
+
+/// Moves a freshly written temporary file onto `destination`, replacing it
+/// atomically (the shared retrying `MoveFileExW` helper keeps the previous file
+/// intact when the move fails).
+fn replace_file(source: &Path, destination: &Path) -> Result<(), String> {
+    opentaskbar_core::settings::replace_file_with_retry(source, destination)
+        .map_err(|e| format!("ErrorThemeInstall: {e}"))
 }
 
 fn write_file_atomic(path: &Path, contents: &str) -> Result<(), String> {
@@ -893,24 +1559,85 @@ fn write_file_atomic(path: &Path, contents: &str) -> Result<(), String> {
         .ok_or_else(|| "ErrorThemeInstall: missing parent directory".to_owned())?;
     fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
     let temporary = temp_path(parent, "tmp");
-    fs::write(&temporary, contents).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
-    if path.exists()
-        && let Err(error) = fs::remove_file(path)
-    {
+    if let Err(error) = fs::write(&temporary, contents) {
         let _ = fs::remove_file(&temporary);
         return Err(format!("ErrorThemeInstall: {error}"));
     }
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("ErrorThemeInstall: {error}"));
+    replace_file(&temporary, path)
+}
+
+/// Writes the two files of a saved pack as one rollback-safe unit: the previous
+/// contents are captured first, and a failure of the second write restores the
+/// first instead of leaving a half-updated pack behind. This is error-safe, not
+/// crash-atomic across both files: a process stop between the two replacements
+/// can leave one file new and one old (each file is replaced atomically and is
+/// never lost).
+fn write_pack_files(target: &Path, manifest_json: &str, widgets_json: &str) -> Result<(), String> {
+    let manifest_path = target.join(MANIFEST_FILE_NAME);
+    let widgets_path = target
+        .join(WIDGET_FOLDER)
+        .join(crate::widget_pack::MANIFEST_FILE_NAME);
+    if let Some(parent) = widgets_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+    }
+    // Both files are small and already bounded by the manifest size limits.
+    // Only a truly missing manifest may later be removed on rollback; an
+    // existing but unreadable one aborts before anything is written.
+    let previous_manifest = match fs::read(&manifest_path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("ErrorThemeInstall: {error}")),
+    };
+    write_file_atomic(&manifest_path, manifest_json)?;
+    if let Err(error) = write_file_atomic(&widgets_path, widgets_json) {
+        return Err(
+            match restore_file(&manifest_path, previous_manifest.as_deref()) {
+                Ok(()) => error,
+                Err(restore_error) => format!("{error}; {restore_error}"),
+            },
+        );
     }
     Ok(())
+}
+
+/// Puts `contents` back at `path`, removing it when it did not exist before.
+fn restore_file(path: &Path, contents: Option<&[u8]>) -> Result<(), String> {
+    match contents {
+        Some(contents) => {
+            let text =
+                std::str::from_utf8(contents).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
+            write_file_atomic(path, text)
+        }
+        None => fs::remove_file(path)
+            .or_else(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
+            .map_err(|e| format!("ErrorThemeInstall: {e}")),
+    }
 }
 
 /// Creates or updates a user-authored custom theme pack under `root` with `theme.json`
 /// and `widgets/pack.json`. Rejects built-in theme IDs and unsafe folder slugs.
 pub fn save_custom_theme(
     root: &Path,
+    id: Option<&str>,
+    manifest: &ThemePackManifest,
+    widgets: &WidgetPackManifest,
+) -> Result<ThemePack, String> {
+    save_custom_theme_from(root, None, id, manifest, widgets)
+}
+
+/// Like [`save_custom_theme`], but a newly created pack starts as a full copy of
+/// `source_id`: custom icons, extra assets and manifest metadata (author,
+/// description, license, unknown fields) survive "Save as new". Updating an
+/// existing `id` keeps the folder's assets and only rewrites the two manifests.
+pub fn save_custom_theme_from(
+    root: &Path,
+    source_id: Option<&str>,
     id: Option<&str>,
     manifest: &ThemePackManifest,
     widgets: &WidgetPackManifest,
@@ -939,22 +1666,111 @@ pub fn save_custom_theme(
     let Some(target) = theme_path(root, &folder_id) else {
         return Err("ErrorThemeInvalid".to_owned());
     };
-    let manifest_json = manifest.to_string_pretty()?;
-    let widgets_json =
-        serde_json::to_string_pretty(&widgets.to_value()).map_err(|e| e.to_string())?;
+    let created = !target.exists();
+    let source = source_id
+        .filter(|source| *source != folder_id.as_str())
+        .and_then(|source| theme_path(root, source))
+        .filter(|source| source.is_dir());
+    // Read the files we are about to replace (or inherit, for a new copy) before
+    // writing anything so a serialization error cannot leave a partial pack.
+    let base = if created {
+        source.as_deref()
+    } else {
+        Some(target.as_path())
+    };
+    let manifest_json = manifest_json_with_base(
+        read_merge_base(base, Path::new(MANIFEST_FILE_NAME), MAX_MANIFEST_BYTES)?,
+        manifest,
+    )?;
+    let widgets_json = widgets_json_with_base(
+        read_merge_base(
+            base,
+            &Path::new(WIDGET_FOLDER).join(crate::widget_pack::MANIFEST_FILE_NAME),
+            MAX_WIDGET_BYTES,
+        )?,
+        widgets,
+    )?;
     if widgets_json.len() as u64 > MAX_WIDGET_BYTES {
         return Err("ErrorThemeInvalid: widgets/pack.json too large".to_owned());
     }
-    fs::create_dir_all(target.join(WIDGET_FOLDER))
-        .map_err(|e| format!("ErrorThemeInstall: {e}"))?;
-    write_file_atomic(&target.join(MANIFEST_FILE_NAME), &manifest_json)?;
-    write_file_atomic(
-        &target
-            .join(WIDGET_FOLDER)
-            .join(crate::widget_pack::MANIFEST_FILE_NAME),
-        &widgets_json,
-    )?;
-    ThemePack::load(&target)
+
+    if created {
+        // Build the new pack beside its final location and move it in as one
+        // rename, so an interrupted copy never looks like a valid theme.
+        let staging = temp_path(root, "theme");
+        let written = fs::create_dir_all(&staging)
+            .map_err(|e| format!("ErrorThemeInstall: {e}"))
+            .and_then(|()| match &source {
+                Some(source) => {
+                    copy_directory(source, &staging).map_err(|e| format!("ErrorThemeInstall: {e}"))
+                }
+                None => Ok(()),
+            })
+            .and_then(|()| write_pack_files(&staging, &manifest_json, &widgets_json))
+            .and_then(|()| {
+                fs::rename(&staging, &target).map_err(|e| format!("ErrorThemeInstall: {e}"))
+            });
+        if let Err(error) = written {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    } else {
+        write_pack_files(&target, &manifest_json, &widgets_json)?;
+    }
+    match ThemePack::load(&target) {
+        Ok(pack) => Ok(pack),
+        Err(error) => {
+            if created {
+                let _ = fs::remove_dir_all(&target);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Replaces `key` in `object`, dropping differently-cased duplicates so a
+/// legacy `"Name"` never survives next to the canonical `"name"`.
+fn insert_manifest_key(object: &mut Map<String, Value>, key: &str, value: Value) {
+    object.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    object.insert(key.to_owned(), value);
+}
+
+/// Serializes a theme manifest, keeping keys of the base object (license, version,
+/// future metadata) that [`ThemePackManifest`] does not model.
+fn manifest_json_with_base(
+    base: Option<Value>,
+    manifest: &ThemePackManifest,
+) -> Result<String, String> {
+    let mut object = base
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for (key, value) in [
+        ("name", &manifest.name),
+        ("author", &manifest.author),
+        ("description", &manifest.description),
+    ] {
+        if let Some(value) = value {
+            insert_manifest_key(&mut object, key, Value::String(value.clone()));
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(object)).map_err(|e| e.to_string())
+}
+
+/// Serializes a widget pack, keeping unmodelled keys of the base object.
+fn widgets_json_with_base(
+    base: Option<Value>,
+    widgets: &WidgetPackManifest,
+) -> Result<String, String> {
+    let mut object = base
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let typed = widgets.to_value();
+    if let Value::Object(typed) = typed {
+        for (key, value) in typed {
+            insert_manifest_key(&mut object, &key, value);
+        }
+    }
+    serde_json::to_string_pretty(&Value::Object(object)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

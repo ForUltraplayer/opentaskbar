@@ -3,6 +3,7 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::pages::weather::weather_picker_selection;
 use crate::*;
+use gpui::Focusable;
 
 enum SaveMode {
     Merge,
@@ -31,8 +32,15 @@ fn settings_for_save(
     baseline: &DockSettings,
     edited: &DockSettings,
     mode: SaveMode,
+    monitors: &[win32::MonitorInfo],
 ) -> std::io::Result<DockSettings> {
-    settings_for_save_from_latest(settings::try_load_from(path), baseline, edited, mode, &[])
+    settings_for_save_from_latest(
+        settings::try_load_from(path),
+        baseline,
+        edited,
+        mode,
+        monitors,
+    )
 }
 
 fn settings_for_save_from_latest(
@@ -69,13 +77,52 @@ fn write_settings_change(
     mode: SaveMode,
     monitors: &[win32::MonitorInfo],
 ) -> std::io::Result<DockSettings> {
+    write_settings_change_with_backup(path, baseline, edited, mode, monitors, false)
+}
+
+/// `backup` keeps a copy of the superseded file under the write lock, for
+/// destructive replaces (reset to defaults) that cannot be undone otherwise.
+fn write_settings_change_with_backup(
+    path: &Path,
+    baseline: &DockSettings,
+    edited: &DockSettings,
+    mode: SaveMode,
+    monitors: &[win32::MonitorInfo],
+    backup: bool,
+) -> std::io::Result<DockSettings> {
     settings::update_settings(path, |latest| {
+        if backup {
+            backup_settings_file(path);
+        }
         let mut next = settings_for_save_from_latest(latest, baseline, edited, mode, monitors)?;
         opentaskbar_platform::monitors::migrate_monitor_bindings(&mut next, monitors);
         next.canonicalize_widget_keys();
         Ok(Some(next))
     })?
     .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))
+}
+
+/// Copies the settings file to `<name>.reset-<ms>` before a destructive replace.
+/// A failure is logged instead of aborting the explicit user action: writing the
+/// replacement would fail too if the directory itself were unusable.
+fn backup_settings_file(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    let mut backup = path.file_name().map_or_else(
+        || std::ffi::OsString::from("settings.json"),
+        std::ffi::OsStr::to_os_string,
+    );
+    backup.push(format!(".reset-{stamp}"));
+    if let Err(error) = std::fs::copy(path, path.with_file_name(backup)) {
+        opentaskbar_core::log::warn(format!(
+            "Backing up {} before reset failed: {error}",
+            path.display()
+        ));
+    }
 }
 
 impl SettingsView {
@@ -355,7 +402,6 @@ impl SettingsView {
             custom_theme_name: initial_theme_name,
             custom_theme_name_selection: initial_theme_name_len..initial_theme_name_len,
             custom_theme_name_focus: cx.focus_handle(),
-            advanced_tokens_open: false,
             widget_input_buffers: HashMap::new(),
             widget_input_selections: HashMap::new(),
             widget_input_focus,
@@ -481,7 +527,6 @@ impl SettingsView {
             prayer_city_picker_focus: cx.focus_handle(),
             prayer_reload_generation: 0,
             prayer_default_country: None,
-            theme_category: 0,
             token_name: "AccentBrush".to_owned(),
             token_apply_status: loc::t("TokenApplyHint"),
             brush_picker_open: false,
@@ -501,6 +546,7 @@ impl SettingsView {
                 .stops,
             brush_selected_stop: 0,
             brush_hex: brush_color.hex(),
+            brush_hex_selection: 0..0,
             spatial_glass,
             last_glass_hwnd_state: initial_glass_hwnd_state,
             ai_status: loc::t(if cursor_auth::has_session() {
@@ -588,7 +634,13 @@ impl SettingsView {
         self.open_dropdown = None;
         self.finish_stepper_edit(cx);
         self.brush_picker_open = false;
-        self.theme_studio_open = false;
+        if self.theme_studio_open {
+            // Leaving the studio through a deep link is a close: roll back its
+            // draft edits instead of leaving them live.
+            self.end_theme_studio_session(true);
+            self.theme_studio_open = false;
+            self.sync_settings_glass(window);
+        }
 
         if let Some(widget_id) = link.widget {
             self.page = SettingsPage::Widgets;
@@ -870,17 +922,17 @@ impl SettingsView {
             let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) else {
                 return;
             };
-            let len = edit.value.encode_utf16().count();
-            let start = range.start.min(len);
-            let end = range.end.clamp(start, len);
-            let start_byte = Self::byte_index_for_utf16(&edit.value, start);
-            let end_byte = Self::byte_index_for_utf16(&edit.value, end);
+            let range = opentaskbar_ui::text_input::clamp_selection(&edit.value, range);
+            let bytes =
+                opentaskbar_ui::text_input::byte_range_for_utf16(&edit.value, range.clone());
+            let start_byte = bytes.start;
+            let end_byte = bytes.end;
             let mut next = String::with_capacity(edit.value.len() + clean.len());
             next.push_str(&edit.value[..start_byte]);
             next.push_str(&clean);
             next.push_str(&edit.value[end_byte..]);
             if valid_stepper_buffer(&next, edit.min < 0) {
-                let cursor = start + clean.encode_utf16().count();
+                let cursor = range.start + clean.encode_utf16().count();
                 edit.value = next;
                 edit.selection = cursor..cursor;
             }
@@ -939,11 +991,10 @@ impl SettingsView {
                 (buf, sel)
             }
         };
-        let len = buf.encode_utf16().count();
-        let start = range.start.min(len);
-        let end = range.end.clamp(start, len);
-        let start_byte = Self::byte_index_for_utf16(buf, start);
-        let end_byte = Self::byte_index_for_utf16(buf, end);
+        let range = opentaskbar_ui::text_input::clamp_selection(buf, range);
+        let bytes = opentaskbar_ui::text_input::byte_range_for_utf16(buf, range.clone());
+        let start_byte = bytes.start;
+        let end_byte = bytes.end;
 
         let mut next = String::with_capacity(buf.len() + clean.len());
         next.push_str(&buf[..start_byte]);
@@ -959,7 +1010,7 @@ impl SettingsView {
             return;
         }
 
-        let cursor = start + clean.encode_utf16().count();
+        let cursor = range.start + clean.encode_utf16().count();
         *buf = next;
         *sel = cursor..cursor;
         if field == ActiveTextField::StockMarketSecret {
@@ -1065,157 +1116,181 @@ impl SettingsView {
         }
     }
 
+    /// Selects the whole text of `field`.
+    pub(crate) fn select_all_text_field(&mut self, field: ActiveTextField) {
+        let (text, _) = self.text_field_ref(field);
+        let len = text.encode_utf16().count();
+        self.set_text_field_selection(field, 0..len);
+    }
+
+    /// Copies (or cuts) the selected text of `field` to the clipboard.
+    pub(crate) fn copy_text_field(
+        &mut self,
+        field: ActiveTextField,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use opentaskbar_ui::text_input as edit;
+        let (selected, range) = {
+            let (text, selection) = self.text_field_ref(field);
+            let range = edit::byte_range_for_utf16(text, edit::clamp_selection(text, selection));
+            (text[range.clone()].to_owned(), range)
+        };
+        if range.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+        if cut {
+            let (text, _) = self.text_field_ref(field);
+            let from = edit::utf16_index_for_byte(text, range.start);
+            let to = edit::utf16_index_for_byte(text, range.end);
+            self.replace_text_field_range(field, from..to, "");
+            cx.notify();
+        }
+    }
+
+    /// Moves the caret (or extends the selection) of `field` by one grapheme,
+    /// line start/end. Shared by every in-app text field.
+    pub(crate) fn move_text_field_caret(
+        &mut self,
+        field: ActiveTextField,
+        key: &str,
+        extend: bool,
+    ) {
+        let (text, selection) = self.text_field_ref(field);
+        let next = opentaskbar_ui::text_input::moved_selection(text, selection, key, extend);
+        self.set_text_field_selection(field, next);
+    }
+
+    /// Editing keys for the brush picker HEX field: caret/selection movement,
+    /// clipboard shortcuts and grapheme-safe edits through the shared text
+    /// primitives. Returns whether the key was consumed; the caller re-parses
+    /// the buffer because this field is not part of [`ActiveTextField`].
+    pub(crate) fn handle_brush_hex_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use opentaskbar_ui::text_input as edit;
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mut buffer = self.brush_hex.clone();
+        let mut selection = edit::clamp_selection(&buffer, self.brush_hex_selection.clone());
+        if keystroke.modifiers.control {
+            match key {
+                "a" => selection = 0..buffer.encode_utf16().count(),
+                "c" => {
+                    let range = edit::byte_range_for_utf16(&buffer, selection.clone());
+                    if !range.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            buffer[range].to_owned(),
+                        ));
+                    }
+                }
+                "x" => {
+                    let range = edit::byte_range_for_utf16(&buffer, selection.clone());
+                    if !range.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            buffer[range.clone()].to_owned(),
+                        ));
+                        edit::replace_selection(&mut buffer, &mut selection, "");
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        edit::replace_selection(&mut buffer, &mut selection, &text);
+                    }
+                }
+                _ => return false,
+            }
+        } else if matches!(key, "left" | "right" | "home" | "end") {
+            selection = edit::moved_selection(&buffer, selection, key, keystroke.modifiers.shift);
+        } else if !edit::apply_keystroke_at(&mut buffer, &mut selection, keystroke, false) {
+            return false;
+        }
+        let changed = buffer != self.brush_hex;
+        self.brush_hex = buffer;
+        self.brush_hex_selection = selection;
+        if changed && let Some(color) = opentaskbar_design::tokens::Rgba::from_hex(&self.brush_hex)
+        {
+            self.apply_typed_brush_hex(color, cx);
+            return true;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Shared keyboard handling for every in-app text field: clipboard
+    /// shortcuts, caret movement and grapheme-safe deletion.
     pub(crate) fn handle_text_field_key_down(
         &mut self,
         field: ActiveTextField,
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.control {
-            if key.eq_ignore_ascii_case("v") {
-                if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let (_, sel) = self.text_field_ref(field);
-                    self.replace_text_field_range(field, sel, &pasted);
+        use opentaskbar_ui::text_input as edit;
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        if keystroke.modifiers.control {
+            match key {
+                "a" => {
+                    self.select_all_text_field(field);
                     cx.notify();
+                    return true;
                 }
-                return true;
-            }
-            if key.eq_ignore_ascii_case("a") {
-                let (text, _) = self.text_field_ref(field);
-                let len = text.encode_utf16().count();
-                match field {
-                    ActiveTextField::Search => self.search_selection = 0..len,
-                    ActiveTextField::CustomThemeName => self.custom_theme_name_selection = 0..len,
-                    ActiveTextField::WidgetInput(pid) => {
-                        self.widget_input_selections.insert(pid, 0..len);
-                    }
-                    ActiveTextField::Stepper(id) => {
-                        if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id)
-                        {
-                            edit.selection = 0..len;
-                        }
-                    }
-                    ActiveTextField::StockMarketSecret => {
-                        self.stock_market_secret_selection = 0..len;
-                    }
-                    ActiveTextField::GitHubActivitySecret => {
-                        self.github_activity_secret_selection = 0..len;
-                    }
-                    ActiveTextField::AnalyticsSecret(pid) => {
-                        self.analytics_secret_selections.insert(pid, 0..len);
-                    }
-                    ActiveTextField::PlausibleSiteId => {
-                        self.plausible_site_id_selection = 0..len;
-                    }
-                    ActiveTextField::SocialId(wid) => {
-                        self.social_id_selections.insert(wid, 0..len);
-                    }
-                    ActiveTextField::SocialSecret(wid) => {
-                        self.social_secret_selections.insert(wid, 0..len);
-                    }
+                "c" => {
+                    self.copy_text_field(field, false, cx);
+                    return true;
                 }
-                cx.notify();
-                return true;
+                "x" => {
+                    self.copy_text_field(field, true, cx);
+                    return true;
+                }
+                "v" => {
+                    if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let (_, selection) = self.text_field_ref(field);
+                        self.replace_text_field_range(field, selection, &pasted);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                _ => {}
             }
         }
-        if field == ActiveTextField::Search && matches!(key, "left" | "right" | "home" | "end") {
-            let len = self.search_text.encode_utf16().count();
-            let selection = self.search_selection.clone();
-            let cursor = match key {
-                "left" if selection.start != selection.end => selection.start,
-                "left" => selection.start.saturating_sub(1),
-                "right" if selection.start != selection.end => selection.end,
-                "right" => selection.end.saturating_add(1).min(len),
-                "home" => 0,
-                "end" => len,
-                _ => selection.end,
-            };
-            self.search_selection = if event.keystroke.modifiers.shift {
-                let anchor = if selection.start == selection.end {
-                    selection.start
-                } else if cursor < selection.start {
-                    selection.end
-                } else {
-                    selection.start
-                };
-                anchor.min(cursor)..anchor.max(cursor)
+        if matches!(key, "left" | "right" | "home" | "end") {
+            self.move_text_field_caret(field, key, keystroke.modifiers.shift);
+            cx.notify();
+            return true;
+        }
+        let forward = match key {
+            "backspace" => false,
+            "delete" => true,
+            _ => return false,
+        };
+        let range = {
+            let (text, selection) = self.text_field_ref(field);
+            let start = edit::byte_index_for_utf16(text, selection.start);
+            let end = edit::byte_index_for_utf16(text, selection.end).max(start);
+            let bytes = if start != end {
+                start..end
+            } else if forward {
+                start..edit::next_grapheme_boundary(text, start)
             } else {
-                cursor..cursor
+                edit::prev_grapheme_boundary(text, start)..start
             };
-            cx.notify();
-            return true;
+            let from = edit::utf16_index_for_byte(text, bytes.start);
+            let to = edit::utf16_index_for_byte(text, bytes.end);
+            from..to
+        };
+        if range.start != range.end {
+            self.replace_text_field_range(field, range, "");
         }
-        if let ActiveTextField::Stepper(id) = field
-            && matches!(key, "left" | "right" | "home" | "end")
-        {
-            if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) {
-                let len = edit.value.encode_utf16().count();
-                let selection = edit.selection.clone();
-                let cursor = match key {
-                    "left" if selection.start != selection.end => selection.start,
-                    "left" => selection.start.saturating_sub(1),
-                    "right" if selection.start != selection.end => selection.end,
-                    "right" => selection.end.saturating_add(1).min(len),
-                    "home" => 0,
-                    "end" => len,
-                    _ => selection.end,
-                };
-                edit.selection = if event.keystroke.modifiers.shift {
-                    let anchor = if selection.start == selection.end {
-                        selection.start
-                    } else if cursor < selection.start {
-                        selection.end
-                    } else {
-                        selection.start
-                    };
-                    anchor.min(cursor)..anchor.max(cursor)
-                } else {
-                    cursor..cursor
-                };
-            }
-            cx.notify();
-            return true;
-        }
-        match key {
-            "backspace" => {
-                let (text, sel) = self.text_field_ref(field);
-                let len = text.encode_utf16().count();
-                let end = sel.end.min(len);
-                if end > sel.start {
-                    self.replace_text_field_range(field, sel.start..end, "");
-                } else if end > 0 {
-                    self.replace_text_field_range(field, end - 1..end, "");
-                }
-                cx.notify();
-                true
-            }
-            "delete" => {
-                let (text, sel) = self.text_field_ref(field);
-                let len = text.encode_utf16().count();
-                let start = sel.start.min(len);
-                let end = sel.end.clamp(start, len);
-                if end > start {
-                    self.replace_text_field_range(field, start..end, "");
-                } else if start < len {
-                    self.replace_text_field_range(field, start..start + 1, "");
-                }
-                cx.notify();
-                true
-            }
-            _ => false,
-        }
+        cx.notify();
+        true
     }
 
     pub(crate) fn byte_index_for_utf16(text: &str, offset: usize) -> usize {
-        let mut units = 0;
-        for (index, ch) in text.char_indices() {
-            if units >= offset {
-                return index;
-            }
-            units += ch.len_utf16();
-        }
-        text.len()
+        opentaskbar_ui::text_input::byte_index_for_utf16(text, offset)
     }
 
     /// Which range an IME composition update replaces: the platform passes
@@ -1268,8 +1343,15 @@ impl SettingsView {
     }
 
     /// True when any editable text field other than the main Settings search holds focus.
-    pub(crate) fn has_other_text_input_focused(&self, window: &Window) -> bool {
-        (self.stepper_edit.is_some() && self.stepper_edit_focus.is_focused(window))
+    ///
+    /// PlainUI text inputs own their focus handle, so they are queried through
+    /// the cached entities instead of the view's own handle maps.
+    pub(crate) fn has_other_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.plain_inputs
+            .borrow()
+            .values()
+            .any(|input| input.entity.read(cx).focus_handle(cx).is_focused(window))
+            || (self.stepper_edit.is_some() && self.stepper_edit_focus.is_focused(window))
             || self.custom_theme_name_focus.is_focused(window)
             || self.plausible_site_id_focus.is_focused(window)
             || self.stock_market_secret_focus.is_focused(window)
@@ -1310,10 +1392,10 @@ impl SettingsView {
     /// True when typing a printable character anywhere in the settings window should
     /// start (or continue) the centered settings search without stealing keys from
     /// another text field, slider, dropdown, hotkey recorder, or modal dialog.
-    pub(crate) fn can_start_type_to_search(&self, window: &Window) -> bool {
+    pub(crate) fn can_start_type_to_search(&self, window: &Window, cx: &App) -> bool {
         !self.has_blocking_search_overlay()
             && !self.search_focus.is_focused(window)
-            && !self.has_other_text_input_focused(window)
+            && !self.has_other_text_input_focused(window, cx)
             && !self.is_slider_focused(window)
     }
 
@@ -1558,6 +1640,14 @@ impl SettingsView {
                 self.brush_stops = stops;
                 self.brush_selected_stop = selected;
                 self.brush_hex = hsv.to_rgba(alpha).hex();
+            }
+            // The snapshot does not carry the mode or the angle; re-reading the
+            // authoritative token restores both on cancel (and reflects the
+            // saved value after Apply). Non-token targets have no gradient
+            // editor, so their mode/angle never change while the card is open.
+            if self.brush_picker_target == BrushPickerTarget::ThemeToken {
+                let value = ThemeManager::resolve(&self.token_name);
+                self.load_brush_token(value.as_ref());
             }
             self.brush_picker_open = false;
             self.brush_modal_offset = (0.0, 0.0);
@@ -1825,6 +1915,13 @@ impl SettingsView {
         self.stepper_repeat_dirty = false;
         self.stepper_edit = None;
         self.clear_saved_confirmation();
+        // The studio session is part of the discarded draft; drop it without
+        // restoring, since `settings` is replaced by the saved baseline below.
+        self.end_theme_studio_session(false);
+        self.theme_studio_open = false;
+        // Credential edits are staged in the text buffers until Save; discarding
+        // them must not touch the DPAPI store.
+        self.discard_secret_drafts();
         // A stale save-error banner must not survive Cancel. The unreadable
         // banner is the exception: it routes through `save_error` too, but
         // saving stays blocked for the session, so it stays until Start clean.
@@ -1848,6 +1945,7 @@ impl SettingsView {
             &self.saved_settings,
             &self.settings,
             SaveMode::Merge,
+            &self.display_monitors,
         )
         .unwrap_or_else(|_| self.settings.clone())
     }
@@ -1860,6 +1958,12 @@ impl SettingsView {
             cx.notify();
             return;
         }
+        // Credential edits are staged by the widget rows and only reach the
+        // DPAPI store here, as part of the explicit Save.
+        let Ok(secrets) = self.commit_staged_secrets() else {
+            cx.notify();
+            return;
+        };
         let result = write_settings_change(
             &settings::settings_path(),
             &self.saved_settings,
@@ -1870,11 +1974,123 @@ impl SettingsView {
         let saved = match result {
             Ok(saved) => saved,
             Err(err) => {
+                self.rollback_staged_secrets(&secrets);
                 self.report_save_error(err, cx);
                 return;
             }
         };
+        self.finish_staged_secrets(&secrets);
         self.finish_save(saved, false, cx);
+    }
+
+    /// Applies credential edits staged by the widget rows to the DPAPI store.
+    /// Returns the encrypted blobs that were replaced so a failed settings write
+    /// can put them back. Only the explicit Save path calls this.
+    fn commit_staged_secrets(&mut self) -> Result<StagedSecrets, ()> {
+        let mut staged = StagedSecrets::default();
+        let stock_pending = self.settings.stock_market_credential_revision()
+            != self.saved_settings.stock_market_credential_revision();
+        let github_pending = self.settings.github_activity_credential_revision()
+            != self.saved_settings.github_activity_credential_revision();
+        // Validate every staged value before the first write so a bad one can
+        // never leave the other credential already committed.
+        let stock_value = self.stock_market_secret_buffer.trim().to_owned();
+        if stock_pending && stock_value.len() > 4096 {
+            self.stock_market_key_status = Some(loc::t("StockMarketApiKeyTooLong"));
+            return Err(());
+        }
+        let github_value = self.github_activity_secret_buffer.trim().to_owned();
+        if github_pending
+            && (github_value.len() > 4096 || github_value.chars().any(char::is_control))
+        {
+            self.github_activity_key_status = Some(loc::t("GitHubActivityTokenTooLong"));
+            return Err(());
+        }
+        if stock_pending {
+            let value = (!stock_value.is_empty()).then_some(stock_value.as_str());
+            if replace_secret(
+                widgets::telemetry::STOCK_MARKET_API_KEY_SECRET,
+                value,
+                &mut staged.rollbacks,
+            )
+            .is_err()
+            {
+                self.rollback_staged_secrets(&staged);
+                self.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                return Err(());
+            }
+            staged.stock_market = true;
+        }
+        if github_pending {
+            let result = if github_value.is_empty() {
+                replace_secret(
+                    widgets::telemetry::GITHUB_ACTIVITY_TOKEN_SECRET,
+                    None,
+                    &mut staged.rollbacks,
+                )
+                .and_then(|()| {
+                    replace_secret(
+                        widgets::telemetry::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET,
+                        None,
+                        &mut staged.rollbacks,
+                    )
+                })
+            } else {
+                replace_secret(
+                    widgets::telemetry::GITHUB_ACTIVITY_TOKEN_SECRET,
+                    Some(&github_value),
+                    &mut staged.rollbacks,
+                )
+            };
+            if result.is_err() {
+                self.rollback_staged_secrets(&staged);
+                self.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                return Err(());
+            }
+            staged.github_activity = true;
+        }
+        Ok(staged)
+    }
+
+    /// Puts the encrypted blobs replaced by a failed save back. A restore
+    /// failure is logged and shown on the owning row, because the credential
+    /// may now be missing.
+    fn rollback_staged_secrets(&mut self, staged: &StagedSecrets) {
+        for change in staged.rollbacks.iter().rev() {
+            let Err(error) = restore_secret_blob(change.key, change.previous.as_deref()) else {
+                continue;
+            };
+            opentaskbar_core::log::error(format!("Restoring a credential failed: {error}"));
+            if change.key == widgets::telemetry::STOCK_MARKET_API_KEY_SECRET {
+                self.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+            } else {
+                self.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+            }
+        }
+    }
+
+    /// Clears the inputs of the credential edits that were just saved.
+    fn finish_staged_secrets(&mut self, staged: &StagedSecrets) {
+        if staged.stock_market {
+            self.stock_market_secret_buffer.clear();
+            self.stock_market_secret_selection = 0..0;
+            self.stock_market_key_status = None;
+        }
+        if staged.github_activity {
+            self.github_activity_secret_buffer.clear();
+            self.github_activity_secret_selection = 0..0;
+            self.github_activity_key_status = None;
+        }
+    }
+
+    /// Drops staged credential input without touching the DPAPI store.
+    pub(crate) fn discard_secret_drafts(&mut self) {
+        self.stock_market_secret_buffer.clear();
+        self.stock_market_secret_selection = 0..0;
+        self.stock_market_key_status = None;
+        self.github_activity_secret_buffer.clear();
+        self.github_activity_secret_selection = 0..0;
+        self.github_activity_key_status = None;
     }
 
     pub(crate) fn replace_settings(
@@ -1882,19 +2098,37 @@ impl SettingsView {
         replacement: DockSettings,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.replace_settings_inner(replacement, false, cx)
+    }
+
+    /// Reset all defaults: keeps a backup of the superseded file under the write
+    /// lock before every preference, profile, pin and unknown key is replaced.
+    pub(crate) fn reset_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        self.replace_settings_inner(DockSettings::default(), true, cx)
+    }
+
+    fn replace_settings_inner(
+        &mut self,
+        replacement: DockSettings,
+        backup: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(reason) = self.settings_unreadable {
             self.save_error = Some(loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()]));
             cx.notify();
             return false;
         }
-        match write_settings_change(
+        match write_settings_change_with_backup(
             &settings::settings_path(),
             &self.saved_settings,
             &replacement,
             SaveMode::Replace,
             &self.display_monitors,
+            backup,
         ) {
             Ok(saved) => {
+                // A wholesale replacement supersedes any staged credential edit.
+                self.discard_secret_drafts();
                 self.finish_save(saved, true, cx);
                 true
             }
@@ -1914,6 +2148,7 @@ impl SettingsView {
             Ok(()) => {
                 self.settings_unreadable = None;
                 self.save_error = None;
+                self.discard_secret_drafts();
                 let uri_enabled_changed = self.saved_settings.uri_protocol_enabled()
                     != self.settings.uri_protocol_enabled();
                 self.saved_settings = self.settings.clone();
@@ -1967,6 +2202,79 @@ impl SettingsView {
         }
         cx.notify();
     }
+}
+
+/// Credential edits committed by one Save, together with the encrypted blobs
+/// they replaced so a failed settings write can restore them.
+#[derive(Default)]
+struct StagedSecrets {
+    rollbacks: Vec<SecretRollback>,
+    stock_market: bool,
+    github_activity: bool,
+}
+
+struct SecretRollback {
+    key: &'static str,
+    previous: Option<Vec<u8>>,
+}
+
+/// Writes (`Some`) or removes (`None`) one DPAPI secret, remembering the
+/// previous encrypted blob for rollback.
+fn replace_secret(
+    key: &'static str,
+    value: Option<&str>,
+    rollbacks: &mut Vec<SecretRollback>,
+) -> Result<(), ()> {
+    let Some(path) = widgets::telemetry::secret_file_path(key) else {
+        return Err(());
+    };
+    // A failed read must not look like "no previous credential": rollback
+    // would then clear a credential that still exists.
+    let previous = match std::fs::read(&path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            opentaskbar_core::log::error(format!(
+                "Reading a stored credential before save failed: {error}"
+            ));
+            return Err(());
+        }
+    };
+    let saved = match value {
+        Some(value) => widgets::telemetry::save_dpapi_secret(key, value),
+        None => widgets::telemetry::clear_dpapi_secret(key),
+    };
+    if !saved {
+        return Err(());
+    }
+    rollbacks.push(SecretRollback { key, previous });
+    Ok(())
+}
+
+fn restore_secret_blob(key: &str, previous: Option<&[u8]>) -> Result<(), String> {
+    let Some(previous) = previous else {
+        // Nothing to put back: only now remove the staged credential.
+        return if widgets::telemetry::clear_dpapi_secret(key) {
+            Ok(())
+        } else {
+            Err("the staged credential could not be removed".to_owned())
+        };
+    };
+    let path = widgets::telemetry::secret_file_path(key)
+        .ok_or_else(|| "the credential path is invalid".to_owned())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    // Replace the staged blob with one rename so a failed write never leaves
+    // both the staged credential and the previous one missing.
+    let temporary = widgets::telemetry::guid_tmp_path(&path);
+    let restored =
+        std::fs::write(&temporary, previous).and_then(|()| std::fs::rename(&temporary, &path));
+    if let Err(error) = restored {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

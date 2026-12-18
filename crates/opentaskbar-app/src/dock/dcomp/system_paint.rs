@@ -144,7 +144,7 @@ impl DcompEngine {
                 }
                 SystemCard::Stats(stats) => {
                     for (metric, &tile) in stats.metrics.iter().zip(&sys.tiles) {
-                        ink.fill(tile, 12.0, ink.neutral(), soft)?;
+                        ink.fill(tile, 12.0, ink.theme_ink(), soft)?;
                         ink.text(
                             &metric.label,
                             12.0,
@@ -218,7 +218,7 @@ impl DcompEngine {
                 }
                 SystemCard::Net(net) => {
                     if let Some(chart) = sys.chart {
-                        ink.fill(chart, 12.0, ink.neutral(), soft)?;
+                        ink.fill(chart, 12.0, ink.theme_ink(), soft)?;
                         let plot = (chart.0 + 6.0, chart.1 + 8.0, chart.2 - 6.0, chart.3 - 4.0);
                         ink.sparkline(plot, &net.down_history, accent, 0.16)?;
                         ink.sparkline(plot, &net.up_history, pal.warning, 0.12)?;
@@ -467,7 +467,7 @@ impl DcompEngine {
                         ink.text(percent, 34.0, true, 1, value, fg, 0.98)?;
                     }
                     for ((value, label), &cell) in metrics.iter().zip(&sys.tiles) {
-                        ink.fill(cell, 8.0, ink.neutral(), soft)?;
+                        ink.fill(cell, 8.0, ink.theme_ink(), soft)?;
                         let (l, t, r, b) = (cell.0 + 10.0, cell.1, cell.2 - 10.0, cell.3);
                         ink.text(value, 15.0, true, 1, (l, t + 4.0, r, t + 26.0), fg, 0.98)?;
                         ink.text(
@@ -490,7 +490,7 @@ impl DcompEngine {
                             let (color, alpha) = if passed {
                                 (accent, 0.9)
                             } else {
-                                (ink.neutral(), soft)
+                                (ink.theme_ink(), soft)
                             };
                             ink.fill((x, line.1, x + cell, line.3), 2.0, color, alpha)?;
                         }
@@ -579,7 +579,7 @@ impl DcompEngine {
                         let (color, alpha) = if i < lit {
                             (accent, 0.95)
                         } else {
-                            (ink.neutral(), if ink.is_dark { 0.14 } else { 0.10 })
+                            (ink.theme_ink(), if ink.is_dark { 0.14 } else { 0.10 })
                         };
                         ink.fill(
                             (left, seg_top, left + seg_w, seg_top + seg_h),
@@ -612,7 +612,7 @@ impl DcompEngine {
                         let (color, alpha) = if i < lit {
                             (accent, 0.95)
                         } else {
-                            (ink.neutral(), if ink.is_dark { 0.14 } else { 0.10 })
+                            (ink.theme_ink(), if ink.is_dark { 0.14 } else { 0.10 })
                         };
                         ink.fill(
                             (left, seg_top, left + seg_w, seg_top + seg_h),
@@ -923,7 +923,7 @@ unsafe fn paint_pill(
                     let (fill, alpha, ink_c) = if on {
                         (accent, 1.0, accent_fg)
                     } else {
-                        (ink.neutral(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
+                        (ink.theme_ink(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
                     };
                     ink.fill(whole, 13.0, fill, alpha)?;
                     ink.vline(more.0, more.1 + 6.0, more.3 - 6.0, ink_c, 0.35)?;
@@ -945,7 +945,7 @@ unsafe fn paint_pill(
                     let (fill, alpha, ink_c) = if on {
                         (accent, 1.0, accent_fg)
                     } else {
-                        (ink.neutral(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
+                        (ink.theme_ink(), if ink.is_dark { 0.10 } else { 0.07 }, fg)
                     };
                     ink.fill(rect, 13.0, fill, alpha)?;
                     ink.glyph(g, rect, 14.0, ink_c, 0.98)?;
@@ -1018,7 +1018,7 @@ unsafe fn paint_pill(
                     let (color, alpha) = if i < lit {
                         (accent, 0.95)
                     } else {
-                        (ink.neutral(), if ink.is_dark { 0.14 } else { 0.10 })
+                        (ink.theme_ink(), if ink.is_dark { 0.14 } else { 0.10 })
                     };
                     ink.fill(
                         (left, seg_top, left + seg_w, seg_top + seg_h),
@@ -1081,7 +1081,7 @@ unsafe fn paint_pill_slider(ink: &Ink<'_>, track: Rect, ratio: f32, g: &str) -> 
         ink.fill(
             track,
             radius,
-            ink.neutral(),
+            ink.theme_ink(),
             if ink.is_dark { 0.16 } else { 0.10 },
         )?;
         let fill_r = track.0 + (track.2 - track.0) * ratio;

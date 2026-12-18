@@ -133,6 +133,15 @@ pub fn glyph_halo(
     }
 }
 
+/// Tooltip pill metrics shared by the in-window DirectComposition surface and
+/// the dock tooltip popup (`dock::flyouts`), so the two renderers cannot drift.
+pub(crate) const TOOLTIP_MAX_W_DIPS: f32 = 440.0;
+pub(crate) const TOOLTIP_MIN_W_DIPS: f32 = 48.0;
+pub(crate) const TOOLTIP_MIN_H_DIPS: f32 = 26.0;
+pub(crate) const TOOLTIP_TEXT_PAD_DIPS: f32 = 11.0;
+pub(crate) const TOOLTIP_V_PAD_DIPS: f32 = 10.0;
+pub(crate) const TOOLTIP_RADIUS_DIPS: f32 = 8.0;
+
 impl DcompEngine {
     pub(crate) fn draw_surface(
         &self,
@@ -195,9 +204,13 @@ impl DcompEngine {
         let h = pill_h_px.ceil().max(4.0) as u32;
         let r = radius_px.clamp(0.0, (pill_h_px * 0.5).max(0.0));
         let cap_w = (r.ceil() as u32).max(2);
+        // Specular hairline thickness: never below one device pixel, so the
+        // highlight stays visible at sub-100% dock scales.
         let bw = dpi.max(1.0);
         let stroke_w = (border_width_dips * dpi).max(0.0);
-        let half_bw = if border.3 > 0.0 { bw.max(stroke_w) } else { bw } * 0.5;
+        // The fill owns the whole surface; the border stroke is centered on its
+        // own inner path so it never pulls the fill inward (BUG-01).
+        let stroke_half = stroke_w * 0.5;
         let is_dark = (u16::from(bg.0) + u16::from(bg.1) + u16::from(bg.2)) < 384;
         let top_bg = if flat {
             color_rgba(bg.0, bg.1, bg.2, bg.3)
@@ -223,8 +236,8 @@ impl DcompEngine {
         let make_spec_grad = |dc: &ID2D1DeviceContext, fh: f32| unsafe {
             linear_grad_brush(
                 dc,
-                (0.0, half_bw + bw),
-                (0.0, (fh * 0.62).max(half_bw + bw + 1.0)),
+                (0.0, bw),
+                (0.0, (fh * 0.62).max(bw + 1.0)),
                 &[
                     (0.0, color_rgba(0xff, 0xff, 0xff, spec_alpha)),
                     (0.55, color_rgba(0xff, 0xff, 0xff, spec_alpha * 0.36)),
@@ -240,23 +253,41 @@ impl DcompEngine {
                 let bg_brush = make_grad(dc, fh)?;
                 let bd_brush = dc.CreateSolidColorBrush(&bd_col, None)?;
                 let spec_brush = make_spec_grad(dc, fh)?;
-                let (ol, or, il, ir) = if is_left {
-                    (half_bw, w + r * 2.0, half_bw + bw, w + r * 2.0)
+                // Fill: the real surface extent (only the pill's own rounded
+                // corners shape it). Specular and stroke: one hairline / half
+                // stroke inside the *outer* edge; the cap's inner edge stays
+                // open so it joins the center piece seamlessly.
+                let (fill_l, fill_r, spec_l, spec_r, stroke_l, stroke_r) = if is_left {
+                    (0.0, w + r * 2.0, bw, w + r * 2.0, stroke_half, w + r * 2.0)
                 } else {
-                    (-(r * 2.0), w - half_bw, -(r * 2.0), w - half_bw - bw)
+                    (
+                        -(r * 2.0),
+                        w,
+                        -(r * 2.0),
+                        w - bw,
+                        -(r * 2.0),
+                        w - stroke_half,
+                    )
                 };
-                let rr = rrect(ol, half_bw, or, fh - half_bw, r);
-                let inner_rr = rrect(il, half_bw + bw, ir, fh - half_bw - bw, (r - bw).max(1.0));
+                let rr = rrect(fill_l, 0.0, fill_r, fh, r);
+                let spec_rr = rrect(spec_l, bw, spec_r, fh - bw, (r - bw).max(0.5));
+                let stroke_rr = rrect(
+                    stroke_l,
+                    stroke_half,
+                    stroke_r,
+                    fh - stroke_half,
+                    (r - stroke_half).max(0.5),
+                );
                 dc.PushAxisAlignedClip(
                     &rect(0.0, 0.0, w, fh),
                     windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
                 dc.FillRoundedRectangle(&rr, &bg_brush);
                 if spec_alpha > 0.0 {
-                    dc.DrawRoundedRectangle(&inner_rr, &spec_brush, bw, None);
+                    dc.DrawRoundedRectangle(&spec_rr, &spec_brush, bw, None);
                 }
                 if border.3 > 0.0 && stroke_w > 0.0 {
-                    dc.DrawRoundedRectangle(&rr, &bd_brush, stroke_w, None);
+                    dc.DrawRoundedRectangle(&stroke_rr, &bd_brush, stroke_w, None);
                 }
                 dc.PopAxisAlignedClip();
                 Ok(())
@@ -268,24 +299,18 @@ impl DcompEngine {
             let bg_brush = make_grad(dc, fh)?;
             let bd_brush = dc.CreateSolidColorBrush(&bd_col, None)?;
             let spec_brush = dc.CreateSolidColorBrush(&spec_col, None)?;
-            dc.FillRectangle(&rect(0.0, half_bw, 1.0, fh - half_bw), &bg_brush);
+            dc.FillRectangle(&rect(0.0, 0.0, 1.0, fh), &bg_brush);
             if spec_alpha > 0.0 {
                 dc.DrawLine(
-                    Vector2 {
-                        X: 0.0,
-                        Y: half_bw + bw,
-                    },
-                    Vector2 {
-                        X: 1.0,
-                        Y: half_bw + bw,
-                    },
+                    Vector2 { X: 0.0, Y: bw },
+                    Vector2 { X: 1.0, Y: bw },
                     &spec_brush,
                     bw,
                     None,
                 );
             }
             if border.3 > 0.0 && stroke_w > 0.0 {
-                for y in [half_bw, fh - half_bw] {
+                for y in [stroke_half, fh - stroke_half] {
                     dc.DrawLine(
                         Vector2 { X: 0.0, Y: y },
                         Vector2 { X: 1.0, Y: y },
@@ -806,16 +831,45 @@ impl DcompEngine {
         })
     }
 
+    /// Fallback app tile: the first letter of the label on a themed neutral tile.
+    ///
+    /// `palette` is the active palette, so theme packs, editor overrides and the
+    /// Windows accent reach the tile instead of a fixed slate identity.
     pub fn create_fallback_tile_surface(
         &self,
         letter: &str,
         size_px: u32,
+        palette: &design::Palette,
     ) -> Result<IDCompositionSurface> {
         let wide: Vec<u16> = letter.encode_utf16().collect();
         self.draw_surface(size_px, size_px, |dc, w, h| unsafe {
-            let bg = dc.CreateSolidColorBrush(&color_rgba(0x33, 0x41, 0x55, 0.85), None)?;
-            let bd = dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.18), None)?;
-            let fg = dc.CreateSolidColorBrush(&color_rgba(0xf8, 0xfa, 0xfc, 1.0), None)?;
+            let bg = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.elevated.0,
+                    palette.elevated.1,
+                    palette.elevated.2,
+                    0.95,
+                ),
+                None,
+            )?;
+            let bd = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.border_rgb.0,
+                    palette.border_rgb.1,
+                    palette.border_rgb.2,
+                    0.9,
+                ),
+                None,
+            )?;
+            let fg = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.text_primary.0,
+                    palette.text_primary.1,
+                    palette.text_primary.2,
+                    1.0,
+                ),
+                None,
+            )?;
             let rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 1.0,
@@ -845,6 +899,32 @@ impl DcompEngine {
         })
     }
 
+    /// Tooltip pill height in DIPs for `text`, from the same DirectWrite
+    /// metrics the in-window surface uses (single line, no wrapping). The dock
+    /// tooltip popup shares it so both renderers agree exactly.
+    pub(crate) fn tooltip_height_dips(&self, text: &str) -> Option<f32> {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: COM calls on live factory/format; the layout is local.
+        let layout = unsafe {
+            self.dwrite_factory.CreateTextLayout(
+                &wide,
+                &self.tooltip_format,
+                TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
+                28.0,
+            )
+        }
+        .ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            layout.GetMetrics(&mut metrics).ok()?;
+        }
+        Some(
+            (metrics.height + TOOLTIP_V_PAD_DIPS)
+                .max(TOOLTIP_MIN_H_DIPS)
+                .ceil(),
+        )
+    }
+
     /// Creates a crisp DirectWrite tooltip pill surface and returns `(surface, width_dips, height_dips)`.
     pub fn create_tooltip_surface(
         &self,
@@ -856,25 +936,33 @@ impl DcompEngine {
     ) -> Result<(IDCompositionSurface, f32, f32)> {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let layout = unsafe {
-            self.dwrite_factory
-                .CreateTextLayout(&wide, &self.tooltip_format, 418.0, 28.0)?
+            self.dwrite_factory.CreateTextLayout(
+                &wide,
+                &self.tooltip_format,
+                TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
+                28.0,
+            )?
         };
         let mut metrics = DWRITE_TEXT_METRICS::default();
         unsafe {
             layout.GetMetrics(&mut metrics)?;
         }
-        let w_dips = (metrics.widthIncludingTrailingWhitespace + 22.0)
-            .clamp(48.0, 440.0)
+        let w_dips = (metrics.widthIncludingTrailingWhitespace + TOOLTIP_TEXT_PAD_DIPS * 2.0)
+            .clamp(TOOLTIP_MIN_W_DIPS, TOOLTIP_MAX_W_DIPS)
             .ceil();
-        let h_dips = (metrics.height + 10.0).max(26.0).ceil();
+        let h_dips = (metrics.height + TOOLTIP_V_PAD_DIPS)
+            .max(TOOLTIP_MIN_H_DIPS)
+            .ceil();
         unsafe {
-            layout.SetMaxWidth((w_dips - 22.0).max(16.0))?;
+            layout.SetMaxWidth((w_dips - TOOLTIP_TEXT_PAD_DIPS * 2.0).max(16.0))?;
             layout.SetMaxHeight(h_dips)?;
         }
         let w_px = (w_dips * dpi).ceil() as u32;
         let h_px = (h_dips * dpi).ceil() as u32;
 
-        let pal = design::palette_with_border(is_dark, Some(border_rgb));
+        // Tooltips are a popup surface: follow the live theme (surface, ink)
+        // while the caller keeps its explicit border colour.
+        let pal = design::active_palette_with_border(is_dark, Some(border_rgb));
         let (bg_c, bd_c, fg_c) = (
             color_rgba(pal.surface.0, pal.surface.1, pal.surface.2, 0.96),
             color_rgba(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 0.90),
@@ -899,11 +987,13 @@ impl DcompEngine {
                     right: w - half_bw,
                     bottom: h - half_bw,
                 },
-                radiusX: 8.0 * dpi,
-                radiusY: 8.0 * dpi,
+                radiusX: TOOLTIP_RADIUS_DIPS * dpi,
+                radiusY: TOOLTIP_RADIUS_DIPS * dpi,
             };
             dc.FillRoundedRectangle(&rr, &bg);
-            dc.DrawRoundedRectangle(&rr, &bd, bw, None);
+            if bw > 0.0 {
+                dc.DrawRoundedRectangle(&rr, &bd, bw, None);
+            }
 
             // Scale DirectWrite DIPs into physical pixels while preserving the DComp atlas offset.
             let mut prev = Matrix3x2::identity();
@@ -917,7 +1007,10 @@ impl DcompEngine {
                 M32: prev.M32,
             });
             dc.DrawTextLayout(
-                Vector2 { X: 11.0, Y: 0.0 },
+                Vector2 {
+                    X: TOOLTIP_TEXT_PAD_DIPS,
+                    Y: 0.0,
+                },
                 &layout,
                 &fg,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,

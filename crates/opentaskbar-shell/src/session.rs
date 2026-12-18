@@ -589,6 +589,17 @@ impl RuntimeState {
 static RUNTIME: Mutex<RuntimeState> = Mutex::new(RuntimeState::new());
 static HIDE_RETRY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEGRADED_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Clears a worker-active flag on drop so a panic (or early return) inside a
+/// worker closure can never leave retries disabled for the rest of the process.
+struct WorkerActiveGuard(&'static AtomicBool);
+
+impl Drop for WorkerActiveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// True between `configure_replacement` (with a dock) and
 /// `end_replacement_session`. Every hide path checks it, so nothing can hide
 /// Explorer's taskbar again once shutdown has started restoring it.
@@ -878,6 +889,7 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
     if thread::Builder::new()
         .name("opentaskbar-hide-retry".into())
         .spawn(move || {
+            let _active = WorkerActiveGuard(&HIDE_RETRY_ACTIVE);
             let initial = initial_override
                 .unwrap_or_else(|| hide_retry_initial_delay_ms(runtime().hide_stable_settle));
             let mut active = sleep_while_active(u64::from(initial));
@@ -888,7 +900,6 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
                 }
                 active = sleep_while_active(u64::from(step.next_delay_ms));
             }
-            HIDE_RETRY_ACTIVE.store(false, Ordering::Release);
         })
         .is_err()
     {
@@ -932,13 +943,13 @@ fn start_degraded_reconcile(reason: &str) {
     if thread::Builder::new()
         .name("opentaskbar-degraded-reconcile".into())
         .spawn(|| {
+            let _active = WorkerActiveGuard(&DEGRADED_ACTIVE);
             while replacement_active() {
                 let decision = run_degraded_reconcile_step();
                 if !decision.should_retry || !sleep_while_active(u64::from(decision.delay_ms)) {
                     break;
                 }
             }
-            DEGRADED_ACTIVE.store(false, Ordering::Release);
         })
         .is_err()
     {

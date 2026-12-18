@@ -109,10 +109,9 @@ pub fn icon_padding_dips(settings: &DockSettings) -> f32 {
         .clamp(MIN_ICON_PADDING, MAX_ICON_PADDING) as f32
 }
 
-/// Lowest gap between icon cells. A cell is wider than its icon, so cells may
-/// overlap (a negative gap) while the icons themselves stay apart.
-pub fn min_icon_gap(settings: &DockSettings) -> f32 {
-    let profile = size_profile(settings);
+/// Lowest gap between icon cells for a resolved profile. A cell is wider than
+/// its icon, so cells may overlap (a negative gap) while the icons stay apart.
+pub fn min_icon_gap_with(profile: SizeProfile) -> f32 {
     (profile.icon + MIN_ICON_SEPARATION_DIPS - profile.cell).min(0.0)
 }
 
@@ -120,8 +119,8 @@ pub fn min_icon_gap(settings: &DockSettings) -> f32 {
 ///
 /// Every section uses this helper (apps `9`, shell `4`, widgets/trail `6`), so a
 /// spacing change grows all strides by exactly `padding` and never by `2*padding`.
-pub fn gap_for(settings: &DockSettings, baseline: f32) -> f32 {
-    let factor = small_dock_factor(size_profile(settings).shelf);
+pub fn gap_for_with(settings: &DockSettings, profile: SizeProfile, baseline: f32) -> f32 {
+    let factor = small_dock_factor(profile.shelf);
     let baseline = if factor < 1.0 {
         (baseline * factor).round()
     } else {
@@ -130,17 +129,34 @@ pub fn gap_for(settings: &DockSettings, baseline: f32) -> f32 {
     baseline + icon_padding_dips(settings)
 }
 
+// Nominal-profile entry point kept for the layout API and unit tests; the live
+// dock resolves gaps from its per-monitor profile through `slot_gap_with`.
+#[allow(dead_code)]
 pub fn slot_gap(settings: &DockSettings) -> f32 {
-    gap_for(settings, BASE_CELL_GAP_DIPS).max(min_icon_gap(settings))
+    slot_gap_with(settings, size_profile(settings))
 }
 
+pub fn slot_gap_with(settings: &DockSettings, profile: SizeProfile) -> f32 {
+    gap_for_with(settings, profile, BASE_CELL_GAP_DIPS).max(min_icon_gap_with(profile))
+}
+
+#[allow(dead_code)]
 pub fn shell_gap(settings: &DockSettings) -> f32 {
-    gap_for(settings, SHELL_GAP_DIPS).max(min_icon_gap(settings))
+    shell_gap_with(settings, size_profile(settings))
 }
 
+pub fn shell_gap_with(settings: &DockSettings, profile: SizeProfile) -> f32 {
+    gap_for_with(settings, profile, SHELL_GAP_DIPS).max(min_icon_gap_with(profile))
+}
+
+#[allow(dead_code)]
 pub fn widget_gap(settings: &DockSettings) -> f32 {
+    widget_gap_with(settings, size_profile(settings))
+}
+
+pub fn widget_gap_with(settings: &DockSettings, profile: SizeProfile) -> f32 {
     // Widget cards fill their cells, so they cannot overlap like icon cells.
-    gap_for(settings, WIDGET_GAP_DIPS).max(MIN_CARD_GAP_DIPS)
+    gap_for_with(settings, profile, WIDGET_GAP_DIPS).max(MIN_CARD_GAP_DIPS)
 }
 
 /// Width of `count` equal cells separated by `gap` (no trailing gap).
@@ -715,7 +731,10 @@ pub fn anchor_from_window_rect(
     button: (f32, f32, f32, f32),
     dpi: f32,
 ) -> (i32, i32, i32, i32) {
-    let scale = dpi.max(1.0);
+    // Same floor as the other DPI consumers (wndproc, autohide, island): the
+    // combined Windows DPI x dock multiplier is a valid 0.5 on a 50% dock at
+    // 100% Windows scale, and the button is painted at that scale too.
+    let scale = dpi.max(0.5);
     let (left, top, _, _) = window;
     let (bl, bt, br, bb) = button;
     (

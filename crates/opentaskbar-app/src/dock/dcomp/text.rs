@@ -14,8 +14,11 @@ impl DcompEngine {
         let pal = design::active_palette(is_dark);
         let (red, green, blue) = pal.accent;
         let background = color_rgba(red, green, blue, 1.0);
-        let (fr, fg, fb) = pal.canvas;
-        let foreground = color_rgba(fr, fg, fb, 1.0);
+        // Contrast-derived ink on the actual accent fill, honouring an authored
+        // `AccentText`; the badge must not assume the canvas colour is readable.
+        let ink = design::tokens::Rgba::from_rgb(red, green, blue)
+            .best_foreground(design::active_accent_text(), 4.5);
+        let foreground = color_rgba(ink.r, ink.g, ink.b, 1.0);
         let text: windows::core::HSTRING = HSTRING::from(label);
         self.draw_surface(width_px, height_px, |dc, w, h| unsafe {
             let bg = dc.CreateSolidColorBrush(&background, None)?;

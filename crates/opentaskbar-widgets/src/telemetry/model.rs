@@ -206,53 +206,65 @@ pub fn ft_to_u64(ft: FILETIME) -> u64 {
 }
 
 /// Fixed-capacity ring buffer storing `[0.0, 1.0]` telemetry samples (matching `MetricRingBuffer`).
+///
+/// The samples live behind an `Arc<Mutex<_>>` so sampler clones handed to several dock
+/// runtimes share one history instead of recording duplicate readings.
 #[derive(Clone, Debug)]
 pub struct MetricHistory {
-    pub(crate) samples: VecDeque<f32>,
+    samples: Arc<Mutex<VecDeque<f32>>>,
 }
 
 impl Default for MetricHistory {
     fn default() -> Self {
         Self {
-            samples: VecDeque::with_capacity(SPARKLINE_CAPACITY),
+            samples: Arc::new(Mutex::new(VecDeque::with_capacity(SPARKLINE_CAPACITY))),
         }
     }
 }
 
 impl MetricHistory {
     pub fn push(&mut self, value: f32) {
-        if self.samples.len() >= SPARKLINE_CAPACITY {
-            self.samples.pop_front();
+        let mut samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if samples.len() >= SPARKLINE_CAPACITY {
+            samples.pop_front();
         }
-        self.samples.push_back(value.clamp(0.0, 1.0));
+        samples.push_back(value.clamp(0.0, 1.0));
     }
 
     pub fn as_vec(&self) -> Vec<f32> {
-        self.samples.iter().copied().collect()
+        self.samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.samples
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 
+/// Raw CPU counters and the last published reading. Shared by every clone of one
+/// [`SystemStatsSampler`] so two docks never sample (or push history) twice.
 #[derive(Default)]
-pub struct SystemStatsSampler {
-    pub(crate) prev_idle: u64,
-    pub(crate) prev_kernel: u64,
-    pub(crate) prev_user: u64,
-    pub cpu_history: MetricHistory,
-    pub ram_history: MetricHistory,
-    /// Real GPU utilisation history (60 samples), matching `SystemStatsWidget.gpuSparkline`.
-    pub gpu_history: MetricHistory,
+struct StatsSampleCore {
+    prev_idle: u64,
+    prev_kernel: u64,
+    prev_user: u64,
+    last: Option<(Instant, u32, u32)>,
+    /// Last GPU history point, so a second dock does not record the same reading twice.
+    last_gpu: Option<(Instant, f32)>,
 }
 
-impl SystemStatsSampler {
-    pub fn sample(&mut self) -> (u32, u32) {
-        let cpu = self.sample_cpu();
-        let ram = sample_ram_info().0;
-        self.cpu_history.push(cpu as f32 / 100.0);
-        self.ram_history.push(ram as f32 / 100.0);
-        (cpu, ram)
-    }
-
-    pub(crate) fn sample_cpu(&mut self) -> u32 {
+impl StatsSampleCore {
+    fn sample_cpu(&mut self) -> u32 {
         let (mut idle, mut kernel, mut user) = (
             FILETIME {
                 dwLowDateTime: 0,
@@ -286,6 +298,84 @@ impl SystemStatsSampler {
         };
         (self.prev_idle, self.prev_kernel, self.prev_user) = (iv, kv, uv);
         pct
+    }
+}
+
+/// Minimum spacing between two real CPU samples; clones read the last value in between.
+/// One second matches the widget poll cadence, so two docks ticking with a phase
+/// offset still record at most one history point per second.
+const STATS_SAMPLE_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub struct SystemStatsSampler {
+    core: Arc<Mutex<StatsSampleCore>>,
+    pub cpu_history: MetricHistory,
+    pub ram_history: MetricHistory,
+    /// Real GPU utilisation history (60 samples), matching `SystemStatsWidget.gpuSparkline`.
+    pub gpu_history: MetricHistory,
+}
+
+impl Clone for SystemStatsSampler {
+    fn clone(&self) -> Self {
+        Self {
+            core: Arc::clone(&self.core),
+            cpu_history: self.cpu_history.clone(),
+            ram_history: self.ram_history.clone(),
+            gpu_history: self.gpu_history.clone(),
+        }
+    }
+}
+
+impl SystemStatsSampler {
+    pub fn sample(&mut self) -> (u32, u32) {
+        let mut core = self
+            .core
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if let Some((at, cpu, ram)) = core.last
+            && now.duration_since(at) < STATS_SAMPLE_MIN_INTERVAL
+        {
+            return (cpu, ram);
+        }
+        let cpu = core.sample_cpu();
+        let ram = sample_ram_info().0;
+        core.last = Some((now, cpu, ram));
+        drop(core);
+        self.cpu_history.push(cpu as f32 / 100.0);
+        self.ram_history.push(ram as f32 / 100.0);
+        (cpu, ram)
+    }
+
+    /// Records one GPU utilisation history point unless a dock already recorded
+    /// the same reading within the last second (the GPU probe itself is cached
+    /// process-wide, so both docks see the same value).
+    pub fn push_gpu_history(&mut self, value: f32) {
+        let mut core = self
+            .core
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if let Some((at, last)) = core.last_gpu
+            && now.duration_since(at) < Duration::from_secs(1)
+            && (last - value).abs() < f32::EPSILON
+        {
+            return;
+        }
+        core.last_gpu = Some((now, value));
+        drop(core);
+        self.gpu_history.push(value);
+    }
+
+    /// Drops every history sample and the CPU baseline (widget disabled).
+    pub fn reset(&mut self) {
+        *self
+            .core
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = StatsSampleCore::default();
+        self.cpu_history.clear();
+        self.ram_history.clear();
+        self.gpu_history.clear();
     }
 }
 

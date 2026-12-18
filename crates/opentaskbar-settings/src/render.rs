@@ -329,15 +329,18 @@ impl EntityInputHandler for SettingsView {
         let len = buf.encode_utf16().count();
         let start = range.start.min(len);
         let end = range.end.clamp(start, len);
-        if start != range.start || end != range.end {
-            *adjusted_range = Some(start..end);
+        // The platform range can split a surrogate pair; report the range that
+        // was actually read back so it never assumes it got more than it did.
+        let bytes = opentaskbar_ui::text_input::byte_range_for_utf16(buf, start..end);
+        let actual = opentaskbar_ui::text_input::utf16_index_for_byte(buf, bytes.start)
+            ..opentaskbar_ui::text_input::utf16_index_for_byte(buf, bytes.end);
+        if actual != range {
+            *adjusted_range = Some(actual.clone());
         }
-        if field == ActiveTextField::StockMarketSecret {
-            return Some("•".repeat(end.saturating_sub(start)));
+        if field.is_secret() {
+            return Some("•".repeat(actual.end.saturating_sub(actual.start)));
         }
-        let from = Self::byte_index_for_utf16(buf, start);
-        let to = Self::byte_index_for_utf16(buf, end);
-        Some(buf[from..to].to_owned())
+        Some(buf[bytes].to_owned())
     }
 
     fn selected_text_range(
@@ -437,12 +440,51 @@ impl EntityInputHandler for SettingsView {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
-        _element_bounds: Bounds<gpui::Pixels>,
-        _window: &mut Window,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<gpui::Pixels>,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<gpui::Pixels>> {
-        None
+        // Anchor the IME composition/candidate window at the caret. The text
+        // origin inside the field is approximated from its padding (plus the
+        // search icon); the font matches the rendered field so long prefixes
+        // stay close to the real caret.
+        let field = self.focused_text_field(window);
+        let (text, _) = self.text_field_ref(field);
+        let byte = Self::byte_index_for_utf16(text, range_utf16.start);
+        let prefix = &text[..byte];
+        let mut style = window.text_style();
+        style.font_family = SharedString::from(if self.settings.ui_font_family.trim().is_empty() {
+            fonts::native_ui_face().to_owned()
+        } else {
+            self.settings.ui_font_family.clone()
+        });
+        let font_size = match field {
+            ActiveTextField::Search => fonts::scaled_role_size(TypeRole::Compact),
+            _ => fonts::scaled_size(12.0),
+        };
+        let run = style.to_run(prefix.len());
+        let width = window
+            .text_system()
+            .shape_line(
+                SharedString::from(prefix.to_owned()),
+                px(font_size),
+                &[run],
+                None,
+            )
+            .width;
+        let inset = match field {
+            ActiveTextField::Search => 29.0,
+            ActiveTextField::CustomThemeName => 10.0,
+            _ => 9.0,
+        };
+        Some(Bounds {
+            origin: gpui::point(
+                element_bounds.origin.x + px(inset) + width,
+                element_bounds.origin.y,
+            ),
+            size: gpui::size(px(1.0), element_bounds.size.height),
+        })
     }
 
     fn character_index_for_point(
@@ -451,6 +493,12 @@ impl EntityInputHandler for SettingsView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
+        // No consumer exists in the pinned GPUI on Windows: the Windows
+        // platform positions the IME candidate window through
+        // `bounds_for_range` and never calls
+        // `Window::character_index_for_point` (only the macOS text input
+        // client does). Returning `None` is the documented "no mapping"
+        // answer, so click-to-caret is not invented here.
         None
     }
 }
@@ -574,6 +622,9 @@ impl Render for SettingsView {
             self.clear_search();
         }
         if !theme_gallery && self.theme_studio_open {
+            // Leaving the gallery ends the session; keep the record from
+            // lingering as a Restore target.
+            self.end_theme_studio_session(true);
             self.theme_studio_open = false;
         }
         if theme_gallery {
@@ -590,7 +641,14 @@ impl Render for SettingsView {
             self.settings.settings_opacity,
         )
         .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
-        crate::plainui_theme::sync_global_theme(&t, is_dark);
+        let theme_animating = crate::plainui_theme::sync_global_theme_animated(
+            &t,
+            is_dark,
+            !self.settings_motion_reduced(),
+        );
+        if theme_animating {
+            window.request_animation_frame();
+        }
         // Outer chrome: 8 DIP rounded surface on Windows 11 (matching DWMWCP_ROUND and the
         // SpatialGlassHost clip), square on Windows 10. Exactly one crisp border: the glass
         // host's optical rim when it is active, otherwise a GPUI border on the root.
@@ -777,7 +835,13 @@ impl Render for SettingsView {
                 icon_rail,
                 cx.listener(|this, _, _, cx| {
                     this.clear_search();
-                    this.theme_studio_open = false;
+                    if this.theme_studio_open {
+                        // Navigation ends the session instead of only hiding the
+                        // modal; the session record must not linger as a
+                        // Restore target that could be written to settings.
+                        this.end_theme_studio_session(true);
+                        this.theme_studio_open = false;
+                    }
                     this.page = SettingsPage::Dock;
                     this.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
                     cx.notify();
@@ -1175,8 +1239,12 @@ impl Render for SettingsView {
         } else {
             t.surface
         };
-        let caret_byte = Self::byte_index_for_utf16(&self.search_text, self.search_selection.start);
-        let (text_before, text_after) = self.search_text.split_at(caret_byte);
+        let (text_before, selected_text, text_after) = opentaskbar_ui::text_input::selection_slices(
+            &self.search_text,
+            self.search_selection.clone(),
+        );
+        let has_selection = !selected_text.is_empty();
+        let caret_byte = text_before.len();
         let family = SharedString::from(if self.settings.ui_font_family.trim().is_empty() {
             fonts::native_ui_face().to_owned()
         } else {
@@ -1186,7 +1254,7 @@ impl Render for SettingsView {
             &self.search_text,
             caret_byte,
             std::time::Instant::now(),
-            search_focused && !search_reduced,
+            search_focused && !search_reduced && !has_selection,
             |prefix| {
                 if prefix.is_empty() || prefix.contains('\n') {
                     return 0.0;
@@ -1237,7 +1305,7 @@ impl Render for SettingsView {
                         })),
                 )
         } else {
-            div()
+            let mut line = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -1261,14 +1329,27 @@ impl Render for SettingsView {
                             .top(px(2.0 * (1.0 - p)))
                             .child(text_before[start..].to_owned()),
                     )
-                })
-                .when(search_focused, |line| line.child(caret()))
-                .child(
-                    div()
-                        .text_size(px(field_font_size))
-                        .text_color(rgba(t.text_primary))
-                        .child(text_after.to_owned()),
-                )
+                });
+            if has_selection {
+                line = line
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(px(field_font_size))
+                            .text_color(rgba(t.text_primary))
+                            .bg(rgba(t.accent_soft))
+                            .child(selected_text.to_owned()),
+                    )
+                    .when(search_focused, |line| line.child(caret()));
+            } else {
+                line = line.when(search_focused, |line| line.child(caret()));
+            }
+            line.child(
+                div()
+                    .text_size(px(field_font_size))
+                    .text_color(rgba(t.text_primary))
+                    .child(text_after.to_owned()),
+            )
         };
 
         let clear_hover = t.surface_hover;
@@ -1584,6 +1665,9 @@ impl Render for SettingsView {
                     ],
                     move |index, win, app| select(&index, win, app),
                 );
+                // The search catalog routes "Theme" here; keep a real anchor on
+                // the surviving mode control.
+                let mode_items = self.highlight_target("Theme", &t, div().child(mode_items));
                 main.child(
                     div()
                         .w_full()
@@ -1703,8 +1787,7 @@ impl Render for SettingsView {
             .relative()
             .when_some(
                 {
-                    let has_theme_undo = theme_gallery && self.theme_prev_snapshot.is_some();
-                    let want_bar = settings_dirty || self.saved_confirmation || has_theme_undo;
+                    let want_bar = settings_dirty || self.saved_confirmation;
                     if want_bar != self.save_bar_visible {
                         self.save_bar_visible = want_bar;
                         self.save_bar_anim_gen = self.save_bar_anim_gen.wrapping_add(1);
@@ -1718,14 +1801,9 @@ impl Render for SettingsView {
                     } else {
                         want_bar || self.save_bar_ever_shown
                     };
-                    render_bar.then_some((
-                        want_bar,
-                        has_theme_undo,
-                        reduced,
-                        self.save_bar_anim_gen,
-                    ))
+                    render_bar.then_some((want_bar, reduced, self.save_bar_anim_gen))
                 },
-                |panel, (want_bar, has_theme_undo, reduced, anim_gen)| {
+                |panel, (want_bar, reduced, anim_gen)| {
                     let pill = div()
                         .flex()
                         .items_center()
@@ -1742,20 +1820,6 @@ impl Render for SettingsView {
                         // clicks), but only while visible so the faded-out pill never blocks
                         // controls underneath.
                         .when(want_bar, |bar| bar.occlude())
-                        .when(has_theme_undo, |bar| {
-                            bar.child(button(
-                                "btn-theme-undo",
-                                &t,
-                                loc::t("Restore"),
-                                ButtonVariant::Secondary,
-                                cx.listener(|this, _, win, cx| {
-                                    if let Some(prev) = this.theme_prev_snapshot.take() {
-                                        this.settings = prev;
-                                        this.apply_theme_change(Some(win), cx);
-                                    }
-                                }),
-                            ))
-                        })
                         .when(settings_dirty, |bar| {
                             bar.child(
                                 div()
@@ -1999,7 +2063,7 @@ impl Render for SettingsView {
         });
 
         let theme_studio_overlay = self.render_theme_studio_overlay(&t, is_dark, window, cx);
-        let brush_overlay = self.render_brush_picker_overlay(&t, cx);
+        let brush_overlay = self.render_brush_picker_overlay(&t, window, cx);
         let email_consent_overlay = self.render_email_consent_overlay(&t, window, cx);
         if (panel_overlay.is_some() || theme_studio_overlay.is_some() || brush_overlay.is_some())
             && self.overlay_return_focus.is_none()
@@ -2106,11 +2170,9 @@ impl Render for SettingsView {
                     return;
                 }
                 if this.theme_studio_open {
-                    this.theme_studio_open = false;
-                    if let Some(prev) = this.overlay_return_focus.take() {
-                        prev.focus(window, cx);
-                    }
-                    cx.notify();
+                    // Defense in depth: the studio's own handler normally
+                    // consumes Escape, but every close must end the session.
+                    this.close_theme_studio(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -2141,7 +2203,10 @@ impl Render for SettingsView {
                     cx.stop_propagation();
                     return;
                 }
-                if this.search_transition.active && !this.search_focus.is_focused(window) {
+                if this.search_transition.active
+                    && !this.search_focus.is_focused(window)
+                    && !this.has_other_text_input_focused(window, cx)
+                {
                     match key {
                         "down" => {
                             let _ = set_window_focus_modality(
@@ -2180,7 +2245,7 @@ impl Render for SettingsView {
                         _ => {}
                     }
                 }
-                if this.can_start_type_to_search(window)
+                if this.can_start_type_to_search(window, cx)
                     && let Some(ch) = printable_search_char(event)
                 {
                     let _ = set_window_focus_modality(

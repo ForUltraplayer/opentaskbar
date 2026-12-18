@@ -281,6 +281,7 @@ pub type PostGenieCallback = Arc<dyn Fn(Option<usize>, GenieWindowAction) -> boo
 pub type NotifyDataReadyCallback = Arc<dyn Fn() + Send + Sync>;
 
 pub struct WidgetRuntime {
+    /// CPU/RAM sampler; clones of a shared runtime share one process-wide sampler.
     pub stats: telemetry::SystemStatsSampler,
     pub net: telemetry::NetSpeedSampler,
     pub cpu_pct: u32,
@@ -333,7 +334,8 @@ pub struct WidgetRuntime {
     pub brightness_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     /// Accumulated mouse-wheel delta for brightness stepping (`120` = one configured step).
     pub brightness_wheel_remainder: i32,
-    pub last_brightness_poll: Option<Instant>,
+    /// Last background brightness scan; shared by every dock runtime.
+    pub last_brightness_poll: Arc<Mutex<Option<Instant>>>,
     /// Rolling 10-sample throughput history (bytes/sec) for the NetSpeed sparkline chip.
     pub net_down_history: VecDeque<u64>,
     pub net_up_history: VecDeque<u64>,
@@ -369,7 +371,8 @@ pub struct WidgetRuntime {
     pub countdown_duration_invalid: bool,
     /// Shared focus/break session (chip, flyout and island see the same state).
     pub focus: SharedFocusSession,
-    /// Keep Awake session and its thread-affine OS power request (dock UI thread only).
+    /// Keep Awake session (process-wide) and its thread-affine OS power request
+    /// (held and released only on this dock's UI thread).
     pub awake: awake::AwakeController,
     /// Legacy mirror kept in sync for callers that read these directly.
     pub focus_running: bool,
@@ -449,8 +452,11 @@ pub struct WidgetRuntime {
     /// Single atomic refresh queue holding in-flight state plus any pending `(settings, force)`
     /// follow-up request so mid-poll setting changes never run against a stale clone.
     pub(crate) wb_queue: Arc<Mutex<WirelessRefreshQueue>>,
-    pub(crate) last_wb_poll: Option<Instant>,
+    pub(crate) last_wb_poll: Arc<Mutex<Option<Instant>>>,
     pub(crate) notified_low_bt: HashSet<String>,
+    /// The process-wide NetSpeed sampler when this runtime shares telemetry with
+    /// another dock; `None` in previews and tests, which sample privately.
+    pub(crate) net_shared: Option<Arc<Mutex<telemetry::NetSpeedSampler>>>,
     pub(crate) ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
     pub(crate) social: Arc<Mutex<telemetry::SocialCache>>,
     /// Full `ai_fetch_full` payloads keyed by provider id. Never rendered as `default()`: the
@@ -544,6 +550,210 @@ pub struct WidgetRuntime {
     /// allocation-free, so `tick` re-checks it every frame and only rescans the enabled set when
     /// a settings reload actually changed something.
     pub release_fingerprint: Option<u64>,
+    /// Cross-dock stopwatch/countdown clock; the fields above stay the local mirrors.
+    pub(crate) timer_sync: TimerSync,
+}
+
+/// Stopwatch / countdown fields mirrored on every dock runtime.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TimersSnapshot {
+    pub(crate) stopwatch_running: bool,
+    pub(crate) stopwatch_secs: u64,
+    pub(crate) stopwatch_debt_secs: f64,
+    pub(crate) stopwatch_cs: u32,
+    pub(crate) stopwatch_laps: Vec<(u64, u32)>,
+    pub(crate) countdown_running: bool,
+    pub(crate) countdown_total_secs: u64,
+    pub(crate) countdown_remaining_secs: u64,
+    pub(crate) countdown_duration_draft: Option<String>,
+    pub(crate) countdown_duration_invalid: bool,
+    pub(crate) tick_debt_secs: f64,
+}
+
+impl TimersSnapshot {
+    /// Advances by `elapsed_secs` with the historical fractional accumulation.
+    /// Returns `(whole_secs, countdown_finished)`.
+    fn advance(&mut self, elapsed_secs: f64) -> (u64, bool) {
+        if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+            return (0, false);
+        }
+        let elapsed = elapsed_secs.floor() as u64;
+        let fractional = elapsed_secs.fract();
+        if self.stopwatch_running {
+            self.stopwatch_debt_secs += fractional;
+            let sw_whole = self.stopwatch_debt_secs.trunc() as u64;
+            self.stopwatch_debt_secs -= sw_whole as f64;
+            self.stopwatch_secs = self
+                .stopwatch_secs
+                .saturating_add(elapsed)
+                .saturating_add(sw_whole);
+            self.stopwatch_cs = ((self.stopwatch_debt_secs * 100.0).floor() as u32).min(99);
+        }
+        self.tick_debt_secs += fractional;
+        let carried = self.tick_debt_secs.trunc() as u64;
+        self.tick_debt_secs -= carried as f64;
+        let whole_secs = elapsed.saturating_add(carried);
+        if whole_secs == 0 {
+            return (0, false);
+        }
+        let mut countdown_finished = false;
+        if self.countdown_running {
+            let was_positive = self.countdown_remaining_secs > 0;
+            self.countdown_remaining_secs =
+                self.countdown_remaining_secs.saturating_sub(whole_secs);
+            if self.countdown_remaining_secs == 0 {
+                self.countdown_running = false;
+                countdown_finished = was_positive;
+            }
+        }
+        (whole_secs, countdown_finished)
+    }
+}
+
+/// The process-wide stopwatch/countdown clock and the slice it last consumed.
+#[derive(Default)]
+pub(crate) struct SharedTimers {
+    state: TimersSnapshot,
+    last_advance: Option<Instant>,
+}
+
+/// Keeps this runtime's stopwatch/countdown mirrors merged with the process-wide
+/// clock. Direct field writes (chips, flyouts, island, tests) are detected against
+/// the last agreed [`TimersSnapshot`] and merged three-way, so two docks never
+/// clobber each other, and a shared clock advances once per wall-clock slice
+/// instead of once per dock tick.
+#[derive(Default)]
+pub(crate) struct TimerSync {
+    shared: Arc<Mutex<SharedTimers>>,
+    base: TimersSnapshot,
+    process_shared: bool,
+}
+
+impl TimerSync {
+    /// Attaches to the process-wide clock shared by every dock. Once the clock
+    /// has been advanced by a dock (`last_advance` is set) the current snapshot
+    /// is returned so the caller can seed its mirror fields from it: the first
+    /// advance then sees `local == base` and never merges defaults over a
+    /// running stopwatch/countdown. Before that first advance the shared state
+    /// is still empty and seeding would overwrite the settings-derived
+    /// countdown default, so `None` is returned.
+    fn with_shared(shared: Arc<Mutex<SharedTimers>>) -> (Self, Option<TimersSnapshot>) {
+        let state = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let base = state.state.clone();
+        let snapshot = state.last_advance.map(|_| state.state.clone());
+        drop(state);
+        (
+            Self {
+                shared,
+                base,
+                process_shared: true,
+            },
+            snapshot,
+        )
+    }
+
+    /// Merges local edits, advances the clock and returns the agreed snapshot,
+    /// the whole seconds consumed and whether the countdown just finished.
+    pub(crate) fn advance(
+        &mut self,
+        local: TimersSnapshot,
+        elapsed_secs: f64,
+        now: Instant,
+    ) -> (TimersSnapshot, u64, bool) {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shared.state = merge_timers(&self.base, &local, &shared.state);
+        let advance = if self.process_shared {
+            // Wall time, not the caller's elapsed: every dock consumes the slice once.
+            let at = shared.last_advance.unwrap_or_else(|| {
+                now.checked_sub(Duration::from_secs_f64(elapsed_secs.max(0.0)))
+                    .unwrap_or(now)
+            });
+            let wall = now.saturating_duration_since(at);
+            if wall > Duration::ZERO {
+                shared.last_advance = Some(at + wall);
+            }
+            wall.as_secs_f64()
+        } else {
+            elapsed_secs
+        };
+        let (whole_secs, countdown_finished) = shared.state.advance(advance);
+        self.base = shared.state.clone();
+        (shared.state.clone(), whole_secs, countdown_finished)
+    }
+}
+
+/// Three-way merge: a field this runtime changed since the last sync wins,
+/// otherwise the value advanced by another dock is kept.
+fn merge_timers(
+    base: &TimersSnapshot,
+    ours: &TimersSnapshot,
+    theirs: &TimersSnapshot,
+) -> TimersSnapshot {
+    fn pick<T: Clone + PartialEq>(base: &T, ours: &T, theirs: &T) -> T {
+        if ours != base {
+            ours.clone()
+        } else {
+            theirs.clone()
+        }
+    }
+    TimersSnapshot {
+        stopwatch_running: pick(
+            &base.stopwatch_running,
+            &ours.stopwatch_running,
+            &theirs.stopwatch_running,
+        ),
+        stopwatch_secs: pick(
+            &base.stopwatch_secs,
+            &ours.stopwatch_secs,
+            &theirs.stopwatch_secs,
+        ),
+        stopwatch_debt_secs: pick(
+            &base.stopwatch_debt_secs,
+            &ours.stopwatch_debt_secs,
+            &theirs.stopwatch_debt_secs,
+        ),
+        stopwatch_cs: pick(&base.stopwatch_cs, &ours.stopwatch_cs, &theirs.stopwatch_cs),
+        stopwatch_laps: pick(
+            &base.stopwatch_laps,
+            &ours.stopwatch_laps,
+            &theirs.stopwatch_laps,
+        ),
+        countdown_running: pick(
+            &base.countdown_running,
+            &ours.countdown_running,
+            &theirs.countdown_running,
+        ),
+        countdown_total_secs: pick(
+            &base.countdown_total_secs,
+            &ours.countdown_total_secs,
+            &theirs.countdown_total_secs,
+        ),
+        countdown_remaining_secs: pick(
+            &base.countdown_remaining_secs,
+            &ours.countdown_remaining_secs,
+            &theirs.countdown_remaining_secs,
+        ),
+        countdown_duration_draft: pick(
+            &base.countdown_duration_draft,
+            &ours.countdown_duration_draft,
+            &theirs.countdown_duration_draft,
+        ),
+        countdown_duration_invalid: pick(
+            &base.countdown_duration_invalid,
+            &ours.countdown_duration_invalid,
+            &theirs.countdown_duration_invalid,
+        ),
+        tick_debt_secs: pick(
+            &base.tick_debt_secs,
+            &ours.tick_debt_secs,
+            &theirs.tick_debt_secs,
+        ),
+    }
 }
 
 /// Single-flight state for full AI detail fetches: the in-flight set and
@@ -676,6 +886,19 @@ struct SharedTelemetry {
     ai_full_retry_at: Arc<Mutex<HashMap<String, Instant>>>,
     analytics: Arc<Mutex<telemetry::AnalyticsCache>>,
     analytics_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
+    prayer: std::sync::LazyLock<Arc<Mutex<telemetry::PrayerRuntime>>>,
+    prayer_extra: std::sync::LazyLock<Arc<Mutex<PrayerExtraRuntimes>>>,
+    markets: std::sync::LazyLock<Arc<Mutex<telemetry::MarketsCache>>>,
+    brightness: Arc<brightness::BrightnessController>,
+    last_brightness_poll: Arc<Mutex<Option<Instant>>>,
+    last_wb_poll: Arc<Mutex<Option<Instant>>>,
+    system_info: Arc<Mutex<Option<super::system_info::SystemInfo>>>,
+    system_info_loading: Arc<AtomicBool>,
+    stats: telemetry::SystemStatsSampler,
+    net: Arc<Mutex<telemetry::NetSpeedSampler>>,
+    focus: SharedFocusSession,
+    awake: Arc<Mutex<awake::AwakeSession>>,
+    timers: Arc<Mutex<SharedTimers>>,
 }
 
 fn shared_telemetry() -> &'static SharedTelemetry {
@@ -704,6 +927,25 @@ fn shared_telemetry() -> &'static SharedTelemetry {
         ai_full_retry_at: Arc::default(),
         analytics: Arc::default(),
         analytics_live_update: Arc::default(),
+        prayer: std::sync::LazyLock::new(|| {
+            Arc::new(Mutex::new(telemetry::PrayerRuntime::default()))
+        }),
+        prayer_extra: std::sync::LazyLock::new(|| {
+            Arc::new(Mutex::new(PrayerExtraRuntimes::default()))
+        }),
+        markets: std::sync::LazyLock::new(|| {
+            Arc::new(Mutex::new(telemetry::MarketsCache::default()))
+        }),
+        brightness: Arc::new(brightness::BrightnessController::new()),
+        last_brightness_poll: Arc::default(),
+        last_wb_poll: Arc::default(),
+        system_info: Arc::default(),
+        system_info_loading: Arc::default(),
+        stats: telemetry::SystemStatsSampler::default(),
+        net: Arc::default(),
+        focus: SharedFocusSession::default(),
+        awake: Arc::default(),
+        timers: Arc::default(),
     })
 }
 
@@ -736,6 +978,33 @@ impl WidgetRuntime {
         runtime.ai_full_retry_at = Arc::clone(&shared.ai_full_retry_at);
         runtime.analytics = Arc::clone(&shared.analytics);
         runtime.analytics_live_update = Arc::clone(&shared.analytics_live_update);
+        runtime.prayer = std::sync::LazyLock::new(|| {
+            Arc::clone(std::sync::LazyLock::force(&shared_telemetry().prayer))
+        });
+        runtime.prayer_extra = std::sync::LazyLock::new(|| {
+            Arc::clone(std::sync::LazyLock::force(&shared_telemetry().prayer_extra))
+        });
+        runtime.markets = std::sync::LazyLock::new(|| {
+            Arc::clone(std::sync::LazyLock::force(&shared_telemetry().markets))
+        });
+        runtime.brightness = Arc::clone(&shared.brightness);
+        runtime.last_brightness_poll = Arc::clone(&shared.last_brightness_poll);
+        runtime.last_wb_poll = Arc::clone(&shared.last_wb_poll);
+        runtime.system_info = Arc::clone(&shared.system_info);
+        runtime.system_info_loading = Arc::clone(&shared.system_info_loading);
+        runtime.stats = shared.stats.clone();
+        runtime.net_shared = Some(Arc::clone(&shared.net));
+        runtime.focus = shared.focus.clone();
+        runtime.focus.mark_process_shared();
+        runtime.sync_focus_mirrors();
+        runtime.awake = awake::AwakeController::with_shared_session(Arc::clone(&shared.awake));
+        let (timer_sync, timers) = TimerSync::with_shared(Arc::clone(&shared.timers));
+        runtime.timer_sync = timer_sync;
+        // Seed the mirrors from live shared state only; the first dock keeps its
+        // settings-derived countdown default until it advances the clock.
+        if let Some(timers) = timers {
+            runtime.apply_timers(timers);
+        }
         runtime
     }
 }
@@ -802,7 +1071,7 @@ impl WidgetRuntime {
             brightness: Arc::new(brightness::BrightnessController::new()),
             brightness_live_update: Arc::new(Mutex::new(None)),
             brightness_wheel_remainder: 0,
-            last_brightness_poll: None,
+            last_brightness_poll: Arc::default(),
             net_down_history: VecDeque::new(),
             net_up_history: VecDeque::new(),
             flyout_samples_widget: None,
@@ -874,8 +1143,9 @@ impl WidgetRuntime {
             bt_summary_pairs: Mutex::new(None),
             wb_generation: Arc::new(AtomicU64::new(0)),
             wb_queue: Arc::new(Mutex::new(WirelessRefreshQueue::default())),
-            last_wb_poll: None,
+            last_wb_poll: Arc::default(),
             notified_low_bt: HashSet::new(),
+            net_shared: None,
             ai_usage: Arc::new(Mutex::new(telemetry::AiUsageCache::default())),
             social: Arc::new(Mutex::new(telemetry::SocialCache::default())),
             ai_full: Arc::new(Mutex::new(HashMap::new())),
@@ -925,6 +1195,7 @@ impl WidgetRuntime {
             worldclock_active_id: None,
             release_mask: None,
             release_fingerprint: None,
+            timer_sync: TimerSync::default(),
         }
     }
 

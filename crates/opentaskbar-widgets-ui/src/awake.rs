@@ -5,6 +5,7 @@
 //! [`KeepAwakeRequest`]; turning it off, reaching the timed deadline or dropping the
 //! runtime releases the request, so the PC can never stay stuck awake.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
@@ -210,18 +211,35 @@ pub struct AwakeSnapshot {
     pub default_minutes: u32,
 }
 
-/// Owns the session and its OS power request. Lives on the dock UI thread inside
-/// `WidgetRuntime`, so the thread-affine execution state is set and cleared there.
+/// Owns the dock's OS power request. The session timeline itself is process-wide
+/// (shared by every dock runtime), while `SetThreadExecutionState` is thread-affine:
+/// each dock UI thread holds and releases only its own request.
 #[derive(Debug, Default)]
 pub struct AwakeController {
-    session: AwakeSession,
+    session: Arc<Mutex<AwakeSession>>,
     request: Option<KeepAwakeRequest>,
+    /// Set once the rejected-request warning was logged by this dock.
+    warned_rejection: bool,
 }
 
 impl AwakeController {
-    /// Starts a session with `minutes` (`0` = indefinite). If Windows rejects the power
-    /// request the session stays Off so the UI never claims a block it does not hold.
-    pub fn activate(&mut self, minutes: u32, keep_display: bool, now: Instant) -> bool {
+    /// A controller that renders and drives the given process-wide session.
+    pub fn with_shared_session(session: Arc<Mutex<AwakeSession>>) -> Self {
+        Self {
+            session,
+            request: None,
+            warned_rejection: false,
+        }
+    }
+
+    fn session(&self) -> std::sync::MutexGuard<'_, AwakeSession> {
+        self.session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Applies `keep_display` to this thread's request, acquiring one when needed.
+    fn hold_request(&mut self, keep_display: bool) -> bool {
         let scope = KeepAwakeScope::from_keep_display(keep_display);
         let held = if let Some(request) = self.request.as_mut() {
             request.set_scope(scope)
@@ -229,23 +247,34 @@ impl AwakeController {
             self.request = KeepAwakeRequest::acquire(scope);
             self.request.is_some()
         };
-        if held {
-            self.session.start(minutes, now);
-        } else {
+        if !held && !self.warned_rejection {
+            self.warned_rejection = true;
             opentaskbar_core::log::warn("Keep Awake: SetThreadExecutionState was rejected");
         }
         held
     }
 
-    /// Ends the session and releases the power request.
+    /// Starts a session with `minutes` (`0` = indefinite). If Windows rejects the power
+    /// request on this thread and no other dock already holds the session, it stays Off
+    /// so the UI never claims a block it does not hold.
+    pub fn activate(&mut self, minutes: u32, keep_display: bool, now: Instant) -> bool {
+        let held = self.hold_request(keep_display);
+        if !held && !self.is_active() {
+            return false;
+        }
+        self.session().start(minutes, now);
+        true
+    }
+
+    /// Ends the process-wide session and releases this thread's power request.
     pub fn deactivate(&mut self) {
-        self.session.stop();
+        self.session().stop();
         self.request = None;
     }
 
     /// Middle-click / primary action: Off starts the default duration, On turns off.
     pub fn toggle(&mut self, settings: &DockSettings, now: Instant) {
-        if self.session.is_active() {
+        if self.session().is_active() {
             self.deactivate();
         } else {
             self.activate(
@@ -257,30 +286,40 @@ impl AwakeController {
     }
 
     pub fn extend(&mut self, minutes: u32, keep_display: bool, now: Instant) {
-        if self.session.is_active() {
-            self.session.extend(minutes, now);
+        let mut session = self.session();
+        if session.is_active() {
+            session.extend(minutes, now);
+            drop(session);
+            self.hold_request(keep_display);
         } else {
+            drop(session);
             self.activate(minutes, keep_display, now);
         }
     }
 
-    /// Expires a finished timed session and keeps the held scope in line with settings.
-    /// Returns `true` when the visible state changed.
+    /// Expires a finished timed session and keeps this thread's held scope in line with
+    /// the shared session. Returns `true` when the visible state changed.
     pub fn tick(&mut self, settings: &DockSettings, now: Instant) -> bool {
-        if self.session.expire_if_due(now) {
+        let mut session = self.session();
+        let expired = session.expire_if_due(now);
+        let active = session.is_active();
+        drop(session);
+        if expired {
             self.request = None;
             return true;
         }
-        if let Some(request) = self.request.as_mut() {
-            let _ = request.set_scope(KeepAwakeScope::from_keep_display(
-                settings.awake_keep_display,
-            ));
+        if active {
+            // A second dock that did not start the session still holds its own
+            // thread-affine request, so the PC stays awake if the starter goes away.
+            self.hold_request(settings.awake_keep_display);
+        } else if self.request.is_some() {
+            self.request = None;
         }
         false
     }
 
     pub fn is_active(&self) -> bool {
-        self.session.is_active()
+        self.session().is_active()
     }
 
     #[cfg(test)]
@@ -290,10 +329,11 @@ impl AwakeController {
     }
 
     pub fn snapshot(&self, settings: &DockSettings, now: Instant) -> AwakeSnapshot {
+        let session = self.session();
         AwakeSnapshot {
-            mood: self.session.mood(),
-            remaining_secs: self.session.remaining_secs(now),
-            preset_minutes: self.session.preset_minutes(),
+            mood: session.mood(),
+            remaining_secs: session.remaining_secs(now),
+            preset_minutes: session.preset_minutes(),
             keep_display: settings.awake_keep_display,
             default_minutes: settings.awake_default_minutes,
         }

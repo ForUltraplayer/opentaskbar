@@ -684,7 +684,7 @@ impl SettingsView {
                         ),
                         SettingRowLayout::Inline,
                     ),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-0"),
                         t,
                         !adaptive_on,
@@ -692,35 +692,39 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("MediaAdaptiveBackground")],
                         ),
-                        self.setting_row(
-                            Some("MediaAnimatedGradient"),
-                            t,
-                            Some("\u{E945}"),
-                            loc::t("MediaAnimatedGradient"),
-                            Some(loc::t("MediaAnimatedGradientDescription").into()),
-                            self.bool_switch(
-                                "sw-media-animated-gradient",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaAnimatedGradient"),
                                 t,
-                                BoolSwitchBinding::Custom {
-                                    checked: animated_on,
-                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
-                                        if !this.settings.media_adaptive_background_enabled() {
-                                            return;
-                                        }
-                                        let next = !this.settings.media_animated_gradient_enabled();
-                                        this.settings.set_media_animated_gradient_enabled(next);
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E945}"),
+                                loc::t("MediaAnimatedGradient"),
+                                Some(loc::t("MediaAnimatedGradientDescription").into()),
+                                self.bool_switch_with_state(
+                                    "sw-media-animated-gradient",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Custom {
+                                        checked: animated_on,
+                                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                            if !this.settings.media_adaptive_background_enabled() {
+                                                return;
+                                            }
+                                            let next =
+                                                !this.settings.media_animated_gradient_enabled();
+                                            this.settings.set_media_animated_gradient_enabled(next);
+                                            this.auto_save(cx);
+                                        }),
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-1"),
                         t,
                         !adaptive_on || !animated_on,
@@ -742,40 +746,45 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.setting_row(
-                            Some("MediaAnimationSpeed"),
-                            t,
-                            Some("\u{EC4A}"),
-                            loc::t("MediaAnimationSpeed"),
-                            Some(loc::t("MediaAnimationSpeedDescription").into()),
-                            self.setting_slider(
-                                "sl-media-anim-speed",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaAnimationSpeed"),
                                 t,
-                                speed_ratio,
-                                12,
-                                speed_label,
-                                |this, i, _, cx| {
-                                    if !this.settings.media_adaptive_background_enabled()
-                                        || !this.settings.media_animated_gradient_enabled()
-                                    {
-                                        return;
-                                    }
-                                    let next = DockSettings::MEDIA_ANIMATION_SPEED_MIN
-                                        + (i as f64) * DockSettings::MEDIA_ANIMATION_SPEED_STEP;
-                                    if (this.settings.media_animation_speed() - next).abs() > 1e-4 {
-                                        this.settings.set_media_animation_speed(next);
-                                        this.auto_save(cx);
-                                    }
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{EC4A}"),
+                                loc::t("MediaAnimationSpeed"),
+                                Some(loc::t("MediaAnimationSpeedDescription").into()),
+                                self.setting_slider_with_state(
+                                    "sl-media-anim-speed",
+                                    t,
+                                    enabled,
+                                    speed_ratio,
+                                    12,
+                                    speed_label,
+                                    |this, i, _, cx| {
+                                        if !this.settings.media_adaptive_background_enabled()
+                                            || !this.settings.media_animated_gradient_enabled()
+                                        {
+                                            return;
+                                        }
+                                        let next = DockSettings::MEDIA_ANIMATION_SPEED_MIN
+                                            + (i as f64) * DockSettings::MEDIA_ANIMATION_SPEED_STEP;
+                                        if (this.settings.media_animation_speed() - next).abs()
+                                            > 1e-4
+                                        {
+                                            this.settings.set_media_animation_speed(next);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-2"),
                         t,
                         !adaptive_on,
@@ -783,38 +792,41 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("MediaAdaptiveBackground")],
                         ),
-                        self.setting_row(
-                            Some("MediaColorIntensity"),
-                            t,
-                            Some("\u{E7B3}"),
-                            loc::t("MediaColorIntensity"),
-                            Some(loc::t("MediaColorIntensityDescription").into()),
-                            self.setting_slider(
-                                "sl-media-color-intensity",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaColorIntensity"),
                                 t,
-                                intensity_ratio,
-                                21,
-                                loc::t_fmt("OpacityPercent", &[&intensity.to_string()]),
-                                |this, i, _, cx| {
-                                    if !this.settings.media_adaptive_background_enabled() {
-                                        return;
-                                    }
-                                    let next =
-                                        (i as u32) * DockSettings::MEDIA_COLOR_INTENSITY_STEP;
-                                    if this.settings.media_color_intensity() != next {
-                                        this.settings.set_media_color_intensity(next);
-                                        this.auto_save(cx);
-                                    }
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E7B3}"),
+                                loc::t("MediaColorIntensity"),
+                                Some(loc::t("MediaColorIntensityDescription").into()),
+                                self.setting_slider_with_state(
+                                    "sl-media-color-intensity",
+                                    t,
+                                    enabled,
+                                    intensity_ratio,
+                                    21,
+                                    loc::t_fmt("Percent", &[&intensity.to_string()]),
+                                    |this, i, _, cx| {
+                                        if !this.settings.media_adaptive_background_enabled() {
+                                            return;
+                                        }
+                                        let next =
+                                            (i as u32) * DockSettings::MEDIA_COLOR_INTENSITY_STEP;
+                                        if this.settings.media_color_intensity() != next {
+                                            this.settings.set_media_color_intensity(next);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-3"),
                         t,
                         !adaptive_on || !animated_on,
@@ -836,32 +848,36 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.setting_row(
-                            Some("MediaPauseWhenIdle"),
-                            t,
-                            Some("\u{E769}"),
-                            loc::t("MediaPauseWhenIdle"),
-                            Some(loc::t("MediaPauseWhenIdleDescription").into()),
-                            self.bool_switch(
-                                "sw-media-pause-idle",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaPauseWhenIdle"),
                                 t,
-                                BoolSwitchBinding::Custom {
-                                    checked: pause_idle,
-                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
-                                        if !this.settings.media_adaptive_background_enabled()
-                                            || !this.settings.media_animated_gradient_enabled()
-                                        {
-                                            return;
-                                        }
-                                        let next = !this.settings.media_pause_animation_when_idle();
-                                        this.settings.set_media_pause_animation_when_idle(next);
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E769}"),
+                                loc::t("MediaPauseWhenIdle"),
+                                Some(loc::t("MediaPauseWhenIdleDescription").into()),
+                                self.bool_switch_with_state(
+                                    "sw-media-pause-idle",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Custom {
+                                        checked: pause_idle,
+                                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                            if !this.settings.media_adaptive_background_enabled()
+                                                || !this.settings.media_animated_gradient_enabled()
+                                            {
+                                                return;
+                                            }
+                                            let next =
+                                                !this.settings.media_pause_animation_when_idle();
+                                            this.settings.set_media_pause_animation_when_idle(next);
+                                            this.auto_save(cx);
+                                        }),
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
@@ -2284,6 +2300,57 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    /// Shared single-line display for a social handle/id field: paints the
+    /// UTF-16 selection and the caret through the common text editor.
+    fn social_id_display(
+        &self,
+        wid: &'static str,
+        raw_id: &str,
+        placeholder: String,
+        focused: bool,
+        t: &UiTheme,
+    ) -> AnyElement {
+        let caret = SharedString::from(format!("social-id-caret-{wid}"));
+        if raw_id.is_empty() {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .when(focused, |line| {
+                    line.child(opentaskbar_ui::text_input::blinking_caret(
+                        caret,
+                        t.text_primary,
+                        focused,
+                    ))
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(placeholder),
+                )
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(opentaskbar_ui::text_input::selected_text_line(
+                caret,
+                raw_id,
+                self.social_id_selections.get(wid).cloned().unwrap_or(0..0),
+                focused,
+                fonts::scaled_size(12.0),
+                t.text_primary,
+                t.accent_soft,
+            ))
+            .into_any_element()
+    }
+
     pub(crate) fn render_social_follower_drawer(
         &self,
         wid: &'static str,
@@ -2316,47 +2383,13 @@ impl SettingsView {
             let is_focused = id_focus.is_focused(window);
             let dirty = raw_id.trim() != saved_target;
 
-            let id_display = if !raw_id.is_empty() {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(raw_id.to_owned()),
-                    )
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(loc::t("SocialHandlePlaceholder")),
-                    )
-            };
+            let id_display = self.social_id_display(
+                wid,
+                raw_id,
+                loc::t("SocialHandlePlaceholder"),
+                is_focused,
+                t,
+            );
 
             let focus_for_click = id_focus.clone();
             let focus_for_keys = id_focus.clone();
@@ -2567,47 +2600,8 @@ impl SettingsView {
             let is_focused = id_focus.is_focused(window);
             let dirty = raw_id.trim() != saved_target;
 
-            let id_display = if !raw_id.is_empty() {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(raw_id.to_owned()),
-                    )
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(loc::t(id_placeholder_key)),
-                    )
-            };
+            let id_display =
+                self.social_id_display(wid, raw_id, loc::t(id_placeholder_key), is_focused, t);
 
             let focus_for_click = id_focus.clone();
             let focus_for_keys = id_focus.clone();

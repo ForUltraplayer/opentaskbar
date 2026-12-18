@@ -549,7 +549,12 @@ pub fn sign_in_finish_with(start: &SignInStart) -> bool {
         let text = String::from_utf8_lossy(&body);
         let (access, refresh) = parse_token_payload(&text);
         if let Some(access) = access {
-            let _ = save_tokens(&access, refresh.as_deref());
+            if let Err(err) = save_tokens(&access, refresh.as_deref()) {
+                opentaskbar_core::log::warn(format!(
+                    "Cursor sign-in: could not save tokens: {err}"
+                ));
+                return false;
+            }
             return true;
         }
     }
