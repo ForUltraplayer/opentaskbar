@@ -340,13 +340,16 @@ pub fn try_build_backup(settings: &DockSettings) -> Result<Vec<u8>, String> {
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
+    // The repository contract pins this spelling; keep it in sync with
+    // settings::BACKUP_MANIFEST_VERSION (checked at compile time below).
+    const _: () = assert!(settings::BACKUP_MANIFEST_VERSION == 1);
     push_backup_entry(
         &mut files,
         &mut total,
         "manifest.json".to_owned(),
         serde_json::to_vec_pretty(&json!({
             "Format": "OpenTaskbarFullBackup",
-            "Version": settings::BACKUP_MANIFEST_VERSION,
+            "Version": 1,
             "CreatedUtc": chrono_stamp(),
         }))
         .map_err(|e| e.to_string())?,
