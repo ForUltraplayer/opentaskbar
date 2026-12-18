@@ -141,14 +141,26 @@ impl DockState {
         // Read, merge and write under one lock: an unlocked read followed by a
         // separate write let a concurrent Settings/island save land in between and
         // be silently overwritten by this dock's merged snapshot.
+        let mut edited = self.settings.clone();
+        if !self.settings.mirror_main_dock {
+            let id = self.monitor.settings_id();
+            let baseline = scoped_dock_settings(self.settings_baseline.clone(), id);
+            let pins = monitor_pin_snapshot(&edited);
+            if pins != monitor_pin_snapshot(&baseline) {
+                edited.monitor_dock_pins.insert(id.to_owned(), pins);
+            }
+            // The live view contains this monitor's pins. Keep the shared values
+            // intact when merging the edit into the persisted settings.
+            apply_monitor_pin_snapshot(&mut edited, &monitor_pin_snapshot(&self.settings_baseline));
+        }
         let merged = settings::update_settings(path, |latest| {
             let merged = match latest {
                 Ok(latest) if latest != self.settings_baseline => {
-                    settings::merge_edited_settings(&self.settings_baseline, &self.settings, latest)
+                    settings::merge_edited_settings(&self.settings_baseline, &edited, latest)
                         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
                 }
-                Ok(_) => self.settings.clone(),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => self.settings.clone(),
+                Ok(_) => edited.clone(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => edited.clone(),
                 // The file became unreadable between load and save. Writing the in-memory
                 // snapshot would replace a recoverable file (and its `extra` keys) with
                 // defaults, so refuse until the user chooses to overwrite it.
@@ -164,7 +176,7 @@ impl DockState {
             Ok(Some(merged))
         })?
         .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
-        self.settings = merged.clone();
+        self.settings = scoped_dock_settings(merged.clone(), self.monitor.settings_id());
         self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
@@ -195,8 +207,8 @@ impl DockState {
         // protection session-wide: this dock must never replace it with the
         // defaults it is running on.
         self.settings_unreadable = loaded.unreadable;
-        let next = loaded.settings;
-        self.settings_baseline = next.clone();
+        self.settings_baseline = loaded.settings.clone();
+        let next = scoped_dock_settings(loaded.settings, self.monitor.settings_id());
         crate::widgets::developer::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();

@@ -22,9 +22,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
@@ -1701,35 +1699,24 @@ fn request_window_foreground(
     set_foreground()
 }
 
-/// Returns the physical center of the monitor hosting the originating dock.
-/// ShellExecute's `SEE_MASK_HMONITOR` hint must come from that dock, not from
-/// the current foreground window, which may already belong to another display.
-fn owner_monitor_point(owner: usize) -> Option<(i32, i32)> {
+/// Resolve the originating dock's display before the menu owner can change.
+fn owner_monitor(owner: usize) -> Option<opentaskbar_platform::monitors::MonitorInfo> {
     if owner == 0 {
         return None;
     }
     // SAFETY: the owner is a dock HWND captured while its menu was open.
-    let monitor = unsafe { MonitorFromWindow(owner as HWND, MONITOR_DEFAULTTONEAREST) };
+    let monitor = unsafe { MonitorFromWindow(owner as HWND, MONITOR_DEFAULTTONULL) };
     if monitor.is_null() {
         return None;
     }
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `info` is initialized with the size required by GetMonitorInfoW.
-    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
-        return None;
-    }
-    Some((
-        i32::midpoint(info.rcMonitor.left, info.rcMonitor.right),
-        i32::midpoint(info.rcMonitor.top, info.rcMonitor.bottom),
-    ))
+    crate::platform::win32::enumerate_display_monitors()
+        .into_iter()
+        .find(|display| display.handle == monitor as usize)
 }
 
 fn launch_app_from_owner(owner: usize, path: String) {
-    if let Some(point) = owner_monitor_point(owner) {
-        pins::launch_app_on_monitor(path, None, false, point);
+    if let Some(monitor) = owner_monitor(owner) {
+        pins::launch_app_on_monitor(path, None, false, monitor);
     } else {
         pins::launch_app(path, None, false);
     }

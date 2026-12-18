@@ -2088,6 +2088,16 @@ pub fn run(mut settings: DockSettings) {
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
 
         for (mut monitor, is_main) in target_monitors {
+            let settings = scoped_dock_settings(settings.clone(), monitor.settings_id());
+            let initial_pins = if !settings.mirror_main_dock
+                && settings
+                    .monitor_dock_pins
+                    .contains_key(monitor.settings_id())
+            {
+                load_effective_pins(&settings)
+            } else {
+                initial_pins.clone()
+            };
             // Scale dock-local DIPs while retaining the monitor's physical screen bounds.
             monitor.dpi_scale = monitors::display_dock_dpi_scale(&monitor, &settings);
             let dpi_scale = monitor.dpi_scale;
@@ -2095,12 +2105,23 @@ pub fn run(mut settings: DockSettings) {
             let monitor_is_primary = monitor.is_primary;
             let dock_layout = layout::secondary_dock_layout(&settings, is_main);
             let light_strip = dock_layout == layout::SecondaryLayout::LightStrip;
-            let (dock_running, dock_slots) = if light_strip {
-                (Vec::new(), Vec::new())
-            } else if layout::monitor_local_apps(&settings, all_monitors.len()) {
-                let mut running = initial_running.clone();
-                running.retain(|window| win32::is_window_on_monitor(window.hwnd, mon_handle));
-                let slots = build_slot_list(&initial_pins, &running, None, &settings);
+            let (dock_running, dock_slots) = if light_strip
+                || !settings.mirror_main_dock
+                || layout::monitor_local_apps(&settings, all_monitors.len())
+            {
+                let running = sync::dock_windows_for_monitor(
+                    &initial_running,
+                    &settings,
+                    mon_handle,
+                    all_monitors.len(),
+                );
+                let slots = build_dock_slots(
+                    &initial_pins,
+                    &running,
+                    None,
+                    &settings,
+                    light_strip && settings.mirror_main_dock,
+                );
                 (running, slots)
             } else {
                 (initial_running.clone(), initial_slots.clone())

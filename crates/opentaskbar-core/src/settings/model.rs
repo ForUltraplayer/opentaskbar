@@ -1097,6 +1097,16 @@ pub struct DockProfile {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct MonitorDockPins {
+    pub user_pinned_apps: Vec<String>,
+    pub user_unpinned_apps: Vec<String>,
+    pub pin_order: Option<Vec<String>>,
+    pub dock_item_order: Vec<String>,
+    pub stack_folders: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DockSettings {
@@ -1416,6 +1426,9 @@ pub struct DockSettings {
     pub wireless_battery_listen_only: bool,
     pub weather_unit: TemperatureUnit,
     pub mirror_main_dock: bool,
+    /// Pins and their order are retained by physical display identity when docks are independent.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitor_dock_pins: BTreeMap<String, MonitorDockPins>,
 
     // Hotkeys are needed by `validate()` (`IsValid` rejects launcher/dock conflicts).
     pub launcher_hotkey: HotkeyChoice,
@@ -1649,6 +1662,7 @@ impl Default for DockSettings {
             wireless_battery_listen_only: false,
             weather_unit: TemperatureUnit::Celsius,
             mirror_main_dock: true,
+            monitor_dock_pins: BTreeMap::new(),
 
             launcher_hotkey: HotkeyChoice::AltSpace,
             dock_hotkey: HotkeyChoice::CtrlAltD,

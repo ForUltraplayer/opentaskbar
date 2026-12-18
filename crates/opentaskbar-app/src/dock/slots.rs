@@ -238,6 +238,38 @@ pub fn merge_user_pins(
     }
 }
 
+pub(super) fn monitor_pin_snapshot(settings: &DockSettings) -> settings::MonitorDockPins {
+    settings::MonitorDockPins {
+        user_pinned_apps: settings.user_pinned_apps.clone(),
+        user_unpinned_apps: settings.user_unpinned_apps.clone(),
+        pin_order: settings.pin_order.clone(),
+        dock_item_order: settings.dock_item_order.clone(),
+        stack_folders: settings.stack_folders.clone(),
+    }
+}
+
+pub(super) fn apply_monitor_pin_snapshot(
+    settings: &mut DockSettings,
+    pins: &settings::MonitorDockPins,
+) {
+    settings.user_pinned_apps.clone_from(&pins.user_pinned_apps);
+    settings
+        .user_unpinned_apps
+        .clone_from(&pins.user_unpinned_apps);
+    settings.pin_order.clone_from(&pins.pin_order);
+    settings.dock_item_order.clone_from(&pins.dock_item_order);
+    settings.stack_folders.clone_from(&pins.stack_folders);
+}
+
+pub(super) fn scoped_dock_settings(mut settings: DockSettings, monitor: &str) -> DockSettings {
+    if !settings.mirror_main_dock
+        && let Some(pins) = settings.monitor_dock_pins.get(monitor).cloned()
+    {
+        apply_monitor_pin_snapshot(&mut settings, &pins);
+    }
+    settings
+}
+
 pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
     // Settings or the pin set just changed: identities (shortcut targets,
     // packaged apps) may have changed with them, so the memoized identity
@@ -1202,6 +1234,22 @@ pub fn build_slots_for(
     settings: &DockSettings,
 ) -> Vec<DockSlot> {
     build_slot_list(pins, running, Some(prev), settings)
+}
+
+/// A light strip shows running applications while keeping inactive pins on the
+/// main or mirrored Dock. Matching against the pins preserves app identity.
+pub(super) fn build_dock_slots(
+    pins: &[PinnedApp],
+    running: &[RunningWindow],
+    previous: Option<&[DockSlot]>,
+    settings: &DockSettings,
+    running_only: bool,
+) -> Vec<DockSlot> {
+    let mut slots = build_slot_list(pins, running, previous, settings);
+    if running_only {
+        slots.retain(|slot| !slot.windows.is_empty());
+    }
+    slots
 }
 
 /// Preview-card order must not reshuffle when a window is activated: native

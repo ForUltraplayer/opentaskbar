@@ -820,7 +820,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_WINDOW_MOVED => {
-            if !state.is_suspended() && !state.light_strip {
+            if !state.is_suspended() {
                 state.window_snapshot_dirty = true;
                 if state.sync_slots(true) {
                     state.update_visuals();

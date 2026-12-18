@@ -15,26 +15,28 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::w;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, GetLastError, POINT, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_CANCELLED, GetLastError, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-use windows_sys::Win32::System::Threading::GetProcessId;
+use windows_sys::Win32::System::Threading::{
+    GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_HMONITOR, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     SHELLEXECUTEINFOW_0, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_MOVESIZESTART, EnumWindows,
-    GA_ROOT, GUI_INMOVESIZE, GUITHREADINFO, GWL_EXSTYLE, GetAncestor, GetGUIThreadInfo,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MSG,
-    MsgWaitForMultipleObjects, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_USER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
+    EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GA_ROOT, GUI_INMOVESIZE, GUITHREADINFO, GWL_EXSTYLE,
+    GetAncestor, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_NOREMOVE,
+    PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_USER,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::{
@@ -69,13 +71,13 @@ pub fn launch_app_on_monitor(
     source: String,
     window: Option<usize>,
     elevated: bool,
-    monitor_point: (i32, i32),
+    monitor: crate::monitors::MonitorInfo,
 ) {
     launch_impl(
         move || resolve_app_target(source, window),
         elevated,
         None,
-        Some(monitor_point),
+        Some(monitor),
     );
 }
 
@@ -452,7 +454,7 @@ fn launch_impl(
     target: impl FnOnce() -> String + Send + 'static,
     elevated: bool,
     args: Option<String>,
-    monitor_point: Option<(i32, i32)>,
+    monitor: Option<crate::monitors::MonitorInfo>,
 ) {
     let worker = std::thread::Builder::new()
         .name("opentaskbar-launch".into())
@@ -471,7 +473,7 @@ fn launch_impl(
                 return;
             }
             if let Err(error) =
-                execute_shell_target(&target, elevated, args.as_deref(), monitor_point)
+                execute_shell_target(&target, elevated, args.as_deref(), monitor.as_ref())
                 && error != ERROR_CANCELLED
             {
                 log::warn(format!(
@@ -491,10 +493,14 @@ fn execute_shell_target(
     target: &str,
     elevated: bool,
     args: Option<&str>,
-    monitor_point: Option<(i32, i32)>,
+    monitor: Option<&crate::monitors::MonitorInfo>,
 ) -> Result<(), u32> {
-    let launch_hooks = monitor_point
-        .and_then(|_| install_launch_window_events(apps_folder_id(target).map(str::to_owned)));
+    let monitor_handle = monitor
+        .and_then(resolve_launch_monitor)
+        .unwrap_or(std::ptr::null_mut());
+    let launch_hooks = (!monitor_handle.is_null())
+        .then(|| install_launch_window_events(launch_window_identity(target)))
+        .flatten();
     let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let params = args.map(|args| args.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let path = Path::new(target);
@@ -514,21 +520,19 @@ fn execute_shell_target(
                 .collect::<Vec<_>>()
         });
     // Resolve at launch time because display handles can change after a topology event.
-    // SAFETY: MonitorFromPoint takes a value and returns a borrowed monitor handle.
-    let monitor = monitor_point.map_or(std::ptr::null_mut(), |(x, y)| unsafe {
-        MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL)
-    });
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The worker has no message loop and exits as soon as the shell hands off the launch.
         fMask: SEE_MASK_NOASYNC
             | SEE_MASK_NOCLOSEPROCESS
-            | if monitor.is_null() {
+            | if monitor_handle.is_null() {
                 0
             } else {
                 SEE_MASK_HMONITOR
             },
-        Anonymous: SHELLEXECUTEINFOW_0 { hMonitor: monitor },
+        Anonymous: SHELLEXECUTEINFOW_0 {
+            hMonitor: monitor_handle,
+        },
         lpVerb: if elevated {
             w!("runas").as_ptr()
         } else {
@@ -553,27 +557,31 @@ fn execute_shell_target(
         }
         return Err(error);
     }
-    if let (Some(point), Some(hooks)) = (monitor_point, launch_hooks) {
+    if let (Some(monitor), Some(hooks)) = (monitor, launch_hooks) {
         let pid = if info.hProcess.is_null() {
             0
         } else {
             unsafe { GetProcessId(info.hProcess) }
         };
-        let packaged = apps_folder_id(target).is_some();
-        if pid != 0 || packaged {
+        let has_identity = LAUNCH_WINDOW_WATCH.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|watch| watch.identity.is_some())
+        });
+        if pid != 0 || has_identity {
             LAUNCH_WINDOW_WATCH.with(|slot| {
                 if let Some(watch) = slot.borrow_mut().as_mut() {
                     watch.pid = pid;
                     watch.ready = true;
                     for (event_pid, event, hwnd, rect) in std::mem::take(&mut watch.early_events) {
-                        if packaged || event_pid == pid {
+                        if has_identity || event_pid == pid {
                             observe_launch_window(watch, event_pid, event, hwnd, rect);
                         }
                     }
                 }
             });
             pump_launch_window_events(
-                if packaged {
+                if has_identity {
                     std::ptr::null_mut()
                 } else {
                     info.hProcess
@@ -582,7 +590,7 @@ fn execute_shell_target(
             );
             let watch = LAUNCH_WINDOW_WATCH.with(|slot| slot.borrow_mut().take());
             if let Some(watch) = watch {
-                place_new_process_window(point, &watch);
+                place_new_process_window(monitor, &watch);
             }
         } else {
             finish_launch_window_events(hooks);
@@ -595,6 +603,70 @@ fn execute_shell_target(
         unsafe { CloseHandle(info.hProcess) };
     }
     Ok(())
+}
+
+/// Re-resolve the display after topology changes. A disconnected stable ID must
+/// never be replaced with whichever display now occupies the old coordinates.
+fn resolve_launch_monitor(monitor: &crate::monitors::MonitorInfo) -> Option<HMONITOR> {
+    crate::monitors::enumerate_display_monitors()
+        .into_iter()
+        .find(|current| match monitor.stable_id.as_deref() {
+            Some(id) => current
+                .stable_id
+                .as_deref()
+                .is_some_and(|current| current.eq_ignore_ascii_case(id)),
+            None => current
+                .device_name
+                .eq_ignore_ascii_case(&monitor.device_name),
+        })
+        .map(|current| current.handle as HMONITOR)
+        .filter(|handle| !handle.is_null())
+}
+
+#[derive(Clone)]
+enum LaunchWindowIdentity {
+    AppId(String),
+    Executable(PathBuf),
+}
+
+fn launch_window_identity(target: &str) -> Option<LaunchWindowIdentity> {
+    if let Some(id) = apps_folder_id(target) {
+        return Some(LaunchWindowIdentity::AppId(id.to_owned()));
+    }
+    let path = Path::new(target);
+    let executable = if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+    {
+        resolve_shortcut(target).target_exe.map(PathBuf::from)
+    } else {
+        Some(path.to_owned())
+    }?;
+    (executable.is_absolute()
+        && executable
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+    .then_some(LaunchWindowIdentity::Executable(executable))
+}
+
+fn process_matches_executable(pid: u32, expected: &Path) -> bool {
+    // SAFETY: The limited-information handle and writable UTF-16 buffer are
+    // owned here and closed before returning.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let mut buffer = vec![0u16; 32768];
+        let mut length = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &raw mut length);
+        CloseHandle(process);
+        ok != 0
+            && same_path(
+                Path::new(&String::from_utf16_lossy(&buffer[..length as usize])),
+                expected,
+            )
+    }
 }
 
 /// Captures top-level HWNDs before a launch so a single-instance application
@@ -624,7 +696,7 @@ fn snapshot_top_level_windows() -> Vec<usize> {
 struct LaunchWindowWatch {
     pid: u32,
     ready: bool,
-    aumid: Option<String>,
+    identity: Option<LaunchWindowIdentity>,
     baseline: Vec<usize>,
     early_events: Vec<(u32, u32, usize, Option<RECT>)>,
     candidate: Option<(usize, u32)>,
@@ -662,17 +734,34 @@ unsafe extern "system" fn launch_window_event(
     if hwnd.is_null() || object_id != OBJID_WINDOW || child_id != CHILDID_SELF as i32 {
         return;
     }
+    if !matches!(
+        event,
+        EVENT_OBJECT_SHOW | EVENT_OBJECT_NAMECHANGE | EVENT_SYSTEM_MOVESIZESTART
+    ) {
+        return;
+    }
     // Shell property access can pump COM messages. Do not hold the watch's
     // RefCell borrow across it.
     let expected = LAUNCH_WINDOW_WATCH.with(|slot| {
         let slot = slot.borrow();
         let watch = slot.as_ref()?;
-        (!watch.baseline.contains(&(hwnd as usize))).then(|| watch.aumid.clone())
+        (!watch.baseline.contains(&(hwnd as usize))).then(|| watch.identity.clone())
     });
     let Some(expected) = expected else { return };
-    if let Some(expected) = expected.as_deref()
-        && !window_matches_aumid(hwnd as usize, expected)
+    let mut pid = 0u32;
+    // SAFETY: The event HWND is validated before querying its identity.
+    if unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) } == 0
+        || unsafe { GetAncestor(hwnd, GA_ROOT) != hwnd }
+        || (event != EVENT_SYSTEM_MOVESIZESTART && unsafe { IsWindowVisible(hwnd) } == 0)
     {
+        return;
+    }
+    let matches = match expected.as_ref() {
+        Some(LaunchWindowIdentity::AppId(id)) => window_matches_aumid(hwnd as usize, id),
+        Some(LaunchWindowIdentity::Executable(path)) => process_matches_executable(pid, path),
+        None => true,
+    };
+    if !matches {
         return;
     }
     LAUNCH_WINDOW_WATCH.with(|slot| {
@@ -680,18 +769,12 @@ unsafe extern "system" fn launch_window_event(
         let Some(watch) = slot.as_mut() else {
             return;
         };
-        let mut pid = 0u32;
-        // SAFETY: Win32 validates the event HWND and writes the owning PID.
-        if unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) } == 0
-            || (watch.ready && watch.aumid.is_none() && pid != watch.pid)
+        if (watch.ready && watch.identity.is_none() && pid != watch.pid)
             || watch.baseline.contains(&(hwnd as usize))
         {
             return;
         }
-        let rect = if event == EVENT_OBJECT_SHOW {
-            if unsafe { IsWindowVisible(hwnd) == 0 || GetAncestor(hwnd, GA_ROOT) != hwnd } {
-                return;
-            }
+        let rect = if matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_NAMECHANGE) {
             let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
             if style & WS_EX_APPWINDOW == 0 && style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
                 return;
@@ -724,13 +807,18 @@ fn observe_launch_window(
     if event == EVENT_SYSTEM_MOVESIZESTART {
         // Never override a window that the user or application started moving.
         watch.user_moved = true;
-    } else if event == EVENT_OBJECT_SHOW && watch.candidate.is_none() && rect.is_some() {
+    } else if matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_NAMECHANGE)
+        && watch.candidate.is_none()
+        && rect.is_some()
+    {
         watch.candidate = Some((hwnd, pid));
         watch.candidate_rect = rect;
     }
 }
 
-fn install_launch_window_events(aumid: Option<String>) -> Option<(HWINEVENTHOOK, HWINEVENTHOOK)> {
+fn install_launch_window_events(
+    identity: Option<LaunchWindowIdentity>,
+) -> Option<(HWINEVENTHOOK, HWINEVENTHOOK, HWINEVENTHOOK)> {
     let baseline = snapshot_top_level_windows();
     let mut message = MSG::default();
     // Force a message queue before registering out-of-context WinEvent hooks.
@@ -765,12 +853,26 @@ fn install_launch_window_events(aumid: Option<String>) -> Option<(HWINEVENTHOOK,
             WINEVENT_OUTOFCONTEXT,
         )
     };
-    if show_hook.is_null() || move_hook.is_null() {
+    let name_hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
+            std::ptr::null_mut(),
+            Some(launch_window_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if show_hook.is_null() || move_hook.is_null() || name_hook.is_null() {
         if !show_hook.is_null() {
             unsafe { UnhookWinEvent(show_hook) };
         }
         if !move_hook.is_null() {
             unsafe { UnhookWinEvent(move_hook) };
+        }
+        if !name_hook.is_null() {
+            unsafe { UnhookWinEvent(name_hook) };
         }
         log::debug("Launch monitor fallback could not install WinEvent hooks.");
         return None;
@@ -780,7 +882,7 @@ fn install_launch_window_events(aumid: Option<String>) -> Option<(HWINEVENTHOOK,
         *slot.borrow_mut() = Some(LaunchWindowWatch {
             pid: 0,
             ready: false,
-            aumid,
+            identity,
             baseline,
             early_events: Vec::new(),
             candidate: None,
@@ -788,19 +890,20 @@ fn install_launch_window_events(aumid: Option<String>) -> Option<(HWINEVENTHOOK,
             user_moved: false,
         });
     });
-    Some((show_hook, move_hook))
+    Some((show_hook, move_hook, name_hook))
 }
 
-fn finish_launch_window_events(hooks: (HWINEVENTHOOK, HWINEVENTHOOK)) {
+fn finish_launch_window_events(hooks: (HWINEVENTHOOK, HWINEVENTHOOK, HWINEVENTHOOK)) {
     unsafe {
         UnhookWinEvent(hooks.0);
         UnhookWinEvent(hooks.1);
+        UnhookWinEvent(hooks.2);
     }
 }
 
 fn pump_launch_window_events(
     process: windows_sys::Win32::Foundation::HANDLE,
-    hooks: (HWINEVENTHOOK, HWINEVENTHOOK),
+    hooks: (HWINEVENTHOOK, HWINEVENTHOOK, HWINEVENTHOOK),
 ) {
     let mut message = MSG::default();
     // Brokered activation can outlive the process handle returned by Shell.
@@ -847,18 +950,19 @@ fn pump_launch_window_events(
 
 /// Moves only a newly observed top-level window matching the launched process
 /// or Shell identity. Existing HWNDs and windows moved by the user are skipped.
-fn place_new_process_window(point: (i32, i32), watch: &LaunchWindowWatch) {
+fn place_new_process_window(monitor: &crate::monitors::MonitorInfo, watch: &LaunchWindowWatch) {
     if watch.user_moved {
         return;
     }
     let Some((hwnd, pid)) = watch.candidate else {
         return;
     };
-    if watch
-        .aumid
-        .as_deref()
-        .is_some_and(|id| !window_matches_aumid(hwnd, id))
-    {
+    let identity_matches = match watch.identity.as_ref() {
+        Some(LaunchWindowIdentity::AppId(id)) => window_matches_aumid(hwnd, id),
+        Some(LaunchWindowIdentity::Executable(path)) => process_matches_executable(pid, path),
+        None => true,
+    };
+    if !identity_matches {
         return;
     }
     let mut current_pid = 0u32;
@@ -872,18 +976,9 @@ fn place_new_process_window(point: (i32, i32), watch: &LaunchWindowWatch) {
     {
         return;
     }
-    let target = unsafe {
-        MonitorFromPoint(
-            POINT {
-                x: point.0,
-                y: point.1,
-            },
-            MONITOR_DEFAULTTONULL,
-        )
-    };
-    if target.is_null() {
+    let Some(target) = resolve_launch_monitor(monitor) else {
         return;
-    }
+    };
     let current = unsafe { MonitorFromWindow(hwnd as _, MONITOR_DEFAULTTONULL) };
     if current == target {
         return;

@@ -5,6 +5,21 @@
 use super::frame::{FrameGeometry, FrameLayout, strip_widths};
 use crate::dock::*;
 
+/// Project the shared inventory onto a Dock without changing the inventory itself.
+pub(crate) fn dock_windows_for_monitor(
+    windows: &[RunningWindow],
+    settings: &DockSettings,
+    monitor: usize,
+    monitor_count: usize,
+) -> Vec<RunningWindow> {
+    let local = layout::monitor_local_apps(settings, monitor_count);
+    windows
+        .iter()
+        .filter(|window| !local || win32::is_window_on_monitor(window.hwnd, monitor))
+        .cloned()
+        .collect()
+}
+
 /// Applies a one-snapshot hysteresis to live app windows. Newly observed
 /// windows must survive two consecutive enumerations before becoming slots;
 /// an existing window must be absent from two consecutive enumerations before
@@ -176,7 +191,7 @@ impl DockState {
     }
 
     pub(crate) fn request_window_snapshot_for_creation(&mut self) {
-        if self.is_suspended() || self.light_strip {
+        if self.is_suspended() {
             return;
         }
         self.window_creation_signaled_at = Some(Instant::now());
@@ -309,14 +324,12 @@ impl DockState {
         }
         // Never feed a monitor-filtered projection back into snapshot stabilization.
         // A moved window must remain available to every dock's scope calculation.
-        self.running_windows.clone_from(&self.window_inventory);
-        if self.light_strip {
-            self.running_windows.clear();
-        } else if layout::monitor_local_apps(&self.settings, self.all_monitors.len()) {
-            let monitor_handle = self.monitor.handle;
-            self.running_windows
-                .retain(|window| win32::is_window_on_monitor(window.hwnd, monitor_handle));
-        }
+        self.running_windows = dock_windows_for_monitor(
+            &self.window_inventory,
+            &self.settings,
+            self.monitor.handle,
+            self.all_monitors.len(),
+        );
         if self.settings.current_desktop_only {
             self.running_windows
                 .retain(|window| tracker::is_on_current_desktop(window.hwnd));
@@ -360,11 +373,12 @@ impl DockState {
         // SAFETY: GetForegroundWindow only reads the current foreground HWND.
         let foreground = unsafe { GetForegroundWindow() } as usize;
         refresh_foreground_flags(&mut self.running_windows, foreground);
-        let mut next = build_slots_for(
+        let mut next = build_dock_slots(
             &self.pins,
             &self.running_windows,
-            &self.slots,
+            Some(&self.slots),
             &self.settings,
+            self.light_strip && self.settings.mirror_main_dock,
         );
         restore_recently_closed(&self.slots, &mut next, &self.recently_closed_keys, now);
         // DComp close motion does not use the reference UI's client-area animation APIs, so the

@@ -998,9 +998,9 @@ impl DockState {
     }
 
     /// Reconciles `stack_visuals` with `settings.stack_folders`, reusing the
-    /// DComp nodes of folders that stay. A light strip carries no folder stacks.
+    /// DComp nodes of folders that stay. Independent docks retain their folder stacks.
     pub(crate) fn sync_stack_visuals(&mut self) {
-        let desired: Vec<String> = if self.light_strip {
+        let desired: Vec<String> = if self.light_strip && self.settings.mirror_main_dock {
             Vec::new()
         } else {
             self.settings
@@ -1477,7 +1477,7 @@ impl DockState {
     /// Stacks are only re-synced inside `rebuild_visual_tree`, so a settings
     /// reload that adds/removes a folder must rebuild before sizing the window.
     pub(crate) fn stack_visuals_stale(&self) -> bool {
-        let desired = if self.light_strip {
+        let desired = if self.light_strip && self.settings.mirror_main_dock {
             Vec::new()
         } else {
             self.settings

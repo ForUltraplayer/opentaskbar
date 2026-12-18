@@ -5,11 +5,7 @@ impl DockState {
     /// Preserve the originating display for new Shell launches. Activating an
     /// existing window continues through the normal activation path.
     pub(crate) fn launch_app_on_dock(&self, path: String, window: Option<usize>, elevated: bool) {
-        let point = (
-            i32::midpoint(self.monitor.left, self.monitor.right),
-            i32::midpoint(self.monitor.top, self.monitor.bottom),
-        );
-        pins::launch_app_on_monitor(path, window, elevated, point);
+        pins::launch_app_on_monitor(path, window, elevated, self.monitor.clone());
     }
 }
 
