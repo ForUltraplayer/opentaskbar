@@ -321,12 +321,13 @@ impl BorderStyle {
             is_dark,
             &settings.menu_border_color,
             settings.menu_border_thickness,
+            opentaskbar_design::theme::SurfaceRole::Menu,
         );
         style.glass_mode = settings.menu_background == SurfaceBackground::Glass;
         style.glass_tint_alpha = clear_crystal_tint_alpha(settings.menu_opacity, is_dark);
         // Active theme packs tint the glass body and rim; stock themes stay neutral.
         let (tint, rim) =
-            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "DockBorderMaterial");
+            opentaskbar_design::theme::theme_surface_tint("MenuMaterial", "MenuStroke");
         style.glass_config = SpatialGlassConfig::from_settings(
             settings,
             settings.menu_background,
@@ -344,6 +345,7 @@ impl BorderStyle {
             is_dark,
             &settings.widget_border_color,
             settings.widget_border_thickness,
+            opentaskbar_design::theme::SurfaceRole::Widget,
         );
         style.glass_mode = settings.widget_background == SurfaceBackground::Glass;
         style.glass_tint_alpha = clear_crystal_tint_alpha(settings.widget_opacity, is_dark);
@@ -357,11 +359,16 @@ impl BorderStyle {
         style
     }
 
-    fn from_settings(is_dark: bool, color: &Option<String>, thickness: f64) -> Self {
+    fn from_settings(
+        is_dark: bool,
+        color: &Option<String>,
+        thickness: f64,
+        role: opentaskbar_design::theme::SurfaceRole,
+    ) -> Self {
         let rgb = color
             .as_deref()
             .and_then(opentaskbar_design::parse_hex_rgb)
-            .unwrap_or_else(|| opentaskbar_design::active_palette(is_dark).border_rgb);
+            .unwrap_or_else(|| role_border_rgb(is_dark, role));
         let width_dips = if thickness.is_finite() {
             thickness.clamp(0.0, 8.0) as f32
         } else {
@@ -375,6 +382,18 @@ impl BorderStyle {
             glass_config: SpatialGlassConfig::default_glass(is_dark, 0.9),
         }
     }
+}
+
+/// Border colour for a surface role: the role's own ladder (for a menu,
+/// `MenuStroke` then `StrokeSubtle`) before the stock palette. Keeps
+/// `DockBorderMaterial` from repainting menu or widget chrome, and skips
+/// transparent candidates so a transparent winner cannot block the ladder.
+fn role_border_rgb(is_dark: bool, role: opentaskbar_design::theme::SurfaceRole) -> Rgb {
+    opentaskbar_design::theme::ThemeManager::resolve_alias_visible(role.border_keys())
+        .and_then(|value| opentaskbar_design::theme::token_rgba(&value))
+        .filter(|color| color.a > 0)
+        .map(|color| (color.r, color.g, color.b))
+        .unwrap_or_else(|| opentaskbar_design::palette(is_dark).border_rgb)
 }
 
 /// Screen edge a dock or bar is anchored to, used to place popup menus cleanly

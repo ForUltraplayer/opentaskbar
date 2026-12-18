@@ -76,8 +76,8 @@ impl ChipCardStyle {
         let themed = if design::theme::has_active_theme_customization() {
             let card = ThemedChipCard {
                 fill: custom_token_rgba(&["DockWidgetSurface", "WidgetCard"]),
-                hover: custom_token_rgba(&["WidgetCardHover"]),
-                pressed: custom_token_rgba(&["WidgetCardPressed"]),
+                hover: custom_token_rgba(&["WidgetCardHover", "SurfaceHover"]),
+                pressed: custom_token_rgba(&["WidgetCardPressed", "SurfacePressed"]),
                 stroke: custom_token_rgba(&["WidgetCardStroke"]),
                 radius: custom_token_radius(&["DockWidgetRadius"]),
             };
@@ -142,25 +142,25 @@ pub fn preview_chip_radius(height: f32) -> f32 {
 
 /// First visible colour carried by a theme-pack / editor override token. The stock
 /// `base` and `windows` layers are ignored so Windows Default keeps its own recipe.
+/// Alias groups resolve layer-first and skip transparent candidates: an editor
+/// override of a later alias beats a pack value of an earlier one, and an
+/// explicitly transparent winner does not block the next alias.
 pub fn custom_token_rgba(keys: &[&str]) -> Option<design::tokens::Rgba> {
-    keys.iter().find_map(|key| {
-        design::theme::resolve_custom_token(key)
-            .as_ref()
-            .and_then(design::theme::token_rgba)
-            .filter(|rgba| rgba.a > 0)
-    })
+    design::theme::resolve_custom_token_alias_visible(keys)
+        .and_then(|value| design::theme::token_rgba(&value))
 }
 
 /// Uniform corner radius (DIP) carried by a theme-pack / editor override token.
+///
+/// The renderer only supports a uniform radius, so asymmetric corners still
+/// collapse to the top-left value; alias precedence matches [`custom_token_rgba`].
 pub fn custom_token_radius(keys: &[&str]) -> Option<f32> {
-    keys.iter().find_map(|key| {
-        let value = match design::theme::resolve_custom_token(key)? {
-            design::tokens::TokenValue::CornerRadius(corner) => corner.top_left as f32,
-            design::tokens::TokenValue::Double(value) => value as f32,
-            _ => return None,
-        };
-        (value.is_finite() && value >= 0.0).then_some(value.min(64.0))
-    })
+    let value = match design::theme::resolve_custom_token_alias(keys)? {
+        design::tokens::TokenValue::CornerRadius(corner) => corner.top_left as f32,
+        design::tokens::TokenValue::Double(value) => value as f32,
+        _ => return None,
+    };
+    (value.is_finite() && value >= 0.0).then_some(value.min(64.0))
 }
 
 /// Gradient stops for the Start button Windows logo when a theme pack or editor

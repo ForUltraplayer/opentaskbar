@@ -700,7 +700,7 @@ impl Pen<'_, '_> {
                 .accent_color(self.ctx.blue, if self.ctx.is_hot(id) { 0.88 } else { 1.0 });
             self.d2d
                 .fill_rrect(rect.0, rect.1, rect.2, rect.3, 2.5 * k, fill);
-            let color = self.ctx.on_accent_fg();
+            let color = self.ctx.on_fill_fg(self.ctx.blue);
             self.glyph(0xE73E, rect, 10.0, color);
         } else {
             let fill = if self.ctx.is_hot(id) {

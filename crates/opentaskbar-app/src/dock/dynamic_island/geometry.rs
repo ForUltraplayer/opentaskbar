@@ -2586,18 +2586,36 @@ pub fn custom_island_rgb(settings: &DockSettings) -> Option<Rgb> {
         })
 }
 
-/// `(glass tint, rim)` for the island. `UseTheme` follows the active theme surface
-/// (`DockMaterial`/`DockBorderMaterial`, then `WidgetIsland`/`WidgetIslandStroke`);
-/// otherwise the custom background colour tints the glass.
+/// `(glass tint, rim)` for the island. `UseTheme` follows the active theme surface:
+/// Dock/neutral is the base and the translucent Island overlay
+/// (`WidgetIsland`/`WidgetIslandStroke`) is composited over it per channel;
+/// Island alone is used only when no dock token is authored. No rim fallback is
+/// applied here so the caller can compose the layers first.
 pub fn island_theme_tint(settings: &DockSettings) -> (Option<Rgb>, Option<Rgb>) {
     if settings.dynamic_island_use_theme {
-        let (tint, rim) = design::theme::theme_surface_tint("DockMaterial", "DockBorderMaterial");
-        if tint.is_some() && rim.is_some() {
-            return (tint, rim);
-        }
         let (island_tint, island_rim) =
-            design::theme::theme_surface_tint("WidgetIsland", "WidgetIslandStroke");
-        (tint.or(island_tint), rim.or(island_rim))
+            design::theme::theme_surface_tint_rgba("WidgetIsland", "WidgetIslandStroke");
+        let (dock_tint, dock_rim) =
+            design::theme::theme_surface_tint_rgba("DockMaterial", "DockBorderMaterial");
+        let compose = |base: Option<design::tokens::Rgba>,
+                       overlay: Option<design::tokens::Rgba>|
+         -> Option<Rgb> {
+            match (base, overlay) {
+                // Island brushes are translucent overlays, not opaque surfaces:
+                // composite them over the dock base instead of replacing it.
+                (Some(base), Some(overlay)) => {
+                    let color = overlay.composite_over(base);
+                    Some((color.r, color.g, color.b))
+                }
+                (Some(base), None) => Some((base.r, base.g, base.b)),
+                (None, Some(overlay)) => Some((overlay.r, overlay.g, overlay.b)),
+                (None, None) => None,
+            }
+        };
+        (
+            compose(dock_tint, island_tint),
+            compose(dock_rim, island_rim),
+        )
     } else {
         (custom_island_rgb(settings), None)
     }

@@ -13,16 +13,18 @@ use opentaskbar_core::settings::DockSettings;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use opentaskbar_shell::tracker::{self, RunningWindow};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    TerminateProcess,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWLP_USERDATA,
@@ -417,17 +419,24 @@ fn request_tray_snapshot(request: TraySnapshotRequest) -> bool {
     }
 }
 
+fn query_image_path(handle: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `handle` is a live process handle with query access and `buf` is a
+    // valid UTF-16 out buffer whose length is passed in `len`.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+    (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
 fn process_image_path(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
             return None;
         }
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        let path = query_image_path(handle);
         CloseHandle(handle);
-        (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+        path
     }
 }
 
@@ -2698,42 +2707,288 @@ pub(super) fn show_action_error(owner_hwnd: usize, message: &str) {
     };
 }
 
-/// Force-terminates `pid` after verifying it is not a protected system process,
-/// still matches `expected_exe`, and (when `tray_hwnd` is known) still owns that
-/// tray window — preventing PID reuse from killing an unrelated process.
-/// Returns `false` when there is no safe target or the terminate request failed,
-/// so callers can surface a `show_action_error` message.
-fn terminate_pid(pid: u32, expected_exe: &str, tray_hwnd: usize) -> bool {
-    if is_protected_system_process(pid, expected_exe)
+/// Opens `pid` for verification, waiting and termination after confirming it is
+/// not a protected system process, still matches `expected_exe`, and (when
+/// `tray_hwnd` is known) still owns that tray window. The returned handle pins
+/// this process instance: Windows cannot recycle the PID while the handle is
+/// open, so later waits and terminate calls cannot be redirected to an
+/// unrelated process. The image path is re-checked through the handle itself.
+fn open_verified_process(pid: u32, expected_exe: &str, tray_hwnd: usize) -> Option<HANDLE> {
+    if pid == 0
+        || is_protected_system_process(pid, expected_exe)
         || process_image_path(pid).is_none_or(|path| !path.eq_ignore_ascii_case(expected_exe))
     {
-        return false;
+        return None;
     }
     if tray_hwnd != 0 {
         let mut owner_pid = 0u32;
         // SAFETY: `GetWindowThreadProcessId` validates the window handle safely.
         unsafe { GetWindowThreadProcessId(tray_hwnd as HWND, &mut owner_pid) };
         if owner_pid != pid {
-            return false;
+            return None;
         }
     }
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let terminated = TerminateProcess(handle, 1) != 0;
-        CloseHandle(handle);
-        terminated
+    // SAFETY: the access mask is a valid combination of process rights.
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return None;
+    }
+    if query_image_path(handle).is_none_or(|path| !path.eq_ignore_ascii_case(expected_exe)) {
+        // SAFETY: `handle` was just opened by this function and is not used again.
+        unsafe { CloseHandle(handle) };
+        return None;
+    }
+    Some(handle)
+}
+
+/// Force-terminates `pid` after verifying its identity (see
+/// [`open_verified_process`]). Used by the dock's pinned-app menu, which has no
+/// flyout to report progress to. Returns `false` when there is no safe target or
+/// the terminate request failed.
+fn terminate_pid(pid: u32, expected_exe: &str, tray_hwnd: usize) -> bool {
+    let Some(handle) = open_verified_process(pid, expected_exe, tray_hwnd) else {
+        return false;
+    };
+    // SAFETY: the handle was verified to belong to the expected process.
+    let terminated = unsafe { TerminateProcess(handle, 1) } != 0;
+    // SAFETY: `handle` is owned by this function.
+    unsafe { CloseHandle(handle) };
+    terminated
+}
+
+/// How long a polite `WM_CLOSE` gets before the process is force-terminated.
+const STOP_GRACEFUL_WAIT_MS: u32 = 1500;
+/// How long the force-terminate request waits for the process to actually exit.
+const STOP_FORCE_WAIT_MS: u32 = 3000;
+/// Settling window before checking whether a supervisor relaunched the app.
+const STOP_RESTART_GRACE_MS: u64 = 750;
+
+/// Final state of one stop request. `Restarted` is deliberately distinct from
+/// `Stopped`: Docker (and other supervisors) can relaunch a terminated child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopOutcome {
+    Stopped,
+    Restarted(u32),
+    StillRunning,
+    Failed,
+}
+
+/// Stop feedback shared between the flyout's update loop and its worker.
+#[derive(Default)]
+struct StopStatus {
+    /// App name while a stop worker is acting on it.
+    running: Option<String>,
+    /// Last completed outcome, kept until the next stop request.
+    last: Option<(String, StopOutcome)>,
+}
+
+struct StopRequest {
+    pid: u32,
+    exe_path: String,
+    /// Top-level window used for the polite close attempt; `0` when unknown.
+    hwnd: usize,
+    tray_hwnd: usize,
+    name: String,
+    status: Arc<Mutex<StopStatus>>,
+    update: flyout::LiveUpdateHandle,
+}
+
+/// Only one stop worker runs at a time; a second request is rejected instead of
+/// queueing duplicate terminations.
+static STOP_WORKER_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Releases the single stop-worker slot even if the worker unwinds.
+struct StopWorkerSlot;
+
+impl Drop for StopWorkerSlot {
+    fn drop(&mut self) {
+        STOP_WORKER_BUSY.store(false, Ordering::Release);
     }
 }
 
-/// Shared handler for the row's explicit "stop" pill: terminate the app process
-/// and report a failure through the same error path used by graceful close.
-fn stop_background_app(owner_hwnd: usize, app: &BackgroundApp) {
-    if !terminate_pid(app.pid, &app.exe_path, app.tray_hwnd) {
-        show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
+/// Live PIDs of `exe_path` in the current session, resolved through full image
+/// paths so a same-named executable elsewhere is never mistaken for a restart.
+fn running_pids_for_executable(exe_path: &str) -> HashSet<u32> {
+    let mut processes = RunningProcessMap::capture();
+    let wanted_file = file_lower(exe_path);
+    let wanted_full = exe_lower(exe_path);
+    let session = process_session_id(std::process::id());
+    let candidates = processes
+        .by_file
+        .get(&wanted_file)
+        .cloned()
+        .unwrap_or_default();
+    candidates
+        .into_iter()
+        .filter(|pid| session.is_none() || process_session_id(*pid) == session)
+        .filter(|pid| processes.full_path_lower(*pid) == Some(wanted_full.as_str()))
+        .collect()
+}
+
+/// Graceful close, bounded wait, force terminate, bounded wait, then a restart
+/// check. Runs on the stop worker, never on the UI thread.
+fn terminate_app_process(request: &StopRequest) -> StopOutcome {
+    let Some(handle) = open_verified_process(request.pid, &request.exe_path, request.tray_hwnd)
+    else {
+        return StopOutcome::Failed;
+    };
+    // Record the executable's live PIDs before acting so a pre-existing helper
+    // instance is not later misreported as a restart.
+    let before = running_pids_for_executable(&request.exe_path);
+    if request.hwnd != 0 {
+        close_window_if_matching(request.hwnd, request.pid, &request.exe_path);
     }
+    // SAFETY: `handle` has SYNCHRONIZE access and is owned by this function.
+    let exited = unsafe { WaitForSingleObject(handle, STOP_GRACEFUL_WAIT_MS) } == WAIT_OBJECT_0;
+    let terminated = if exited {
+        true
+    } else {
+        // The handle pins the verified process instance, so this decision
+        // cannot hit a recycled PID.
+        // SAFETY: the handle has PROCESS_TERMINATE access to the verified process.
+        let requested = (unsafe { TerminateProcess(handle, 1) }) != 0;
+        if !requested {
+            opentaskbar_core::log::warn(format!(
+                "Tray stop could not terminate pid {}; waiting for it to exit",
+                request.pid
+            ));
+        }
+        // Even a refused request can race with a polite close that is still
+        // completing, so always give the process the force window to exit.
+        // SAFETY: the handle has SYNCHRONIZE access and is still open.
+        (unsafe { WaitForSingleObject(handle, STOP_FORCE_WAIT_MS) }) == WAIT_OBJECT_0
+    };
+    // SAFETY: `handle` is owned by this function and no longer used.
+    unsafe { CloseHandle(handle) };
+    if !terminated {
+        return StopOutcome::StillRunning;
+    }
+    // A supervisor can relaunch the app immediately after its child exits;
+    // give it a moment so the report matches what the user will see.
+    std::thread::sleep(std::time::Duration::from_millis(STOP_RESTART_GRACE_MS));
+    let restarted = running_pids_for_executable(&request.exe_path)
+        .into_iter()
+        .filter(|pid| !before.contains(pid))
+        .find(|pid| *pid != request.pid);
+    match restarted {
+        Some(pid) => StopOutcome::Restarted(pid),
+        None => StopOutcome::Stopped,
+    }
+}
+
+fn request_app_stop(request: StopRequest) -> bool {
+    if STOP_WORKER_BUSY.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let update = request.update.clone();
+    let status = request.status.clone();
+    let name = request.name.clone();
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-tray-stop".to_owned())
+        .spawn(move || {
+            let _slot = StopWorkerSlot;
+            let outcome = terminate_app_process(&request);
+            let mut status = status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            status.running = None;
+            status.last = Some((name, outcome));
+            drop(status);
+            update.notify();
+        });
+    if let Err(error) = spawned {
+        STOP_WORKER_BUSY.store(false, Ordering::Release);
+        opentaskbar_core::log::warn(format!("Tray stop worker failed to start: {error}"));
+        return false;
+    }
+    true
+}
+
+/// Starts an asynchronous, identity-verified stop for `app` and records its
+/// progress in `status`. Returns `false` when another stop is already running.
+fn begin_stop(
+    app: &BackgroundApp,
+    hwnd: usize,
+    name: String,
+    status: &Arc<Mutex<StopStatus>>,
+    update: &flyout::LiveUpdateHandle,
+) -> bool {
+    {
+        let mut status = status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if status.running.is_some() {
+            return false;
+        }
+        status.running = Some(name.clone());
+        status.last = None;
+    }
+    let request = StopRequest {
+        pid: app.pid,
+        exe_path: app.exe_path.clone(),
+        hwnd,
+        tray_hwnd: app.tray_hwnd,
+        name: name.clone(),
+        status: status.clone(),
+        update: update.clone(),
+    };
+    if request_app_stop(request) {
+        return true;
+    }
+    let mut status = status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    status.running = None;
+    status.last = Some((name, StopOutcome::Failed));
+    false
+}
+
+fn stop_status_note(status: &StopStatus) -> Option<String> {
+    if let Some(name) = status.running.as_deref() {
+        return Some(loc::t_fmt("TrayStopping", &[name]));
+    }
+    status.last.as_ref().map(|(name, outcome)| match outcome {
+        StopOutcome::Stopped => loc::t_fmt("TrayStopSucceeded", &[name]),
+        StopOutcome::Restarted(pid) => loc::t_fmt("TrayStopRestarted", &[name, &pid.to_string()]),
+        StopOutcome::StillRunning | StopOutcome::Failed => loc::t("ErrorAppTerminateFailed"),
+    })
+}
+
+/// Builds the current flyout spec from discovery state, pins and stop feedback.
+/// Locks are always taken in the order state -> pins -> status.
+fn build_live_tray_spec(
+    view: TrayView,
+    state: &Mutex<TrayDiscoveryState>,
+    pins: &Mutex<Vec<String>>,
+    stop_status: &Mutex<StopStatus>,
+) -> FlyoutSpec {
+    let state = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pins = pins
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut spec = if let TrayDiscoveryState::Ready(snapshot) = &*state {
+        build_tray_flyout_spec(view, Some(snapshot), &state, &pins)
+    } else {
+        build_tray_flyout_spec(view, None, &state, &pins)
+    };
+    drop(pins);
+    drop(state);
+    let status = stop_status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(note) = stop_status_note(&status) {
+        let index = usize::from(!spec.blocks.is_empty());
+        spec.blocks.insert(index, FlyoutBlock::Note(note));
+    }
+    spec
 }
 
 /// Moves pinned rows to the front of the background-app menu. The sort is
@@ -2994,6 +3249,7 @@ pub(super) fn open_background_apps_flyout(
     );
     let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
     let state = Arc::new(Mutex::new(initial_state));
+    let stop_status: Arc<Mutex<StopStatus>> = Arc::new(Mutex::new(StopStatus::default()));
     let update = flyout::LiveUpdateHandle::new();
     flyout::set_next_live_update_handle(Some(update.clone()));
     if !request_tray_snapshot(TraySnapshotRequest {
@@ -3167,15 +3423,10 @@ pub(super) fn open_background_apps_flyout(
             Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, pid, exe_path) => {
                 show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
             }
-            Some(4)
-                if can_terminate
-                    && !terminate_pid(
-                        pid,
-                        exe_path,
-                        live_app.as_ref().map_or(0, |a| a.tray_hwnd),
-                    ) =>
-            {
-                show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
+            Some(4) if can_terminate => {
+                if let Some(app) = live_app {
+                    begin_stop(app, app.hwnd, row_title(row), &stop_status, &rc_update);
+                }
             }
             _ => {}
         }
@@ -3192,6 +3443,7 @@ pub(super) fn open_background_apps_flyout(
         .iter()
         .map(LiveTrayIcon::identity_key)
         .collect();
+    let mut observed_stop: Option<(String, StopOutcome)> = None;
     let mut primary_action: Option<u32> = None;
     let mut view = TrayView::default();
     let mut handle_live_update = |ev| match ev {
@@ -3199,27 +3451,24 @@ pub(super) fn open_background_apps_flyout(
             let double_click = matches!(ev, flyout::LiveEvent::DoubleClick(_));
             if let Some(selected) = TrayView::selected_by(id) {
                 view = selected;
-                let state = live_state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let pins = live_pinned_paths
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let snapshot = match &*state {
-                    TrayDiscoveryState::Ready(snapshot) => Some(snapshot),
-                    _ => None,
-                };
-                if let Some(snapshot) = snapshot {
-                    // The new view's ids index into these rows.
-                    live_rows_for_update
+                {
+                    let state = live_state
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone_from(&snapshot.rows);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let TrayDiscoveryState::Ready(snapshot) = &*state {
+                        // The new view's ids index into these rows.
+                        live_rows_for_update
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone_from(&snapshot.rows);
+                    }
                 }
-                let spec = build_tray_flyout_spec(view, snapshot, &state, &pins);
-                drop(pins);
-                drop(state);
-                return flyout::LiveOutcome::Update(spec);
+                return flyout::LiveOutcome::Update(build_live_tray_spec(
+                    view,
+                    &live_state,
+                    &live_pinned_paths,
+                    &stop_status,
+                ));
             }
             if let Some((index, APP_ROW_PIN_OFFSET)) = decode_app_row_id(id) {
                 // Toggle pin in-place without closing the flyout so the user can
@@ -3230,33 +3479,50 @@ pub(super) fn open_background_apps_flyout(
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
                 if let Some(row) = rows.get(index) {
-                    let mut pins = live_pinned_paths
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut changes = live_pin_changes
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    toggle_pin_in_place(
-                        &mut pins,
-                        &mut changes,
-                        &rows,
-                        index,
-                        row.app.as_ref(),
-                        &row.path,
-                    );
-                    drop(changes);
-                    let state = live_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let spec = if let TrayDiscoveryState::Ready(snapshot) = &*state {
-                        build_tray_flyout_spec(view, Some(snapshot), &state, &pins)
-                    } else {
-                        build_tray_flyout_spec(view, None, &state, &pins)
-                    };
-                    drop(state);
-                    drop(pins);
-                    return flyout::LiveOutcome::Update(spec);
+                    {
+                        let mut pins = live_pinned_paths
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut changes = live_pin_changes
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        toggle_pin_in_place(
+                            &mut pins,
+                            &mut changes,
+                            &rows,
+                            index,
+                            row.app.as_ref(),
+                            &row.path,
+                        );
+                    }
+                    return flyout::LiveOutcome::Update(build_live_tray_spec(
+                        view,
+                        &live_state,
+                        &live_pinned_paths,
+                        &stop_status,
+                    ));
                 }
+            }
+            if let Some((index, APP_ROW_STOP_OFFSET)) = decode_app_row_id(id) {
+                // Stop in place: the row's current identity is captured here and
+                // re-verified by the worker before anything is terminated.
+                let row = live_rows_for_update
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(index)
+                    .cloned();
+                let Some(row) = row else {
+                    return flyout::LiveOutcome::KeepOpen;
+                };
+                if let Some(app) = row.app.as_ref() {
+                    begin_stop(app, app.hwnd, row_title(&row), &stop_status, &update);
+                }
+                return flyout::LiveOutcome::Update(build_live_tray_spec(
+                    view,
+                    &live_state,
+                    &live_pinned_paths,
+                    &stop_status,
+                ));
             }
             if let Some((index, APP_ROW_OPEN_OFFSET)) = decode_app_row_id(id) {
                 let row = live_rows_for_update
@@ -3318,8 +3584,21 @@ pub(super) fn open_background_apps_flyout(
                 .iter()
                 .map(LiveTrayIcon::identity_key)
                 .collect();
-            if current_icons != observed_icons {
+            let stop_changed = stop_status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .last
+                != observed_stop;
+            if current_icons != observed_icons || stop_changed {
                 observed_icons = current_icons;
+                if stop_changed {
+                    observed_stop.clone_from(
+                        &stop_status
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .last,
+                    );
+                }
                 let pins = live_pinned_paths
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3331,26 +3610,23 @@ pub(super) fn open_background_apps_flyout(
                     update: update.clone(),
                 });
             }
-            let state = live_state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let pins = live_pinned_paths
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let TrayDiscoveryState::Ready(snapshot) = &*state {
-                live_rows_for_update
+            {
+                let state = live_state
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone_from(&snapshot.rows);
-                flyout::LiveOutcome::Update(build_tray_flyout_spec(
-                    view,
-                    Some(snapshot),
-                    &state,
-                    &pins,
-                ))
-            } else {
-                flyout::LiveOutcome::Update(build_tray_flyout_spec(view, None, &state, &pins))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let TrayDiscoveryState::Ready(snapshot) = &*state {
+                    live_rows_for_update
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone_from(&snapshot.rows);
+                }
             }
+            flyout::LiveOutcome::Update(build_live_tray_spec(
+                view,
+                &live_state,
+                &live_pinned_paths,
+                &stop_status,
+            ))
         }
         _ => flyout::LiveOutcome::Close,
     };
@@ -3405,13 +3681,6 @@ pub(super) fn open_background_apps_flyout(
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             toggle_pin_in_place(&mut pins, &mut changes, &rows, index, app, path);
-                        }
-                        APP_ROW_STOP_OFFSET => {
-                            // Force-terminate: the restored "stop" pill on each row
-                            // with a live process. Reuse the same error path as close.
-                            if let Some(app) = app {
-                                stop_background_app(owner_hwnd, app);
-                            }
                         }
                         _ => {}
                     }

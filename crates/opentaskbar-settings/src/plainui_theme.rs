@@ -18,53 +18,22 @@ use plainui::tokens::{Tokens, TypographyTokens};
 
 use crate::components::{CONTROL_HEIGHT, CONTROL_RADIUS, DISABLED_OPACITY, UiTheme};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 struct ThemeSyncKey {
-    canvas_bg: u32,
-    sidebar_bg: u32,
-    surface: u32,
-    surface_muted: u32,
-    popover_bg: u32,
-    border: u32,
-    border_width_bits: u32,
-    separator: u32,
-    focus_indicator: u32,
-    focus_visible: bool,
-    text_primary: u32,
-    text_secondary: u32,
-    accent: u32,
-    accent_soft: u32,
-    accent_fg: u32,
-    destructive: u32,
-    destructive_fg: u32,
-    warning: u32,
-    warning_fg: u32,
+    /// The whole `UiTheme` participates in the cache key, so a new field can
+    /// never be omitted from invalidation by accident.
+    theme: UiTheme,
+    /// Polarity is kept because it is also the fallback when the painted ink
+    /// is invisible: it can change without any `UiTheme` field changing.
     is_dark: bool,
+    /// Global UI font scale is not part of `UiTheme` but changes every token.
     font_size_bits: u32,
 }
 
 impl ThemeSyncKey {
-    fn from_ui_theme(t: &UiTheme, is_dark: bool) -> Self {
+    fn capture(t: &UiTheme, is_dark: bool) -> Self {
         Self {
-            canvas_bg: t.canvas_bg,
-            sidebar_bg: t.sidebar_bg,
-            surface: t.surface,
-            surface_muted: t.surface_muted,
-            popover_bg: t.popover_bg,
-            border: t.border,
-            border_width_bits: t.border_width.to_bits(),
-            separator: t.separator,
-            focus_indicator: t.focus_indicator,
-            focus_visible: t.focus_visible,
-            text_primary: t.text_primary,
-            text_secondary: t.text_secondary,
-            accent: t.accent,
-            accent_soft: t.accent_soft,
-            accent_fg: t.accent_fg,
-            destructive: t.destructive,
-            destructive_fg: t.destructive_fg,
-            warning: t.warning,
-            warning_fg: t.warning_fg,
+            theme: *t,
             is_dark,
             font_size_bits: fonts::font_size().to_bits(),
         }
@@ -140,8 +109,11 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
         primary_foreground: rgba_u32_to_hsla(t.accent_fg),
         secondary: rgba_u32_to_hsla(t.surface_muted),
         secondary_foreground: rgba_u32_to_hsla(t.text_primary),
-        accent: rgba_u32_to_hsla(t.surface_hover),
-        accent_foreground: rgba_u32_to_hsla(t.text_primary),
+        // `Accent` is the decorative/interaction accent (avatar fallbacks,
+        // chart series), not a hover overlay: it follows the theme accent and
+        // its contrast-checked foreground.
+        accent: rgba_u32_to_hsla(t.accent),
+        accent_foreground: rgba_u32_to_hsla(t.accent_fg),
         muted: rgba_u32_to_hsla(t.surface_muted),
         muted_foreground: rgba_u32_to_hsla(t.text_secondary),
         border: rgba_u32_to_hsla(t.border),
@@ -180,18 +152,40 @@ fn build_tokens(t: &UiTheme) -> Tokens {
         radius_xl: 14.0,
         border_thin: t.border_width,
         opacity_disabled: DISABLED_OPACITY,
+        // Map the whole OpenTaskbar type ramp, not just the three smallest
+        // steps: PlainUI section and group headings read Md/Lg and must follow
+        // the user's UI font size like the rest of Settings. Sizes
+        // already aligned with an OpenTaskbar role use that role; the rest
+        // scale their existing default so appearance is unchanged at 100%.
         typography: TypographyTokens {
             size_xs: fonts::scaled_role_size(TypeRole::Metadata),
-            size_sm: fonts::scaled_size(12.0),
+            size_sm: fonts::scaled_role_size(TypeRole::Compact),
             size_base: fonts::scaled_role_size(TypeRole::Control),
+            size_md: fonts::scaled_size(16.0),
+            size_lg: fonts::scaled_role_size(TypeRole::SectionTitle),
+            size_xl: fonts::scaled_size(20.0),
+            size_2xl: fonts::scaled_role_size(TypeRole::PageTitle),
+            size_3xl: fonts::scaled_size(30.0),
             ..TypographyTokens::default()
         },
         ..Tokens::default()
     }
 }
 
+/// Effective polarity of the colours that will actually be painted.
+///
+/// `UiTheme::for_settings_background` may return a dark OLED palette even when
+/// the app theme flag says light, so the caller's flag can disagree with the
+/// colours it passes. Text ink is always opaque and its lightness is the
+/// authoritative signal; `fallback` is used only for invisible ink.
+fn effective_is_dark(t: &UiTheme, fallback: bool) -> bool {
+    let ink = rgba_u32_to_hsla(t.text_primary);
+    if ink.a > 0.0 { ink.l > 0.5 } else { fallback }
+}
+
 /// Builds a complete PlainUI [`Theme`] from OpenTaskbar's live [`UiTheme`].
 pub(crate) fn from_ui_theme(t: &UiTheme, is_dark: bool) -> Theme {
+    let is_dark = effective_is_dark(t, is_dark);
     Theme {
         name: if is_dark {
             "OpenTaskBar Dark".to_owned()
@@ -209,7 +203,7 @@ pub(crate) fn from_ui_theme(t: &UiTheme, is_dark: bool) -> Theme {
 }
 
 fn sync_global_theme_if_changed(t: &UiTheme, is_dark: bool) -> bool {
-    let key = ThemeSyncKey::from_ui_theme(t, is_dark);
+    let key = ThemeSyncKey::capture(t, is_dark);
     let unchanged = LAST_SYNCED_THEME.with(|cell| *cell.borrow() == Some(key));
     if unchanged {
         return false;
@@ -237,14 +231,24 @@ pub(crate) fn secondary_button_override(t: &UiTheme) -> ButtonStyleOverride {
     }
 }
 
-/// Slider theme for settings rows. PlainUI paints the trough with
-/// `SemanticColor::Muted`, which our palette maps to the card surface, so the
-/// track disappears inside cards. Use the border tone so the trough reads.
+/// Slider theme for settings rows.
+///
+/// PlainUI paints the trough with `SemanticColor::Muted`, which our palette
+/// maps to the card surface, so the track disappears inside cards. Use the
+/// border tone so the trough reads. The thumb is painted with
+/// `SemanticColor::Surface`, which is a translucent *material* in Glass mode;
+/// keep its hue but make the thumb opaque so the track cannot show through it
+///.
 pub(crate) fn slider_theme(t: &UiTheme) -> plainui::theme::Theme {
     let mut theme = plainui::theme::global_theme().unwrap_or_default();
     theme.colors.set(
         plainui::semantic::SemanticColor::Muted,
         rgba_u32_to_hsla(t.border),
+    );
+    let surface = rgba_u32_to_hsla(t.surface);
+    theme.colors.set(
+        plainui::semantic::SemanticColor::Surface,
+        Hsla { a: 1.0, ..surface },
     );
     theme
 }

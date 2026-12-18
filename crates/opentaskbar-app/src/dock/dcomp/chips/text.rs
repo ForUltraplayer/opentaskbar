@@ -136,6 +136,16 @@ pub unsafe fn draw_chip_card(
 
     if style.chrome == ChipChrome::FrostedPill && !solid_surface {
         let ((r, g, b, a), (rr, rg, rb, ra)) = frosted_pill_colors(is_dark, interaction);
+        // A theme's widget card brush replaces the fixed light/dark frosted
+        // colours; the stock hover-aware alpha keeps interaction feedback.
+        let (r, g, b) = style
+            .themed
+            .and_then(|theme| theme.fill)
+            .map_or((r, g, b), |color| (color.r, color.g, color.b));
+        let (rr, rg, rb) = style
+            .themed
+            .and_then(|theme| theme.stroke)
+            .map_or((rr, rg, rb), |color| (color.r, color.g, color.b));
         let radius = width_dips.min(height_dips) * 0.5;
         // SAFETY: the caller supplies the live D2D context for the chip surface.
         unsafe {
@@ -198,6 +208,10 @@ pub unsafe fn draw_chip_card(
         };
         let (r, g, b) = if true_black {
             (0, 0, 0)
+        } else if let Some(fill) = style.themed.and_then(|theme| theme.fill) {
+            // Solid shells honour the widget card brush instead of a fixed
+            // light/dark neutral.
+            (fill.r, fill.g, fill.b)
         } else if is_dark {
             (24, 24, 27)
         } else {

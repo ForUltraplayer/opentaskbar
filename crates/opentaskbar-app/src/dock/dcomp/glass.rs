@@ -874,7 +874,9 @@ impl DcompEngine {
         let w_px = (w_dips * dpi).ceil() as u32;
         let h_px = (h_dips * dpi).ceil() as u32;
 
-        let pal = design::palette_with_border(is_dark, Some(border_rgb));
+        // Tooltips are a popup surface: follow the live theme (surface, ink)
+        // while the caller keeps its explicit border colour.
+        let pal = design::active_palette_with_border(is_dark, Some(border_rgb));
         let (bg_c, bd_c, fg_c) = (
             color_rgba(pal.surface.0, pal.surface.1, pal.surface.2, 0.96),
             color_rgba(pal.border_rgb.0, pal.border_rgb.1, pal.border_rgb.2, 0.90),
@@ -903,7 +905,9 @@ impl DcompEngine {
                 radiusY: 8.0 * dpi,
             };
             dc.FillRoundedRectangle(&rr, &bg);
-            dc.DrawRoundedRectangle(&rr, &bd, bw, None);
+            if bw > 0.0 {
+                dc.DrawRoundedRectangle(&rr, &bd, bw, None);
+            }
 
             // Scale DirectWrite DIPs into physical pixels while preserving the DComp atlas offset.
             let mut prev = Matrix3x2::identity();

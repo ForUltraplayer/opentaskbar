@@ -2840,12 +2840,18 @@ impl WidgetRuntime {
                 }
                 flyout::set_next_live_update_handle(Some(live_handle));
                 let snap = self.brightness.snapshot();
-                if !snap.initialized
-                    || self
+                let stale = {
+                    let last_poll = self
                         .last_brightness_poll
-                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-                {
-                    self.last_brightness_poll = Some(Instant::now());
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    last_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                };
+                if !snap.initialized || stale {
+                    *self
+                        .last_brightness_poll
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
                     self.brightness
                         .refresh_async(false, Some(self.brightness_live_notify_cb()));
                 }

@@ -96,7 +96,7 @@ const _: () = assert!(SEARCH_MENU_H <= POPOVER_MAX_H);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// Unified neutral Zinc/Carbon palette for GPUI surfaces (shared with Dock & Flyout).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UiTheme {
     pub canvas_bg: u32,
     pub sidebar_bg: u32,
@@ -146,6 +146,16 @@ pub struct UiTheme {
 /// Dimming scrim for modal overlays, tinted by the active theme canvas.
 pub(crate) fn modal_scrim(t: &UiTheme, alpha: u8) -> u32 {
     (t.canvas_bg & 0xffff_ff00) | u32::from(alpha)
+}
+
+/// General (non-dock) border role: an authored `StrokeSubtle`, then the stock
+/// neutral palette. `DockBorderMaterial` deliberately does not participate so
+/// the dock's border token cannot repaint Settings chrome.
+fn general_border_rgb(is_dark: bool) -> opentaskbar_design::Rgb {
+    opentaskbar_design::theme::resolve_custom_token_alias(&["StrokeSubtle"])
+        .and_then(|token| opentaskbar_design::theme::visible_rgba(&token))
+        .map(|color| (color.r, color.g, color.b))
+        .unwrap_or_else(|| opentaskbar_design::palette(is_dark).border_rgb)
 }
 
 impl UiTheme {
@@ -209,15 +219,19 @@ impl UiTheme {
         };
         let neutral_focus = if is_dark { 0xffff_ff73 } else { 0x7171_7aff };
         let focus = if opentaskbar_design::theme::has_active_theme_customization() {
-            opentaskbar_design::theme::resolve_custom_token("StrokeFocus")
-                .or_else(|| opentaskbar_design::theme::resolve_custom_token("WidgetSelectedStroke"))
-                .and_then(|token| opentaskbar_design::theme::token_rgba(&token))
-                .filter(|color| color.a > 0)
-                .map(focus_line)
-                .unwrap_or(neutral_focus)
+            // Layer precedence before alias order: an editor override of the
+            // second alias must beat a pack value of the first.
+            opentaskbar_design::theme::resolve_custom_token_alias(&[
+                "StrokeFocus",
+                "WidgetSelectedStroke",
+            ])
+            .and_then(|token| opentaskbar_design::theme::visible_rgba(&token))
+            .map(focus_line)
+            .unwrap_or(neutral_focus)
         } else {
             neutral_focus
         };
+        let general_border = general_border_rgb(is_dark);
         Self {
             canvas_bg: gpui_rgba(p.canvas, 0xff),
             sidebar_bg: gpui_rgba(p.sidebar, 0xff),
@@ -225,7 +239,7 @@ impl UiTheme {
             surface_muted: gpui_rgba(p.elevated, 0xff),
             surface_hover: gpui_rgba(p.hover, 0xff),
             popover_bg: gpui_rgba(p.surface, 0xff),
-            border: gpui_rgba(p.border_rgb, 0xff),
+            border: gpui_rgba(general_border, 0xff),
             border_width: 1.0,
             separator: gpui_rgba(p.sep_rgb, 0xff),
             line_strong: focus,
@@ -339,7 +353,7 @@ impl UiTheme {
                     t.surface_muted = gpui_rgba(p.elevated, muted_a);
                     t.surface_hover = gpui_rgba(p.hover, hover_a);
                     t.popover_bg = gpui_rgba(p.surface, popover_a);
-                    t.border = gpui_rgba(p.border_rgb, line_a);
+                    t.border = gpui_rgba(general_border_rgb(is_dark), line_a);
                     t.separator = gpui_rgba(p.sep_rgb, line_a);
                     t.text_primary = gpui_rgba(p.text_primary, 0xff);
                     t.text_secondary = gpui_rgba(p.text_secondary, 0xff);
@@ -364,7 +378,7 @@ impl UiTheme {
                     t.surface_muted = gpui_rgba(p.elevated, 0x80);
                     t.surface_hover = gpui_rgba(p.hover, 0x99);
                     t.popover_bg = gpui_rgba(p.surface, 0xf7);
-                    t.border = gpui_rgba(p.border_rgb, 0xd8);
+                    t.border = gpui_rgba(general_border_rgb(false), 0xd8);
                     t.separator = gpui_rgba(p.sep_rgb, 0xb8);
                     t.text_primary = gpui_rgba(p.text_primary, 0xff);
                     t.text_secondary = gpui_rgba(p.text_secondary, 0xff);
