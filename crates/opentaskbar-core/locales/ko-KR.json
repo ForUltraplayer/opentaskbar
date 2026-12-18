@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "모든 화면에서 바탕 화면 표시",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar가 실행되는 동안 Windows 작업 표시줄을 숨깁니다. 변경 사항은 OpenTaskbar를 다시 시작한 후 적용됩니다.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "볼륨 키를 누를 때 Dynamic Island의 볼륨 표시를 사용합니다.",
     "SettingDescTrayPinsInFlyoutOnly": "고정한 백그라운드 앱을 작업 표시줄 대신 백그라운드 앱 메뉴 맨 위에 표시합니다.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab을 누르면 창이 3D 회전 목록에 표시됩니다. Alt 키를 놓으면 선택한 창으로 전환됩니다.",
     "SettingsAltTabStyle": "창 전환기 스타일",
     "SettingDescAltTabStyle": "Alt+Tab 창 전환기의 레이아웃과 전환 효과를 선택합니다.",
+    "SettingsAltTabScope": "창 전환기 화면",
+    "SettingDescAltTabScope": "Alt+Tab에 모든 화면의 창을 표시할지 활성 화면의 창만 표시할지 선택합니다.",
     "SettingsTitle": "OpenTaskbar 설정",
     "ClockFormat24Hour": "24시간제 (14:32)",
     "ClockShowSeconds": "초 표시",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "대도시에서 더 정확한 날씨를 보려면 구나 동네 이름을 입력하세요."
   },
   "other": {
+    "AltTabScopeAllMonitors": "모든 화면",
+    "AltTabScopeCurrentMonitor": "이 화면만",
     "StepperDecrease": "감소",
     "StepperIncrease": "증가",
     "ClearSearch": "검색 지우기",

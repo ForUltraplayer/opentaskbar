@@ -99,11 +99,199 @@ fn canonical_widget_key(id: &str) -> String {
     crate::settings::canonical_widget_setting_id(id).to_ascii_lowercase()
 }
 
+/// One surface's monitor scope for a widget placement.
+///
+/// `Disabled` is distinct from `All`: an island-only placement must not be
+/// mistaken for the historical all-docks default. The serialized form keeps
+/// the old values where they are unambiguous and uses `surfaces:` only for
+/// combinations that the legacy single target could not express.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WidgetPlacementTarget {
+    Disabled,
+    All,
+    Display(String),
+}
+
+/// Independent Dock and Dynamic Island targets for one widget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WidgetPlacementTargets {
+    pub dock: WidgetPlacementTarget,
+    pub island: WidgetPlacementTarget,
+}
+
+/// Prefix for the backward-compatible representation of independent targets.
+pub const INDEPENDENT_PLACEMENT_PREFIX: &str = "surfaces";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WidgetPlacementTargetRef<'a> {
+    Disabled,
+    All,
+    Display(&'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WidgetPlacementTargetRefs<'a> {
+    dock: WidgetPlacementTargetRef<'a>,
+    island: WidgetPlacementTargetRef<'a>,
+}
+
+impl WidgetPlacementTargetRef<'_> {
+    fn to_owned(self) -> WidgetPlacementTarget {
+        match self {
+            Self::Disabled => WidgetPlacementTarget::Disabled,
+            Self::All => WidgetPlacementTarget::All,
+            Self::Display(display) => WidgetPlacementTarget::Display(display.to_owned()),
+        }
+    }
+}
+
+fn parse_surface_target_ref(value: &str) -> WidgetPlacementTargetRef<'_> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        WidgetPlacementTargetRef::Disabled
+    } else if value.eq_ignore_ascii_case("all")
+        || value.eq_ignore_ascii_case(DYNAMIC_ISLAND_ALL_DISPLAYS)
+    {
+        WidgetPlacementTargetRef::All
+    } else {
+        WidgetPlacementTargetRef::Display(value)
+    }
+}
+
+fn parse_independent_targets_ref(value: &str) -> Option<WidgetPlacementTargetRefs<'_>> {
+    let mut dock = None;
+    let mut island = None;
+    for part in value.split('|') {
+        let (surface, target) = part.split_once('=')?;
+        if target.trim().is_empty() || target.contains('=') {
+            return None;
+        }
+        match surface.trim() {
+            surface if surface.eq_ignore_ascii_case("dock") && dock.is_none() => {
+                dock = Some(parse_surface_target_ref(target));
+            }
+            surface if surface.eq_ignore_ascii_case("island") && island.is_none() => {
+                island = Some(parse_surface_target_ref(target));
+            }
+            _ => return None,
+        }
+    }
+    Some(WidgetPlacementTargetRefs {
+        dock: dock?,
+        island: island?,
+    })
+}
+
+fn widget_placement_target_refs(target: Option<&str>) -> WidgetPlacementTargetRefs<'_> {
+    let Some(value) = target.map(str::trim) else {
+        return WidgetPlacementTargetRefs {
+            dock: WidgetPlacementTargetRef::All,
+            island: WidgetPlacementTargetRef::Disabled,
+        };
+    };
+    if value.is_empty() {
+        return WidgetPlacementTargetRefs {
+            dock: WidgetPlacementTargetRef::Disabled,
+            island: WidgetPlacementTargetRef::Disabled,
+        };
+    }
+
+    if let Some((prefix, payload)) = value.split_once(':') {
+        if prefix.eq_ignore_ascii_case(INDEPENDENT_PLACEMENT_PREFIX)
+            && let Some(targets) = parse_independent_targets_ref(payload)
+        {
+            return targets;
+        }
+        if prefix.eq_ignore_ascii_case(DOCK_DISPLAY_PLACEMENT_PREFIX) {
+            return WidgetPlacementTargetRefs {
+                dock: WidgetPlacementTargetRef::Display(payload.trim()),
+                island: WidgetPlacementTargetRef::Disabled,
+            };
+        }
+        if prefix.eq_ignore_ascii_case("both") {
+            return WidgetPlacementTargetRefs {
+                dock: WidgetPlacementTargetRef::All,
+                // Keep `both:` malformed/empty values from silently becoming
+                // an all-island placement; valid `both` remains all surfaces.
+                island: if payload.trim().is_empty() {
+                    WidgetPlacementTargetRef::Disabled
+                } else {
+                    WidgetPlacementTargetRef::Display(payload.trim())
+                },
+            };
+        }
+    }
+
+    if value.eq_ignore_ascii_case("both") {
+        WidgetPlacementTargetRefs {
+            dock: WidgetPlacementTargetRef::All,
+            island: WidgetPlacementTargetRef::All,
+        }
+    } else if value.eq_ignore_ascii_case("all")
+        || value.eq_ignore_ascii_case(DYNAMIC_ISLAND_ALL_DISPLAYS)
+    {
+        WidgetPlacementTargetRefs {
+            dock: WidgetPlacementTargetRef::Disabled,
+            island: WidgetPlacementTargetRef::All,
+        }
+    } else {
+        WidgetPlacementTargetRefs {
+            dock: WidgetPlacementTargetRef::Disabled,
+            island: WidgetPlacementTargetRef::Display(value),
+        }
+    }
+}
+
+/// Decodes both the historical placement values and the independent
+/// `surfaces:dock=<target>|island=<target>` representation.
+pub fn widget_placement_targets(target: Option<&str>) -> WidgetPlacementTargets {
+    let targets = widget_placement_target_refs(target);
+    WidgetPlacementTargets {
+        dock: targets.dock.to_owned(),
+        island: targets.island.to_owned(),
+    }
+}
+
+fn encode_surface_target(target: &WidgetPlacementTarget) -> String {
+    match target {
+        WidgetPlacementTarget::Disabled => "none".to_owned(),
+        WidgetPlacementTarget::All => "all".to_owned(),
+        WidgetPlacementTarget::Display(display) => display.clone(),
+    }
+}
+
+/// Encodes independent targets while retaining every representable legacy
+/// value, including the historical `both:<display>` meaning.
+pub fn encode_widget_placement_targets(targets: &WidgetPlacementTargets) -> Option<String> {
+    match (&targets.dock, &targets.island) {
+        (WidgetPlacementTarget::All, WidgetPlacementTarget::Disabled) => None,
+        (WidgetPlacementTarget::Display(display), WidgetPlacementTarget::Disabled) => {
+            Some(format!("{DOCK_DISPLAY_PLACEMENT_PREFIX}:{display}"))
+        }
+        (WidgetPlacementTarget::Disabled, WidgetPlacementTarget::All) => {
+            Some(DYNAMIC_ISLAND_ALL_DISPLAYS.to_owned())
+        }
+        (WidgetPlacementTarget::Disabled, WidgetPlacementTarget::Display(display)) => {
+            Some(display.clone())
+        }
+        (WidgetPlacementTarget::All, WidgetPlacementTarget::All) => Some("both".to_owned()),
+        (WidgetPlacementTarget::All, WidgetPlacementTarget::Display(display)) => {
+            Some(format!("both:{display}"))
+        }
+        _ => Some(format!(
+            "{INDEPENDENT_PLACEMENT_PREFIX}:dock={}|island={}",
+            encode_surface_target(&targets.dock),
+            encode_surface_target(&targets.island)
+        )),
+    }
+}
+
 /// Returns whether a Dynamic Island placement also keeps the widget on the dock.
 pub fn placement_includes_dock(target: &str) -> bool {
-    target
-        .get(..4)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("both"))
+    !matches!(
+        widget_placement_target_refs(Some(target)).dock,
+        WidgetPlacementTargetRef::Disabled
+    )
 }
 
 /// Placement prefix that keeps a widget on the taskbar of a single display (`dock:<device>`).
@@ -115,15 +303,27 @@ pub fn dock_display_target<'a, S: BuildHasher>(
     widget_id: &str,
 ) -> Option<&'a str> {
     placements.iter().find_map(|(id, target)| {
-        same_widget_id(id, widget_id)
-            .then(|| target.split_once(':'))
-            .flatten()
-            .and_then(|(prefix, display)| {
-                prefix
-                    .eq_ignore_ascii_case(DOCK_DISPLAY_PLACEMENT_PREFIX)
-                    .then_some(display)
-            })
+        if !same_widget_id(id, widget_id) {
+            return None;
+        }
+        match widget_placement_target_refs(Some(target)).dock {
+            WidgetPlacementTargetRef::Display(display) => Some(display),
+            WidgetPlacementTargetRef::Disabled | WidgetPlacementTargetRef::All => None,
+        }
     })
+}
+
+/// Returns the Dock part of a widget's placement. An absent map entry keeps
+/// the historical all-Dock behavior.
+pub fn dock_placement_target<S: BuildHasher>(
+    placements: &HashMap<String, String, S>,
+    widget_id: &str,
+) -> WidgetPlacementTarget {
+    placements
+        .iter()
+        .find(|(id, _)| same_widget_id(id, widget_id))
+        .map(|(_, target)| widget_placement_target_refs(Some(target)).dock.to_owned())
+        .unwrap_or(WidgetPlacementTarget::All)
 }
 
 /// Returns whether the dock on `device_name` may show the widget. A `dock:<device>`
@@ -143,17 +343,18 @@ pub fn is_assigned_to_display<S: BuildHasher>(
     widget_id: &str,
     device_name: &str,
 ) -> bool {
-    placements.iter().any(|(k, target)| {
-        let island_target = match target.split_once(':') {
-            Some((prefix, display)) if prefix.eq_ignore_ascii_case("both") => display,
-            _ => target,
-        };
-        same_widget_id(k, widget_id)
-            && (target.eq_ignore_ascii_case("both")
-                || island_target.eq_ignore_ascii_case(DYNAMIC_ISLAND_ALL_DISPLAYS)
-                || island_target.eq_ignore_ascii_case("all")
-                || island_target.eq_ignore_ascii_case(device_name))
-    })
+    placements
+        .iter()
+        .find(|(k, _)| same_widget_id(k, widget_id))
+        .is_some_and(
+            |(_, target)| match widget_placement_target_refs(Some(target)).island {
+                WidgetPlacementTargetRef::All => true,
+                WidgetPlacementTargetRef::Display(display) => {
+                    display.eq_ignore_ascii_case(device_name)
+                }
+                WidgetPlacementTargetRef::Disabled => false,
+            },
+        )
 }
 
 /// Returns whether `widget_id` is assigned to at least one connected display.

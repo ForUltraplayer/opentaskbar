@@ -1317,6 +1317,7 @@ pub(crate) fn shell_color_slot(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn widget_placement_choices(
     monitors: &[win32::MonitorInfo],
     friendly_names: &HashMap<String, String>,
@@ -1365,6 +1366,155 @@ pub(crate) fn widget_placement_choices(
     choices
 }
 
+/// The independent surface part of a widget placement. Legacy values remain
+/// unchanged; only pairs that cannot be represented by the old single target
+/// use the `surfaces:` encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WidgetPlacementSurface {
+    Dock,
+    DynamicIsland,
+    Both,
+}
+
+pub(crate) type WidgetPlacementTarget = dynamic_island::WidgetPlacementTarget;
+pub(crate) type WidgetPlacementTargets = dynamic_island::WidgetPlacementTargets;
+
+/// Decodes the legacy value or the independent surface representation used
+/// when Dock and Dynamic Island target different displays.
+pub(crate) fn split_widget_placement_targets(placement: Option<&str>) -> WidgetPlacementTargets {
+    dynamic_island::widget_placement_targets(placement)
+}
+
+/// Encodes independent surface targets, retaining the legacy spelling when
+/// the selected pair has an unambiguous historical representation.
+pub(crate) fn join_widget_placement_targets(targets: &WidgetPlacementTargets) -> Option<String> {
+    dynamic_island::encode_widget_placement_targets(targets)
+}
+
+pub(crate) fn widget_placement_surface_for_targets(
+    targets: &WidgetPlacementTargets,
+) -> WidgetPlacementSurface {
+    match (
+        targets.dock != WidgetPlacementTarget::Disabled,
+        targets.island != WidgetPlacementTarget::Disabled,
+    ) {
+        (true, true) => WidgetPlacementSurface::Both,
+        (true, false) => WidgetPlacementSurface::Dock,
+        (false, _) => WidgetPlacementSurface::DynamicIsland,
+    }
+}
+
+/// Applies a first-stage surface choice while retaining existing independent
+/// display choices whenever both surfaces remain enabled.
+pub(crate) fn widget_placement_targets_for_surface(
+    current: &WidgetPlacementTargets,
+    surface: WidgetPlacementSurface,
+) -> WidgetPlacementTargets {
+    let fallback = if current.dock != WidgetPlacementTarget::Disabled {
+        current.dock.clone()
+    } else if current.island != WidgetPlacementTarget::Disabled {
+        current.island.clone()
+    } else {
+        WidgetPlacementTarget::All
+    };
+    match surface {
+        WidgetPlacementSurface::Dock => WidgetPlacementTargets {
+            dock: if current.dock == WidgetPlacementTarget::Disabled {
+                fallback
+            } else {
+                current.dock.clone()
+            },
+            island: WidgetPlacementTarget::Disabled,
+        },
+        WidgetPlacementSurface::DynamicIsland => WidgetPlacementTargets {
+            dock: WidgetPlacementTarget::Disabled,
+            island: if current.island == WidgetPlacementTarget::Disabled {
+                fallback
+            } else {
+                current.island.clone()
+            },
+        },
+        WidgetPlacementSurface::Both => WidgetPlacementTargets {
+            dock: if current.dock == WidgetPlacementTarget::Disabled {
+                fallback.clone()
+            } else {
+                current.dock.clone()
+            },
+            island: if current.island == WidgetPlacementTarget::Disabled {
+                fallback
+            } else {
+                current.island.clone()
+            },
+        },
+    }
+}
+
+pub(crate) fn widget_placement_display(target: &WidgetPlacementTarget) -> Option<&str> {
+    match target {
+        WidgetPlacementTarget::Display(display) => Some(display),
+        WidgetPlacementTarget::Disabled | WidgetPlacementTarget::All => None,
+    }
+}
+
+pub(crate) fn widget_placement_target(display: Option<&str>) -> WidgetPlacementTarget {
+    display
+        .map(str::trim)
+        .filter(|display| !display.is_empty())
+        .map_or(WidgetPlacementTarget::All, |display| {
+            WidgetPlacementTarget::Display(display.to_owned())
+        })
+}
+
+/// Labels for the first stage of the two-step widget location picker.
+pub(crate) fn widget_placement_surface_label(surface: WidgetPlacementSurface) -> String {
+    match surface {
+        WidgetPlacementSurface::Dock => loc::t("DynamicIslandDock"),
+        WidgetPlacementSurface::DynamicIsland => loc::t("DynamicIslandTitle"),
+        WidgetPlacementSurface::Both => format!(
+            "{} + {}",
+            loc::t("DynamicIslandDock"),
+            loc::t("DynamicIslandTitle")
+        ),
+    }
+}
+
+/// Display choices for the second stage of the widget location picker. The
+/// all-displays option is represented by `None` and disconnected selections
+/// are retained so a saved monitor binding remains visible and recoverable.
+pub(crate) fn widget_placement_display_choices(
+    monitors: &[win32::MonitorInfo],
+    friendly_names: &HashMap<String, String>,
+    current: Option<&str>,
+) -> Vec<(Option<String>, String)> {
+    let mut choices = vec![(None, loc::t("DynamicIslandAllDisplays"))];
+    choices.extend(monitors.iter().enumerate().map(|(index, monitor)| {
+        (
+            Some(monitor.settings_id().to_owned()),
+            monitor_option_label(index, monitor, friendly_names),
+        )
+    }));
+    let Some(current) = current.map(str::trim).filter(|value| !value.is_empty()) else {
+        return choices;
+    };
+    if choices.iter().any(|(target, _)| {
+        target
+            .as_deref()
+            .is_some_and(|target| widget_placement_matches(current, target))
+    }) {
+        return choices;
+    }
+    choices.push((
+        Some(current.to_owned()),
+        format!(
+            "{} ({})",
+            current,
+            loc::t("DynamicIslandDisplayDisconnected")
+        ),
+    ));
+    choices
+}
+
+#[cfg(test)]
 pub(crate) fn unavailable_widget_placement_label(current: &str) -> String {
     let (scope, device) = if let Some((prefix, device)) = current.split_once(':')
         && prefix.eq_ignore_ascii_case("dock")
@@ -1400,6 +1550,7 @@ pub(crate) fn widget_placement_matches(current: &str, choice: &str) -> bool {
             && choice.eq_ignore_ascii_case(settings::DYNAMIC_ISLAND_ALL_DISPLAYS))
 }
 
+#[cfg(test)]
 pub(crate) fn preserve_unavailable_widget_placement(
     choices: &mut Vec<(Option<String>, String)>,
     current: Option<&str>,

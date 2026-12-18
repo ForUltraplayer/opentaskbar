@@ -870,7 +870,7 @@ impl DockSettings {
         let typed_placements_invalid = self.dynamic_island_placements.len() > MAX_ISLAND_PLACEMENTS
             || has_duplicate_keys_ignore_case(self.dynamic_island_placements.keys())
             || self.dynamic_island_placements.iter().any(|(id, display)| {
-                !is_supported_widget_id(id) || !valid_monitor_reference(display, 32)
+                !is_supported_widget_id(id) || !valid_widget_placement_reference(display, 32)
             });
         let extra_placements_invalid = match self.extra.get("DynamicIslandPlacements") {
             Some(Value::Object(placements)) => {
@@ -880,7 +880,7 @@ impl DockSettings {
                         !is_supported_widget_id(id)
                             || !display
                                 .as_str()
-                                .is_some_and(|value| valid_monitor_reference(value, 32))
+                                .is_some_and(|value| valid_widget_placement_reference(value, 32))
                     })
             }
             _ => false,

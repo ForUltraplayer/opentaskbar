@@ -457,6 +457,35 @@ pub enum AltTabStyle {
     CoverFlow,
 }
 
+/// Window set shown by the opt-in Alt+Tab switcher.
+///
+/// `AllMonitors` preserves the Windows default. `CurrentMonitorOnly` scopes
+/// the switcher to windows assigned by Windows' `MonitorFromWindow` policy to
+/// the monitor that owns the foreground window when the session starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AltTabWindowScope {
+    /// Include only windows on the monitor that received Alt+Tab.
+    CurrentMonitorOnly,
+    /// Include windows from every connected monitor. Unrecognised values also
+    /// load with this Windows-compatible default.
+    #[default]
+    #[serde(other)]
+    AllMonitors,
+}
+
+impl AltTabWindowScope {
+    /// Picker order.
+    pub const ALL: [Self; 2] = [Self::AllMonitors, Self::CurrentMonitorOnly];
+
+    #[must_use]
+    pub const fn locale_key(self) -> &'static str {
+        match self {
+            Self::AllMonitors => "AltTabScopeAllMonitors",
+            Self::CurrentMonitorOnly => "AltTabScopeCurrentMonitor",
+        }
+    }
+}
+
 impl AltTabStyle {
     /// Picker order.
     pub const ALL: [Self; 5] = [
@@ -1109,6 +1138,10 @@ pub struct DockSettings {
     pub show_tray_button: bool,
     pub show_on_all_monitors: bool,
     pub show_desktop_button: bool,
+    /// Show Desktop hides and restores windows on every monitor when enabled.
+    /// The default keeps the operation local to the dock that was clicked.
+    #[serde(default)]
+    pub show_desktop_all_monitors: bool,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
@@ -1132,6 +1165,9 @@ pub struct DockSettings {
     /// Visual layout style of the Alt+Tab window switcher (default `CoverFlow`).
     #[serde(default)]
     pub alt_tab_style: AltTabStyle,
+    /// Window monitor scope of the Alt+Tab switcher (default `AllMonitors`).
+    #[serde(default)]
+    pub alt_tab_window_scope: AltTabWindowScope,
 
     // ---- WIP settings kept from the pre-integration port ----
     /// BCP 47 UI culture. `AppLanguageConverter` values are normalized on load.
@@ -1482,6 +1518,7 @@ impl Default for DockSettings {
             show_tray_button: true,
             show_on_all_monitors: true,
             show_desktop_button: true,
+            show_desktop_all_monitors: false,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,
@@ -1490,6 +1527,7 @@ impl Default for DockSettings {
             command_palette_compat_enabled: true,
             enable_3d_alt_tab: false,
             alt_tab_style: AltTabStyle::CoverFlow,
+            alt_tab_window_scope: AltTabWindowScope::AllMonitors,
 
             language: default_language(),
             ui_font_family: String::new(),

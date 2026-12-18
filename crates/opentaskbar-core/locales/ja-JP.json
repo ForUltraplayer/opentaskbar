@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "すべての画面でデスクトップを表示",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar の実行中に Windows タスクバーを非表示にします。変更は OpenTaskbar の再起動後に反映されます。",
     "SettingDescDynamicIslandReplaceVolumeOsd": "音量キーを押したときに Dynamic Island の音量表示を使います。",
     "SettingDescTrayPinsInFlyoutOnly": "ピン留めしたバックグラウンド アプリをタスクバーではなく、バックグラウンド アプリ メニューの先頭に表示します。",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab でウィンドウを 3D カルーセルに表示します。Alt を離すとウィンドウが切り替わります。",
     "SettingsAltTabStyle": "ウィンドウ切替のスタイル",
     "SettingDescAltTabStyle": "Alt+Tabウィンドウ切替のレイアウトとアニメーションを選択します。",
+    "SettingsAltTabScope": "ウィンドウ切替の画面",
+    "SettingDescAltTabScope": "Alt+Tab にすべての画面のウィンドウを表示するか、アクティブな画面だけを表示するかを選択します。",
     "SettingsTitle": "OpenTaskbar の設定",
     "ClockFormat24Hour": "24 時間制 (14:32)",
     "ClockShowSeconds": "秒を表示",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "大都市でより正確な天気予報を得るには、地区や地域名を入力してください。"
   },
   "other": {
+    "AltTabScopeAllMonitors": "すべての画面",
+    "AltTabScopeCurrentMonitor": "この画面のみ",
     "StepperDecrease": "減らす",
     "StepperIncrease": "増やす",
     "ClearSearch": "検索をクリア",

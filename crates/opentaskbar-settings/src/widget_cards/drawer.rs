@@ -33,6 +33,110 @@ fn list_remove_button(
 }
 
 impl SettingsView {
+    fn apply_widget_placement_choice(
+        &mut self,
+        wid: &'static str,
+        placement_target: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dropdown = None;
+        if let Some(placement_target) = placement_target {
+            // Placing the widget enables it, so AI providers with a local CLI
+            // sign-in still use the existing consent gate.
+            self.with_ai_local_consent(wid, cx, move |this, cx| {
+                if !apply_widget_island_placement(
+                    &mut this.settings,
+                    wid,
+                    Some(placement_target.as_str()),
+                ) {
+                    cx.notify();
+                    return;
+                }
+                this.auto_save(cx);
+            });
+        } else if apply_widget_island_placement(&mut self.settings, wid, None) {
+            self.auto_save(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn render_widget_placement_display_dropdown(
+        &self,
+        id: String,
+        wid: &'static str,
+        surface: WidgetPlacementSurface,
+        current_targets: &WidgetPlacementTargets,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let current_target = match surface {
+            WidgetPlacementSurface::Dock => &current_targets.dock,
+            WidgetPlacementSurface::DynamicIsland => &current_targets.island,
+            WidgetPlacementSurface::Both => &current_targets.dock,
+        };
+        let current_display = widget_placement_display(current_target);
+        let display_choices = widget_placement_display_choices(
+            &self.display_monitors,
+            &self.display_friendly_names,
+            current_display,
+        );
+        let display_label = display_choices
+            .iter()
+            .find(|(target, _)| match (current_display, target.as_deref()) {
+                (None, None) => true,
+                (Some(current), Some(target)) => widget_placement_matches(current, target),
+                _ => false,
+            })
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| loc::t("DynamicIslandAllDisplays"));
+        let display_options = display_choices
+            .into_iter()
+            .map(|(display, label)| {
+                let selected = match (current_display, display.as_deref()) {
+                    (None, None) => true,
+                    (Some(current), Some(target)) => widget_placement_matches(current, target),
+                    _ => false,
+                };
+                let mut next_targets = current_targets.clone();
+                let next_target = widget_placement_target(display.as_deref());
+                match surface {
+                    WidgetPlacementSurface::Dock => next_targets.dock = next_target,
+                    WidgetPlacementSurface::DynamicIsland => next_targets.island = next_target,
+                    WidgetPlacementSurface::Both => {}
+                }
+                let target = join_widget_placement_targets(&next_targets);
+                let entity = cx.entity().downgrade();
+                DropdownOption {
+                    label: SharedString::from(label),
+                    flag_path: None,
+                    glyph: None,
+                    selected,
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let placement_target = target.clone();
+                        let _ = entity.update(app, |this, cx| {
+                            this.apply_widget_placement_choice(wid, placement_target, cx);
+                        });
+                    }),
+                }
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(fonts::scaled_role_size(
+                        opentaskbar_design::tokens::TypeRole::Metadata,
+                    )))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgba(t.text_secondary))
+                    .child(widget_placement_surface_label(surface)),
+            )
+            .child(self.make_dropdown_labeled(id, display_label, t, display_options, cx))
+    }
+
     /// Widget placement control used by the central Widgets page.
     pub(crate) fn render_period_progress_drawer(
         &self,
@@ -115,60 +219,79 @@ impl SettingsView {
             .iter()
             .find(|(k, _)| dynamic_island::same_widget_id(k, wid))
             .map(|(_, v)| v.clone());
-        let mut choices =
-            widget_placement_choices(&self.display_monitors, &self.display_friendly_names);
-        preserve_unavailable_widget_placement(&mut choices, current_placement.as_deref());
-        let place_opts: Vec<DropdownOption> = choices
-            .into_iter()
-            .map(|(target, label)| {
-                let selected = match (&current_placement, &target) {
-                    (None, None) => true,
-                    (Some(cur), Some(tgt)) => widget_placement_matches(cur, tgt),
-                    _ => false,
-                };
-                let entity = cx.entity().downgrade();
-                DropdownOption {
-                    label: SharedString::from(label),
-                    flag_path: None,
-                    glyph: None,
-                    selected,
-                    on_select: std::rc::Rc::new(move |_win, app| {
-                        let _ = entity.update(app, |this, cx| {
-                            this.open_dropdown = None;
-                            if target.is_some() {
-                                // Placing the widget enables it, so AI
-                                // providers with a local CLI sign-in ask for
-                                // consent first; declining keeps both the
-                                // placement and the enabled state unchanged.
-                                let placement_target = target.clone();
-                                this.with_ai_local_consent(wid, cx, move |this, cx| {
-                                    if !apply_widget_island_placement(
-                                        &mut this.settings,
-                                        wid,
-                                        placement_target.as_deref(),
-                                    ) {
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.auto_save(cx);
-                                });
-                                return;
-                            }
-                            if !apply_widget_island_placement(
-                                &mut this.settings,
-                                wid,
-                                target.as_deref(),
-                            ) {
-                                cx.notify();
-                                return;
-                            }
-                            this.auto_save(cx);
-                        });
-                    }),
-                }
-            })
-            .collect();
-        self.make_dropdown(id, t, place_opts, cx).into_any_element()
+        let current_targets = split_widget_placement_targets(current_placement.as_deref());
+        let current_surface = widget_placement_surface_for_targets(&current_targets);
+        let surface_options = [
+            WidgetPlacementSurface::Dock,
+            WidgetPlacementSurface::DynamicIsland,
+            WidgetPlacementSurface::Both,
+        ]
+        .into_iter()
+        .map(|surface| {
+            let next_targets = widget_placement_targets_for_surface(&current_targets, surface);
+            let target = join_widget_placement_targets(&next_targets);
+            let selected = surface == current_surface;
+            let entity = cx.entity().downgrade();
+            DropdownOption {
+                label: SharedString::from(widget_placement_surface_label(surface)),
+                flag_path: None,
+                glyph: None,
+                selected,
+                on_select: std::rc::Rc::new(move |_win, app| {
+                    let placement_target = target.clone();
+                    let _ = entity.update(app, |this, cx| {
+                        this.apply_widget_placement_choice(wid, placement_target, cx);
+                    });
+                }),
+            }
+        })
+        .collect();
+
+        let mut display_controls = div().flex().flex_wrap().items_end().gap(px(6.0));
+        if current_surface == WidgetPlacementSurface::Both {
+            display_controls = display_controls
+                .child(self.render_widget_placement_display_dropdown(
+                    format!("{id}-dock-display"),
+                    wid,
+                    WidgetPlacementSurface::Dock,
+                    &current_targets,
+                    t,
+                    cx,
+                ))
+                .child(self.render_widget_placement_display_dropdown(
+                    format!("{id}-island-display"),
+                    wid,
+                    WidgetPlacementSurface::DynamicIsland,
+                    &current_targets,
+                    t,
+                    cx,
+                ));
+        } else {
+            display_controls =
+                display_controls.child(self.render_widget_placement_display_dropdown(
+                    format!("{id}-display"),
+                    wid,
+                    current_surface,
+                    &current_targets,
+                    t,
+                    cx,
+                ));
+        }
+
+        div()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap(px(6.0))
+            .child(self.make_dropdown_labeled(
+                format!("{id}-surface"),
+                widget_placement_surface_label(current_surface),
+                t,
+                surface_options,
+                cx,
+            ))
+            .child(display_controls)
+            .into_any_element()
     }
 
     /// Per-widget density control used by the central Widgets page when the density scope is

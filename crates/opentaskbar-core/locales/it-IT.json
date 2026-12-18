@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Mostra il desktop su tutti gli schermi",
     "SettingDescReplaceWindowsTaskbar": "Nasconde la barra delle applicazioni di Windows mentre OpenTaskbar è in esecuzione. Le modifiche si applicano al riavvio di OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Mostra l’indicatore del volume di Dynamic Island quando premi i tasti del volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Le app in background fissate compaiono in cima al menu delle app in background invece che sulla barra delle applicazioni.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab mostra le finestre in una sequenza 3D. Rilascia Alt per cambiare finestra.",
     "SettingsAltTabStyle": "Stile del selettore finestre",
     "SettingDescAltTabStyle": "Scegli il layout e la transizione del selettore finestre Alt+Tab.",
+    "SettingsAltTabScope": "Schermi del selettore finestre",
+    "SettingDescAltTabScope": "Scegli se Alt+Tab elenca le finestre di tutti gli schermi o solo dello schermo attivo.",
     "SettingsTitle": "Impostazioni di OpenTaskbar",
     "ClockFormat24Hour": "24 ore (14:32)",
     "ClockShowSeconds": "Mostra secondi",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Digita un distretto o un quartiere per una previsione più precisa in una grande città."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Tutti gli schermi",
+    "AltTabScopeCurrentMonitor": "Solo questo schermo",
     "StepperDecrease": "Diminuisci",
     "StepperIncrease": "Aumenta",
     "ClearSearch": "Cancella ricerca",

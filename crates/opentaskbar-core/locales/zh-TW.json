@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "在所有螢幕上顯示桌面",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar 執行時會隱藏 Windows 工作列。重新啟動 OpenTaskbar 後才會套用變更。",
     "SettingDescDynamicIslandReplaceVolumeOsd": "按下音量鍵時，顯示動態島的音量浮層。",
     "SettingDescTrayPinsInFlyoutOnly": "釘選的背景應用程式會顯示在背景應用程式選單頂端，而不是工作列上。",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "按下 Alt+Tab 以 3D 輪播方式檢視視窗。放開 Alt 即可切換至所選視窗。",
     "SettingsAltTabStyle": "視窗切換器樣式",
     "SettingDescAltTabStyle": "選擇 Alt+Tab 視窗切換器使用的版面與轉場動畫樣式。",
+    "SettingsAltTabScope": "視窗切換器螢幕",
+    "SettingDescAltTabScope": "選擇 Alt+Tab 顯示所有螢幕的視窗，或只顯示使用中螢幕的視窗。",
     "SettingsTitle": "OpenTaskbar 設定",
     "ClockFormat24Hour": "24 小時制 (14:32)",
     "ClockShowSeconds": "顯示秒數",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。"
   },
   "other": {
+    "AltTabScopeAllMonitors": "所有螢幕",
+    "AltTabScopeCurrentMonitor": "僅此螢幕",
     "StepperDecrease": "減少",
     "StepperIncrease": "增加",
     "ClearSearch": "清除搜尋",

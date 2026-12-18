@@ -25,6 +25,58 @@ pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> boo
     }
     reference.len() <= legacy_max
 }
+
+/// Validates the independent Dock/Island placement representation without
+/// changing the validation rules for ordinary monitor references.
+pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usize) -> bool {
+    let Some((prefix, payload)) = reference.split_once(':') else {
+        return valid_monitor_reference(reference, legacy_max);
+    };
+    if !prefix.eq_ignore_ascii_case("surfaces") {
+        return valid_monitor_reference(reference, legacy_max);
+    }
+    // Each stable monitor ID may be up to 512 bytes, as in
+    // `valid_monitor_reference`, and both surfaces can carry one.
+    if reference.len() > legacy_max.max(512).saturating_mul(2).saturating_add(32) {
+        return false;
+    }
+    let mut dock_seen = false;
+    let mut island_seen = false;
+    for part in payload.split('|') {
+        let Some((surface, target)) = part.split_once('=') else {
+            return false;
+        };
+        let surface = surface.trim();
+        let target = target.trim();
+        let seen = if surface.eq_ignore_ascii_case("dock") {
+            &mut dock_seen
+        } else if surface.eq_ignore_ascii_case("island") {
+            &mut island_seen
+        } else {
+            return false;
+        };
+        if *seen || target.is_empty() || target.contains(['|', '=']) {
+            return false;
+        }
+        *seen = true;
+        if target.eq_ignore_ascii_case("all") || target.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        if let Some(encoded) = target.strip_prefix("monitor-") {
+            if target.len() > 512
+                || encoded.is_empty()
+                || !encoded.len().is_multiple_of(2)
+                || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return false;
+            }
+        } else if target.len() > legacy_max {
+            return false;
+        }
+    }
+    dock_seen && island_seen
+}
+
 /// Upper bound of Markets tickers (primary included), and so of Markets dock chips.
 pub const MAX_MARKETS_SYMBOLS: usize = 8;
 /// Upper bound of Kraken Spot crypto tickers, and so of Crypto dock chips.

@@ -746,6 +746,23 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     ),
                     self.setting_row(
+                        Some("SettingShowDesktopAllMonitors"),
+                        t,
+                        Some("\u{E7F4}"),
+                        loc::t("SettingShowDesktopAllMonitors"),
+                        None,
+                        self.bool_switch(
+                            "sw-sd-all-monitors",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.show_desktop_all_monitors,
+                                field: |s| &mut s.show_desktop_all_monitors,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
                         Some("MiddleClickAction"),
                         t,
                         Some("\u{E962}"),

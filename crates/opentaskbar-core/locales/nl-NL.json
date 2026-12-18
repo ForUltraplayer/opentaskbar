@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Bureaublad op alle schermen tonen",
     "SettingDescReplaceWindowsTaskbar": "Verberg de Windows-taakbalk terwijl OpenTaskbar actief is. Wijzigingen worden toegepast nadat OpenTaskbar opnieuw is gestart.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Gebruik de volume-indicator van Dynamic Island wanneer u op de volumetoetsen drukt.",
     "SettingDescTrayPinsInFlyoutOnly": "Vastgemaakte achtergrond-apps verschijnen bovenaan het menu met achtergrond-apps in plaats van op de taakbalk.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab toont de vensters in een 3D-carrousel. Laat Alt los om van venster te wisselen.",
     "SettingsAltTabStyle": "Stijl van vensterwisselaar",
     "SettingDescAltTabStyle": "Kies de indeling en animatie van de Alt+Tab-vensterwisselaar.",
+    "SettingsAltTabScope": "Schermen van vensterwisselaar",
+    "SettingDescAltTabScope": "Kies of Alt+Tab vensters van alle schermen of alleen van het actieve scherm toont.",
     "SettingsTitle": "OpenTaskbar-instellingen",
     "ClockFormat24Hour": "24-uurs (14:32)",
     "ClockShowSeconds": "Seconden weergeven",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Alle schermen",
+    "AltTabScopeCurrentMonitor": "Alleen dit scherm",
     "StepperDecrease": "Verlagen",
     "StepperIncrease": "Verhogen",
     "ClearSearch": "Zoekopdracht wissen",

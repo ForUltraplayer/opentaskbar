@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Показывать рабочий стол на всех экранах",
     "SettingDescReplaceWindowsTaskbar": "Скрывать панель задач Windows во время работы OpenTaskbar. Изменения вступят в силу после перезапуска OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показывать индикатор громкости Dynamic Island при нажатии клавиш громкости.",
     "SettingDescTrayPinsInFlyoutOnly": "Закреплённые фоновые приложения показываются вверху меню фоновых приложений, а не на панели задач.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab показывает окна в трёхмерной карусели. Отпустите Alt, чтобы перейти к выбранному окну.",
     "SettingsAltTabStyle": "Стиль переключателя окон",
     "SettingDescAltTabStyle": "Выберите раскладку и анимацию переключателя окон Alt+Tab.",
+    "SettingsAltTabScope": "Экраны переключателя окон",
+    "SettingDescAltTabScope": "Выберите, показывать ли в Alt+Tab окна со всех экранов или только с активного экрана.",
     "SettingsTitle": "Параметры OpenTaskbar",
     "ClockFormat24Hour": "24 часа (14:32)",
     "ClockShowSeconds": "Показывать секунды",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Введите район или квартал, чтобы получить более точный прогноз в большом городе."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Все экраны",
+    "AltTabScopeCurrentMonitor": "Только этот экран",
     "StepperDecrease": "Уменьшить",
     "StepperIncrease": "Увеличить",
     "ClearSearch": "Очистить поиск",

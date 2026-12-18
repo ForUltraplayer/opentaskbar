@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Tüm ekranlarda masaüstünü göster",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar çalışırken Windows görev çubuğunu gizler. Değişiklikler OpenTaskbar yeniden başlatıldığında uygulanır.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Ses tuşlarına bastığınızda Dynamic Island’ın ses düzeyi göstergesini kullan.",
     "SettingDescTrayPinsInFlyoutOnly": "Sabitlenmiş arka plan uygulamaları görev çubuğu yerine arka plan uygulamaları menüsünün en üstünde gösterilir.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab ile açık pencereler arasında üç boyutlu görünümde gezinin. Seçili pencereye geçmek için Alt tuşunu bırakın.",
     "SettingsAltTabStyle": "Pencere değiştirici stili",
     "SettingDescAltTabStyle": "Alt+Tab pencere değiştirici için düzen ve geçiş stilini seçin.",
+    "SettingsAltTabScope": "Pencere değiştirici ekranları",
+    "SettingDescAltTabScope": "Alt+Tab panelinde tüm ekranlardaki veya yalnızca etkin ekrandaki pencereleri listelemeyi seçin.",
     "SettingsTitle": "OpenTaskbar ayarları",
     "ClockFormat24Hour": "24 saat (14:32)",
     "ClockShowSeconds": "Saniyeyi göster",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Tüm ekranlar",
+    "AltTabScopeCurrentMonitor": "Yalnızca bu ekran",
     "StepperDecrease": "Azalt",
     "StepperIncrease": "Artır",
     "ClearSearch": "Aramayı temizle",

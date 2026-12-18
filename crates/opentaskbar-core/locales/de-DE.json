@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Desktop auf allen Bildschirmen anzeigen",
     "SettingDescReplaceWindowsTaskbar": "Blendet die Windows-Taskleiste aus, während OpenTaskbar läuft. Die Änderung wird nach einem Neustart von OpenTaskbar übernommen.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Beim Drücken der Lautstärketasten die Lautstärkeanzeige von Dynamic Island verwenden.",
     "SettingDescTrayPinsInFlyoutOnly": "Angeheftete Hintergrund-Apps erscheinen oben im Menü der Hintergrund-Apps statt in der Taskleiste.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab zeigt die Fenster in einem 3D-Karussell an. Zum Wechseln Alt loslassen.",
     "SettingsAltTabStyle": "Stil des Fensterwechslers",
     "SettingDescAltTabStyle": "Wählen Sie das Layout und die Animation für den Alt+Tab-Fensterwechsler.",
+    "SettingsAltTabScope": "Bildschirme des Fensterwechslers",
+    "SettingDescAltTabScope": "Wählen Sie, ob Alt+Tab Fenster von allen Bildschirmen oder nur vom aktiven Bildschirm auflistet.",
     "SettingsTitle": "OpenTaskbar-Einstellungen",
     "ClockFormat24Hour": "24 Stunden (14:32)",
     "ClockShowSeconds": "Sekunden anzeigen",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Alle Bildschirme",
+    "AltTabScopeCurrentMonitor": "Nur dieser Bildschirm",
     "StepperDecrease": "Verringern",
     "StepperIncrease": "Erhöhen",
     "ClearSearch": "Suche löschen",

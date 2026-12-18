@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenuEx,
 };
 
+use opentaskbar_core::dynamic_island::{self, WidgetPlacementTarget};
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 use opentaskbar_platform::jumplist::broker::{
@@ -195,12 +196,14 @@ fn widget_menu_entries(
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(widget_id))
         .map(|(_, v)| v.as_str());
+    let current_targets =
+        current_target.map(|target| dynamic_island::widget_placement_targets(Some(target)));
 
     let mut placement_items = Vec::new();
     if !monitors.is_empty() {
-        let all_checked = current_target.is_some_and(|t| {
-            t.eq_ignore_ascii_case(opentaskbar_core::settings::DYNAMIC_ISLAND_ALL_DISPLAYS)
-        });
+        let all_checked = current_targets
+            .as_ref()
+            .is_some_and(|targets| targets.island == WidgetPlacementTarget::All);
         let all_label = if all_checked {
             format!("✓ {}", loc::t("DynamicIslandAllDisplays"))
         } else {
@@ -213,7 +216,13 @@ fn widget_menu_entries(
         ));
         placement_items.push(MenuEntry::Separator);
         for (idx, mon) in monitors.iter().enumerate().take(100) {
-            let checked = current_target.is_some_and(|t| t.eq_ignore_ascii_case(mon.settings_id()));
+            let checked = current_targets.as_ref().is_some_and(|targets| {
+                matches!(
+                    &targets.island,
+                    WidgetPlacementTarget::Display(display)
+                        if display.eq_ignore_ascii_case(mon.settings_id())
+                )
+            });
             let label = if checked {
                 format!("✓ {}", mon.display_label())
             } else {

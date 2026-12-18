@@ -611,8 +611,8 @@ impl SettingsView {
         setting_section(loc::t("AnimVanishSection"), rows)
     }
 
-    /// The two Alt+Tab switcher rows: the opt-in toggle and its style picker.
-    fn alt_tab_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    /// The Alt+Tab switcher rows: the opt-in toggle, style picker, and window scope.
+    fn alt_tab_rows(&self, t: &UiTheme, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let active = self.settings.alt_tab_style;
         let options: Vec<DropdownOption> = AltTabStyle::ALL
             .into_iter()
@@ -627,6 +627,26 @@ impl SettingsView {
                         let _ = entity.update(app, |this, cx| {
                             this.open_dropdown = None;
                             this.settings.alt_tab_style = style;
+                            this.auto_save(cx);
+                        });
+                    }),
+                }
+            })
+            .collect();
+        let active_scope = self.settings.alt_tab_window_scope;
+        let scope_options: Vec<DropdownOption> = AltTabWindowScope::ALL
+            .into_iter()
+            .map(|scope| {
+                let entity = cx.entity().downgrade();
+                DropdownOption {
+                    label: SharedString::from(loc::t(scope.locale_key())),
+                    flag_path: None,
+                    glyph: None,
+                    selected: active_scope == scope,
+                    on_select: std::rc::Rc::new(move |_win, app| {
+                        let _ = entity.update(app, |this, cx| {
+                            this.open_dropdown = None;
+                            this.settings.alt_tab_window_scope = scope;
                             this.auto_save(cx);
                         });
                     }),
@@ -660,12 +680,21 @@ impl SettingsView {
                 self.make_dropdown("prefs-alt-tab-style", t, options, cx),
                 SettingRowLayout::Inline,
             ),
+            self.setting_row(
+                Some("SettingsAltTabScope"),
+                t,
+                Some("\u{E8A9}"),
+                loc::t("SettingsAltTabScope"),
+                Some(loc::t("SettingDescAltTabScope").into()),
+                self.make_dropdown("prefs-alt-tab-scope", t, scope_options, cx),
+                SettingRowLayout::Inline,
+            ),
         ]
     }
 
     pub(crate) fn render_animations(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let enabled = self.settings.animations_enabled;
-        let [alt_tab_switch, alt_tab_style] = self.alt_tab_rows(t, cx);
+        let [alt_tab_switch, alt_tab_style, alt_tab_scope] = self.alt_tab_rows(t, cx);
         let master = setting_section(
             loc::t("Animations"),
             vec![
@@ -815,6 +844,7 @@ impl SettingsView {
                 ),
                 alt_tab_switch,
                 alt_tab_style,
+                alt_tab_scope,
             ],
         );
 

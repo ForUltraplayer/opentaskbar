@@ -1972,7 +1972,7 @@ impl SettingsView {
         let secondary_apps_dd = self.enum_dropdown_with_state(
             "dock-secondary-apps",
             t,
-            secondary_controls_enabled,
+            multi_dock_enabled,
             vec![
                 (
                     loc::t("SecondaryAppsCurrent"),
@@ -1982,7 +1982,7 @@ impl SettingsView {
             ],
             self.settings.secondary_apps,
             move |this, scope, cx| {
-                if !secondary_controls_enabled {
+                if !multi_dock_enabled {
                     return;
                 }
                 this.settings.secondary_apps = scope;

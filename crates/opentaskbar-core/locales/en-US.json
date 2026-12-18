@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Show desktop on all screens",
     "SettingDescReplaceWindowsTaskbar": "Hide the Windows taskbar while OpenTaskbar runs. Changes take effect after you restart OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use the Dynamic Island volume overlay when you press the volume keys.",
     "SettingDescTrayPinsInFlyoutOnly": "Pinned background apps appear at the top of the background apps menu instead of on the taskbar.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Use a 3D carousel instead of the Windows Alt+Tab switcher. Release Alt to switch windows.",
     "SettingsAltTabStyle": "Window switcher style",
     "SettingDescAltTabStyle": "Choose the layout and transition style used by the Alt+Tab window switcher.",
+    "SettingsAltTabScope": "Window switcher screens",
+    "SettingDescAltTabScope": "Choose whether Alt+Tab lists windows from all screens or only the active screen.",
     "SettingsTitle": "OpenTaskbar settings",
     "ClockFormat24Hour": "24-hour (14:32)",
     "ClockShowSeconds": "Show seconds",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city."
   },
   "other": {
+    "AltTabScopeAllMonitors": "All screens",
+    "AltTabScopeCurrentMonitor": "This screen only",
     "StepperDecrease": "Decrease",
     "StepperIncrease": "Increase",
     "ClearSearch": "Clear search",

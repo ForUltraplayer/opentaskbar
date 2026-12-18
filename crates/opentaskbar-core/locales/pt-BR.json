@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Mostrar a área de trabalho em todas as telas",
     "SettingDescReplaceWindowsTaskbar": "Oculta a barra de tarefas do Windows enquanto o OpenTaskbar estiver em execução. As alterações entram em vigor após reiniciar o OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use o indicador de volume da Dynamic Island ao pressionar as teclas de volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Os apps em segundo plano fixados aparecem no topo do menu de apps em segundo plano em vez de na barra de tarefas.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab mostra as janelas em um carrossel 3D. Solte Alt para trocar de janela.",
     "SettingsAltTabStyle": "Estilo do alternador de janelas",
     "SettingDescAltTabStyle": "Escolha o layout e a animação do alternador de janelas Alt+Tab.",
+    "SettingsAltTabScope": "Telas do alternador de janelas",
+    "SettingDescAltTabScope": "Escolha se o Alt+Tab lista janelas de todas as telas ou apenas da tela ativa.",
     "SettingsTitle": "Configurações do OpenTaskbar",
     "ClockFormat24Hour": "24 horas (14:32)",
     "ClockShowSeconds": "Mostrar segundos",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Digite um distrito ou bairro para uma previsão mais precisa em uma cidade grande."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Todas as telas",
+    "AltTabScopeCurrentMonitor": "Somente esta tela",
     "StepperDecrease": "Diminuir",
     "StepperIncrease": "Aumentar",
     "ClearSearch": "Limpar pesquisa",

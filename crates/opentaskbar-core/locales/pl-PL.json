@@ -1,5 +1,6 @@
 {
   "settings": {
+    "SettingShowDesktopAllMonitors": "Pokaż pulpit na wszystkich ekranach",
     "SettingDescReplaceWindowsTaskbar": "Ukryj pasek zadań systemu Windows, gdy działa OpenTaskbar. Zmiany zostaną zastosowane po ponownym uruchomieniu OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Po naciśnięciu klawiszy głośności używaj wskaźnika głośności Dynamic Island.",
     "SettingDescTrayPinsInFlyoutOnly": "Przypięte aplikacje w tle są wyświetlane na górze menu aplikacji w tle zamiast na pasku zadań.",
@@ -8,6 +9,8 @@
     "SettingDescEnable3dAltTab": "Alt+Tab wyświetla okna w karuzeli 3D. Zwolnij Alt, aby przełączyć okno.",
     "SettingsAltTabStyle": "Styl przełącznika okien",
     "SettingDescAltTabStyle": "Wybierz układ i animację przełącznika okien Alt+Tab.",
+    "SettingsAltTabScope": "Ekrany przełącznika okien",
+    "SettingDescAltTabScope": "Wybierz, czy Alt+Tab ma wyświetlać okna ze wszystkich ekranów, czy tylko z aktywnego ekranu.",
     "SettingsTitle": "Ustawienia OpenTaskbar",
     "ClockFormat24Hour": "24-godzinny (14:32)",
     "ClockShowSeconds": "Pokaż sekundy",
@@ -206,6 +209,8 @@
     "SettingDescWeatherPlace": "Wpisz dzielnicę lub osiedle, aby uzyskać dokładniejszą prognozę w dużym mieście."
   },
   "other": {
+    "AltTabScopeAllMonitors": "Wszystkie ekrany",
+    "AltTabScopeCurrentMonitor": "Tylko ten ekran",
     "StepperDecrease": "Zmniejsz",
     "StepperIncrease": "Zwiększ",
     "ClearSearch": "Wyczyść wyszukiwanie",

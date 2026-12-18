@@ -259,6 +259,11 @@ pub fn catalog(
                 "",
                 "alt+tab alt tab style layout switcher cover flow reflective deck overview grid icon strip radial wheel",
             ),
+            (
+                "SettingsAltTabScope",
+                "",
+                "alt+tab alt tab screens displays monitors all current active this screen",
+            ),
         ],
     );
     // Animations — magnification card (switch, dock growth, fisheye preset,
@@ -598,6 +603,11 @@ pub fn catalog(
             ),
             ("RecycleBin", "", "trash delete files"),
             ("WidgetShowDesktop", "", "show desktop button"),
+            (
+                "ShowDesktopAllMonitors",
+                "",
+                "show desktop all screens monitors this screen only",
+            ),
             (
                 "MiddleClickAction",
                 "",
