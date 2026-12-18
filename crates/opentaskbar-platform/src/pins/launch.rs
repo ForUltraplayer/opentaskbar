@@ -18,7 +18,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, GetLastError, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MonitorFromWindow,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -622,13 +623,33 @@ fn execute_shell_target(
                 let identity_misses = watch.identity_misses;
                 let foreground = watch.last_foreground;
                 let hwnd = watch.candidate.map_or(0, |(hwnd, _)| hwnd);
+                let mut watch = watch;
                 if result == "position-requested" {
                     let candidate = watch.candidate;
-                    let mut watch = watch;
                     watch.phase = LaunchWatchPhase::Placing;
                     LAUNCH_WINDOW_WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
                     result = verify_launch_placement(monitor, candidate);
-                    LAUNCH_WINDOW_WATCH.with(|slot| *slot.borrow_mut() = None);
+                    let placed = matches!(result, "placement-verified" | "already-on-target");
+                    if placed {
+                        // Main window is on its display: keep the hooks for a
+                        // bounded window so owned dialogs of it follow.
+                        LAUNCH_WINDOW_WATCH.with(|slot| {
+                            if let Some(watch) = slot.borrow_mut().as_mut() {
+                                watch.phase = LaunchWatchPhase::Following;
+                                watch.follow_deadline =
+                                    Some(std::time::Instant::now() + DIALOG_FOLLOW);
+                            }
+                        });
+                        pump_follow_window_events();
+                    }
+                    let followed = LAUNCH_WINDOW_WATCH.with(|slot| slot.borrow_mut().take());
+                    if placed && let Some(followed) = followed {
+                        log::info(format!(
+                            "Launch dialog follow: inspected={} moved={}",
+                            followed.followed.len(),
+                            followed.dialogs_moved
+                        ));
+                    }
                 }
                 log::info(format!(
                     "Launch monitor: result={result} hwnd={hwnd:#x} foreground={foreground:#x} events={events} identity_misses={identity_misses}"
@@ -744,7 +765,16 @@ enum LaunchWatchPhase {
     ExistingActivated,
     UserMoved,
     Placing,
+    /// Main window placed; bounded follow of newly shown owned dialogs.
+    Following,
 }
+
+/// How long after placing the main window owned dialogs are still followed,
+/// and how many of them are inspected/moved. A dialog opened much later is
+/// outside the launch gesture and is deliberately left alone.
+const DIALOG_FOLLOW: std::time::Duration = std::time::Duration::from_secs(10);
+const DIALOG_MAX_INSPECTED: usize = 16;
+const DIALOG_MAX_MOVED: u32 = 4;
 
 #[derive(Clone)]
 struct LaunchWindowWatch {
@@ -759,6 +789,9 @@ struct LaunchWindowWatch {
     events: u32,
     identity_misses: u32,
     last_foreground: usize,
+    follow_deadline: Option<std::time::Instant>,
+    followed: Vec<usize>,
+    dialogs_moved: u32,
 }
 
 fn window_matches_aumid(hwnd: usize, expected: &str) -> bool {
@@ -802,6 +835,19 @@ unsafe extern "system" fn launch_window_event(
             | EVENT_SYSTEM_FOREGROUND
             | EVENT_SYSTEM_MOVESIZESTART
     ) {
+        return;
+    }
+    // Once the main window is placed, keep watching for owned dialogs of it.
+    // They are handled separately: a dialog is usually, but not necessarily,
+    // the foreground window.
+    if event == EVENT_OBJECT_SHOW
+        && LAUNCH_WINDOW_WATCH.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|watch| watch.phase == LaunchWatchPhase::Following)
+        })
+    {
+        observe_followed_dialog(hwnd);
         return;
     }
     // Filter unrelated show/name events before querying process or Shell identity.
@@ -987,6 +1033,137 @@ fn observe_launch_window(watch: &mut LaunchWindowWatch, pid: u32, event: u32, hw
     }
 }
 
+/// Inspects one newly shown top-level window during the bounded follow phase.
+///
+/// Only windows related to the placed main window (owner or root owner) or
+/// belonging to the same process are even logged, and only an owned window of
+/// the main window that is still on another monitor is moved - once, centered
+/// on its owner's work area. Existing windows, unrelated processes, windows the
+/// user is moving and windows already on the owner's monitor are left alone.
+fn observe_followed_dialog(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOTOWNER, GW_OWNER, GetClassNameW, GetWindow,
+    };
+
+    let now = std::time::Instant::now();
+    let Some((main, main_pid)) = LAUNCH_WINDOW_WATCH.with(|slot| {
+        let slot = slot.borrow();
+        let watch = slot.as_ref()?;
+        if watch.phase != LaunchWatchPhase::Following
+            || watch.followed.len() >= DIALOG_MAX_INSPECTED
+            || watch.dialogs_moved >= DIALOG_MAX_MOVED
+            || watch.follow_deadline.is_none_or(|deadline| now > deadline)
+            || watch.followed.contains(&(hwnd as usize))
+            // A pre-existing window re-shown later must never be moved.
+            || watch.baseline.contains(&(hwnd as usize))
+        {
+            return None;
+        }
+        let (main, _) = watch.candidate?;
+        (main != hwnd as usize).then_some((main, watch.pid))
+    }) else {
+        return;
+    };
+    if hwnd.is_null()
+        // SAFETY: the hook supplied this HWND; every query below revalidates it.
+        || unsafe {
+            IsWindowVisible(hwnd) == 0
+                || IsIconic(hwnd) != 0
+                || GetAncestor(hwnd, GA_ROOT) != hwnd
+        }
+    {
+        return;
+    }
+    let mut pid = 0u32;
+    // SAFETY: HWND came from a live WinEvent callback.
+    unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    // SAFETY: same live HWND; owner queries do not take ownership.
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) } as usize;
+    // SAFETY: as above.
+    let root_owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) } as usize;
+    let related = owner == main || root_owner == main;
+    if !related && pid != main_pid {
+        return;
+    }
+    let mut class = [0u16; 64];
+    // SAFETY: bounded UTF-16 buffer and live HWND.
+    let class_len =
+        unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&class[..class_len.min(class.len())]);
+    let mut rect = RECT::default();
+    // SAFETY: live HWND, local out-param.
+    let has_rect = unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0;
+    // SAFETY: monitor queries tolerate a destroyed HWND.
+    let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let owner_monitor = unsafe { MonitorFromWindow(main as _, MONITOR_DEFAULTTONULL) };
+    let mut action = "observed";
+    if related && !owner_monitor.is_null() && current != owner_monitor && has_rect {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: live owner monitor and sized out-param.
+        if unsafe { GetMonitorInfoW(owner_monitor, &raw mut info) } != 0 {
+            let width = rect.right.saturating_sub(rect.left);
+            let height = rect.bottom.saturating_sub(rect.top);
+            let work_width = info.rcWork.right.saturating_sub(info.rcWork.left);
+            let work_height = info.rcWork.bottom.saturating_sub(info.rcWork.top);
+            let left = info.rcWork.left + work_width.saturating_sub(width).max(0) / 2;
+            let top = info.rcWork.top + work_height.saturating_sub(height).max(0) / 2;
+            let mut gui = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: the dialog belongs to a live thread; the move is
+            // asynchronous so a busy thread cannot block the launch worker.
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+            let moving = thread == 0
+                || unsafe { GetGUIThreadInfo(thread, &raw mut gui) } == 0
+                || gui.flags & GUI_INMOVESIZE != 0;
+            if moving {
+                action = "user-moving";
+            } else if width > 0
+                && height > 0
+                && unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        left,
+                        top,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    )
+                } != 0
+            {
+                action = "moved";
+            } else {
+                action = "move-failed";
+            }
+        }
+    }
+    log::info(format!(
+        "Launch dialog: hwnd={:#x} pid={pid} owner={owner:#x} root_owner={root_owner:#x} \
+         main={main:#x} class={class} rect=({},{},{},{}) monitor={:#x} owner_monitor={:#x} \
+         action={action}",
+        hwnd as usize,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        current as usize,
+        owner_monitor as usize
+    ));
+    LAUNCH_WINDOW_WATCH.with(|slot| {
+        if let Some(watch) = slot.borrow_mut().as_mut() {
+            watch.followed.push(hwnd as usize);
+            if action == "moved" {
+                watch.dialogs_moved = watch.dialogs_moved.saturating_add(1);
+            }
+        }
+    });
+}
+
 fn install_launch_window_events(
     identity: Option<LaunchWindowIdentity>,
     monitor: Option<crate::monitors::MonitorInfo>,
@@ -1070,6 +1247,9 @@ fn install_launch_window_events(
             events: 0,
             identity_misses: 0,
             last_foreground: 0,
+            follow_deadline: None,
+            followed: Vec::new(),
+            dialogs_moved: 0,
         });
     });
     Some(hooks)
@@ -1116,6 +1296,63 @@ fn pump_launch_window_events() {
             }
             if !pending() {
                 break;
+            }
+        }
+    }
+}
+
+/// Pumps messages for the bounded dialog-follow phase. The wait is event
+/// driven (100 ms slices only to observe the deadline), so an idle follow
+/// costs nothing while it waits for `EVENT_OBJECT_SHOW`.
+fn pump_follow_window_events() {
+    // A dialog can appear between the main-window placement and the start of
+    // this phase, so evaluate what is already up before waiting for new shows.
+    unsafe extern "system" fn visit(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        _data: isize,
+    ) -> i32 {
+        observe_followed_dialog(hwnd);
+        1
+    }
+    // SAFETY: synchronous enumeration; the callback only inspects HWNDs.
+    unsafe { EnumWindows(Some(visit), 0) };
+    let mut message = MSG::default();
+    loop {
+        let Some((deadline, main, inspected, moved)) = LAUNCH_WINDOW_WATCH.with(|slot| {
+            let slot = slot.borrow();
+            let watch = slot.as_ref()?;
+            if watch.phase != LaunchWatchPhase::Following {
+                return None;
+            }
+            Some((
+                watch.follow_deadline?,
+                watch.candidate?.0,
+                watch.followed.len(),
+                watch.dialogs_moved,
+            ))
+        }) else {
+            return;
+        };
+        if inspected >= DIALOG_MAX_INSPECTED
+            || moved >= DIALOG_MAX_MOVED
+            || std::time::Instant::now() >= deadline
+            // The main window is gone: nothing owns the dialogs any more.
+            || unsafe { IsWindow(main as _) } == 0
+        {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let wait_ms = remaining.as_millis().clamp(1, 100) as u32;
+        if unsafe { MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait_ms, QS_ALLINPUT) }
+            != WAIT_OBJECT_0
+        {
+            continue;
+        }
+        while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
+        {
+            unsafe {
+                TranslateMessage(&raw const message);
+                DispatchMessageW(&raw const message);
             }
         }
     }
