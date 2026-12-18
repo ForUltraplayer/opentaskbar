@@ -143,6 +143,8 @@ struct WidgetDragGhost {
     size: SIZE,
     /// Raw monitor scale of the current bitmap, before the user's Dock/Island scale.
     monitor_dpi: f32,
+    /// Raw scale whose repaint already failed; retried only on another monitor.
+    failed_dpi: Option<f32>,
     origin: POINT,
     monitor: usize,
     frame: Option<WidgetGhostFrame>,
@@ -184,6 +186,7 @@ impl WidgetDragGhost {
             image: None,
             size: SIZE { cx: 1, cy: 1 },
             monitor_dpi: 0.0,
+            failed_dpi: None,
             origin: POINT {
                 x: i32::MIN,
                 y: i32::MIN,
@@ -267,21 +270,31 @@ impl WidgetDragGhost {
                 && x > 0
             {
                 let raw = x as f32 / 96.0;
-                if (raw - self.monitor_dpi).abs() <= f32::EPSILON {
+                // Sub-pixel tolerance: the stored raw scale can differ from the
+                // monitor query by float rounding, but real DPI steps never do.
+                if (raw - self.monitor_dpi).abs() <= 0.01 {
                     self.monitor = monitor;
-                } else if let Some(engine) = engine
-                    && let Some(frame) = self.frame.as_ref()
-                {
-                    // Keep the user's Dock/Island scale: effective DPI is the
-                    // raw monitor scale times the source's user multiplier.
-                    let user_scale = frame.dpi / frame.raw_dpi.max(0.01);
-                    if self.render(engine, raw * user_scale) {
-                        self.monitor_dpi = raw;
+                } else if let Some(engine) = engine {
+                    if self.failed_dpi == Some(raw) {
+                        // Already failed for this monitor: keep the last good
+                        // bitmap instead of repainting on every pointer move.
                         self.monitor = monitor;
+                    } else if let Some(frame) = self.frame.as_ref() {
+                        // Keep the user's Dock/Island scale: effective DPI is
+                        // the raw monitor scale times the source multiplier.
+                        let user_scale = frame.dpi / frame.raw_dpi.max(0.01);
+                        if self.render(engine, raw * user_scale) {
+                            self.monitor_dpi = raw;
+                            self.failed_dpi = None;
+                            self.monitor = monitor;
+                        } else {
+                            self.failed_dpi = Some(raw);
+                            self.monitor = monitor;
+                        }
                     }
                 }
-                // Without an engine (release path) or after a failed repaint
-                // the monitor stays unmarked, so a later move retries.
+                // Without an engine (release path) the monitor stays unmarked,
+                // so a later move retries when an engine is available.
             } else {
                 self.monitor = monitor;
             }

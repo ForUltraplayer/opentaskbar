@@ -1167,7 +1167,9 @@ impl DynamicIslandWindow {
             content,
             size_dips,
             dpi: self.dpi(),
-            raw_dpi: (self.monitor.dpi_scale / self.scale.max(0.1)).max(0.1),
+            // `monitor.dpi_scale` is the raw scale here; `dpi()` already folds in
+            // the Island scale, so the ratio stays exactly that scale.
+            raw_dpi: self.monitor.dpi_scale.max(0.1),
             fit: 1.0,
             is_dark: self.is_dark,
             chrome: ChipChrome::Bare,
