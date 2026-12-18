@@ -930,6 +930,17 @@ pub fn run_degraded_reconcile_step() -> RetryDecision {
     degraded_step_decision(decision, reconciled)
 }
 
+/// Resets the degraded budget and starts the bounded reconciler for a fresh
+/// replacement failure: a previous episode may have exhausted the budget, and
+/// its remaining count must not make this retry inert.
+pub(crate) fn restart_degraded_reconcile(reason: &str) {
+    if !replacement_active() {
+        return;
+    }
+    runtime().degraded_attempts = 0;
+    start_degraded_reconcile(reason);
+}
+
 fn start_degraded_reconcile(reason: &str) {
     if !replacement_active() {
         return;

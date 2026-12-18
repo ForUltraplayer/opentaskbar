@@ -457,7 +457,16 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
         );
     }
     if !apply_appbar_height(dock_hwnd, auto_hide, desired_total_px, prev) {
-        teardown_replacement();
+        // Explorer can be busy or hung here (display wake, shell restart, or
+        // even our own queued AppBar work). Restoring on the first skipped
+        // call ended the replacement for good: nothing re-armed it later, so
+        // the native taskbar stayed visible next to the dock (issue #598).
+        // Keep the session armed and reuse the bounded degraded reconciler,
+        // which re-asserts state, registration and hiding with backoff.
+        opentaskbar_core::log::warn(
+            "Explorer did not answer the AppBar calls; keeping the taskbar replacement armed and retrying.",
+        );
+        session::restart_degraded_reconcile("BeginReplacement");
         return;
     }
     // Bounded startup settle: 40 attempts / 10 consecutive clean passes.
@@ -734,11 +743,10 @@ pub(crate) fn abort_replacement() {
     finish_replacement(false, false);
 }
 
-/// Intermediate in-process teardown (height-0 transition, failed
-/// `begin_replacement` rollback, failed height update): same restore and
-/// watchdog signalling as [`end_replacement`], but the shell hooks stay
-/// installed so a later `begin_replacement` resumes Explorer-restart
-/// reconcile without a process restart.
+/// Intermediate in-process teardown (height-0 transition, watchdog-arm
+/// failure): same restore and watchdog signalling as [`end_replacement`], but
+/// the shell hooks stay installed so a later `begin_replacement` resumes
+/// Explorer-restart reconcile without a process restart.
 fn teardown_replacement() {
     finish_replacement(true, false);
 }
@@ -1006,7 +1014,12 @@ pub fn update_appbar_height(dock_hwnd: usize, auto_hide: bool, desired_total_px:
             replacement_baseline(),
         )
     {
-        teardown_replacement();
+        // Same transient-Explorer case as begin_replacement: keep the session
+        // and let the bounded degraded reconciler retry the new geometry.
+        opentaskbar_core::log::warn(
+            "Explorer did not answer the AppBar height update; keeping the taskbar replacement armed and retrying.",
+        );
+        session::restart_degraded_reconcile("UpdateHeight");
     }
 }
 

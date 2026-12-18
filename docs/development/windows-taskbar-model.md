@@ -86,7 +86,7 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 | Windows mekanizması | Rust koddaki yeri | Davranış |
 | :--- | :--- | :--- |
 | Komut satırı modları | `crates/opentaskbar-app/src/lib.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`; tek örnek kilidi |
-| Görev çubuğu gizle/restore, AppBar | `crates/opentaskbar-shell/src/taskbar.rs`, `appbar.rs` | `SHAppBarMessage` state/reservation; geçerli recovery journal'ı yazılamazsa native taskbar değiştirilmez; state doğrulanmadan AppBar kaydı yok, başarısızlıkta journal'dan güvenli restore; dock yüksekliği `0` ise native taskbar'a dokunulmaz |
+| Görev çubuğu gizle/restore, AppBar | `crates/opentaskbar-shell/src/taskbar.rs`, `appbar.rs` | `SHAppBarMessage` state/reservation; geçerli recovery journal'ı yazılamazsa native taskbar değiştirilmez; state doğrulanmadan AppBar kaydı yok; geçici Explorer yanıtsızlığında oturum silahlı kalır ve sınırlı reconcile yeniden dener; dock yüksekliği `0` ise native taskbar'a dokunulmaz |
 | Kurtarma journal'ı | `crates/opentaskbar-shell/src/journal.rs` | `taskbar-state.txt`, yalnızca `ABS_AUTOHIDE \| ABS_ALWAYSONTOP` bitleri, bozuk/eski değer reddi, atomic `*.tmp` yazımı |
 | Flyout journal'ı | `crates/opentaskbar-shell/src/flyout_journal.rs`, `flyout_reposition.rs`, `flyout_writer.rs` | Start/Search/Control Center konumları, generation counter, HWND/PID doğrulaması, `native_flyout_reposition` tek anahtarı |
 | Watchdog (2. süreç) | `crates/opentaskbar-shell/src/watchdog.rs`, `tools/watchdog/watchdog.c`, `build.rs` | Yerleşik C PE, `--watchdog=<pid>:<token>`, 1 sn heartbeat, 4 sn × 3 kaçırma, clean-exit event'i, x64 `0x8664` / x86 `0x014C` |
