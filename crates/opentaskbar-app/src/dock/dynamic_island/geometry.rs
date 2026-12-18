@@ -2845,13 +2845,20 @@ pub(crate) fn island_system_detail_layout(
         }
         SystemCard::Stats(stats) => {
             let tile_h = 104.0;
-            if stats.metrics.len() > 1 {
-                system.tiles.push((l, y, mid - half_gap, y + tile_h));
-                system.tiles.push((mid + half_gap, y, r, y + tile_h));
-            } else {
+            if stats.metrics.len() == 1 {
                 system.tiles.push((l, y, r, y + tile_h));
+            } else {
+                for (index, _) in stats.metrics.iter().enumerate() {
+                    let top = y + (index / 2) as f32 * (tile_h + 8.0);
+                    let (left, right) = if index % 2 == 0 {
+                        (l, mid - half_gap)
+                    } else {
+                        (mid + half_gap, r)
+                    };
+                    system.tiles.push((left, top, right, top + tile_h));
+                }
             }
-            y += tile_h + 12.0;
+            y += stats.metrics.len().div_ceil(2).max(1) as f32 * (tile_h + 8.0) + 4.0;
             system.row_header = Some((l, y, r, y + 18.0));
             y += 24.0;
             let rows = match &stats.processes {

@@ -198,7 +198,8 @@ impl SystemCard {
                     ProcessList::Ready(rows) => rows.len().max(1),
                     ProcessList::Status(_) => 1,
                 };
-                232.0 + 26.0 * rows as f32
+                let extra_metric_rows = card.metrics.len().div_ceil(2).saturating_sub(1);
+                232.0 + 112.0 * extra_metric_rows as f32 + 26.0 * rows as f32
             }
             Self::Net(_) => 200.0,
             Self::Audio(_) => 214.0,
@@ -394,12 +395,15 @@ impl WidgetRuntime {
                 history: history(&self.stats.ram_history.as_vec()),
             });
         }
-        if gpu_metrics_visible(self.gpu_samples, self.gpu_misses) {
+        if settings.stats_meters & (16 | 32) != 0
+            && gpu_metrics_visible(self.gpu_samples, self.gpu_misses)
+        {
             metrics.push(StatsMetric {
                 label: loc::t("StatsGpuShort"),
                 value: format_percent(self.gpu_pct),
                 temperature: self
                     .gpu_temp_c
+                    .filter(|_| settings.stats_meters & 32 != 0)
                     .map(|c| telemetry::format_temperature(f64::from(c), weather_unit(settings))),
                 history: history(&self.stats.gpu_history.as_vec()),
             });
