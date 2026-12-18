@@ -1176,7 +1176,7 @@ pub struct DockState {
     pub(crate) icon_surfaces: HashMap<String, LoadedIconSurface>,
     pub(crate) next_icon_surface_gen: u64,
     pub(crate) icon_retries: HashMap<String, IconRetryState>,
-    pub(crate) fallback_surfaces: HashMap<String, IDCompositionSurface>,
+    pub(crate) fallback_surfaces: HashMap<String, (u64, IDCompositionSurface)>,
     pub(crate) in_flight_icons: HashSet<String>,
     pub(crate) pending_icons: IconBatchQueue,
     pub(crate) slot_visuals: Vec<SlotVisuals>,

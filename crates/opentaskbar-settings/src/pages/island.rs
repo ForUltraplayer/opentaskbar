@@ -445,7 +445,7 @@ impl SettingsView {
                                     enabled,
                                     ((di_scale - 0.80) / 0.55).clamp(0.0, 1.0),
                                     12,
-                                    loc::t_fmt("OpacityPercent", &[&di_scale_pct.to_string()]),
+                                    loc::t_fmt("Percent", &[&di_scale_pct.to_string()]),
                                     move |this, i, _, cx| {
                                         let next = (0.80 + (i as f32) * 0.05).clamp(0.80, 1.35);
                                         if (this.settings.dynamic_island_scale() - next).abs()

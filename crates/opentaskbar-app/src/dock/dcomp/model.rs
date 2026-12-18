@@ -75,9 +75,9 @@ impl ChipCardStyle {
     fn resolve_for(chrome: ChipChrome, orientation: ChipCardOrientation) -> Self {
         let themed = if design::theme::has_active_theme_customization() {
             let card = ThemedChipCard {
-                fill: custom_token_rgba(&["DockWidgetSurface", "WidgetCard"]),
-                hover: custom_token_rgba(&["WidgetCardHover", "SurfaceHover"]),
-                pressed: custom_token_rgba(&["WidgetCardPressed", "SurfacePressed"]),
+                fill: custom_surface_rgba(&["DockWidgetSurface", "WidgetCard"]),
+                hover: custom_surface_rgba(&["WidgetCardHover", "SurfaceHover"]),
+                pressed: custom_surface_rgba(&["WidgetCardPressed", "SurfacePressed"]),
                 stroke: custom_token_rgba(&["WidgetCardStroke"]),
                 radius: custom_token_radius(&["DockWidgetRadius"]),
             };
@@ -145,8 +145,20 @@ pub fn preview_chip_radius(height: f32) -> f32 {
 /// Alias groups resolve layer-first and skip transparent candidates: an editor
 /// override of a later alias beats a pack value of an earlier one, and an
 /// explicitly transparent winner does not block the next alias.
+///
+/// This is the ink/border policy ([`design::theme::visible_rgba`]): alpha 0
+/// cannot render as text or a stroke, so it counts as unset there.
 pub fn custom_token_rgba(keys: &[&str]) -> Option<design::tokens::Rgba> {
     design::theme::resolve_custom_token_alias_visible(keys)
+        .and_then(|value| design::theme::token_rgba(&value))
+}
+
+/// Surface-role override colour: an explicitly transparent brush is meaningful
+/// (it hides that layer), so it is kept as `Some(Rgba { a: 0, .. })` instead of
+/// being treated as unset. Mirrors the surface half of
+/// [`design::theme::token_rgba`]'s transparency policy.
+pub fn custom_surface_rgba(keys: &[&str]) -> Option<design::tokens::Rgba> {
+    design::theme::resolve_custom_token_alias(keys)
         .and_then(|value| design::theme::token_rgba(&value))
 }
 

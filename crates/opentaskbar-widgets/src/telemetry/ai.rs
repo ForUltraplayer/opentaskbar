@@ -2660,7 +2660,7 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     }
 
     let pct = (detail.used * 100.0).round() as u32;
-    let pct_str = loc::t_fmt("OpacityPercent", &[&pct.to_string()]);
+    let pct_str = loc::t_fmt("Percent", &[&pct.to_string()]);
     let mut parts = vec![loc::t("AiUsageAccountConnected")];
     if let Some(plan) = detail.plan.as_deref().filter(|p| !p.is_empty()) {
         parts.push(plan.to_owned());

@@ -192,7 +192,7 @@ fn prayer_detail(
         detail.day = loc::t(if moment.next_day_index == 0 {
             "Today"
         } else {
-            "WeatherTomorrow"
+            "PrayerTomorrow"
         });
         detail.next_row = Some(moment.next.index());
         detail.current_row = moment.current_row_index;

@@ -831,16 +831,45 @@ impl DcompEngine {
         })
     }
 
+    /// Fallback app tile: the first letter of the label on a themed neutral tile.
+    ///
+    /// `palette` is the active palette, so theme packs, editor overrides and the
+    /// Windows accent reach the tile instead of a fixed slate identity.
     pub fn create_fallback_tile_surface(
         &self,
         letter: &str,
         size_px: u32,
+        palette: &design::Palette,
     ) -> Result<IDCompositionSurface> {
         let wide: Vec<u16> = letter.encode_utf16().collect();
         self.draw_surface(size_px, size_px, |dc, w, h| unsafe {
-            let bg = dc.CreateSolidColorBrush(&color_rgba(0x33, 0x41, 0x55, 0.85), None)?;
-            let bd = dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.18), None)?;
-            let fg = dc.CreateSolidColorBrush(&color_rgba(0xf8, 0xfa, 0xfc, 1.0), None)?;
+            let bg = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.elevated.0,
+                    palette.elevated.1,
+                    palette.elevated.2,
+                    0.95,
+                ),
+                None,
+            )?;
+            let bd = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.border_rgb.0,
+                    palette.border_rgb.1,
+                    palette.border_rgb.2,
+                    0.9,
+                ),
+                None,
+            )?;
+            let fg = dc.CreateSolidColorBrush(
+                &color_rgba(
+                    palette.text_primary.0,
+                    palette.text_primary.1,
+                    palette.text_primary.2,
+                    1.0,
+                ),
+                None,
+            )?;
             let rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 1.0,

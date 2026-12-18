@@ -1536,7 +1536,7 @@ impl SettingsView {
                     has_dock,
                     (scale_pct - scale_min) as f32 / (scale_steps - 1) as f32,
                     scale_steps,
-                    loc::t_fmt("OpacityPercent", &[&scale_pct.to_string()]),
+                    loc::t_fmt("Percent", &[&scale_pct.to_string()]),
                     move |this, i, _, cx| {
                         let next = f64::from(scale_min + i as i32) / 100.0;
                         if (this.settings.display_dock_scale(&slider_device) - next).abs() > 0.001 {
@@ -1667,10 +1667,7 @@ impl SettingsView {
                 .gap(px(8.0))
                 .child(badge(
                     t,
-                    loc::t_fmt(
-                        "OpacityPercent",
-                        &[&format!("{:.0}", sel_dock_ratio * 100.0)],
-                    ),
+                    loc::t_fmt("Percent", &[&format!("{:.0}", sel_dock_ratio * 100.0)]),
                     false,
                 ))
                 .child(dock_segmented)
@@ -1895,7 +1892,7 @@ impl SettingsView {
                 .gap(px(8.0))
                 .child(badge(
                     t,
-                    loc::t_fmt("OpacityPercent", &[&format!("{:.0}", sel_ratio * 100.0)]),
+                    loc::t_fmt("Percent", &[&format!("{:.0}", sel_ratio * 100.0)]),
                     false,
                 ))
                 .child(segmented)

@@ -501,7 +501,7 @@ impl SettingsView {
                             t,
                             ((self.settings.glass_saturation.clamp(0.8, 2.0) as f32) - 0.8) / 1.2,
                             31,
-                            loc::t_fmt("OpacityPercent", &[&sat_pct.to_string()]),
+                            loc::t_fmt("Percent", &[&sat_pct.to_string()]),
                             |this, i, win, cx| {
                                 let next = (0.80 + (i as f64) * 0.04).clamp(0.80, 2.0);
                                 if (this.settings.glass_saturation - next).abs() > 0.001 {
@@ -526,7 +526,7 @@ impl SettingsView {
                             t,
                             self.settings.glass_edge_glow.clamp(0.0, 1.0) as f32,
                             26,
-                            loc::t_fmt("OpacityPercent", &[&edge_pct.to_string()]),
+                            loc::t_fmt("Percent", &[&edge_pct.to_string()]),
                             |this, i, win, cx| {
                                 let next = ((i as f64) * 0.04).clamp(0.0, 1.0);
                                 if (this.settings.glass_edge_glow - next).abs() > 0.001 {
@@ -550,7 +550,7 @@ impl SettingsView {
                             t,
                             self.settings.glass_readability.clamp(0.0, 1.0) as f32,
                             21,
-                            loc::t_fmt("OpacityPercent", &[&readability_pct.to_string()]),
+                            loc::t_fmt("Percent", &[&readability_pct.to_string()]),
                             |this, i, win, cx| {
                                 let next = ((i as f64) * 0.05).clamp(0.0, 1.0);
                                 if (this.settings.glass_readability - next).abs() > 0.001 {
@@ -596,7 +596,7 @@ impl SettingsView {
                             t,
                             self.settings.glass_noise.clamp(0.0, 1.0) as f32,
                             21,
-                            loc::t_fmt("OpacityPercent", &[&noise_pct.to_string()]),
+                            loc::t_fmt("Percent", &[&noise_pct.to_string()]),
                             |this, i, win, cx| {
                                 let next = (i as f64 * 0.05).clamp(0.0, 1.0);
                                 if (this.settings.glass_noise - next).abs() > 0.001 {
@@ -1283,10 +1283,10 @@ impl SettingsView {
                         format!(
                             "{} · {}",
                             loc::t("WirelessBatteryAlertOff"),
-                            loc::t_fmt("OpacityPercent", &["0"])
+                            loc::t_fmt("Percent", &["0"])
                         )
                     } else {
-                        loc::t_fmt("OpacityPercent", &[&value.to_string()])
+                        loc::t_fmt("Percent", &[&value.to_string()])
                     };
                     (label, value)
                 })

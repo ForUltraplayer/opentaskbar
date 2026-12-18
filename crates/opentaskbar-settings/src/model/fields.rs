@@ -4,7 +4,7 @@
 use crate::components::hold_stepper;
 use crate::components::{FocusPolicy, apply_focus_ring};
 use crate::*;
-use opentaskbar_ui::text_input::{TextInput, blinking_caret};
+use opentaskbar_ui::text_input::{TextInput, selected_text_line};
 
 /// Handler for a [`BoolSwitchBinding::Custom`] toggle; receives the window like the
 /// old `cx.listener` closures did.
@@ -557,9 +557,6 @@ impl SettingsView {
         let readout = if enabled
             && let Some(edit) = self.stepper_edit.as_ref().filter(|edit| edit.id == id)
         {
-            let edit_value = edit.value.clone();
-            let edit_suffix = edit.suffix.clone();
-            let selected = edit.selection.start != edit.selection.end;
             let focus = self.stepper_edit_focus.clone();
             let key_entity = cx.entity().downgrade();
             let input = apply_focus_ring(
@@ -600,17 +597,16 @@ impl SettingsView {
                     _ => {}
                 });
             })
-            .child(
-                div()
-                    .bg(rgba(if selected { t.accent_soft } else { 0 }))
-                    .child(edit_value),
-            )
-            .child(blinking_caret(
+            .child(selected_text_line(
                 SharedString::from(format!("{id}-value-caret")),
+                &edit.value,
+                edit.selection.clone(),
+                true,
+                fonts::scaled_size(11.5),
                 t.text_primary,
-                !selected,
+                t.accent_soft,
             ))
-            .child(edit_suffix);
+            .child(edit.suffix.clone());
             TextInput::new(input, focus, cx.entity()).into_any_element()
         } else {
             let display_value = SharedString::from(format!("{value}{suffix}"));
@@ -971,6 +967,8 @@ impl SettingsView {
         ));
         self.brush_modal_offset = (0.0, 0.0);
         self.brush_drag_origin = None;
+        let hex_len = self.brush_hex.encode_utf16().count();
+        self.brush_hex_selection = hex_len..hex_len;
         self.brush_picker_open = true;
         cx.notify();
     }

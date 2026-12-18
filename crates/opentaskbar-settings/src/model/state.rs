@@ -546,6 +546,7 @@ impl SettingsView {
                 .stops,
             brush_selected_stop: 0,
             brush_hex: brush_color.hex(),
+            brush_hex_selection: 0..0,
             spatial_glass,
             last_glass_hwnd_state: initial_glass_hwnd_state,
             ai_status: loc::t(if cursor_auth::has_session() {
@@ -1156,51 +1157,67 @@ impl SettingsView {
         key: &str,
         extend: bool,
     ) {
-        use opentaskbar_ui::text_input as edit;
         let (text, selection) = self.text_field_ref(field);
-        let (sel_start, sel_end) = (
-            selection.start.min(selection.end),
-            selection.start.max(selection.end),
-        );
-        let start = edit::byte_index_for_utf16(text, sel_start);
-        let end = edit::byte_index_for_utf16(text, sel_end).max(start);
-        let len = text.encode_utf16().count();
-        let next = if extend {
-            // Anchor the opposite edge and move the edge the key points at:
-            // repeated Shift+Left/Right keeps growing instead of collapsing
-            // onto the anchor after the first step.
-            match key {
-                "left" => {
-                    let active =
-                        edit::utf16_index_for_byte(text, edit::prev_grapheme_boundary(text, start));
-                    active..sel_end
-                }
-                "right" => {
-                    let active =
-                        edit::utf16_index_for_byte(text, edit::next_grapheme_boundary(text, end));
-                    sel_start..active
-                }
-                "home" => 0..sel_end,
-                "end" => sel_start..len,
-                _ => return,
-            }
-        } else {
-            let caret = match key {
-                "left" if start != end => sel_start,
-                "left" => {
-                    edit::utf16_index_for_byte(text, edit::prev_grapheme_boundary(text, start))
-                }
-                "right" if start != end => sel_end,
-                "right" => {
-                    edit::utf16_index_for_byte(text, edit::next_grapheme_boundary(text, end))
-                }
-                "home" => 0,
-                "end" => len,
-                _ => return,
-            };
-            caret..caret
-        };
+        let next = opentaskbar_ui::text_input::moved_selection(text, selection, key, extend);
         self.set_text_field_selection(field, next);
+    }
+
+    /// Editing keys for the brush picker HEX field: caret/selection movement,
+    /// clipboard shortcuts and grapheme-safe edits through the shared text
+    /// primitives. Returns whether the key was consumed; the caller re-parses
+    /// the buffer because this field is not part of [`ActiveTextField`].
+    pub(crate) fn handle_brush_hex_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use opentaskbar_ui::text_input as edit;
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mut buffer = self.brush_hex.clone();
+        let mut selection = edit::clamp_selection(&buffer, self.brush_hex_selection.clone());
+        if keystroke.modifiers.control {
+            match key {
+                "a" => selection = 0..buffer.encode_utf16().count(),
+                "c" => {
+                    let range = edit::byte_range_for_utf16(&buffer, selection.clone());
+                    if !range.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            buffer[range].to_owned(),
+                        ));
+                    }
+                }
+                "x" => {
+                    let range = edit::byte_range_for_utf16(&buffer, selection.clone());
+                    if !range.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            buffer[range.clone()].to_owned(),
+                        ));
+                        edit::replace_selection(&mut buffer, &mut selection, "");
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        edit::replace_selection(&mut buffer, &mut selection, &text);
+                    }
+                }
+                _ => return false,
+            }
+        } else if matches!(key, "left" | "right" | "home" | "end") {
+            selection = edit::moved_selection(&buffer, selection, key, keystroke.modifiers.shift);
+        } else if !edit::apply_keystroke_at(&mut buffer, &mut selection, keystroke, false) {
+            return false;
+        }
+        let changed = buffer != self.brush_hex;
+        self.brush_hex = buffer;
+        self.brush_hex_selection = selection;
+        if changed && let Some(color) = opentaskbar_design::tokens::Rgba::from_hex(&self.brush_hex)
+        {
+            self.apply_typed_brush_hex(color, cx);
+            return true;
+        }
+        cx.notify();
+        true
     }
 
     /// Shared keyboard handling for every in-app text field: clipboard

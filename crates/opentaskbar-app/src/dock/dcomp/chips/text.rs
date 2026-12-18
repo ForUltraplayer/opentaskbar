@@ -35,6 +35,19 @@ impl ChipBorder {
     }
 }
 
+/// Alpha of a themed material brush in the Solid/Frosted chip branches.
+///
+/// Those branches paint the material itself, so a partial authored alpha is an
+/// overlay weight (built-in theme packs author `WidgetCard` as `0x18`-`0x42`
+/// tints), not a surface opacity: multiplying it into the stock material alpha
+/// would make every themed chip nearly invisible. Only an explicit transparent
+/// brush (alpha 0) is honoured, matching the surface transparency policy.
+/// Composing partial authored alpha with the optical material alpha is still an
+/// open policy decision that needs visual verification.
+fn material_alpha(stock: f32, authored: u8) -> f32 {
+    if authored == 0 { 0.0 } else { stock }
+}
+
 fn frosted_pill_colors(is_dark: bool, interaction: WidgetInteraction) -> (ChipColor, ChipColor) {
     let hover = interaction != WidgetInteraction::Idle;
     if is_dark {
@@ -169,11 +182,11 @@ pub unsafe fn draw_chip_card(
     if style.chrome == ChipChrome::FrostedPill && !solid_surface {
         let ((r, g, b, a), (rr, rg, rb, ra)) = frosted_pill_colors(is_dark, interaction);
         // A theme's widget card brush replaces the fixed light/dark frosted
-        // colours; the stock hover-aware alpha keeps interaction feedback.
-        let (r, g, b) = style
-            .themed
-            .and_then(|theme| theme.fill)
-            .map_or((r, g, b), |color| (color.r, color.g, color.b));
+        // colours; the rim keeps its stock optical alpha because it is
+        // decoration, not a surface.
+        let themed_fill = style.themed.and_then(|theme| theme.fill);
+        let (r, g, b) = themed_fill.map_or((r, g, b), |color| (color.r, color.g, color.b));
+        let a = themed_fill.map_or(a, |color| material_alpha(a, color.a));
         let (rr, rg, rb) = style
             .themed
             .and_then(|theme| theme.stroke)
@@ -240,19 +253,19 @@ pub unsafe fn draw_chip_card(
         } else {
             style.surface.opacity as f32
         };
-        let (r, g, b) = if true_black {
-            (0, 0, 0)
+        let (r, g, b, fill_alpha) = if true_black {
+            (0, 0, 0, 1.0)
         } else if let Some(fill) = style.themed.and_then(|theme| theme.fill) {
             // Solid shells honour the widget card brush instead of a fixed
-            // light/dark neutral.
-            (fill.r, fill.g, fill.b)
+            // light/dark neutral; see `material_alpha` for the alpha policy.
+            (fill.r, fill.g, fill.b, material_alpha(alpha, fill.a))
         } else if is_dark {
-            (24, 24, 27)
+            (24, 24, 27, alpha)
         } else {
-            (255, 255, 255)
+            (255, 255, 255, alpha)
         };
         unsafe {
-            let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
+            let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, fill_alpha), None)?;
             let radius = style.radius(height_dips);
             dc.FillRoundedRectangle(&rounded(radius, 0.0), &brush);
             if border.enabled() {
@@ -342,10 +355,13 @@ pub unsafe fn draw_chip_card(
                     || color_rgba(ink, ink, ink, if is_dark { 0.10 } else { 0.07 }),
                     |c| solid(c, 1.0),
                 )),
-                WidgetInteraction::Pressed(_) => Some(theme.pressed.or(theme.hover).map_or_else(
-                    || color_rgba(ink, ink, ink, if is_dark { 0.16 } else { 0.12 }),
-                    |c| solid(c, if theme.pressed.is_some() { 1.0 } else { 1.4 }),
-                )),
+                WidgetInteraction::Pressed(_) => Some(match theme.pressed {
+                    Some(c) => solid(c, 1.0),
+                    None => theme.hover.map_or_else(
+                        || color_rgba(ink, ink, ink, if is_dark { 0.16 } else { 0.12 }),
+                        |c| solid(design::theme::pressed_from_hover(c), 1.0),
+                    ),
+                }),
             };
             if let Some(color) = overlay {
                 let brush = dc.CreateSolidColorBrush(&color, None)?;

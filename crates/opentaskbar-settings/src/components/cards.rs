@@ -242,33 +242,6 @@ pub fn build_setting_row_with_icon(
     }
 }
 
-/// Pointer/activation containment for a control that was already built before
-/// its row's disabled state was known (legacy callers that cannot rebuild the
-/// control in a disabled state).
-///
-/// Tab, Shift-Tab and Escape always pass through: a disabled row must never trap
-/// keyboard focus or block dismissing the enclosing overlay. New call sites use
-/// [`disabled_hint_with_state`] instead, which rebuilds the control as a real
-/// disabled control and needs no shield at all.
-fn contained(element: impl IntoElement) -> Div {
-    let navigation_key = |key: &str| matches!(key, "tab" | "escape");
-    div()
-        .w_full()
-        .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
-        .capture_any_mouse_up(|_, _, cx| cx.stop_propagation())
-        .capture_key_down(move |event, _, cx| {
-            if !navigation_key(event.keystroke.key.as_str()) {
-                cx.stop_propagation();
-            }
-        })
-        .capture_key_up(move |event, _, cx| {
-            if !navigation_key(event.keystroke.key.as_str()) {
-                cx.stop_propagation();
-            }
-        })
-        .child(element)
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DisabledReasons(Vec<SharedString>);
 
@@ -306,39 +279,6 @@ impl From<String> for DisabledReasons {
 /// shows on hover; keyboard focus renders the reasons inline, and Escape
 /// returns focus to the settings view.
 ///
-/// This legacy entry point receives an already-built control, so it cannot
-/// rebuild it as a real disabled control: while the row is disabled it keeps
-/// pointer/activation containment. Prefer [`disabled_hint_with_state`], which
-/// builds the control with the row's enabled flag.
-pub fn disabled_hint(
-    id: SharedString,
-    theme: &UiTheme,
-    disabled: bool,
-    reasons: impl Into<DisabledReasons>,
-    element: impl IntoElement,
-    hint_state: crate::DisabledHintState<'_>,
-    cx: &mut Context<crate::SettingsView>,
-) -> Div {
-    let element = element.into_any_element();
-    let control = if disabled {
-        contained(element).into_any_element()
-    } else {
-        element
-    };
-    disabled_hint_shell(
-        id,
-        theme,
-        disabled,
-        reasons.into(),
-        control,
-        true,
-        hint_state,
-        cx,
-    )
-}
-
-/// [`disabled_hint`] whose control is rebuilt from the row's enabled flag.
-///
 /// `build` runs once, with `enabled == !disabled`, and must construct every
 /// interactive child in the matching state (PlainUI `.disabled(!enabled)` and no
 /// focus handle/tab stop while disabled). Real disabled controls already carry
@@ -356,37 +296,22 @@ pub fn disabled_hint_with_state(
     cx: &mut Context<crate::SettingsView>,
 ) -> Div {
     let control = build(!disabled, cx);
-    disabled_hint_shell(
-        id,
-        theme,
-        disabled,
-        reasons.into(),
-        control,
-        false,
-        hint_state,
-        cx,
-    )
+    disabled_hint_shell(id, theme, disabled, reasons.into(), control, hint_state, cx)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn disabled_hint_shell(
     id: SharedString,
     theme: &UiTheme,
     disabled: bool,
     reasons: DisabledReasons,
     element: AnyElement,
-    dim_control: bool,
     hint_state: crate::DisabledHintState<'_>,
     cx: &mut Context<crate::SettingsView>,
 ) -> Div {
     if !disabled {
         return div().w_full().child(element);
     }
-    let mut dimmed = div().flex_1().min_w_0();
-    if dim_control {
-        dimmed = dimmed.opacity(DISABLED_OPACITY);
-    }
-    let dimmed = dimmed.child(element);
+    let dimmed = div().flex_1().min_w_0().child(element);
     if reasons.0.is_empty() {
         return div().w_full().min_w_0().child(dimmed);
     }

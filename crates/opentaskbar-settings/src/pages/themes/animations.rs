@@ -114,7 +114,7 @@ pub fn range_slider_position(value: i32, (min, max): (i32, i32), step: i32) -> (
 }
 
 fn percent_label(value: i32) -> String {
-    loc::t_fmt("OpacityPercent", &[&value.to_string()])
+    loc::t_fmt("Percent", &[&value.to_string()])
 }
 
 fn millis_label(value: i32) -> String {

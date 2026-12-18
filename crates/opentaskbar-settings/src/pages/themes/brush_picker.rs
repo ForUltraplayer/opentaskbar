@@ -258,6 +258,7 @@ impl SettingsView {
     pub(crate) fn render_brush_picker_overlay(
         &self,
         t: &UiTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.brush_picker_open {
@@ -794,7 +795,44 @@ impl SettingsView {
         modal = modal.child(sv_field).child(bars);
 
         // Editable HEX box + Opacity % readout
-        let hex_focus = self.brush_hex_focus.clone();
+        let hex_focused = self.brush_hex_focus.is_focused(window);
+        let (hex_before, hex_selected, hex_after) = opentaskbar_ui::text_input::selection_slices(
+            &self.brush_hex,
+            self.brush_hex_selection.clone(),
+        );
+        let hex_span = |content: &str| {
+            div()
+                .whitespace_nowrap()
+                .text_size(px(12.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgba(t.text_primary))
+                .child(content.to_owned())
+        };
+        let mut hex_line = div()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(hex_span(hex_before));
+        if hex_selected.is_empty() {
+            if hex_focused {
+                hex_line = hex_line.child(opentaskbar_ui::text_input::blinking_caret(
+                    "figma-hex-caret",
+                    t.text_primary,
+                    true,
+                ));
+            }
+        } else {
+            hex_line = hex_line
+                .child(hex_span(hex_selected).bg(rgba(t.accent_soft)))
+                .when(hex_focused, |line| {
+                    line.child(opentaskbar_ui::text_input::blinking_caret(
+                        "figma-hex-caret",
+                        t.text_primary,
+                        true,
+                    ))
+                });
+        }
+        hex_line = hex_line.child(hex_span(hex_after));
         modal = modal.child(
             div()
                 .w_full()
@@ -822,24 +860,21 @@ impl SettingsView {
                         t,
                         FocusPolicy::Always,
                     )
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        hex_focus.focus(window, cx);
-                    })
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        let mut buffer = this.brush_hex.clone();
-                        if apply_keystroke_event(&mut buffer, &event.keystroke, false) {
-                            this.brush_hex = buffer;
-                            // The readout uses the project's `#AARRGGBB` format,
-                            // so it must be parsed with the same rules (PlainUI's
-                            // parser expects CSS `#RRGGBBAA`).
-                            if let Some(color) =
-                                opentaskbar_design::tokens::Rgba::from_hex(&this.brush_hex)
-                            {
-                                this.apply_typed_brush_hex(color, cx);
-                            } else {
-                                cx.notify();
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            if !this.brush_hex_focus.is_focused(window) {
+                                let len = this.brush_hex.encode_utf16().count();
+                                this.brush_hex_selection = len..len;
                             }
+                            this.brush_hex_focus.focus(window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if this.handle_brush_hex_key_down(event, cx) {
+                            cx.stop_propagation();
                         }
                     }))
                     .child(
@@ -848,13 +883,7 @@ impl SettingsView {
                             .text_color(rgba(t.text_secondary))
                             .child(loc::t("ColorHEX")),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgba(t.text_primary))
-                            .child(self.brush_hex.clone()),
-                    ),
+                    .child(hex_line),
                 )
                 .child(
                     div()

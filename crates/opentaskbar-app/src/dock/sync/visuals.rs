@@ -1239,14 +1239,24 @@ impl DockState {
             .unwrap_or('?')
             .to_uppercase()
             .to_string();
-        if let Some(existing) = self.fallback_surfaces.get(&ch) {
+        // Theme-aware tile: the cached surface is only valid for the theme
+        // generation it was painted with, and one entry per letter stays bounded.
+        let generation = design::theme::ThemeManager::generation();
+        if let Some((cached_generation, existing)) = self.fallback_surfaces.get(&ch)
+            && *cached_generation == generation
+        {
             return Some(existing.clone());
         }
         let created = self
             .dcomp
-            .create_fallback_tile_surface(&ch, icon_cache::ICON_PX)
+            .create_fallback_tile_surface(
+                &ch,
+                icon_cache::ICON_PX,
+                &design::active_palette(self.is_dark),
+            )
             .ok()?;
-        self.fallback_surfaces.insert(ch, created.clone());
+        self.fallback_surfaces
+            .insert(ch, (generation, created.clone()));
         Some(created)
     }
 }

@@ -501,7 +501,7 @@ impl ThemeSnapshot {
             )
             // No authored pressed brush: derive it from the authored hover so a
             // hover-only theme keeps a visible press state.
-            .or_else(|| authored_hover.map(|hover| hover.scaled_alpha(1.5)))
+            .or_else(|| authored_hover.map(|hover| hover.scaled_alpha(PRESSED_HOVER_ALPHA_SCALE)))
             .or_else(|| self.resolve_alias_in(&[&self.windows], &["WidgetCardPressed"]))
             .unwrap_or_else(|| self.brush("WidgetCardPressed"));
         let scale = if matches!(
@@ -748,6 +748,23 @@ fn transparent() -> TokenValue {
 /// Clamps an opacity into `0.0..=1.0`; non-finite values mean "no surface".
 pub fn clamp_opacity(opacity: f64) -> f64 {
     super::tokens::clamp_opacity(opacity)
+}
+
+/// Alpha multiplier used to derive a pressed overlay from an authored hover
+/// colour when no pressed token exists.
+///
+/// This is the single pressed-derivation rule for every renderer: a press is
+/// half again as strong as hover (`1.5x`, clamped to full alpha). Surface
+/// materials and chip-card overlays both use it, so an authored hover-only
+/// theme gets the same press depth everywhere.
+pub const PRESSED_HOVER_ALPHA_SCALE: f64 = 1.5;
+
+/// Derives the pressed overlay from an authored hover colour.
+///
+/// Renderers with no authored pressed token must call this instead of keeping
+/// their own multiplier, so the press state stays one documented policy.
+pub fn pressed_from_hover(hover: Rgba) -> Rgba {
+    hover.scaled_alpha(PRESSED_HOVER_ALPHA_SCALE)
 }
 
 /// Representative colour carried by a token value: a solid/colour value

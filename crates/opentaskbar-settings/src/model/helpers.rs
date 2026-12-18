@@ -1249,6 +1249,8 @@ pub struct SettingsView {
     pub brush_stops: Vec<opentaskbar_design::tokens::Rgba>,
     pub brush_selected_stop: usize,
     pub brush_hex: String,
+    /// UTF-16 caret/selection of the HEX field, edited by the shared text primitives.
+    pub brush_hex_selection: Range<usize>,
     /// Clear Crystal optical glass host (`topmost = false`) underneath GPUI's DComp swapchain.
     pub spatial_glass: Option<SpatialGlassHost>,
     pub last_glass_hwnd_state: Option<(bool, bool, bool)>,

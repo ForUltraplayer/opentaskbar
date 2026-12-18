@@ -81,7 +81,11 @@ fn icon(
     if let Some(raw) = cached {
         engine.create_scaled_icon_surface(&raw, px, px)
     } else {
-        engine.create_fallback_tile_surface(&window.title.chars().take(1).collect::<String>(), px)
+        engine.create_fallback_tile_surface(
+            &window.title.chars().take(1).collect::<String>(),
+            px,
+            palette,
+        )
     }
 }
 

@@ -684,7 +684,7 @@ impl SettingsView {
                         ),
                         SettingRowLayout::Inline,
                     ),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-0"),
                         t,
                         !adaptive_on,
@@ -692,35 +692,39 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("MediaAdaptiveBackground")],
                         ),
-                        self.setting_row(
-                            Some("MediaAnimatedGradient"),
-                            t,
-                            Some("\u{E945}"),
-                            loc::t("MediaAnimatedGradient"),
-                            Some(loc::t("MediaAnimatedGradientDescription").into()),
-                            self.bool_switch(
-                                "sw-media-animated-gradient",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaAnimatedGradient"),
                                 t,
-                                BoolSwitchBinding::Custom {
-                                    checked: animated_on,
-                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
-                                        if !this.settings.media_adaptive_background_enabled() {
-                                            return;
-                                        }
-                                        let next = !this.settings.media_animated_gradient_enabled();
-                                        this.settings.set_media_animated_gradient_enabled(next);
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E945}"),
+                                loc::t("MediaAnimatedGradient"),
+                                Some(loc::t("MediaAnimatedGradientDescription").into()),
+                                self.bool_switch_with_state(
+                                    "sw-media-animated-gradient",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Custom {
+                                        checked: animated_on,
+                                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                            if !this.settings.media_adaptive_background_enabled() {
+                                                return;
+                                            }
+                                            let next =
+                                                !this.settings.media_animated_gradient_enabled();
+                                            this.settings.set_media_animated_gradient_enabled(next);
+                                            this.auto_save(cx);
+                                        }),
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-1"),
                         t,
                         !adaptive_on || !animated_on,
@@ -742,40 +746,45 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.setting_row(
-                            Some("MediaAnimationSpeed"),
-                            t,
-                            Some("\u{EC4A}"),
-                            loc::t("MediaAnimationSpeed"),
-                            Some(loc::t("MediaAnimationSpeedDescription").into()),
-                            self.setting_slider(
-                                "sl-media-anim-speed",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaAnimationSpeed"),
                                 t,
-                                speed_ratio,
-                                12,
-                                speed_label,
-                                |this, i, _, cx| {
-                                    if !this.settings.media_adaptive_background_enabled()
-                                        || !this.settings.media_animated_gradient_enabled()
-                                    {
-                                        return;
-                                    }
-                                    let next = DockSettings::MEDIA_ANIMATION_SPEED_MIN
-                                        + (i as f64) * DockSettings::MEDIA_ANIMATION_SPEED_STEP;
-                                    if (this.settings.media_animation_speed() - next).abs() > 1e-4 {
-                                        this.settings.set_media_animation_speed(next);
-                                        this.auto_save(cx);
-                                    }
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{EC4A}"),
+                                loc::t("MediaAnimationSpeed"),
+                                Some(loc::t("MediaAnimationSpeedDescription").into()),
+                                self.setting_slider_with_state(
+                                    "sl-media-anim-speed",
+                                    t,
+                                    enabled,
+                                    speed_ratio,
+                                    12,
+                                    speed_label,
+                                    |this, i, _, cx| {
+                                        if !this.settings.media_adaptive_background_enabled()
+                                            || !this.settings.media_animated_gradient_enabled()
+                                        {
+                                            return;
+                                        }
+                                        let next = DockSettings::MEDIA_ANIMATION_SPEED_MIN
+                                            + (i as f64) * DockSettings::MEDIA_ANIMATION_SPEED_STEP;
+                                        if (this.settings.media_animation_speed() - next).abs()
+                                            > 1e-4
+                                        {
+                                            this.settings.set_media_animation_speed(next);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-2"),
                         t,
                         !adaptive_on,
@@ -783,38 +792,41 @@ impl SettingsView {
                             "DisabledReasonEnableAbove",
                             &[&loc::t("MediaAdaptiveBackground")],
                         ),
-                        self.setting_row(
-                            Some("MediaColorIntensity"),
-                            t,
-                            Some("\u{E7B3}"),
-                            loc::t("MediaColorIntensity"),
-                            Some(loc::t("MediaColorIntensityDescription").into()),
-                            self.setting_slider(
-                                "sl-media-color-intensity",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaColorIntensity"),
                                 t,
-                                intensity_ratio,
-                                21,
-                                loc::t_fmt("OpacityPercent", &[&intensity.to_string()]),
-                                |this, i, _, cx| {
-                                    if !this.settings.media_adaptive_background_enabled() {
-                                        return;
-                                    }
-                                    let next =
-                                        (i as u32) * DockSettings::MEDIA_COLOR_INTENSITY_STEP;
-                                    if this.settings.media_color_intensity() != next {
-                                        this.settings.set_media_color_intensity(next);
-                                        this.auto_save(cx);
-                                    }
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E7B3}"),
+                                loc::t("MediaColorIntensity"),
+                                Some(loc::t("MediaColorIntensityDescription").into()),
+                                self.setting_slider_with_state(
+                                    "sl-media-color-intensity",
+                                    t,
+                                    enabled,
+                                    intensity_ratio,
+                                    21,
+                                    loc::t_fmt("Percent", &[&intensity.to_string()]),
+                                    |this, i, _, cx| {
+                                        if !this.settings.media_adaptive_background_enabled() {
+                                            return;
+                                        }
+                                        let next =
+                                            (i as u32) * DockSettings::MEDIA_COLOR_INTENSITY_STEP;
+                                        if this.settings.media_color_intensity() != next {
+                                            this.settings.set_media_color_intensity(next);
+                                            this.auto_save(cx);
+                                        }
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )
                     .into_any_element(),
-                    disabled_hint(
+                    disabled_hint_with_state(
                         SharedString::from("hint-drawer-3"),
                         t,
                         !adaptive_on || !animated_on,
@@ -836,32 +848,36 @@ impl SettingsView {
                             .into_iter()
                             .flatten(),
                         ),
-                        self.setting_row(
-                            Some("MediaPauseWhenIdle"),
-                            t,
-                            Some("\u{E769}"),
-                            loc::t("MediaPauseWhenIdle"),
-                            Some(loc::t("MediaPauseWhenIdleDescription").into()),
-                            self.bool_switch(
-                                "sw-media-pause-idle",
+                        |enabled, cx| {
+                            self.setting_row(
+                                Some("MediaPauseWhenIdle"),
                                 t,
-                                BoolSwitchBinding::Custom {
-                                    checked: pause_idle,
-                                    on_toggle: std::rc::Rc::new(|this, _win, cx| {
-                                        if !this.settings.media_adaptive_background_enabled()
-                                            || !this.settings.media_animated_gradient_enabled()
-                                        {
-                                            return;
-                                        }
-                                        let next = !this.settings.media_pause_animation_when_idle();
-                                        this.settings.set_media_pause_animation_when_idle(next);
-                                        this.auto_save(cx);
-                                    }),
-                                },
-                                cx,
-                            ),
-                            SettingRowLayout::Inline,
-                        ),
+                                Some("\u{E769}"),
+                                loc::t("MediaPauseWhenIdle"),
+                                Some(loc::t("MediaPauseWhenIdleDescription").into()),
+                                self.bool_switch_with_state(
+                                    "sw-media-pause-idle",
+                                    t,
+                                    enabled,
+                                    BoolSwitchBinding::Custom {
+                                        checked: pause_idle,
+                                        on_toggle: std::rc::Rc::new(|this, _win, cx| {
+                                            if !this.settings.media_adaptive_background_enabled()
+                                                || !this.settings.media_animated_gradient_enabled()
+                                            {
+                                                return;
+                                            }
+                                            let next =
+                                                !this.settings.media_pause_animation_when_idle();
+                                            this.settings.set_media_pause_animation_when_idle(next);
+                                            this.auto_save(cx);
+                                        }),
+                                    },
+                                    cx,
+                                ),
+                                SettingRowLayout::Inline,
+                            )
+                        },
                         self.disabled_hint_state(),
                         cx,
                     )

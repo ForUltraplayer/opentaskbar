@@ -511,6 +511,65 @@ pub fn normalize_numeric(buffer: &mut String, min: f64, max: f64) {
     };
 }
 
+/// Clamps and moves a UTF-16 selection by one grapheme or to the line edges.
+///
+/// `extend` keeps the opposite edge anchored (Shift+arrow); without it the
+/// selection collapses to the moved caret. The returned range never exceeds
+/// `text` and never splits a surrogate pair.
+#[must_use]
+pub fn moved_selection(
+    text: &str,
+    selection: Range<usize>,
+    key: &str,
+    extend: bool,
+) -> Range<usize> {
+    let selection = clamp_selection(text, selection);
+    let (sel_start, sel_end) = (selection.start, selection.end);
+    let start = byte_index_for_utf16(text, sel_start);
+    let end = byte_index_for_utf16(text, sel_end).max(start);
+    let len = text.encode_utf16().count();
+    if extend {
+        // Anchor the opposite edge and move the edge the key points at:
+        // repeated Shift+Left/Right keeps growing instead of collapsing
+        // onto the anchor after the first step.
+        match key {
+            "left" => utf16_index_for_byte(text, prev_grapheme_boundary(text, start))..sel_end,
+            "right" => sel_start..utf16_index_for_byte(text, next_grapheme_boundary(text, end)),
+            "home" => 0..sel_end,
+            "end" => sel_start..len,
+            _ => selection,
+        }
+    } else {
+        let caret = match key {
+            "left" if start != end => sel_start,
+            "left" => utf16_index_for_byte(text, prev_grapheme_boundary(text, start)),
+            "right" if start != end => sel_end,
+            "right" => utf16_index_for_byte(text, next_grapheme_boundary(text, end)),
+            "home" => 0,
+            "end" => len,
+            _ => return selection,
+        };
+        caret..caret
+    }
+}
+
+/// Replaces a UTF-16 selection with `text`, enforcing the shared character
+/// limit. Returns whether the buffer changed; the selection collapses after
+/// the inserted text.
+pub fn replace_selection(buffer: &mut String, selection: &mut Range<usize>, text: &str) -> bool {
+    let clean: String = text.chars().filter(|ch| !ch.is_control()).collect();
+    let start = byte_index_for_utf16(buffer, selection.start);
+    let end = byte_index_for_utf16(buffer, selection.end).max(start);
+    let kept = buffer.chars().count() - buffer[start..end].chars().count();
+    if kept + clean.chars().count() > MAX_TEXT_CHARS {
+        return false;
+    }
+    buffer.replace_range(start..end, &clean);
+    let caret = utf16_index_for_byte(buffer, start + clean.len());
+    *selection = caret..caret;
+    !clean.is_empty() || start != end
+}
+
 /// Removes the UTF-16 selection, or one grapheme cluster around the caret.
 fn delete_selection_or_grapheme(
     buffer: &mut String,
@@ -550,10 +609,7 @@ fn insert_char(buffer: &mut String, selection: &mut Range<usize>, ch: char, nume
         return false;
     }
     let mut encoded = [0_u8; 4];
-    buffer.replace_range(start..end, ch.encode_utf8(&mut encoded));
-    let caret = utf16_index_for_byte(buffer, start + ch.len_utf8());
-    *selection = caret..caret;
-    true
+    replace_selection(buffer, selection, ch.encode_utf8(&mut encoded))
 }
 
 /// Shared edit core of every in-app text field.

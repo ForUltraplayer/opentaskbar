@@ -233,7 +233,7 @@ impl RelativeDay {
         match self {
             Self::Yesterday => loc::t("WorldClockYesterday"),
             Self::Today => loc::t("Today"),
-            Self::Tomorrow => loc::t("WeatherTomorrow"),
+            Self::Tomorrow => loc::t("WorldClockTomorrow"),
         }
     }
 }

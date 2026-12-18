@@ -493,6 +493,12 @@ impl EntityInputHandler for SettingsView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
+        // No consumer exists in the pinned GPUI on Windows: the Windows
+        // platform positions the IME candidate window through
+        // `bounds_for_range` and never calls
+        // `Window::character_index_for_point` (only the macOS text input
+        // client does). Returning `None` is the documented "no mapping"
+        // answer, so click-to-caret is not invented here.
         None
     }
 }
@@ -2057,7 +2063,7 @@ impl Render for SettingsView {
         });
 
         let theme_studio_overlay = self.render_theme_studio_overlay(&t, is_dark, window, cx);
-        let brush_overlay = self.render_brush_picker_overlay(&t, cx);
+        let brush_overlay = self.render_brush_picker_overlay(&t, window, cx);
         let email_consent_overlay = self.render_email_consent_overlay(&t, window, cx);
         if (panel_overlay.is_some() || theme_studio_overlay.is_some() || brush_overlay.is_some())
             && self.overlay_return_focus.is_none()
