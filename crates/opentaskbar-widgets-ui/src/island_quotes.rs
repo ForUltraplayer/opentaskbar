@@ -51,11 +51,10 @@ pub fn island_quote_enabled(settings: &DockSettings, id: &str) -> bool {
             .dynamic_island_placements
             .keys()
             .any(|key| canonical_widget_id(key) == id)
-        && opentaskbar_core::dynamic_island::dock_display_target(
+        && !opentaskbar_core::dynamic_island::dock_target_is_restricted(
             &settings.dynamic_island_placements,
             id,
         )
-        .is_none()
 }
 
 pub fn parse_amount(text: &str) -> Option<f64> {

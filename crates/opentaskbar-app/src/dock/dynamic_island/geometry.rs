@@ -490,10 +490,25 @@ pub fn is_widget_visible_on_dock(
                 && !is_widget_placed_on_connected_display(settings, widget_id, monitors)
         }
         policy::WidgetPlacementTarget::All => true,
-        policy::WidgetPlacementTarget::Display(target) => {
-            let target_is_connected = monitors
-                .iter()
-                .any(|monitor| monitor.settings_id().eq_ignore_ascii_case(&target));
+        target @ (policy::WidgetPlacementTarget::Display(_)
+        | policy::WidgetPlacementTarget::Displays(_)
+        | policy::WidgetPlacementTarget::AllExcept(_)) => {
+            let target_is_connected = match &target {
+                policy::WidgetPlacementTarget::Display(target) => monitors
+                    .iter()
+                    .any(|monitor| monitor.settings_id().eq_ignore_ascii_case(target)),
+                policy::WidgetPlacementTarget::Displays(targets) => {
+                    monitors.iter().any(|monitor| {
+                        targets
+                            .iter()
+                            .any(|target| monitor.settings_id().eq_ignore_ascii_case(target))
+                    })
+                }
+                policy::WidgetPlacementTarget::AllExcept(_) => !monitors.is_empty(),
+                policy::WidgetPlacementTarget::Disabled | policy::WidgetPlacementTarget::All => {
+                    false
+                }
+            };
             if target_is_connected {
                 policy::dock_display_allows_widget(
                     &settings.dynamic_island_placements,

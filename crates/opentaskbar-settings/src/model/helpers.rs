@@ -1456,8 +1456,45 @@ pub(crate) fn widget_placement_targets_for_surface(
 pub(crate) fn widget_placement_display(target: &WidgetPlacementTarget) -> Option<&str> {
     match target {
         WidgetPlacementTarget::Display(display) => Some(display),
-        WidgetPlacementTarget::Disabled | WidgetPlacementTarget::All => None,
+        WidgetPlacementTarget::Disabled
+        | WidgetPlacementTarget::All
+        | WidgetPlacementTarget::Displays(_)
+        | WidgetPlacementTarget::AllExcept(_) => None,
     }
+}
+
+pub(crate) fn widget_placement_scope_label(
+    target: &WidgetPlacementTarget,
+    monitors: &[win32::MonitorInfo],
+    friendly_names: &HashMap<String, String>,
+) -> Option<String> {
+    let (excluded, displays) = match target {
+        WidgetPlacementTarget::Displays(displays) => (false, displays),
+        WidgetPlacementTarget::AllExcept(displays) => (true, displays),
+        WidgetPlacementTarget::Disabled
+        | WidgetPlacementTarget::All
+        | WidgetPlacementTarget::Display(_) => return None,
+    };
+    if displays.is_empty() {
+        return None;
+    }
+    let labels = displays
+        .iter()
+        .map(|display| {
+            monitors
+                .iter()
+                .enumerate()
+                .find(|(_, monitor)| monitor.settings_id().eq_ignore_ascii_case(display))
+                .map(|(index, monitor)| monitor_option_label(index, monitor, friendly_names))
+                .unwrap_or_else(|| display.clone())
+        })
+        .collect::<Vec<_>>();
+    let scope = labels.join(", ");
+    Some(if excluded {
+        format!("{} - {scope}", loc::t("DynamicIslandAllDisplays"))
+    } else {
+        scope
+    })
 }
 
 pub(crate) fn widget_placement_target(display: Option<&str>) -> WidgetPlacementTarget {

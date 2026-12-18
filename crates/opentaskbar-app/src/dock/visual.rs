@@ -1083,7 +1083,13 @@ impl DockState {
                 // any secondary dock. Island-only placement can also suppress them.
                 // `active_widgets` already applies the Settings toggles (Media
                 // included), so there is no second `show_media` gate here.
-                !self.light_strip
+                (!self.light_strip
+                    || dynamic_island::is_widget_explicitly_placed_on_dock(
+                        &self.settings,
+                        wd.id,
+                        &self.all_monitors,
+                        &self.monitor.device_name,
+                    ))
                     && (!self.is_secondary
                         || self.settings.secondary_widgets
                         || dynamic_island::is_widget_explicitly_placed_on_dock(
@@ -1779,17 +1785,22 @@ pub(super) fn dock_renders_no_widgets_for_monitor(
     monitors: &[win32::MonitorInfo],
     dock_device: &str,
 ) -> bool {
-    if light_strip || !is_secondary || secondary_widgets {
-        return light_strip;
+    let explicit = is_secondary
+        && widgets::active_widgets(settings).into_iter().any(|widget| {
+            dynamic_island::is_widget_explicitly_placed_on_dock(
+                settings,
+                widget.id,
+                monitors,
+                dock_device,
+            )
+        });
+    if light_strip {
+        return !explicit;
     }
-    !widgets::active_widgets(settings).into_iter().any(|widget| {
-        dynamic_island::is_widget_explicitly_placed_on_dock(
-            settings,
-            widget.id,
-            monitors,
-            dock_device,
-        )
-    })
+    if !is_secondary || secondary_widgets {
+        return false;
+    }
+    !explicit
 }
 
 /// Everything the dock's theme-dependent surfaces need, resolved once from the

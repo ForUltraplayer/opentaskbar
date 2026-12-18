@@ -216,13 +216,20 @@ fn widget_menu_entries(
         ));
         placement_items.push(MenuEntry::Separator);
         for (idx, mon) in monitors.iter().enumerate().take(100) {
-            let checked = current_targets.as_ref().is_some_and(|targets| {
-                matches!(
-                    &targets.island,
-                    WidgetPlacementTarget::Display(display)
-                        if display.eq_ignore_ascii_case(mon.settings_id())
-                )
-            });
+            let checked = current_targets
+                .as_ref()
+                .is_some_and(|targets| match &targets.island {
+                    WidgetPlacementTarget::Display(display) => {
+                        display.eq_ignore_ascii_case(mon.settings_id())
+                    }
+                    WidgetPlacementTarget::Displays(displays) => displays
+                        .iter()
+                        .any(|display| display.eq_ignore_ascii_case(mon.settings_id())),
+                    WidgetPlacementTarget::AllExcept(displays) => !displays
+                        .iter()
+                        .any(|display| display.eq_ignore_ascii_case(mon.settings_id())),
+                    WidgetPlacementTarget::Disabled | WidgetPlacementTarget::All => false,
+                });
             let label = if checked {
                 format!("✓ {}", mon.display_label())
             } else {

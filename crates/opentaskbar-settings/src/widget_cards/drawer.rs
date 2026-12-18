@@ -76,28 +76,37 @@ impl SettingsView {
             WidgetPlacementSurface::Both => &current_targets.dock,
         };
         let current_display = widget_placement_display(current_target);
+        let current_scope = widget_placement_scope_label(
+            current_target,
+            &self.display_monitors,
+            &self.display_friendly_names,
+        );
+        let current_is_multi = current_scope.is_some();
         let display_choices = widget_placement_display_choices(
             &self.display_monitors,
             &self.display_friendly_names,
             current_display,
         );
-        let display_label = display_choices
-            .iter()
-            .find(|(target, _)| match (current_display, target.as_deref()) {
-                (None, None) => true,
-                (Some(current), Some(target)) => widget_placement_matches(current, target),
-                _ => false,
-            })
-            .map(|(_, label)| label.clone())
-            .unwrap_or_else(|| loc::t("DynamicIslandAllDisplays"));
-        let display_options = display_choices
-            .into_iter()
-            .map(|(display, label)| {
-                let selected = match (current_display, display.as_deref()) {
+        let display_label = current_scope.unwrap_or_else(|| {
+            display_choices
+                .iter()
+                .find(|(target, _)| match (current_display, target.as_deref()) {
                     (None, None) => true,
                     (Some(current), Some(target)) => widget_placement_matches(current, target),
                     _ => false,
-                };
+                })
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| loc::t("DynamicIslandAllDisplays"))
+        });
+        let display_options = display_choices
+            .into_iter()
+            .map(|(display, label)| {
+                let selected = !current_is_multi
+                    && match (current_display, display.as_deref()) {
+                        (None, None) => true,
+                        (Some(current), Some(target)) => widget_placement_matches(current, target),
+                        _ => false,
+                    };
                 let mut next_targets = current_targets.clone();
                 let next_target = widget_placement_target(display.as_deref());
                 match surface {
@@ -121,11 +130,11 @@ impl SettingsView {
                 }
             })
             .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
+        let mut control = div().flex().flex_col().gap(px(2.0));
+        if current_targets.dock != WidgetPlacementTarget::Disabled
+            && current_targets.island != WidgetPlacementTarget::Disabled
+        {
+            control = control.child(
                 div()
                     .text_size(px(fonts::scaled_role_size(
                         opentaskbar_design::tokens::TypeRole::Metadata,
@@ -133,8 +142,9 @@ impl SettingsView {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgba(t.text_secondary))
                     .child(widget_placement_surface_label(surface)),
-            )
-            .child(self.make_dropdown_labeled(id, display_label, t, display_options, cx))
+            );
+        }
+        control.child(self.make_dropdown_labeled(id, display_label, t, display_options, cx))
     }
 
     /// Widget placement control used by the central Widgets page.

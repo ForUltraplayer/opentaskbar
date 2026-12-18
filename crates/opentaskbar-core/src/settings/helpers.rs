@@ -31,6 +31,42 @@ pub(crate) fn valid_monitor_reference(reference: &str, legacy_max: usize) -> boo
     reference.len() <= legacy_max
 }
 
+fn valid_widget_placement_target(target: &str, legacy_max: usize) -> bool {
+    if target.eq_ignore_ascii_case("none") || target.eq_ignore_ascii_case("all") {
+        return true;
+    }
+    let (scope, payload) = target
+        .split_once(':')
+        .map_or((None, target), |(scope, payload)| {
+            (Some(scope.trim()), payload)
+        });
+    let is_set = scope.is_some_and(|scope| {
+        scope.eq_ignore_ascii_case("any") || scope.eq_ignore_ascii_case("except")
+    });
+    if scope.is_some() && !is_set {
+        return valid_monitor_reference(target, legacy_max);
+    }
+    let displays = if is_set {
+        payload.split(',').map(str::trim).collect::<Vec<_>>()
+    } else {
+        vec![target.trim()]
+    };
+    !displays.is_empty()
+        && displays.iter().all(|display| {
+            if display.is_empty() || display.contains(['|', '=', ':']) {
+                return false;
+            }
+            if let Some(encoded) = display.strip_prefix("monitor-") {
+                display.len() <= 512
+                    && !encoded.is_empty()
+                    && encoded.len().is_multiple_of(2)
+                    && encoded.bytes().all(|byte| byte.is_ascii_hexdigit())
+            } else {
+                display.len() <= legacy_max
+            }
+        })
+}
+
 /// Validates the independent Dock/Island placement representation without
 /// changing the validation rules for ordinary monitor references.
 pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usize) -> bool {
@@ -41,8 +77,9 @@ pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usiz
         return valid_monitor_reference(reference, legacy_max);
     }
     // Each stable monitor ID may be up to 512 bytes, as in
-    // `valid_monitor_reference`, and both surfaces can carry one.
-    if reference.len() > legacy_max.max(512).saturating_mul(2).saturating_add(32) {
+    // `valid_monitor_reference`; a bounded list can be carried by either
+    // surface without changing the legacy single-target forms.
+    if reference.len() > legacy_max.max(512).saturating_mul(8).saturating_add(64) {
         return false;
     }
     let mut dock_seen = false;
@@ -74,18 +111,7 @@ pub(crate) fn valid_widget_placement_reference(reference: &str, legacy_max: usiz
             }
             continue;
         }
-        if target.eq_ignore_ascii_case("all") {
-            continue;
-        }
-        if let Some(encoded) = target.strip_prefix("monitor-") {
-            if target.len() > 512
-                || encoded.is_empty()
-                || !encoded.len().is_multiple_of(2)
-                || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return false;
-            }
-        } else if target.len() > legacy_max {
+        if !valid_widget_placement_target(target, legacy_max) {
             return false;
         }
     }

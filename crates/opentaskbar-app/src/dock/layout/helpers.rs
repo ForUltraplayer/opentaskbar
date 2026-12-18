@@ -266,10 +266,7 @@ pub fn secondary_apps_all_monitors(settings: &DockSettings) -> bool {
 /// Full docks share pinned layout independently of the running-window scope.
 /// Mirroring the layout must not mirror window ownership.
 pub(crate) fn monitor_local_apps(settings: &DockSettings, monitor_count: usize) -> bool {
-    monitor_count > 1
-        && settings.show_on_all_monitors
-        && secondary_dock_layout(settings, false) == SecondaryLayout::PrimaryDock
-        && !secondary_apps_all_monitors(settings)
+    monitor_count > 1 && settings.show_on_all_monitors && !secondary_apps_all_monitors(settings)
 }
 
 /// Notification badge accumulation for an EVENT_SYSTEM_ALERT. Counts saturate

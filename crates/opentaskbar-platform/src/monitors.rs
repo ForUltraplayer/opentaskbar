@@ -812,38 +812,32 @@ fn scan_fullscreen_tops() -> FullscreenTops {
     scan.tops
 }
 
-/// Applies the foreground rule to a fullscreen pid found by the z-order walk.
-fn fullscreen_pid_suppresses_dock(found_pid: u32) -> bool {
-    if found_pid == 0 {
-        return false;
-    }
-    let mut foreground_pid = 0u32;
-    // SAFETY: read-only foreground query; the PID is only used when non-zero.
-    let foreground = unsafe { GetForegroundWindow() };
-    if !foreground.is_null() {
-        unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
-    }
-    // The capture overlay runs in different hosts across Windows builds
-    // (`ScreenClippingHost.exe`, `SnippingTool.exe`), so it is recognized by its
-    // topmost full-monitor surface through the same probe the menu and flyout
-    // guards use.
-    let foreground_is_screen_capture =
-        foreground_pid != found_pid && is_screen_capture_overlay_active_foreground();
-    fullscreen_suppresses_dock(found_pid, foreground_pid, foreground_is_screen_capture)
+/// Applies the per-monitor z-order result to a fullscreen pid found by the walk.
+///
+/// The walk already stops at the first eligible application window for each
+/// monitor. A normal window above a fullscreen candidate therefore records pid
+/// zero, so the scan's pid is the authority instead of a global foreground-PID
+/// comparison. The scan excludes this process (including its Alt+Tab surface)
+/// and capture overlays are handled by the same topmost-window walk, so no
+/// additional foreground query is needed here.
+fn fullscreen_pid_suppresses_dock(_monitor: usize, found_pid: u32) -> bool {
+    // Reuse the pure policy helper while treating the scan's decisive pid as
+    // the foreground identity. This keeps its zero-PID guard and its existing
+    // unit-test contract without reintroducing a cross-monitor foreground gate.
+    fullscreen_suppresses_dock(found_pid, found_pid, false)
 }
 
-/// True when the top-most application window on `monitor` is fullscreen **and**
-/// belongs to the foreground process, so a fullscreen app left running behind
-/// another window no longer hides the dock. Always runs a fresh walk; UI-thread
-/// callers use [`is_any_fullscreen_on_monitor_cached`].
+/// True when the top-most eligible application window on `monitor` is fullscreen.
+/// Always runs a fresh walk; UI-thread callers use
+/// [`is_any_fullscreen_on_monitor_cached`].
 pub fn is_any_fullscreen_on_monitor(monitor: &MonitorInfo) -> bool {
     if monitor.handle == 0 {
         return false;
     }
-    fullscreen_pid_suppresses_dock(fullscreen_pid_on_monitor(
-        &scan_fullscreen_tops(),
+    fullscreen_pid_suppresses_dock(
         monitor.handle,
-    ))
+        fullscreen_pid_on_monitor(&scan_fullscreen_tops(), monitor.handle),
+    )
 }
 
 /// How long one single-pass fullscreen walk answers every dock and the Dynamic
@@ -886,7 +880,7 @@ thread_local! {
 /// [`is_any_fullscreen_on_monitor`] answered from one walk shared by every
 /// monitor's dock and the Dynamic Island for up to 1 s. `force_rescan` refreshes
 /// the shared walk first (explicit rechecks after a fullscreen change notice).
-/// The foreground rule is always evaluated live.
+/// The per-monitor z-order walk is refreshed when forced or stale.
 pub fn is_any_fullscreen_on_monitor_cached(monitor: &MonitorInfo, force_rescan: bool) -> bool {
     if monitor.handle == 0 {
         return false;
@@ -898,7 +892,7 @@ pub fn is_any_fullscreen_on_monitor_cached(monitor: &MonitorInfo, force_rescan: 
             monitor.handle,
         )
     });
-    fullscreen_pid_suppresses_dock(found_pid)
+    fullscreen_pid_suppresses_dock(monitor.handle, found_pid)
 }
 
 /// True when `exe_path` belongs to the Windows screen-capture **overlay** host
@@ -1325,11 +1319,23 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
             let mut targets = widget_placement_targets(Some(placement));
             let mut targets_changed = false;
             for target in [&mut targets.dock, &mut targets.island] {
-                if let WidgetPlacementTarget::Display(display) = target
-                    && let Some(id) = stable_for(display)
-                {
-                    *display = id.to_owned();
-                    targets_changed = true;
+                match target {
+                    WidgetPlacementTarget::Display(display) => {
+                        if let Some(id) = stable_for(display) {
+                            *display = id.to_owned();
+                            targets_changed = true;
+                        }
+                    }
+                    WidgetPlacementTarget::Displays(displays)
+                    | WidgetPlacementTarget::AllExcept(displays) => {
+                        for display in displays {
+                            if let Some(id) = stable_for(display) {
+                                *display = id.to_owned();
+                                targets_changed = true;
+                            }
+                        }
+                    }
+                    WidgetPlacementTarget::Disabled | WidgetPlacementTarget::All => {}
                 }
             }
             if targets_changed && let Some(encoded) = encode_widget_placement_targets(&targets) {
