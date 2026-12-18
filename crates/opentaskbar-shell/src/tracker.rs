@@ -24,16 +24,12 @@ use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VK_ESCAPE,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows,
-    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_MINIMIZE,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    BringWindowToTop, EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    SwitchToThisWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -945,40 +941,7 @@ pub fn is_shell_flyout_foreground() -> bool {
     unsafe { is_shell_flyout_window(GetForegroundWindow()) }
 }
 
-/// Dismisses an active Windows shell flyout (Start, Search, Quick Settings)
-/// with `VK_ESCAPE` so its AppContainer foreground lock is released before we
-/// focus a desktop app window from a `WS_EX_NOACTIVATE` dock click.
-fn dismiss_shell_flyout_foreground(flyout: HWND) {
-    // SAFETY: injecting a standard Escape keystroke to the active shell flyout.
-    let sent = unsafe {
-        let mapped = MapVirtualKeyW(u32::from(VK_ESCAPE), MAPVK_VK_TO_VSC);
-        let scan = if mapped == 0 { 1 } else { mapped as u16 };
-        let inputs = crate::flyout_reposition::escape_inputs(scan).map(|ki| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 { ki },
-        });
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            size_of::<INPUT>() as i32,
-        ) == inputs.len() as u32
-    };
-    if !sent {
-        return;
-    }
-    let deadline = Instant::now() + Duration::from_millis(150);
-    while Instant::now() < deadline {
-        // SAFETY: read-only foreground query.
-        if unsafe { GetForegroundWindow() } != flyout {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Activates and restores a specific window, including when a `WS_EX_NOACTIVATE`
-/// dock click fires while a Windows shell flyout (Start or Search) holds the
-/// foreground lock.
+/// Activates and restores a specific window within Windows foreground restrictions.
 pub fn activate_window(hwnd_val: usize) {
     if hwnd_val == 0 {
         return;
@@ -991,14 +954,19 @@ pub fn activate_window(hwnd_val: usize) {
         }
         let initial_fg = GetForegroundWindow();
         let was_shell_flyout = initial_fg != hwnd && is_shell_flyout_window(initial_fg);
-        if was_shell_flyout {
-            dismiss_shell_flyout_foreground(initial_fg);
-        }
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        AllowSetForegroundWindow(ASFW_ANY);
-        if SetForegroundWindow(hwnd) != 0 && GetForegroundWindow() == hwnd {
+        let initial_set = SetForegroundWindow(hwnd) != 0;
+        let initial_foreground = GetForegroundWindow();
+        if initial_set && initial_foreground == hwnd {
+            log_activation_result(
+                hwnd_val,
+                initial_set,
+                initial_foreground as usize,
+                hwnd_val,
+                false,
+            );
             return;
         }
 
@@ -1033,12 +1001,60 @@ pub fn activate_window(hwnd_val: usize) {
             SwitchToThisWindow(hwnd, 1);
         }
         let final_fg = GetForegroundWindow();
+        log_activation_result(
+            hwnd_val,
+            initial_set,
+            initial_foreground as usize,
+            final_fg as usize,
+            true,
+        );
         if final_fg != hwnd {
             opentaskbar_core::log::warn(format!(
                 "activate_window could not focus {hwnd_val:#x} (shell_flyout={was_shell_flyout}, fg={:#x}, attached_fg={attached_fg}).",
                 final_fg as usize
             ));
         }
+    }
+}
+
+/// A click may outlive its window snapshot. Verify ownership immediately before activation.
+pub fn activate_window_verified(hwnd: usize, pid: u32) -> bool {
+    if !identity_matches(hwnd, pid) {
+        return false;
+    }
+    activate_window(hwnd);
+    // SAFETY: these queries accept a window that may have been destroyed.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        foreground as usize == hwnd
+            || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) as usize == hwnd)
+    }
+}
+
+fn log_activation_result(
+    hwnd: usize,
+    set: bool,
+    after_set: usize,
+    final_fg: usize,
+    fallback: bool,
+) {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| {
+        std::env::var("OPENTASKBAR_INPUT_TRACE").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0"
+        })
+    }) {
+        opentaskbar_core::log::event(
+            "WindowActivation",
+            &[
+                ("hwnd", format!("{hwnd:#x}")),
+                ("set_foreground", set.to_string()),
+                ("after_set", format!("{after_set:#x}")),
+                ("final_foreground", format!("{final_fg:#x}")),
+                ("fallback", fallback.to_string()),
+            ],
+        );
     }
 }
 

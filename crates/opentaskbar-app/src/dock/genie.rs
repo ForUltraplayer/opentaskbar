@@ -137,6 +137,7 @@ enum GenieAction {
     Minimize,
     Restore,
     Switch,
+    Activated,
 }
 
 impl GenieAction {
@@ -151,7 +152,12 @@ impl GenieAction {
     }
 
     fn still_pending(self, minimized: bool, foreground: bool) -> bool {
-        self == Self::toggle(minimized, foreground)
+        if self == Self::Activated {
+            // Foreground changes are handled by the restore interruption policy.
+            !minimized
+        } else {
+            self == Self::toggle(minimized, foreground)
+        }
     }
 }
 
@@ -180,6 +186,15 @@ fn root_owner_hwnd(hwnd: usize) -> usize {
     }
     // SAFETY: Win32 validates the handle and returns a window handle or null.
     unsafe { GetAncestor(hwnd as _, GA_ROOTOWNER) as usize }
+}
+
+fn foreground_for_target(hwnd: usize) -> usize {
+    let foreground = foreground_hwnd();
+    if foreground != 0 && root_owner_hwnd(foreground) == hwnd {
+        hwnd
+    } else {
+        foreground
+    }
 }
 
 enum Renderer {
@@ -760,7 +775,10 @@ impl Window {
     }
 
     fn activate_if_pending(self, action: GenieAction) {
-        if self.live() && action.still_pending(self.minimized(), foreground_hwnd() == self.hwnd) {
+        if action != GenieAction::Activated
+            && self.live()
+            && action.still_pending(self.minimized(), foreground_hwnd() == self.hwnd)
+        {
             super::tracker::activate_window(self.hwnd);
         }
     }
@@ -991,6 +1009,7 @@ enum Stage {
         started: Instant,
         unminimized_at: Option<Instant>,
         post_unminimize_frames: u8,
+        activated: bool,
     },
 }
 
@@ -1613,7 +1632,7 @@ fn start_restore_thumbnail_capture(
                 {
                     return Ok(None);
                 }
-                let direct = if action == GenieAction::Switch {
+                let direct = if matches!(action, GenieAction::Switch | GenieAction::Activated) {
                     let direct_deadline =
                         (Instant::now() + Duration::from_millis(120)).min(deadline);
                     Capture::start(&gpu, window.hwnd())
@@ -2296,7 +2315,7 @@ impl DockState {
     }
 
     fn record_restored_foreground(&mut self, hwnd: usize) {
-        if !verified_restore(hwnd, self.hwnd, foreground_hwnd()) {
+        if !verified_restore(hwnd, self.hwnd, foreground_for_target(hwnd)) {
             return;
         }
         self.keyboard_target_hwnd = hwnd;
@@ -2415,14 +2434,17 @@ impl DockState {
                         gpu,
                         overlay,
                         _suppression,
+                        activated,
                         ..
                     } => {
                         self.genie_overlay = recycle_overlay(gpu, overlay);
                         drop(_suppression);
-                        if transition.window.live() && transition.window.minimized() {
-                            super::tracker::activate_window(transition.window.hwnd);
-                        } else if !transition.window.minimized() {
-                            self.record_restored_foreground(transition.window.hwnd);
+                        if transition.window.live() {
+                            if !activated && transition.window.minimized() {
+                                super::tracker::activate_window(transition.window.hwnd);
+                            } else if !transition.window.minimized() {
+                                self.record_restored_foreground(transition.window.hwnd);
+                            }
                         }
                     }
                 }
@@ -2902,9 +2924,6 @@ impl DockState {
         allow_minimize: bool,
         require_foreground_for_minimize: bool,
     ) -> bool {
-        // Retry a failed or stuck GPU init on each attempt (throttled inside),
-        // so a transient device loss cannot disable Genie until restart.
-        update_renderer(&self.settings);
         let dock_monitor = self.genie_monitor();
         let now = Instant::now();
         // While this window already has a healthy transition in flight, swallow
@@ -2952,27 +2971,46 @@ impl DockState {
             let different_window = transition.window != window;
             self.cancel_genie(different_window);
         }
+        // Foreground permission can expire while capture and animation run. Activate
+        // during the click and let Genie present the remaining visual transition.
+        let action = if action != GenieAction::Minimize {
+            if !super::tracker::activate_window_verified(window.hwnd, window.pid) {
+                // A stale snapshot must be allowed to fall through to normal launch handling.
+                return window.live();
+            }
+            self.note_external_foreground();
+            // A restore may still be pending in the target thread. Let Windows finish
+            // without drawing an overlay over a still-minimized window.
+            if window.minimized() {
+                return true;
+            }
+            GenieAction::Activated
+        } else {
+            action
+        };
+        // Retry a failed GPU init without delaying the foreground request.
+        update_renderer(&self.settings);
         let (monitor, stage) = if action != GenieAction::Minimize {
             if window.capture_excluded() || (!minimized && window.cloaked()) {
                 genie_abort_log("restore", "capture-excluded", window);
-                return false;
+                return action == GenieAction::Activated;
             }
             let Some(current_placement) = window.placement() else {
                 genie_abort_log("restore", "placement-unavailable", window);
-                return false;
+                return action == GenieAction::Activated;
             };
             let (est_rect, target_monitor) = if minimized {
                 estimated_restore_rect_and_monitor(current_placement, dock_monitor)
                     .unwrap_or((dock_monitor, dock_monitor))
             } else {
                 let Some(bounds) = self.resolve_window_bounds_and_monitor(window) else {
-                    return false;
+                    return action == GenieAction::Activated;
                 };
                 bounds
             };
             let (point, dpi, dock_anchor) =
                 self.resolve_target_for_monitor(target_monitor, dock_point, edge);
-            let initial_fg = foreground_hwnd();
+            let initial_fg = foreground_for_target(window.hwnd);
             let initial_fg_is_own = is_own_process_window(initial_fg);
             let tracked_fg = if initial_fg == 0
                 || initial_fg == dock_hwnd
@@ -2999,7 +3037,7 @@ impl DockState {
                 let suppression = TransitionSuppression::disable(window);
                 if !suppression.safe() {
                     genie_abort_log("restore", "suppression-unsafe", window);
-                    return false;
+                    return action == GenieAction::Activated;
                 }
                 let overlay =
                     match acquire_overlay(&mut self.genie_overlay, &image.gpu, geometry.surface())
@@ -3019,14 +3057,14 @@ impl DockState {
                         Ok(Some(overlay)) => overlay,
                         Ok(None) => {
                             genie_abort_log("restore", "first-frame-not-presented", window);
-                            return false;
+                            return action == GenieAction::Activated;
                         }
                         Err(error) => {
                             log_error("preparing restore", &error);
                             if is_device_lost_error(&error) {
                                 self.handle_device_lost();
                             }
-                            return false;
+                            return action == GenieAction::Activated;
                         }
                     };
                 overlay.show_below(dock_anchor);
@@ -3062,7 +3100,7 @@ impl DockState {
                 ) else {
                     opentaskbar_core::log::info("Genie: no cached snapshot for restore");
                     genie_abort_log("restore", "no-snapshot", window);
-                    return false;
+                    return action == GenieAction::Activated;
                 };
                 (
                     target_monitor,
@@ -3139,6 +3177,7 @@ impl DockState {
                     match action {
                         GenieAction::Restore => "restore",
                         GenieAction::Switch => "switch",
+                        GenieAction::Activated => "activated",
                         GenieAction::Minimize => "minimize",
                     }
                     .to_owned(),
@@ -3553,7 +3592,7 @@ fn step(
             mut foreground,
             ignored_foreground,
         } => {
-            let current_fg = foreground_hwnd();
+            let current_fg = foreground_for_target(window.hwnd);
             if !action.still_pending(window.minimized(), current_fg == window.hwnd)
                 || restore_interrupted_by_foreground(
                     &mut foreground,
@@ -3798,7 +3837,7 @@ fn step(
             ignored_foreground,
             dock_hwnd,
         } => {
-            let current_fg = foreground_hwnd();
+            let current_fg = foreground_for_target(window.hwnd);
             if !action.still_pending(window.minimized(), current_fg == window.hwnd)
                 || restore_interrupted_by_foreground(
                     &mut foreground,
@@ -3829,9 +3868,10 @@ fn step(
                 );
                 match final_frame {
                     Ok(true) => {
-                        // `activate_window` is called exactly once here; the
-                        // CompletingRestore stage never restores it again.
-                        super::tracker::activate_window(window.hwnd);
+                        // Clicks that already activated must never reclaim focus here.
+                        if action != GenieAction::Activated {
+                            super::tracker::activate_window(window.hwnd);
+                        }
                         let started = Instant::now();
                         let unminimized_at = (!window.minimized()).then(Instant::now);
                         return Ok(StepOutcome::Continue(Stage::CompletingRestore {
@@ -3841,6 +3881,7 @@ fn step(
                             started,
                             unminimized_at,
                             post_unminimize_frames: 0,
+                            activated: action == GenieAction::Activated,
                         }));
                     }
                     Ok(false) => {
@@ -3898,6 +3939,7 @@ fn step(
             started,
             unminimized_at,
             post_unminimize_frames,
+            activated,
         } => {
             let elapsed = now.duration_since(started);
             let post_elapsed = unminimized_at.map_or(Duration::ZERO, |t0| now.duration_since(t0));
@@ -3927,6 +3969,7 @@ fn step(
                         None
                     },
                     post_unminimize_frames,
+                    activated,
                 })),
                 RestoreHandoff::TimedOut => {
                     // The window refused to un-minimize within the cap. Release
@@ -3934,7 +3977,7 @@ fn step(
                     // the app can never stay invisible or inert.
                     drop(overlay);
                     drop(_suppression);
-                    if window.live() && window.minimized() {
+                    if !activated && window.live() && window.minimized() {
                         super::tracker::activate_window(window.hwnd);
                     }
                     Ok(StepOutcome::RestoreAbandoned)
