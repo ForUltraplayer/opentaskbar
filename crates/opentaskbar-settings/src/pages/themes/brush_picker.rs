@@ -713,12 +713,7 @@ impl SettingsView {
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         let mut buffer = this.brush_hex.clone();
-                        if apply_keystroke(
-                            &mut buffer,
-                            &event.keystroke.key,
-                            event.keystroke.key_char.as_deref(),
-                            false,
-                        ) {
+                        if apply_keystroke_event(&mut buffer, &event.keystroke, false) {
                             this.brush_hex = buffer;
                             if let Some(hsla) =
                                 plainui::components::parse_hex_color(&this.brush_hex)

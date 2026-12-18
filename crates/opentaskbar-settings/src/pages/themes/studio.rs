@@ -214,11 +214,6 @@ impl SettingsView {
 
         // Name input
         let name_focused = self.custom_theme_name_focus.is_focused(window);
-        let name_caret = Self::byte_index_for_utf16(
-            &self.custom_theme_name,
-            self.custom_theme_name_selection.start,
-        );
-        let (name_before, name_after) = self.custom_theme_name.split_at(name_caret);
         let name_display = if self.custom_theme_name.is_empty() {
             div()
                 .flex_1()
@@ -246,25 +241,15 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .overflow_hidden()
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.5)))
-                        .text_color(rgba(t.text_primary))
-                        .child(name_before.to_owned()),
-                )
-                .when(name_focused, |line| {
-                    line.child(opentaskbar_ui::text_input::blinking_caret(
-                        "studio-theme-name-caret",
-                        t.text_primary,
-                        name_focused,
-                    ))
-                })
-                .child(
-                    div()
-                        .text_size(px(fonts::scaled_size(12.5)))
-                        .text_color(rgba(t.text_primary))
-                        .child(name_after.to_owned()),
-                )
+                .child(opentaskbar_ui::text_input::selected_text_line(
+                    "studio-theme-name-caret",
+                    &self.custom_theme_name,
+                    self.custom_theme_name_selection.clone(),
+                    name_focused,
+                    fonts::scaled_size(12.5),
+                    t.text_primary,
+                    t.accent_soft,
+                ))
         };
         let name_input_inner = apply_focus_ring(
             div()

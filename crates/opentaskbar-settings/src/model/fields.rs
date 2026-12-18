@@ -988,12 +988,7 @@ impl SettingsView {
                         }
                         _ => {
                             let mut buffer = this.picker_state(&key_id).query.clone();
-                            if apply_keystroke(
-                                &mut buffer,
-                                key,
-                                event.keystroke.key_char.as_deref(),
-                                false,
-                            ) {
+                            if apply_keystroke_event(&mut buffer, &event.keystroke, false) {
                                 this.picker_state_mut(&key_id).set_query(buffer);
                                 if key_id == "weather-place" {
                                     this.search_weather_places(cx);

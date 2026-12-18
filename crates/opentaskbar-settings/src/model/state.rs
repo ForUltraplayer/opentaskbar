@@ -3,6 +3,7 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::pages::weather::weather_picker_selection;
 use crate::*;
+use gpui::Focusable;
 
 enum SaveMode {
     Merge,
@@ -870,17 +871,17 @@ impl SettingsView {
             let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) else {
                 return;
             };
-            let len = edit.value.encode_utf16().count();
-            let start = range.start.min(len);
-            let end = range.end.clamp(start, len);
-            let start_byte = Self::byte_index_for_utf16(&edit.value, start);
-            let end_byte = Self::byte_index_for_utf16(&edit.value, end);
+            let range = opentaskbar_ui::text_input::clamp_selection(&edit.value, range);
+            let bytes =
+                opentaskbar_ui::text_input::byte_range_for_utf16(&edit.value, range.clone());
+            let start_byte = bytes.start;
+            let end_byte = bytes.end;
             let mut next = String::with_capacity(edit.value.len() + clean.len());
             next.push_str(&edit.value[..start_byte]);
             next.push_str(&clean);
             next.push_str(&edit.value[end_byte..]);
             if valid_stepper_buffer(&next, edit.min < 0) {
-                let cursor = start + clean.encode_utf16().count();
+                let cursor = range.start + clean.encode_utf16().count();
                 edit.value = next;
                 edit.selection = cursor..cursor;
             }
@@ -939,11 +940,10 @@ impl SettingsView {
                 (buf, sel)
             }
         };
-        let len = buf.encode_utf16().count();
-        let start = range.start.min(len);
-        let end = range.end.clamp(start, len);
-        let start_byte = Self::byte_index_for_utf16(buf, start);
-        let end_byte = Self::byte_index_for_utf16(buf, end);
+        let range = opentaskbar_ui::text_input::clamp_selection(buf, range);
+        let bytes = opentaskbar_ui::text_input::byte_range_for_utf16(buf, range.clone());
+        let start_byte = bytes.start;
+        let end_byte = bytes.end;
 
         let mut next = String::with_capacity(buf.len() + clean.len());
         next.push_str(&buf[..start_byte]);
@@ -959,7 +959,7 @@ impl SettingsView {
             return;
         }
 
-        let cursor = start + clean.encode_utf16().count();
+        let cursor = range.start + clean.encode_utf16().count();
         *buf = next;
         *sel = cursor..cursor;
         if field == ActiveTextField::StockMarketSecret {
@@ -1065,157 +1065,165 @@ impl SettingsView {
         }
     }
 
+    /// Selects the whole text of `field`.
+    pub(crate) fn select_all_text_field(&mut self, field: ActiveTextField) {
+        let (text, _) = self.text_field_ref(field);
+        let len = text.encode_utf16().count();
+        self.set_text_field_selection(field, 0..len);
+    }
+
+    /// Copies (or cuts) the selected text of `field` to the clipboard.
+    pub(crate) fn copy_text_field(
+        &mut self,
+        field: ActiveTextField,
+        cut: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use opentaskbar_ui::text_input as edit;
+        let (selected, range) = {
+            let (text, selection) = self.text_field_ref(field);
+            let range = edit::byte_range_for_utf16(text, edit::clamp_selection(text, selection));
+            (text[range.clone()].to_owned(), range)
+        };
+        if range.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+        if cut {
+            let (text, _) = self.text_field_ref(field);
+            let from = edit::utf16_index_for_byte(text, range.start);
+            let to = edit::utf16_index_for_byte(text, range.end);
+            self.replace_text_field_range(field, from..to, "");
+            cx.notify();
+        }
+    }
+
+    /// Moves the caret (or extends the selection) of `field` by one grapheme,
+    /// line start/end. Shared by every in-app text field.
+    pub(crate) fn move_text_field_caret(
+        &mut self,
+        field: ActiveTextField,
+        key: &str,
+        extend: bool,
+    ) {
+        use opentaskbar_ui::text_input as edit;
+        let (text, selection) = self.text_field_ref(field);
+        let (sel_start, sel_end) = (
+            selection.start.min(selection.end),
+            selection.start.max(selection.end),
+        );
+        let start = edit::byte_index_for_utf16(text, sel_start);
+        let end = edit::byte_index_for_utf16(text, sel_end).max(start);
+        let len = text.encode_utf16().count();
+        let next = if extend {
+            // Anchor the opposite edge and move the edge the key points at:
+            // repeated Shift+Left/Right keeps growing instead of collapsing
+            // onto the anchor after the first step.
+            match key {
+                "left" => {
+                    let active =
+                        edit::utf16_index_for_byte(text, edit::prev_grapheme_boundary(text, start));
+                    active..sel_end
+                }
+                "right" => {
+                    let active =
+                        edit::utf16_index_for_byte(text, edit::next_grapheme_boundary(text, end));
+                    sel_start..active
+                }
+                "home" => 0..sel_end,
+                "end" => sel_start..len,
+                _ => return,
+            }
+        } else {
+            let caret = match key {
+                "left" if start != end => sel_start,
+                "left" => {
+                    edit::utf16_index_for_byte(text, edit::prev_grapheme_boundary(text, start))
+                }
+                "right" if start != end => sel_end,
+                "right" => {
+                    edit::utf16_index_for_byte(text, edit::next_grapheme_boundary(text, end))
+                }
+                "home" => 0,
+                "end" => len,
+                _ => return,
+            };
+            caret..caret
+        };
+        self.set_text_field_selection(field, next);
+    }
+
+    /// Shared keyboard handling for every in-app text field: clipboard
+    /// shortcuts, caret movement and grapheme-safe deletion.
     pub(crate) fn handle_text_field_key_down(
         &mut self,
         field: ActiveTextField,
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.control {
-            if key.eq_ignore_ascii_case("v") {
-                if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let (_, sel) = self.text_field_ref(field);
-                    self.replace_text_field_range(field, sel, &pasted);
+        use opentaskbar_ui::text_input as edit;
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        if keystroke.modifiers.control {
+            match key {
+                "a" => {
+                    self.select_all_text_field(field);
                     cx.notify();
+                    return true;
                 }
-                return true;
-            }
-            if key.eq_ignore_ascii_case("a") {
-                let (text, _) = self.text_field_ref(field);
-                let len = text.encode_utf16().count();
-                match field {
-                    ActiveTextField::Search => self.search_selection = 0..len,
-                    ActiveTextField::CustomThemeName => self.custom_theme_name_selection = 0..len,
-                    ActiveTextField::WidgetInput(pid) => {
-                        self.widget_input_selections.insert(pid, 0..len);
-                    }
-                    ActiveTextField::Stepper(id) => {
-                        if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id)
-                        {
-                            edit.selection = 0..len;
-                        }
-                    }
-                    ActiveTextField::StockMarketSecret => {
-                        self.stock_market_secret_selection = 0..len;
-                    }
-                    ActiveTextField::GitHubActivitySecret => {
-                        self.github_activity_secret_selection = 0..len;
-                    }
-                    ActiveTextField::AnalyticsSecret(pid) => {
-                        self.analytics_secret_selections.insert(pid, 0..len);
-                    }
-                    ActiveTextField::PlausibleSiteId => {
-                        self.plausible_site_id_selection = 0..len;
-                    }
-                    ActiveTextField::SocialId(wid) => {
-                        self.social_id_selections.insert(wid, 0..len);
-                    }
-                    ActiveTextField::SocialSecret(wid) => {
-                        self.social_secret_selections.insert(wid, 0..len);
-                    }
+                "c" => {
+                    self.copy_text_field(field, false, cx);
+                    return true;
                 }
-                cx.notify();
-                return true;
+                "x" => {
+                    self.copy_text_field(field, true, cx);
+                    return true;
+                }
+                "v" => {
+                    if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let (_, selection) = self.text_field_ref(field);
+                        self.replace_text_field_range(field, selection, &pasted);
+                        cx.notify();
+                    }
+                    return true;
+                }
+                _ => {}
             }
         }
-        if field == ActiveTextField::Search && matches!(key, "left" | "right" | "home" | "end") {
-            let len = self.search_text.encode_utf16().count();
-            let selection = self.search_selection.clone();
-            let cursor = match key {
-                "left" if selection.start != selection.end => selection.start,
-                "left" => selection.start.saturating_sub(1),
-                "right" if selection.start != selection.end => selection.end,
-                "right" => selection.end.saturating_add(1).min(len),
-                "home" => 0,
-                "end" => len,
-                _ => selection.end,
-            };
-            self.search_selection = if event.keystroke.modifiers.shift {
-                let anchor = if selection.start == selection.end {
-                    selection.start
-                } else if cursor < selection.start {
-                    selection.end
-                } else {
-                    selection.start
-                };
-                anchor.min(cursor)..anchor.max(cursor)
+        if matches!(key, "left" | "right" | "home" | "end") {
+            self.move_text_field_caret(field, key, keystroke.modifiers.shift);
+            cx.notify();
+            return true;
+        }
+        let forward = match key {
+            "backspace" => false,
+            "delete" => true,
+            _ => return false,
+        };
+        let range = {
+            let (text, selection) = self.text_field_ref(field);
+            let start = edit::byte_index_for_utf16(text, selection.start);
+            let end = edit::byte_index_for_utf16(text, selection.end).max(start);
+            let bytes = if start != end {
+                start..end
+            } else if forward {
+                start..edit::next_grapheme_boundary(text, start)
             } else {
-                cursor..cursor
+                edit::prev_grapheme_boundary(text, start)..start
             };
-            cx.notify();
-            return true;
+            let from = edit::utf16_index_for_byte(text, bytes.start);
+            let to = edit::utf16_index_for_byte(text, bytes.end);
+            from..to
+        };
+        if range.start != range.end {
+            self.replace_text_field_range(field, range, "");
         }
-        if let ActiveTextField::Stepper(id) = field
-            && matches!(key, "left" | "right" | "home" | "end")
-        {
-            if let Some(edit) = self.stepper_edit.as_mut().filter(|edit| edit.id == id) {
-                let len = edit.value.encode_utf16().count();
-                let selection = edit.selection.clone();
-                let cursor = match key {
-                    "left" if selection.start != selection.end => selection.start,
-                    "left" => selection.start.saturating_sub(1),
-                    "right" if selection.start != selection.end => selection.end,
-                    "right" => selection.end.saturating_add(1).min(len),
-                    "home" => 0,
-                    "end" => len,
-                    _ => selection.end,
-                };
-                edit.selection = if event.keystroke.modifiers.shift {
-                    let anchor = if selection.start == selection.end {
-                        selection.start
-                    } else if cursor < selection.start {
-                        selection.end
-                    } else {
-                        selection.start
-                    };
-                    anchor.min(cursor)..anchor.max(cursor)
-                } else {
-                    cursor..cursor
-                };
-            }
-            cx.notify();
-            return true;
-        }
-        match key {
-            "backspace" => {
-                let (text, sel) = self.text_field_ref(field);
-                let len = text.encode_utf16().count();
-                let end = sel.end.min(len);
-                if end > sel.start {
-                    self.replace_text_field_range(field, sel.start..end, "");
-                } else if end > 0 {
-                    self.replace_text_field_range(field, end - 1..end, "");
-                }
-                cx.notify();
-                true
-            }
-            "delete" => {
-                let (text, sel) = self.text_field_ref(field);
-                let len = text.encode_utf16().count();
-                let start = sel.start.min(len);
-                let end = sel.end.clamp(start, len);
-                if end > start {
-                    self.replace_text_field_range(field, start..end, "");
-                } else if start < len {
-                    self.replace_text_field_range(field, start..start + 1, "");
-                }
-                cx.notify();
-                true
-            }
-            _ => false,
-        }
+        cx.notify();
+        true
     }
 
     pub(crate) fn byte_index_for_utf16(text: &str, offset: usize) -> usize {
-        let mut units = 0;
-        for (index, ch) in text.char_indices() {
-            if units >= offset {
-                return index;
-            }
-            units += ch.len_utf16();
-        }
-        text.len()
+        opentaskbar_ui::text_input::byte_index_for_utf16(text, offset)
     }
 
     /// Which range an IME composition update replaces: the platform passes
@@ -1268,8 +1276,15 @@ impl SettingsView {
     }
 
     /// True when any editable text field other than the main Settings search holds focus.
-    pub(crate) fn has_other_text_input_focused(&self, window: &Window) -> bool {
-        (self.stepper_edit.is_some() && self.stepper_edit_focus.is_focused(window))
+    ///
+    /// PlainUI text inputs own their focus handle, so they are queried through
+    /// the cached entities instead of the view's own handle maps.
+    pub(crate) fn has_other_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.plain_inputs
+            .borrow()
+            .values()
+            .any(|input| input.entity.read(cx).focus_handle(cx).is_focused(window))
+            || (self.stepper_edit.is_some() && self.stepper_edit_focus.is_focused(window))
             || self.custom_theme_name_focus.is_focused(window)
             || self.plausible_site_id_focus.is_focused(window)
             || self.stock_market_secret_focus.is_focused(window)
@@ -1310,10 +1325,10 @@ impl SettingsView {
     /// True when typing a printable character anywhere in the settings window should
     /// start (or continue) the centered settings search without stealing keys from
     /// another text field, slider, dropdown, hotkey recorder, or modal dialog.
-    pub(crate) fn can_start_type_to_search(&self, window: &Window) -> bool {
+    pub(crate) fn can_start_type_to_search(&self, window: &Window, cx: &App) -> bool {
         !self.has_blocking_search_overlay()
             && !self.search_focus.is_focused(window)
-            && !self.has_other_text_input_focused(window)
+            && !self.has_other_text_input_focused(window, cx)
             && !self.is_slider_focused(window)
     }
 

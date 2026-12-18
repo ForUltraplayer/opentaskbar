@@ -99,19 +99,15 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(raw_site.to_owned()),
-                    )
-                    .when(site_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from("analytics-plausible-site-caret"),
-                            t.text_primary,
-                            site_focused,
-                        ))
-                    })
+                    .child(opentaskbar_ui::text_input::selected_text_line(
+                        "analytics-plausible-site-caret",
+                        raw_site,
+                        self.plausible_site_id_selection.clone(),
+                        site_focused,
+                        fonts::scaled_size(12.0),
+                        t.text_primary,
+                        t.accent_soft,
+                    ))
             } else {
                 div()
                     .flex_1()

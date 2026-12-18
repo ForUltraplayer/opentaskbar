@@ -2284,6 +2284,57 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    /// Shared single-line display for a social handle/id field: paints the
+    /// UTF-16 selection and the caret through the common text editor.
+    fn social_id_display(
+        &self,
+        wid: &'static str,
+        raw_id: &str,
+        placeholder: String,
+        focused: bool,
+        t: &UiTheme,
+    ) -> AnyElement {
+        let caret = SharedString::from(format!("social-id-caret-{wid}"));
+        if raw_id.is_empty() {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .when(focused, |line| {
+                    line.child(opentaskbar_ui::text_input::blinking_caret(
+                        caret,
+                        t.text_primary,
+                        focused,
+                    ))
+                })
+                .child(
+                    div()
+                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_color(rgba(t.text_secondary))
+                        .child(placeholder),
+                )
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(opentaskbar_ui::text_input::selected_text_line(
+                caret,
+                raw_id,
+                self.social_id_selections.get(wid).cloned().unwrap_or(0..0),
+                focused,
+                fonts::scaled_size(12.0),
+                t.text_primary,
+                t.accent_soft,
+            ))
+            .into_any_element()
+    }
+
     pub(crate) fn render_social_follower_drawer(
         &self,
         wid: &'static str,
@@ -2316,47 +2367,13 @@ impl SettingsView {
             let is_focused = id_focus.is_focused(window);
             let dirty = raw_id.trim() != saved_target;
 
-            let id_display = if !raw_id.is_empty() {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(raw_id.to_owned()),
-                    )
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(loc::t("SocialHandlePlaceholder")),
-                    )
-            };
+            let id_display = self.social_id_display(
+                wid,
+                raw_id,
+                loc::t("SocialHandlePlaceholder"),
+                is_focused,
+                t,
+            );
 
             let focus_for_click = id_focus.clone();
             let focus_for_keys = id_focus.clone();
@@ -2567,47 +2584,8 @@ impl SettingsView {
             let is_focused = id_focus.is_focused(window);
             let dirty = raw_id.trim() != saved_target;
 
-            let id_display = if !raw_id.is_empty() {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .text_color(rgba(t.text_primary))
-                            .child(raw_id.to_owned()),
-                    )
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-            } else {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .when(is_focused, |line| {
-                        line.child(opentaskbar_ui::text_input::blinking_caret(
-                            SharedString::from(format!("social-id-caret-{wid}")),
-                            t.text_primary,
-                            is_focused,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(fonts::scaled_size(11.5)))
-                            .text_color(rgba(t.text_secondary))
-                            .child(loc::t(id_placeholder_key)),
-                    )
-            };
+            let id_display =
+                self.social_id_display(wid, raw_id, loc::t(id_placeholder_key), is_focused, t);
 
             let focus_for_click = id_focus.clone();
             let focus_for_keys = id_focus.clone();

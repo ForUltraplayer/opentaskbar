@@ -32,9 +32,53 @@ impl SettingsView {
         .into_any_element()
     }
 
+    /// Creates one PlainUI input entity for `field` with the given presentation.
+    fn new_plain_input(
+        &self,
+        field: ActiveTextField,
+        raw_buf: &str,
+        spec: &PlainInputSpec,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<plainui::components::TextInputState> {
+        let view = cx.entity().downgrade();
+        let placeholder = spec.placeholder.clone();
+        let password = spec.password;
+        let theme = spec.theme.clone();
+        cx.new(|cx| {
+            let mut input = plainui::components::TextInputState::new(cx)
+                .placeholder(placeholder.clone())
+                .accessible_label(placeholder)
+                .password(password)
+                .style(
+                    plainui::style::Style::new()
+                        .h(32.0)
+                        .px(10.0)
+                        .py(5.0)
+                        .rounded(7.0),
+                )
+                .theme(theme)
+                .on_change(move |val, _, app| {
+                    let _ = view.update(app, |this, cx| {
+                        let (cur, _) = this.text_field_ref(field);
+                        if cur != val {
+                            let len = cur.encode_utf16().count();
+                            this.replace_text_field_range(field, 0..len, val);
+                            cx.notify();
+                        }
+                    });
+                });
+            if !raw_buf.is_empty() {
+                let _ = input.set_value(raw_buf);
+            }
+            input
+        })
+    }
+
     /// Shared PlainUI `TextInputState` builder cached on `SettingsView` by `key`.
-    /// Syncs programmatic buffer changes (e.g., Clear/Save) into the entity and
-    /// mirrors user edits back into `SettingsView`'s `ActiveTextField` buffer.
+    /// Syncs programmatic buffer changes (e.g., Clear/Save) into the entity,
+    /// mirrors user edits back into `SettingsView`'s `ActiveTextField` buffer,
+    /// and re-applies masking/theme (or rebuilds the entity when the placeholder
+    /// changes) so a reused key or a theme switch never keeps stale presentation.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plain_text_input(
         &self,
@@ -50,42 +94,46 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = key.into();
+        let mut theme = crate::plainui_theme::from_ui_theme(t, self.resolve_is_dark());
+        theme.colors.input = crate::plainui_theme::rgba_u32_to_hsla(t.surface);
+        let spec = PlainInputSpec::new(&placeholder, password, theme);
         let entity = {
             let mut map = self.plain_inputs.borrow_mut();
-            map.entry(key)
-                .or_insert_with(|| {
-                    let view = cx.entity().downgrade();
-                    let style = plainui::style::Style::new()
-                        .h(32.0)
-                        .px(10.0)
-                        .py(5.0)
-                        .rounded(7.0)
-                        .bg(crate::plainui_theme::rgba_u32_to_hsla(t.surface).into())
-                        .border_width(1.0)
-                        .border_color(crate::plainui_theme::rgba_u32_to_hsla(t.border).into());
-                    cx.new(|cx| {
-                        let mut input = plainui::components::TextInputState::new(cx)
-                            .placeholder(placeholder.clone())
-                            .accessible_label(placeholder.clone())
-                            .password(password)
-                            .style(style)
-                            .on_change(move |val, _, app| {
-                                let _ = view.update(app, |this, cx| {
-                                    let (cur, _) = this.text_field_ref(field);
-                                    if cur != val {
-                                        let len = cur.encode_utf16().count();
-                                        this.replace_text_field_range(field, 0..len, val);
-                                        cx.notify();
-                                    }
-                                });
-                            });
-                        if !raw_buf.is_empty() {
-                            let _ = input.set_value(raw_buf);
-                        }
-                        input
-                    })
-                })
-                .clone()
+            match map.entry(key) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let cached = entry.get_mut();
+                    if cached.spec == spec {
+                        cached.entity.clone()
+                    } else if cached.spec.placeholder != spec.placeholder {
+                        // The accessible name is fixed at construction and has
+                        // no in-place setter; rebuild the entity so a reused key
+                        // never exposes a stale label.
+                        let value = cached.entity.read(cx).value().to_owned();
+                        let entity = self.new_plain_input(field, &value, &spec, cx);
+                        entry.insert(PlainInput {
+                            entity: entity.clone(),
+                            spec,
+                        });
+                        entity
+                    } else {
+                        let theme = spec.theme.clone();
+                        cached.entity.update(cx, |state, cx| {
+                            state.set_password(spec.password);
+                            state.set_theme(theme, cx);
+                        });
+                        cached.spec = spec;
+                        cached.entity.clone()
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let entity = self.new_plain_input(field, raw_buf, &spec, cx);
+                    entry.insert(PlainInput {
+                        entity: entity.clone(),
+                        spec,
+                    });
+                    entity
+                }
+            }
         };
         if entity.read(cx).value() != raw_buf {
             let synced = raw_buf.to_owned();

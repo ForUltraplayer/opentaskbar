@@ -966,6 +966,39 @@ pub(crate) struct SettingsScrollDrag {
     pub start_offset: f32,
 }
 
+/// Presentation a cached PlainUI text input was last configured with.
+///
+/// `TextInputState` keeps its style, placeholder, masking and accessible name
+/// in private fields, so the cache compares the complete resolved
+/// [`plainui::theme::Theme`] (it derives `PartialEq`) together with the
+/// placeholder and masking instead of a hand-picked subset of tokens.
+#[derive(Clone, PartialEq)]
+pub(crate) struct PlainInputSpec {
+    pub(crate) placeholder: String,
+    pub(crate) password: bool,
+    pub(crate) theme: plainui::theme::Theme,
+}
+
+impl PlainInputSpec {
+    pub(crate) fn new(
+        placeholder: &str,
+        password: bool,
+        theme: plainui::theme::Theme,
+    ) -> PlainInputSpec {
+        PlainInputSpec {
+            placeholder: placeholder.to_owned(),
+            password,
+            theme,
+        }
+    }
+}
+
+/// Cached PlainUI input entity together with the presentation it renders with.
+pub(crate) struct PlainInput {
+    pub(crate) entity: gpui::Entity<plainui::components::TextInputState>,
+    pub(crate) spec: PlainInputSpec,
+}
+
 pub struct SettingsView {
     pub page: SettingsPage,
     pub(crate) selected_account_provider: &'static str,
@@ -991,8 +1024,7 @@ pub struct SettingsView {
     /// One stable focus handle per rendered toggle switch, keyed by element id, so
     /// Tab order and keyboard focus survive re-renders of the `&self` page builders.
     pub(crate) switch_focus: std::cell::RefCell<HashMap<gpui::ElementId, FocusHandle>>,
-    pub(crate) plain_inputs:
-        std::cell::RefCell<HashMap<String, gpui::Entity<plainui::components::TextInputState>>>,
+    pub(crate) plain_inputs: std::cell::RefCell<HashMap<String, PlainInput>>,
     pub(crate) active_disabled_hint: Option<String>,
     /// Header search field. UTF-16 offsets keep the GPUI platform input handler and the
     /// rendered caret in agreement even for non-ASCII (e.g. Turkish) text.
