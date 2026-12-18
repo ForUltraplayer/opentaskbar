@@ -228,6 +228,7 @@ pub enum SystemPill {
         cpu_label: String,
         cpu: String,
         history: Vec<f32>,
+        memory: Option<(String, String)>,
         gpu: Option<(String, String)>,
         temperature: Option<String>,
     },
@@ -385,6 +386,14 @@ impl WidgetRuntime {
             temperature: None,
             history: history(&self.stats.cpu_history.as_vec()),
         }];
+        if settings.stats_meters & 2 != 0 {
+            metrics.push(StatsMetric {
+                label: loc::t("StatsRamShort"),
+                value: format_percent(self.ram_pct),
+                temperature: None,
+                history: history(&self.stats.ram_history.as_vec()),
+            });
+        }
         if gpu_metrics_visible(self.gpu_samples, self.gpu_misses) {
             metrics.push(StatsMetric {
                 label: loc::t("StatsGpuShort"),
@@ -738,11 +747,15 @@ impl WidgetRuntime {
             "stats" => {
                 let mut metrics = self.stats_metrics(settings).into_iter();
                 let cpu = metrics.next()?;
+                let memory = (settings.stats_meters & 2 != 0)
+                    .then(|| metrics.next())
+                    .flatten();
                 let gpu = metrics.next();
                 SystemPill::Stats {
                     cpu_label: cpu.label,
                     cpu: cpu.value,
                     history: cpu.history,
+                    memory: memory.map(|m| (m.label, m.value)),
                     temperature: gpu.as_ref().and_then(|g| g.temperature.clone()),
                     gpu: gpu.map(|g| (g.label, g.value)),
                 }

@@ -702,12 +702,16 @@ fn pill_width(pill: &SystemPill, measure: &dyn Fn(&str, f32, bool) -> f32) -> f3
         SystemPill::Stats {
             cpu_label,
             cpu,
+            memory,
             gpu,
             temperature,
             ..
         } => {
             let mut w = PILL_PAD + measure(cpu_label, 11.0, false) + 4.0 + measure(cpu, 13.0, true);
             w += 8.0 + PILL_SPARK_W;
+            if let Some((label, value)) = memory {
+                w += 17.0 + measure(label, 11.0, false) + 4.0 + measure(value, 13.0, true);
+            }
             if let Some((label, value)) = gpu {
                 w += 17.0 + measure(label, 11.0, false) + 4.0 + measure(value, 13.0, true);
             }
@@ -843,6 +847,7 @@ unsafe fn paint_pill(
                 cpu_label,
                 cpu,
                 history,
+                memory,
                 gpu,
                 temperature,
             } => {
@@ -855,6 +860,11 @@ unsafe fn paint_pill(
                     0.0,
                 )?;
                 x += PILL_SPARK_W;
+                if let Some((label, value)) = memory {
+                    separator(&mut x)?;
+                    put(&mut x, label, 11.0, false, muted, 4.0)?;
+                    put(&mut x, value, 13.0, true, fg, 0.0)?;
+                }
                 if let Some((label, value)) = gpu {
                     separator(&mut x)?;
                     put(&mut x, label, 11.0, false, muted, 4.0)?;
