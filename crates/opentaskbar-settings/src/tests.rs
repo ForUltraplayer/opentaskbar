@@ -385,8 +385,6 @@ fn import_backup_stages_themes_and_cleans_staging_on_success() {
     let bytes = backup_with_themes(&[
         ("current.json", br#"{"Id":"catppuccin"}"#),
         ("nested/accent.json", br##"{"Accent":"#A0B0C0"}"##),
-        // Unsafe entries must be skipped, never written inside the staging folder.
-        ("../escape.json", b"escape"),
     ]);
 
     let imported = PreparedBackupImport::prepare(&bytes, &root)
@@ -472,6 +470,11 @@ fn backup_paths_reject_traversal() {
     assert!(safe_backup_path("../secret").is_none());
     assert!(safe_backup_path("C:\\secret").is_none());
     assert!(safe_backup_path("a/b/../../c").is_none());
+
+    let root = temp_theme_root("reject");
+    let bytes = backup_with_themes(&[("../escape.json", b"escape")]);
+    assert!(PreparedBackupImport::prepare(&bytes, &root).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
