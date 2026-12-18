@@ -74,8 +74,9 @@ struct Registration {
     uid: u32,
     guid: Option<String>,
     callback: u32,
-
     version: Option<u32>,
+    #[serde(default)]
+    hidden: bool,
 }
 
 impl Registration {
@@ -118,7 +119,7 @@ impl Registration {
             callback_message: self.callback,
             version: self.version,
             exe_path: self.path.clone(),
-            hidden: false,
+            hidden: self.hidden,
             image: None,
             tooltip: String::new(),
         }
@@ -162,7 +163,7 @@ impl Cache {
             .iter()
             .filter(|r| r.matches(pid, path, hwnd, uid, guid));
         let first = matches.next()?;
-        (matches.next().is_none() && first.usable()).then(|| first.clone())
+        (matches.next().is_none() && !first.hidden && first.usable()).then(|| first.clone())
     }
 
     fn changed(&self) {
@@ -185,13 +186,14 @@ impl Cache {
             _ => event.hwnd == r.hwnd && event.uid == r.uid,
         };
         let index = self.entries.iter().position(same);
-        if !accepted && (event.message != NIM_ADD || index.is_some()) {
+        if !accepted && (event.message != NIM_ADD || index.is_some() || event.hidden == Some(true))
+        {
             return;
         }
         let old = index.map(|i| &self.entries[i]);
         let next = match (event.message, owner, explorer) {
             (NIM_ADD | NIM_MODIFY | NIM_SETVERSION, Some(owner), Some(explorer))
-                if event.hidden != Some(true) && (event.message == NIM_ADD || old.is_none()) =>
+                if event.message == NIM_ADD || old.is_none() =>
             {
                 // A rejected duplicate only identifies a candidate. Require
                 // accepted callback and version updates before using it.
@@ -202,6 +204,7 @@ impl Cache {
                     hwnd: event.hwnd,
                     uid: event.uid,
                     guid: event.guid.clone(),
+                    hidden: event.message != NIM_SETVERSION && event.hidden == Some(true),
                     callback: if accepted && event.message != NIM_SETVERSION {
                         event.callback_message.unwrap_or_default()
                     } else {
@@ -214,9 +217,7 @@ impl Cache {
                     },
                 })
             }
-            (NIM_MODIFY | NIM_SETVERSION, Some(owner), Some(explorer))
-                if event.hidden != Some(true) =>
-            {
+            (NIM_MODIFY | NIM_SETVERSION, Some(owner), Some(explorer)) => {
                 old.filter(|r| {
                     r.owner == owner
                         && r.explorer == explorer
@@ -227,6 +228,13 @@ impl Cache {
                 })
                 .map(|r| {
                     let mut next = r.clone();
+                    // Visibility is independent of registration. SETVERSION can
+                    // reuse an ADD packet with stale state bits.
+                    if event.message == NIM_MODIFY
+                        && let Some(hidden) = event.hidden
+                    {
+                        next.hidden = hidden;
+                    }
                     if event.message == NIM_SETVERSION {
                         next.version = event.version;
                     } else if let Some(callback) = event.callback_message {
@@ -243,10 +251,18 @@ impl Cache {
         if let Some(i) = index {
             self.entries.swap_remove(i);
         }
-        if let Some(r) = next
-            && self.entries.len() < MAX_LIVE_TRAY_ICONS
-        {
-            self.entries.push(r);
+        if let Some(r) = next {
+            // Match the live store's preference for visible registrations.
+            if accepted
+                && !r.hidden
+                && self.entries.len() >= MAX_LIVE_TRAY_ICONS
+                && let Some(i) = self.entries.iter().position(|entry| entry.hidden)
+            {
+                self.entries.swap_remove(i);
+            }
+            if self.entries.len() < MAX_LIVE_TRAY_ICONS {
+                self.entries.push(r);
+            }
         }
         self.changed();
     }

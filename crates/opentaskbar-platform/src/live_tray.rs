@@ -701,7 +701,7 @@ pub fn post_tray_middle_click(icon: &LiveTrayIcon, point: POINT) -> TrayContextM
 }
 
 fn post_tray_messages(icon: &LiveTrayIcon, messages: Vec<(usize, isize)>) -> TrayContextMenuResult {
-    if icon.callback_message == 0 || !is_live_icon_valid(icon) {
+    if icon.hidden || icon.callback_message == 0 || !is_live_icon_valid(icon) {
         return TrayContextMenuResult::Unavailable;
     }
     let hwnd = icon.hwnd as HWND;

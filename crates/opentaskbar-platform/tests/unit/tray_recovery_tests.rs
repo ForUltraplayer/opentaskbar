@@ -97,7 +97,61 @@ fn multi_icon_owner_requires_exact_identity_and_delete_only_invalidates_one() {
     other.message = NIM_MODIFY;
     other.hidden = Some(true);
     apply(&mut cache, &other, true);
+    assert!(cache.lookup(501, PATH, 123, Some(8), None).is_none());
+    other.message = NIM_DELETE;
+    apply(&mut cache, &other, true);
     assert!(cache.entries.is_empty());
+}
+
+#[test]
+fn hidden_registration_survives_restart_and_requires_an_accepted_show() {
+    for initially_hidden in [false, true] {
+        let mut cache = Cache::default();
+        let mut add = event(NIM_ADD);
+        add.hidden = Some(initially_hidden);
+        apply(&mut cache, &add, true);
+        let mut version = event(NIM_SETVERSION);
+        version.hidden = add.hidden;
+        apply(&mut cache, &version, true);
+        let mut change = event(NIM_MODIFY);
+        if !initially_hidden {
+            change.hidden = Some(true);
+            apply(&mut cache, &change, true);
+        }
+        assert!(cache.entries[0].usable());
+        let bytes = serde_json::to_vec(&cache.entries).unwrap();
+        let mut restarted = Cache {
+            entries: serde_json::from_slice(&bytes).unwrap(),
+            ..Cache::default()
+        };
+        change.hidden = Some(false);
+        apply(&mut restarted, &change, false);
+        apply(&mut restarted, &event(NIM_MODIFY), true);
+        apply(&mut restarted, &event(NIM_ADD), false);
+        assert!(restarted.entries[0].icon().hidden);
+        assert!(restarted.lookup(501, PATH, 123, Some(7), None).is_none());
+        apply(&mut restarted, &change, true);
+        let restored = restarted.lookup(501, PATH, 123, Some(7), None).unwrap();
+        assert_eq!((restored.callback, restored.version), (0x8001, Some(4)));
+        apply(&mut restarted, &event(NIM_ADD), true);
+        assert_eq!(restarted.entries[0].version, Some(0));
+    }
+}
+
+#[test]
+fn a_visible_add_can_replace_a_hidden_entry_at_capacity() {
+    let mut cache = Cache::default();
+    let mut add = event(NIM_ADD);
+    for uid in 0..MAX_LIVE_TRAY_ICONS as u32 {
+        add.uid = uid;
+        add.hidden = Some(uid == 0);
+        apply(&mut cache, &add, true);
+    }
+    add.uid += 1;
+    apply(&mut cache, &add, true);
+    assert_eq!(cache.entries.len(), MAX_LIVE_TRAY_ICONS);
+    assert!(cache.entries.iter().all(|r| !r.hidden));
+    assert!(cache.lookup(501, PATH, 123, Some(add.uid), None).is_some());
 }
 
 #[test]

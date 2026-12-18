@@ -456,6 +456,22 @@ fn spy_needs_raise_only_when_another_tray_window_is_on_top() {
 
 #[cfg(not(feature = "store"))]
 #[test]
+fn observer_checks_slow_down_and_stop_after_startup() {
+    use std::time::Duration;
+    for (ms, interval) in [
+        (0, Some(500)),
+        (29_999, Some(500)),
+        (30_000, Some(2_000)),
+        (119_999, Some(2_000)),
+        (120_000, None),
+        (3_600_000, None),
+    ] {
+        assert_eq!(spy::startup_interval(Duration::from_millis(ms)), interval);
+    }
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
 fn reassert_budget_caps_a_burst_and_recovers_after_the_window() {
     use std::time::{Duration, Instant};
 

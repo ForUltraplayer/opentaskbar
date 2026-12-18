@@ -8,8 +8,8 @@
 //! Explorer's native tray, `SHAppBarMessage`, and `Shell_NotifyIconGetRect`
 //! continue working transparently.
 //!
-//! Because all updates arrive via `NIM_ADD` / `NIM_MODIFY` / `NIM_DELETE` /
-//! `NIM_SETVERSION` and `TaskbarCreated`, there is zero background polling.
+//! Registration updates are event driven. A bounded startup timer checks
+//! window order while Explorer and login apps are still initializing.
 //!
 //! The parent module only declares this file under
 //! `#[cfg(not(feature = "store"))]`: Microsoft Store builds contain no fake
@@ -58,6 +58,8 @@ const SELF_BROADCAST_WPARAM: usize = 1;
 const WM_STOP_SPY: u32 = WM_USER + 0x72;
 /// One-shot timer ID for delayed `TaskbarCreated` re-broadcast after startup or Explorer restart.
 const TIMER_REBROADCAST: usize = 1;
+const TIMER_STARTUP_CHECK: usize = 2;
+const TIMER_RETRY: usize = 3;
 const REBROADCAST_DELAY_MS: u32 = 3_000;
 
 /// WinEvent ids that mean Explorer may have re-raised its `Shell_TrayWnd`.
@@ -148,6 +150,8 @@ thread_local! {
     static EXPLORER_HOOK_PID: Cell<u32> = const { Cell::new(0) };
     static EXPLORER_TRAY_HWND: Cell<usize> = const { Cell::new(0) };
     static REASSERT_BUDGET: RefCell<ReassertBudget> = RefCell::new(ReassertBudget::default());
+    static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
+    static RETRY_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn uninstall_explorer_hooks() {
@@ -203,11 +207,32 @@ fn install_explorer_hooks() {
     EXPLORER_HOOKS.with_borrow_mut(|hooks| hooks.extend(installed));
 }
 
+pub(super) fn startup_interval(elapsed: Duration) -> Option<u32> {
+    match elapsed.as_secs() {
+        0..30 => Some(500),
+        30..120 => Some(2_000),
+        _ => None,
+    }
+}
+
+fn schedule_startup_check(hwnd: HWND, start: Instant) {
+    let Some(delay) = startup_interval(start.elapsed()) else {
+        STARTUP.set(None);
+        return;
+    };
+    // SAFETY: the spy thread owns this window and private timer. On failure
+    // leave monitoring to the existing Explorer WinEvent hooks.
+    let timer = unsafe { SetTimer(hwnd, TIMER_STARTUP_CHECK, delay, None) };
+    STARTUP.set((timer != 0).then_some(start));
+}
+
 /// Re-raises the spy above Explorer's `Shell_TrayWnd` when it lost the top slot,
 /// unless `appbar` has intentionally yielded the spy behind Explorer during an
 /// in-flight `SHAppBarMessage`.
-fn reassert_spy_zorder() {
-    if opentaskbar_shell::appbar::notifications_suspended() {
+fn reassert_spy_zorder(allow_retry: bool) {
+    if opentaskbar_shell::appbar::notifications_suspended()
+        || opentaskbar_shell::appbar::is_spy_yielded()
+    {
         return;
     }
     let spy = SPY_HWND.load(Ordering::Acquire);
@@ -222,6 +247,24 @@ fn reassert_spy_zorder() {
     }
     if REASSERT_BUDGET.with_borrow_mut(|budget| budget.allow(Instant::now())) {
         mirror_explorer_rect(spy as HWND);
+        // SAFETY: verify the first window again after the attempted raise.
+        if unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) } as usize == spy {
+            return;
+        }
+    }
+    // Another event may never arrive after a rate-limited burst. Coalesce
+    // rechecks and let a failed retry fall back to the event hooks.
+    if allow_retry && !RETRY_PENDING.get() {
+        // SAFETY: the spy thread owns the window and this private timer.
+        let timer = unsafe {
+            SetTimer(
+                spy as HWND,
+                TIMER_RETRY,
+                REASSERT_BURST_WINDOW.as_millis() as u32,
+                None,
+            )
+        };
+        RETRY_PENDING.set(timer != 0);
     }
 }
 
@@ -235,7 +278,7 @@ unsafe extern "system" fn explorer_zorder_event(
     _time: u32,
 ) {
     if is_reassert_trigger(event, id_object, hwnd as usize, EXPLORER_TRAY_HWND.get()) {
-        reassert_spy_zorder();
+        reassert_spy_zorder(true);
     }
 }
 
@@ -325,6 +368,9 @@ pub fn taskbar_generation() -> usize {
 }
 
 fn mirror_explorer_rect(spy_hwnd: HWND) {
+    if opentaskbar_shell::appbar::is_spy_yielded() {
+        return;
+    }
     let Some(explorer) = native_tray::find() else {
         return;
     };
@@ -527,6 +573,7 @@ unsafe extern "system" fn spy_wnd_proc(
                 .clear();
             notify_updates();
             mirror_explorer_rect(hwnd);
+            schedule_startup_check(hwnd, Instant::now());
             // A restarted Explorer has a new PID; follow it.
             install_explorer_hooks();
             // SAFETY: arms a one-shot timer on our own spy window so apps that
@@ -557,10 +604,30 @@ unsafe extern "system" fn spy_wnd_proc(
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
+        if insert_after == HWND_TOPMOST {
+            reassert_spy_zorder(true);
+        }
         return 0;
     }
 
     match msg {
+        WM_TIMER if wparam == TIMER_STARTUP_CHECK => {
+            // SAFETY: cancel before changing cadence or ending the startup window.
+            unsafe { KillTimer(hwnd, TIMER_STARTUP_CHECK) };
+            if let Some(start) = STARTUP.take() {
+                reassert_spy_zorder(true);
+                schedule_startup_check(hwnd, start);
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_RETRY => {
+            // SAFETY: consume one delayed recheck on this window.
+            unsafe { KillTimer(hwnd, TIMER_RETRY) };
+            if RETRY_PENDING.replace(false) {
+                reassert_spy_zorder(false);
+            }
+            0
+        }
         WM_TIMER if wparam == TIMER_REBROADCAST => {
             // SAFETY: cancels our own one-shot timer.
             unsafe {
@@ -602,6 +669,8 @@ unsafe extern "system" fn spy_wnd_proc(
             // SAFETY: cancels any pending one-shot timer on teardown.
             unsafe {
                 let _ = KillTimer(hwnd, TIMER_REBROADCAST);
+                let _ = KillTimer(hwnd, TIMER_STARTUP_CHECK);
+                let _ = KillTimer(hwnd, TIMER_RETRY);
             }
             SPY_HWND.store(0, Ordering::Release);
             opentaskbar_shell::appbar::set_shell_tray_spy_hwnd(0);
@@ -711,6 +780,8 @@ fn run_spy_thread() {
     }
     mirror_explorer_rect(hwnd);
     install_explorer_hooks();
+
+    schedule_startup_check(hwnd, Instant::now());
 
     // Ask already-running apps to re-register their tray icons through our spy
     // (which forwards every packet to Explorer so Explorer stays in sync).
