@@ -636,10 +636,36 @@ impl DcompEngine {
         dpi: f32,
         is_dark: bool,
     ) -> Result<IDCompositionSurface> {
+        self.paint_system_pill_surface(
+            pill,
+            width_dips,
+            height_dips,
+            dpi,
+            is_dark,
+            |engine, w, h, paint| engine.draw_surface(w, h, |dc, _, _| paint(dc)),
+        )
+    }
+
+    /// The body of [`Self::create_system_pill_surface`] over an arbitrary
+    /// render target (the drag ghost paints it into a DIB).
+    pub(crate) fn paint_system_pill_surface<R>(
+        &self,
+        pill: &SystemPill,
+        width_dips: f32,
+        height_dips: f32,
+        dpi: f32,
+        is_dark: bool,
+        target: impl FnOnce(
+            &DcompEngine,
+            u32,
+            u32,
+            &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
+        ) -> Result<R>,
+    ) -> Result<R> {
         let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
         let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
         let flex = (width_dips - self.system_pill_width(pill)).max(0.0);
-        self.draw_surface(w_px, h_px, |dc, _, _| unsafe {
+        self.draw_chip_to(target, w_px, h_px, |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
             let ink = Ink::new(self, dc, (0.0, 0.0), is_dark)?;
             paint_pill(&ink, pill, width_dips, height_dips, flex)?;

@@ -21,7 +21,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 
 use crate::dock::dcomp::*;
-use crate::dock::widget_drag_ghost::WidgetGhostFrame;
+use crate::dock::widget_drag_ghost::{WidgetGhostContent, WidgetGhostFrame};
 
 /// A 32-bit top-down DIB with its memory DC, kept for the layered popup. The
 /// Direct2D target writes into it directly; `UpdateLayeredWindow` presents it.
@@ -67,7 +67,12 @@ impl ChipDragBitmap {
                 std::ptr::null_mut(),
                 0,
             );
-            if bitmap.is_null() || bits.is_null() {
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            if bits.is_null() {
+                DeleteObject(bitmap);
                 DeleteDC(dc);
                 return None;
             }
@@ -110,17 +115,28 @@ impl Drop for ChipDragBitmap {
 }
 
 impl DcompEngine {
-    /// Paints `frame` into a fresh DIB at `dpi` using the same chip renderers as
-    /// the live Dock and Dynamic Island.
+    /// Paints `frame` into a fresh DIB at `surface_dpi` using the same chip
+    /// renderers as the live Dock and Dynamic Island. The horizontal Dock fit
+    /// scale is applied exactly like [`ChipPaint::repaint`].
     pub(crate) fn render_widget_drag_bitmap(
         &self,
         frame: &WidgetGhostFrame,
-        dpi: f32,
+        surface_dpi: f32,
     ) -> Result<ChipDragBitmap> {
-        let dpi = dpi.max(0.5);
+        let surface_dpi = surface_dpi.max(0.5);
+        // Fit is only ever below 1 on a thin horizontal Dock; a bad value must
+        // not produce a zero-size surface.
+        let fit = if frame.fit.is_finite() {
+            frame.fit.clamp(0.2, 4.0)
+        } else {
+            1.0
+        };
         let (width_dips, height_dips) = frame.size_dips;
-        let width_px = (width_dips * dpi).ceil().max(1.0) as u32;
-        let height_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let paint_width = width_dips / fit;
+        let paint_height = height_dips / fit;
+        let paint_dpi = surface_dpi * fit;
+        let width_px = (paint_width * paint_dpi).ceil().max(1.0) as u32;
+        let height_px = (paint_height * paint_dpi).ceil().max(1.0) as u32;
         let bitmap = ChipDragBitmap::new(width_px, height_px)
             .ok_or(windows::Win32::Foundation::E_OUTOFMEMORY)?;
         let target = self.dib_render_target(bitmap.hdc(), width_px, height_px)?;
@@ -138,35 +154,54 @@ impl DcompEngine {
             painted?;
             ended
         };
-        if frame.vertical {
-            self.paint_vertical_widget_chip_surface(
-                &frame.widget_id,
-                &frame.spec,
-                &frame.settings,
-                width_dips,
-                height_dips,
-                dpi,
-                frame.is_dark,
-                WidgetInteraction::Idle,
-                frame.border_rgb,
-                frame.border_width_dips,
-                frame.chrome,
-                paint_target,
-            )?;
-        } else {
-            self.paint_widget_chip_surface(
-                &frame.spec,
-                width_dips,
-                height_dips,
-                dpi,
-                frame.is_dark,
-                WidgetInteraction::Idle,
-                frame.border_rgb,
-                frame.border_width_dips,
-                frame.chrome,
-                &ChipPaintData::Live,
-                paint_target,
-            )?;
+        match &frame.content {
+            WidgetGhostContent::Chip {
+                spec,
+                vertical: true,
+            } => {
+                self.paint_vertical_widget_chip_surface(
+                    &frame.widget_id,
+                    spec,
+                    &frame.settings,
+                    paint_width,
+                    paint_height,
+                    paint_dpi,
+                    frame.is_dark,
+                    WidgetInteraction::Idle,
+                    frame.border_rgb,
+                    frame.border_width_dips,
+                    frame.chrome,
+                    paint_target,
+                )?;
+            }
+            WidgetGhostContent::Chip {
+                spec,
+                vertical: false,
+            } => {
+                self.paint_widget_chip_surface(
+                    spec,
+                    paint_width,
+                    paint_height,
+                    paint_dpi,
+                    frame.is_dark,
+                    WidgetInteraction::Idle,
+                    frame.border_rgb,
+                    frame.border_width_dips,
+                    frame.chrome,
+                    &ChipPaintData::Live,
+                    paint_target,
+                )?;
+            }
+            WidgetGhostContent::SystemPill(pill) => {
+                self.paint_system_pill_surface(
+                    pill,
+                    paint_width,
+                    paint_height,
+                    paint_dpi,
+                    frame.is_dark,
+                    paint_target,
+                )?;
+            }
         }
         Ok(bitmap)
     }

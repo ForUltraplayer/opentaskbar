@@ -685,6 +685,9 @@ pub unsafe fn linear_grad_brush(
         .map(|&(position, color)| D2D1_GRADIENT_STOP { position, color })
         .collect();
     unsafe {
+        // The base overload's gamma-2.2/clamp defaults are the legacy
+        // equivalent of the extended sRGB/premultiplied stop collection. A
+        // DIB-backed DC target only exposes this overload.
         let coll = dc.CreateGradientStopCollection(&raw, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
         dc.CreateLinearGradientBrush(
             &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {

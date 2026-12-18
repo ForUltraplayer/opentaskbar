@@ -29,6 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::dcomp::{ChipChrome, DcompEngine, WidgetChipSpec};
+use crate::widgets::island_system::SystemPill;
 
 const CLASS_NAME: &str = "OpenTaskBarWidgetDragGhost";
 /// The snapshot is presented opaque so the source widget's colours, theme
@@ -39,16 +40,33 @@ thread_local! {
     static GHOST: RefCell<Option<WidgetDragGhost>> = const { RefCell::new(None) };
 }
 
+/// What the ghost depicts for a dragged widget.
+#[derive(Clone)]
+pub(crate) enum WidgetGhostContent {
+    /// The chip painter used by the Dock (horizontal or side strip) and the Island.
+    Chip {
+        spec: WidgetChipSpec,
+        vertical: bool,
+    },
+    /// The Island's compact System & Controls capsule.
+    SystemPill(SystemPill),
+}
+
 /// Everything needed to repaint the dragged widget at another monitor DPI.
 #[derive(Clone)]
 pub(crate) struct WidgetGhostFrame {
     pub(crate) widget_id: String,
-    pub(crate) spec: WidgetChipSpec,
-    /// Widget size in DIPs at the drag origin.
+    pub(crate) content: WidgetGhostContent,
+    /// Surface box in DIPs, before the horizontal Dock fit scale.
     pub(crate) size_dips: (f32, f32),
+    /// Effective DPI of the source surface (monitor scale × user scale).
     pub(crate) dpi: f32,
+    /// Raw monitor scale at the source, so another monitor's effective DPI can
+    /// be derived from the same user scale.
+    pub(crate) raw_dpi: f32,
+    /// Horizontal Dock chip fit scale; `1.0` for the Island and vertical Docks.
+    pub(crate) fit: f32,
     pub(crate) is_dark: bool,
-    pub(crate) vertical: bool,
     pub(crate) chrome: ChipChrome,
     pub(crate) border_rgb: Option<design::Rgb>,
     pub(crate) border_width_dips: f32,
@@ -58,8 +76,9 @@ pub(crate) struct WidgetGhostFrame {
 
 /// Starts the pointer ghost for a widget drag from `frame`'s snapshot.
 ///
-/// The first call on a UI thread creates the popup lazily. The popup is shown
-/// without activation and is clamped to the monitor containing `point`.
+/// The first call on a UI thread creates the popup lazily and paints the
+/// snapshot. The popup is never activated; the caller decides when it becomes
+/// visible ([`set_visible`]) and it is clamped to the monitor containing `point`.
 pub(crate) fn begin(point: POINT, engine: &DcompEngine, frame: WidgetGhostFrame) -> bool {
     GHOST.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else {
@@ -72,7 +91,9 @@ pub(crate) fn begin(point: POINT, engine: &DcompEngine, frame: WidgetGhostFrame)
             return false;
         };
         let dpi = frame.dpi;
+        let raw_dpi = frame.raw_dpi;
         ghost.frame = Some(frame);
+        ghost.monitor_dpi = raw_dpi;
         if !ghost.render(engine, dpi) {
             ghost.frame = None;
             return false;
@@ -120,7 +141,8 @@ struct WidgetDragGhost {
     hwnd: HWND,
     image: Option<super::dcomp::ChipDragBitmap>,
     size: SIZE,
-    dpi: f32,
+    /// Raw monitor scale of the current bitmap, before the user's Dock/Island scale.
+    monitor_dpi: f32,
     origin: POINT,
     monitor: usize,
     frame: Option<WidgetGhostFrame>,
@@ -161,7 +183,7 @@ impl WidgetDragGhost {
             hwnd: window,
             image: None,
             size: SIZE { cx: 1, cy: 1 },
-            dpi: 1.0,
+            monitor_dpi: 0.0,
             origin: POINT {
                 x: i32::MIN,
                 y: i32::MIN,
@@ -172,27 +194,30 @@ impl WidgetDragGhost {
         })
     }
 
-    fn render(&mut self, engine: &DcompEngine, dpi: f32) -> bool {
+    fn render(&mut self, engine: &DcompEngine, surface_dpi: f32) -> bool {
         let Some(frame) = self.frame.as_ref() else {
             return false;
         };
-        let Ok(image) = engine.render_widget_drag_bitmap(frame, dpi) else {
+        let Ok(image) = engine.render_widget_drag_bitmap(frame, surface_dpi) else {
             return false;
         };
         let (width, height) = image.size();
-        self.size = SIZE {
+        let size = SIZE {
             cx: width.min(i32::MAX as u32) as i32,
             cy: height.min(i32::MAX as u32) as i32,
         };
+        // Present first: a failed upload must keep the previous bitmap/size
+        // pair so the window never resizes around stale content.
+        if !self.present(&image, size) {
+            return false;
+        }
         self.image = Some(image);
-        self.dpi = dpi.max(0.5);
+        self.size = size;
         self.origin = POINT {
             x: i32::MIN,
             y: i32::MIN,
         };
-        // Upload once per snapshot: moving the window afterwards keeps the
-        // layered content, so pointer moves never copy the bitmap again.
-        self.present()
+        true
     }
 
     fn set_visible(&mut self, visible: bool) {
@@ -205,11 +230,7 @@ impl WidgetDragGhost {
         }
     }
 
-    fn present(&mut self) -> bool {
-        let Some(image) = self.image.as_ref() else {
-            return false;
-        };
-        let size = self.size;
+    fn present(&self, image: &super::dcomp::ChipDragBitmap, size: SIZE) -> bool {
         let source = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -245,14 +266,25 @@ impl WidgetDragGhost {
                 == 0
                 && x > 0
             {
-                let dpi = x as f32 / 96.0;
-                if (dpi - self.dpi).abs() > f32::EPSILON
-                    && let Some(engine) = engine
+                let raw = x as f32 / 96.0;
+                if (raw - self.monitor_dpi).abs() <= f32::EPSILON {
+                    self.monitor = monitor;
+                } else if let Some(engine) = engine
+                    && let Some(frame) = self.frame.as_ref()
                 {
-                    self.render(engine, dpi);
+                    // Keep the user's Dock/Island scale: effective DPI is the
+                    // raw monitor scale times the source's user multiplier.
+                    let user_scale = frame.dpi / frame.raw_dpi.max(0.01);
+                    if self.render(engine, raw * user_scale) {
+                        self.monitor_dpi = raw;
+                        self.monitor = monitor;
+                    }
                 }
+                // Without an engine (release path) or after a failed repaint
+                // the monitor stays unmarked, so a later move retries.
+            } else {
+                self.monitor = monitor;
             }
-            self.monitor = monitor;
         }
         // The pointer stays at the widget's center, matching the lifted item it
         // replaces, and the popup never leaves the monitor under the pointer.

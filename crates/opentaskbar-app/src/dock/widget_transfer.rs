@@ -84,26 +84,13 @@ fn contains(rect: RECT, point: POINT) -> bool {
     point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
 }
 
-/// Visible bounds of one registered surface, preferring the renderer geometry
-/// over the (possibly transparent) HWND rect.
-fn surface_bounds(hwnd: usize) -> Option<(i32, i32, i32, i32)> {
-    REGISTERED_SURFACES.with(|surfaces| {
-        let surfaces = surfaces.borrow();
-        let entry = surfaces.iter().find(|entry| entry.hwnd == hwnd)?;
-        entry.visible_bounds.or_else(|| {
-            window_rect(hwnd).map(|rect| (rect.left, rect.top, rect.right, rect.bottom))
-        })
-    })
-}
-
 /// A Dock already lifts the dragged widget inside its own visual tree, so the
-/// popup ghost stays hidden while the pointer is over it. An Island chip does
+/// popup ghost stays hidden while the pointer is anywhere over that window
+/// (including the headroom the lifted widget can enter). An Island chip does
 /// not follow the pointer, so its ghost remains visible there.
 fn dock_source_covers(source: &WidgetTransferSource, point: POINT) -> bool {
     source.surface == WidgetTransferSurface::Dock
-        && surface_bounds(source.hwnd).is_some_and(|(left, top, right, bottom)| {
-            point.x >= left && point.x < right && point.y >= top && point.y < bottom
-        })
+        && window_rect(source.hwnd).is_some_and(|rect| contains(rect, point))
 }
 
 /// Registers one live Dock or Island HWND as a possible drop surface.

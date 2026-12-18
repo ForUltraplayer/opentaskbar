@@ -678,7 +678,7 @@ impl DcompEngine {
     /// `ID2D1RenderTarget` operations, so the same widget body can draw into a
     /// composition surface or a DIB-backed DC render target (the drag ghost)
     /// without a second widget design system.
-    fn draw_chip_to<R>(
+    pub(crate) fn draw_chip_to<R>(
         &self,
         target: impl FnOnce(
             &DcompEngine,

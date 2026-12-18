@@ -1232,22 +1232,36 @@ impl DockState {
         &self,
         index: usize,
     ) -> Option<crate::dock::widget_drag_ghost::WidgetGhostFrame> {
+        use crate::dock::widget_drag_ghost::{WidgetGhostContent, WidgetGhostFrame};
+
         let widget = self.widget_visuals.get(index)?;
         let vertical = layout::is_vertical(effective_edge(&self.settings));
         let cell = self.size_profile().cell;
-        Some(crate::dock::widget_drag_ghost::WidgetGhostFrame {
-            widget_id: widget.id.to_owned(),
-            spec: self
-                .widget_runtime
-                .chip_spec(widget.id, &self.settings, self.is_dark),
+        let fit = if vertical {
+            1.0
+        } else {
+            self.widget_fit_scale()
+        };
+        // `monitor.dpi_scale` already includes the per-display Dock scale.
+        let dock_scale =
+            (self.settings.display_dock_scale(self.monitor.settings_id()) as f32).max(0.1);
+        Some(WidgetGhostFrame {
+            widget_id: crate::widgets::registry::canonical_widget_id(widget.id).to_owned(),
+            content: WidgetGhostContent::Chip {
+                spec: self
+                    .widget_runtime
+                    .chip_spec(widget.id, &self.settings, self.is_dark),
+                vertical,
+            },
             size_dips: if vertical {
                 (cell, widget.width_dips)
             } else {
                 (widget.width_dips, cell)
             },
             dpi: self.dpi,
+            raw_dpi: (self.monitor.dpi_scale / dock_scale).max(0.1),
+            fit,
             is_dark: self.is_dark,
-            vertical,
             chrome: dcomp::ChipChrome::for_dock(&self.settings),
             border_rgb: self
                 .settings

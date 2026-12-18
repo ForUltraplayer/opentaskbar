@@ -99,10 +99,11 @@ impl<'a> DrawingLayer<'a> {
             opacity: params.opacity,
             opacityBrush: params.opacityBrush,
             layerOptions: match params.layerOptions {
-                windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND
-                | windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_IGNORE_ALPHA => {
+                windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND => {
                     windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS_INITIALIZE_FOR_CLEARTYPE
                 }
+                // `IGNORE_ALPHA` has no base-interface equivalent; no current
+                // call site uses it, and NONE is the least surprising fallback.
                 _ => windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS_NONE,
             },
         };

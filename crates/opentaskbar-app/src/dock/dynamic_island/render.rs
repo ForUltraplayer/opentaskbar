@@ -1123,27 +1123,53 @@ impl DynamicIslandWindow {
     }
 
     /// Snapshot of island chip `index` for the cross-surface drag ghost. The
-    /// chip keeps the same width the strip laid out and the island's bare chrome.
+    /// chip keeps the exact rect the strip laid out and the island's bare chrome.
     pub(crate) fn widget_ghost_frame(
         &self,
         index: usize,
     ) -> Option<crate::dock::widget_drag_ghost::WidgetGhostFrame> {
+        use crate::dock::widget_drag_ghost::{WidgetGhostContent, WidgetGhostFrame};
+
         let id = self.page_ids.get(index)?;
         let header = self.header_layout();
-        Some(crate::dock::widget_drag_ghost::WidgetGhostFrame {
-            widget_id: id.clone(),
-            spec: self.island_chip_spec(id),
-            size_dips: (
-                self.chip_widths
-                    .get(index)
-                    .copied()
-                    .unwrap_or(216.0)
-                    .max(1.0),
-                header.chip_h.max(1.0),
-            ),
+        let mut runtime = self.runtime;
+        let pill = runtime.get().island_system_pill(id, &self.settings);
+        let content = match pill {
+            Some(pill) => WidgetGhostContent::SystemPill(pill),
+            None => WidgetGhostContent::Chip {
+                spec: self.island_chip_spec(id),
+                vertical: false,
+            },
+        };
+        // The page node is stretched to this rect (single Media/Weather pages
+        // fill the capsule), so the snapshot must use the rendered box.
+        let size_dips = self
+            .group_chip_rects(self.current_page, &header)
+            .into_iter()
+            .find(|(chip, _)| *chip == index)
+            .map_or_else(
+                || {
+                    (
+                        self.chip_widths
+                            .get(index)
+                            .copied()
+                            .unwrap_or(216.0)
+                            .max(1.0),
+                        header.chip_h.max(1.0),
+                    )
+                },
+                |(_, (left, top, right, bottom))| {
+                    ((right - left).max(1.0), (bottom - top).max(1.0))
+                },
+            );
+        Some(WidgetGhostFrame {
+            widget_id: crate::widgets::registry::canonical_widget_id(id).to_owned(),
+            content,
+            size_dips,
             dpi: self.dpi(),
+            raw_dpi: (self.monitor.dpi_scale / self.scale.max(0.1)).max(0.1),
+            fit: 1.0,
             is_dark: self.is_dark,
-            vertical: false,
             chrome: ChipChrome::Bare,
             border_rgb: self
                 .settings
