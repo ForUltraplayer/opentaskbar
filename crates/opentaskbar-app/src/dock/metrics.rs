@@ -40,7 +40,10 @@ pub struct EffectiveMetrics {
 }
 
 impl EffectiveMetrics {
-    pub(crate) fn for_monitor(settings: &DockSettings, mon_w_dips: f32, dpi_scale: f32) -> Self {
+    /// `_dpi_scale` is retained for the existing callers only: the native
+    /// taskbar thickness is resolved with Explorer's own tray DPI, never with
+    /// the dock's combined DPI scale (which includes the user dock multiplier).
+    pub(crate) fn for_monitor(settings: &DockSettings, mon_w_dips: f32, _dpi_scale: f32) -> Self {
         let positive = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
         let mut widget_densities = HashMap::new();
         let active_widgets = widgets::active_widgets(settings);
@@ -73,15 +76,15 @@ impl EffectiveMetrics {
                 positive(settings::effective_height(settings))
             }
             DockHeightMode::Auto | DockHeightMode::Unknown => None,
-            DockHeightMode::Fill if settings.edge == DockEdge::Bottom && dpi_scale > 0.0 => {
-                opentaskbar_shell::taskbar::native_bottom_taskbar_height_dips()
-                    .and_then(positive)
-                    .or_else(|| {
-                        positive(
-                            opentaskbar_shell::taskbar::native_bottom_taskbar_height_px() as f32
-                                / dpi_scale,
-                        )
-                    })
+            DockHeightMode::Fill if settings.edge == DockEdge::Bottom => {
+                // Explorer's taskbar thickness is a physical measurement and is
+                // converted with the tray's own DPI inside this helper. The
+                // dock's DPI scale also carries the user's dock multiplier, so
+                // dividing by it would silently shrink the native taskbar at
+                // any non-100% dock scale (and on mixed-DPI monitors).
+                // Without a reliable DIP measurement, Fill keeps the natural
+                // pill height instead of guessing.
+                opentaskbar_shell::taskbar::native_bottom_taskbar_height_dips().and_then(positive)
             }
             DockHeightMode::Fill => None,
         };

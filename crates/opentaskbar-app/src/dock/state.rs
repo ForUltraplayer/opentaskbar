@@ -542,9 +542,8 @@ pub fn pill_viewport(pill_left: f32, pill_w: f32) -> (f32, f32) {
     (vp_left, vp_right)
 }
 
-pub fn scroll_min_pill_width(settings: &DockSettings) -> f32 {
-    let base = layout::size_profile(settings).cell;
-    (base * 2.5 + 36.0).max(160.0)
+pub fn scroll_min_pill_width_with(profile: layout::SizeProfile) -> f32 {
+    (profile.cell * 2.5 + 36.0).max(160.0)
 }
 
 /// DIPs to exclude from the content clip on the left/right edge while the
@@ -1395,9 +1394,13 @@ impl DockState {
         sync_replace_volume_osd(&settings);
         let dcomp = DcompEngine::new(hwnd)?;
         super::genie::update_renderer(&settings);
-        let profile = layout::size_profile(&settings);
+        // One effective profile for the whole window: the per-monitor height
+        // (Fill/Pixels/Percent) must drive the initial surfaces exactly like a
+        // later settings reload does.
+        let effective = EffectiveMetrics::for_monitor(&settings, monitor.width() as f32 / dpi, dpi);
+        let profile = effective.size_profile(&settings);
         let base = profile.cell;
-        let pill_h = pill_height_dips(&settings);
+        let pill_h = profile.shelf;
         // The dock corner radius defaults to 16/19/22 per size profile; an
         // explicit user override in settings still wins.
         let radius =
@@ -1712,7 +1715,6 @@ impl DockState {
             initial_fps,
         );
         let target_fps = Arc::new(AtomicU32::new(initial_fps));
-        let effective = EffectiveMetrics::for_monitor(&settings, monitor.width() as f32 / dpi, dpi);
         let initial_corner_visible = show_desktop_corner.is_some() && settings.show_desktop_button;
         let mut state = Self {
             hwnd,
@@ -2046,7 +2048,9 @@ pub(crate) fn dock_icon_surface_px(icon_dips: f32, dpi: f32, max_scale: f32) -> 
 /// near 1.5x its resting size keeps resting (~0.67x) and magnified (~1.0x)
 /// rendering smooth without blurry upscaling.
 pub(crate) fn recycle_bin_surface_px(icon_dips: f32, dpi: f32) -> u32 {
-    let desired = (icon_dips.max(1.0) * dpi.max(1.0) * 1.5).ceil() as u32;
+    // 0.5 floor matches the other DPI consumers; the clamp below already keeps
+    // the surface at least one stock icon edge.
+    let desired = (icon_dips.max(1.0) * dpi.max(0.5) * 1.5).ceil() as u32;
     desired.clamp(icon_cache::ICON_PX, icon_cache::RECYCLE_BIN_ICON_PX)
 }
 
@@ -2096,8 +2100,7 @@ pub(crate) fn shell_glyph_surface_px(cell: f32, pill_h: f32, dpi: f32, in_bubble
     (dips * dpi).round().max(1.0) as u32
 }
 
-pub(crate) fn icon_container_size_dips(settings: &DockSettings) -> f32 {
-    let profile = layout::size_profile(settings);
+pub(crate) fn icon_container_size_dips_with(profile: layout::SizeProfile) -> f32 {
     (profile.icon + 8.0).min(profile.cell)
 }
 

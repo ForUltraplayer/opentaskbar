@@ -3,7 +3,8 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opentaskbar_core::{log, paths, settings};
@@ -82,7 +83,67 @@ pub trait JsonDocument: Default {
 pub struct JsonFile<T> {
     path: PathBuf,
     doc: Option<T>,
-    write_lock: Arc<Mutex<()>>,
+    queue: Arc<WriteQueue>,
+    writer: Option<JoinHandle<()>>,
+}
+
+/// Orders the writes of one [`JsonFile`]: at most one text waits in `pending`
+/// (a newer snapshot supersedes older ones) and only the single writer thread
+/// performs it, so an older snapshot can never be written after a newer one.
+#[derive(Debug, Default)]
+struct WriteQueue {
+    state: Mutex<WriteQueueState>,
+    /// Signals the writer that `pending`/`stopping` changed, and wakes a
+    /// synchronous save waiting for the in-flight write to finish.
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct WriteQueueState {
+    pending: Option<String>,
+    writing: bool,
+    stopping: bool,
+}
+
+impl WriteQueue {
+    fn lock(&self) -> MutexGuard<'_, WriteQueueState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Single writer thread for one [`JsonFile`]: drains the newest queued text and
+/// exits only once `stopping` is set with nothing left to write.
+fn run_writer(path: &Path, queue: &WriteQueue) {
+    loop {
+        let text = {
+            let mut state = queue.lock();
+            loop {
+                if let Some(text) = state.pending.take() {
+                    state.writing = true;
+                    break text;
+                }
+                if state.stopping {
+                    return;
+                }
+                state = queue
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+        let saved = write(path, &text);
+        {
+            let mut state = queue.lock();
+            state.writing = false;
+        }
+        queue.changed.notify_all();
+        // Logged without the queue lock held so a slow logger never blocks saves.
+        if let Err(error) = saved {
+            log::warn(format!("Saving {} failed: {error}", path.display()));
+        }
+    }
 }
 
 impl<T: JsonDocument> JsonFile<T> {
@@ -90,7 +151,8 @@ impl<T: JsonDocument> JsonFile<T> {
         Self {
             path,
             doc: None,
-            write_lock: Arc::new(Mutex::new(())),
+            queue: Arc::new(WriteQueue::default()),
+            writer: None,
         }
     }
 
@@ -117,33 +179,72 @@ impl<T: JsonDocument> JsonFile<T> {
     /// Writes the document synchronously; a failure is logged and leaves it changed in memory.
     pub fn save(&mut self) -> io::Result<()> {
         let text = self.get().to_json();
-        let _guard = self.write_lock.lock();
+        // Queued text predates `text`, and waiting for the in-flight write
+        // before writing keeps this save the last word on disk.
+        let mut state = self.queue.lock();
+        state.pending = None;
+        while state.writing {
+            state = self
+                .queue
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
         let saved = write(&self.path, &text);
+        drop(state);
         if let Err(error) = &saved {
             log::warn(format!("Saving {} failed: {error}", self.path.display()));
         }
         saved
     }
 
-    /// Serializes the document now and persists it on a background thread so UI ticks never
-    /// block on `sync_all()`. Serialized by `write_lock` to preserve write ordering.
+    /// Serializes the document now and persists it on the writer thread so UI ticks never
+    /// block on `sync_all()`. Only the newest queued text is written after the one in
+    /// flight, so a slower older save can never overwrite a newer one.
     pub fn save_background(&mut self) {
         let text = self.get().to_json();
+        if self.writer.is_none() {
+            self.writer = self.spawn_writer();
+        }
+        let mut state = self.queue.lock();
+        if self.writer.is_some() {
+            state.pending = Some(text);
+            drop(state);
+            self.queue.changed.notify_one();
+        } else {
+            // Thread creation failed: persist on this thread instead of dropping the change.
+            let saved = write(&self.path, &text);
+            drop(state);
+            if let Err(error) = saved {
+                log::warn(format!("Saving {} failed: {error}", self.path.display()));
+            }
+        }
+    }
+
+    fn spawn_writer(&self) -> Option<JoinHandle<()>> {
         let path = self.path.clone();
-        let lock = Arc::clone(&self.write_lock);
-        let spawned = std::thread::Builder::new()
+        let queue = Arc::clone(&self.queue);
+        std::thread::Builder::new()
             .name("otb-local-store-save".to_owned())
-            .spawn(move || {
-                let _guard = lock.lock();
-                if let Err(error) = write(&path, &text) {
-                    log::warn(format!("Saving {} failed: {error}", path.display()));
-                }
-            })
-            .is_ok();
-        if !spawned {
-            let fallback_text = self.get().to_json();
-            let _guard = self.write_lock.lock();
-            if let Err(error) = write(&self.path, &fallback_text) {
+            .spawn(move || run_writer(&path, &queue))
+            .ok()
+    }
+}
+
+impl<T> Drop for JsonFile<T> {
+    fn drop(&mut self) {
+        {
+            let mut state = self.queue.lock();
+            state.stopping = true;
+        }
+        self.queue.changed.notify_one();
+        if let Some(writer) = self.writer.take()
+            && writer.join().is_err()
+        {
+            // The writer panicked: don't leave the newest queued text unwritten.
+            if let Some(text) = self.queue.lock().pending.take()
+                && let Err(error) = write(&self.path, &text)
+            {
                 log::warn(format!("Saving {} failed: {error}", self.path.display()));
             }
         }

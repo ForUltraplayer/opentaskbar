@@ -109,18 +109,30 @@ pub fn lead_shell_count(settings: &DockSettings) -> usize {
 
 /// Width of the lead shell group. When Start is `End` / `InWidgets` it leaves
 /// this group and is laid out with the trailing / widget group instead.
+#[cfg(test)]
 pub fn shell_lead_width(settings: &DockSettings) -> f32 {
-    let base = layout::size_profile(settings).cell;
+    shell_lead_width_with(settings, layout::size_profile(settings))
+}
+
+/// [`shell_lead_width`] against a caller-resolved profile (the live dock's
+/// `EffectiveMetrics` profile, which may differ from the nominal one).
+pub fn shell_lead_width_with(settings: &DockSettings, profile: layout::SizeProfile) -> f32 {
+    let base = profile.cell;
     let count = lead_shell_count(settings);
     if count == 0 {
         0.0
     } else {
-        section_width(base, shell_gap(settings), count) + 17.0
+        section_width(base, layout::shell_gap_with(settings, profile), count) + 17.0
     }
 }
 
+#[cfg(test)]
 pub fn shell_section_width(settings: &DockSettings) -> f32 {
-    let base = layout::size_profile(settings).cell;
+    shell_section_width_with(settings, layout::size_profile(settings))
+}
+
+pub fn shell_section_width_with(settings: &DockSettings, profile: layout::SizeProfile) -> f32 {
+    let base = profile.cell;
     let count = ShellButton::ALL
         .iter()
         .filter(|&&k| is_shell_button_visible(settings, k))
@@ -128,7 +140,7 @@ pub fn shell_section_width(settings: &DockSettings) -> f32 {
     if count == 0 {
         0.0
     } else {
-        section_width(base, shell_gap(settings), count) + 17.0
+        section_width(base, layout::shell_gap_with(settings, profile), count) + 17.0
     }
 }
 
@@ -137,10 +149,20 @@ pub fn widgets_strip_width(settings: &DockSettings, has_apps: bool) -> f32 {
     strip_width(settings, has_apps, &widgets::active_widgets(settings))
 }
 
+#[cfg(test)]
 fn strip_width(
     settings: &DockSettings,
     has_apps: bool,
     active: &[&widgets::WidgetDescriptor],
+) -> f32 {
+    strip_width_with(settings, has_apps, active, layout::size_profile(settings))
+}
+
+fn strip_width_with(
+    settings: &DockSettings,
+    has_apps: bool,
+    active: &[&widgets::WidgetDescriptor],
+    profile: layout::SizeProfile,
 ) -> f32 {
     // `active_widgets` already honours the Settings toggle for every widget
     // (Media included); a second `show_media` gate hid a freshly enabled Media chip.
@@ -151,20 +173,21 @@ fn strip_width(
         return 0.0;
     }
     let gap_before = if has_apps { 8.0 } else { 0.0 };
-    let fit = design::widget_fit_scale(pill_height_dips(settings));
+    let fit = design::widget_fit_scale(profile.shelf);
     let cards_w: f32 = active
         .iter()
-        .map(|wd| wd.width_dips * fit + widget_gap(settings))
+        .map(|wd| wd.width_dips * fit + layout::widget_gap_with(settings, profile))
         .sum();
     gap_before
         + cards_w
         + if start_in_widgets {
-            layout::size_profile(settings).cell + widget_gap(settings)
+            profile.cell + layout::widget_gap_with(settings, profile)
         } else {
             0.0
         }
 }
 
+#[cfg(test)]
 pub fn base_trail_width(settings: &DockSettings) -> f32 {
     base_trail_width_for(settings)
 }
@@ -178,16 +201,25 @@ pub fn stack_folder_count(settings: &DockSettings) -> usize {
         .count()
 }
 
+#[cfg(test)]
 pub fn app_strip_width(settings: &DockSettings, slot_count: usize) -> f32 {
-    let base = layout::size_profile(settings).cell;
-    let apps = section_width(base, slot_gap(settings), slot_count);
+    app_strip_width_with(settings, slot_count, layout::size_profile(settings))
+}
+
+pub fn app_strip_width_with(
+    settings: &DockSettings,
+    slot_count: usize,
+    profile: layout::SizeProfile,
+) -> f32 {
+    let base = profile.cell;
+    let apps = section_width(base, layout::slot_gap_with(settings, profile), slot_count);
     let folders = stack_folder_count(settings);
     if folders == 0 {
         return apps;
     }
-    apps + folders as f32 * (base + widget_gap(settings))
+    apps + folders as f32 * (base + layout::widget_gap_with(settings, profile))
         - if slot_count == 0 {
-            widget_gap(settings)
+            layout::widget_gap_with(settings, profile)
         } else {
             0.0
         }
@@ -196,14 +228,19 @@ pub fn app_strip_width(settings: &DockSettings, slot_count: usize) -> f32 {
 /// Room for the trailing group's leading divider plus breathing space.
 pub const TRAIL_DIVIDER_ROOM_DIPS: f32 = 7.0;
 
+#[cfg(test)]
 pub fn base_trail_width_for(settings: &DockSettings) -> f32 {
+    base_trail_width_with(settings, layout::size_profile(settings))
+}
+
+pub fn base_trail_width_with(settings: &DockSettings, profile: layout::SizeProfile) -> f32 {
     let mut w = 0.0;
-    let base = layout::size_profile(settings).cell;
+    let base = profile.cell;
     if settings.show_tray_button {
-        w += base + widget_gap(settings);
+        w += base + layout::widget_gap_with(settings, profile);
     }
     if settings.show_recycle_bin {
-        w += base + widget_gap(settings);
+        w += base + layout::widget_gap_with(settings, profile);
     }
     if w > 0.0 {
         w + TRAIL_DIVIDER_ROOM_DIPS
@@ -216,38 +253,64 @@ pub fn tray_pin_cell(base: f32) -> f32 {
     (base * 0.78).max(14.0)
 }
 
+#[cfg(test)]
 pub fn visible_tray_pin_count(
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
 ) -> usize {
-    pin_count_with_strip(settings, slot_count, mon_w_dips, || {
-        strip_width(
-            settings,
-            slot_count > 0 || stack_folder_count(settings) > 0,
-            &widgets::active_widgets(settings),
-        )
-    })
+    visible_tray_pin_count_with(
+        settings,
+        slot_count,
+        mon_w_dips,
+        layout::size_profile(settings),
+    )
 }
 
-fn pin_count_with_strip(
+pub fn visible_tray_pin_count_with(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    profile: layout::SizeProfile,
+) -> usize {
+    pin_count_with_strip_profile(
+        settings,
+        slot_count,
+        mon_w_dips,
+        || {
+            strip_width_with(
+                settings,
+                slot_count > 0 || stack_folder_count(settings) > 0,
+                &widgets::active_widgets(settings),
+                profile,
+            )
+        },
+        profile,
+    )
+}
+
+fn pin_count_with_strip_profile(
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
     strip: impl FnOnce() -> f32,
+    profile: layout::SizeProfile,
 ) -> usize {
     if !settings.show_tray_button || tray::tray_pins_in_flyout_only(settings) {
         return 0;
     }
-    let base = layout::size_profile(settings).cell;
-    let apps = app_strip_width(settings, slot_count);
+    let base = profile.cell;
+    let apps = app_strip_width_with(settings, slot_count, profile);
     let magnification = if slot_count > 0 && fisheye_enabled(settings) {
         base * (1.0 + settings.fisheye_intensity.peak())
     } else {
         0.0
     };
-    let pin_budget =
-        mon_w_dips - 16.0 - shell_section_width(settings) - base_trail_width(settings) - 30.0;
+    let pin_budget = mon_w_dips
+        - 16.0
+        - shell_section_width_with(settings, profile)
+        - base_trail_width_with(settings, profile)
+        - 30.0;
     let available = if mon_w_dips >= 900.0 {
         // The dock scrolls the app and widget strip with its trailing pins.
         pin_budget
@@ -263,30 +326,49 @@ fn pin_count_with_strip(
 /// hidden, or the width budget changed). `tray_pin_visuals` is only resized
 /// inside `rebuild_visual_tree`, so a settings reload must check this and
 /// rebuild before anything indexes the pinned-apps list through the visuals.
+#[cfg(test)]
 pub fn tray_pin_visual_count_stale(
     visual_count: usize,
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
 ) -> bool {
-    visual_count != visible_tray_pin_count(settings, slot_count, mon_w_dips)
+    tray_pin_visual_count_stale_with(
+        visual_count,
+        settings,
+        slot_count,
+        mon_w_dips,
+        layout::size_profile(settings),
+    )
 }
 
-pub fn widgets_section_width(
+pub fn tray_pin_visual_count_stale_with(
+    visual_count: usize,
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    profile: layout::SizeProfile,
+) -> bool {
+    visual_count != visible_tray_pin_count_with(settings, slot_count, mon_w_dips, profile)
+}
+
+pub fn widgets_section_width_with(
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
     active: &[&widgets::WidgetDescriptor],
+    profile: layout::SizeProfile,
 ) -> f32 {
-    let strip = strip_width(
+    let strip = strip_width_with(
         settings,
         slot_count > 0 || stack_folder_count(settings) > 0,
         active,
+        profile,
     );
     strip
-        + base_trail_width(settings)
-        + pin_count_with_strip(settings, slot_count, mon_w_dips, || strip) as f32
-            * tray_pin_cell(layout::size_profile(settings).cell)
+        + base_trail_width_with(settings, profile)
+        + pin_count_with_strip_profile(settings, slot_count, mon_w_dips, || strip, profile) as f32
+            * tray_pin_cell(profile.cell)
 }
 
 pub fn tray_pin_rect(tray: DipRect, cell: f32, gap: f32, count: usize, index: usize) -> DipRect {

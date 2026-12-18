@@ -864,8 +864,13 @@ impl DockState {
         }
 
         self.pill_scroll_container.add_child(&self.widget_divider);
-        let count = visible_tray_pin_count(&self.settings, self.slots.len(), self.mon_w_dips())
-            .min(self.active_tray_pins.len());
+        let count = visible_tray_pin_count_with(
+            &self.settings,
+            self.slots.len(),
+            self.mon_w_dips(),
+            self.size_profile(),
+        )
+        .min(self.active_tray_pins.len());
         self.tray_pin_visuals.truncate(count);
         if self.hovered_tray_pin.is_some_and(|index| index >= count) {
             self.hovered_tray_pin = None;
@@ -1367,11 +1372,12 @@ impl DockState {
     /// hides the tray button) must rebuild before `update_tray_pin_visuals`
     /// walks the visuals against the pinned-apps list.
     pub(crate) fn tray_pin_visuals_stale(&self) -> bool {
-        tray_pin_visual_count_stale(
+        tray_pin_visual_count_stale_with(
             self.tray_pin_visuals.len(),
             &self.settings,
             self.slots.len(),
             self.mon_w_dips(),
+            self.size_profile(),
         )
     }
 
@@ -1954,7 +1960,7 @@ impl DockState {
         } else {
             None
         };
-        let bubble_px = (icon_container_size_dips(&self.settings) * dpi).ceil() as u32;
+        let bubble_px = (icon_container_size_dips_with(self.size_profile()) * dpi).ceil() as u32;
         let bubble_radius = match self.settings.dock_corner_style {
             DockCornerStyle::Capsule
                 if self.settings.active_shell_preset.as_deref() == Some("os26_liquid_glass") =>

@@ -69,7 +69,7 @@ impl DockState {
             }
             let visual = &self.tray_pin_visuals[index];
             let pin_rect =
-                tray_pin_rect_for_axis(axis, tray, cell, widget_gap(&self.settings), count, index);
+                tray_pin_rect_for_axis(axis, tray, cell, self.widget_gap(), count, index);
             let (main_start, main_end) = axis.main_span(pin_rect);
             let main_center = (main_start + main_end) * 0.5;
             let cross_center = if axis == layout::DockAxis::Vertical {
@@ -321,7 +321,8 @@ impl DockState {
         let center_px = ((x + width * 0.5) * dpi, (y + height * 0.5) * dpi);
         let glyph_scale = if let Some(bubble) = &self.icon_bubble {
             let bubble_scale = (width / profile.icon).max(0.01);
-            let drawn = (icon_container_size_dips(&self.settings) * dpi).ceil() * bubble_scale;
+            let drawn =
+                (icon_container_size_dips_with(self.size_profile()) * dpi).ceil() * bubble_scale;
             self.bin_bg.set_content(Some(bubble));
             self.bin_bg.set_rect_and_opacity(
                 bubble_scale,

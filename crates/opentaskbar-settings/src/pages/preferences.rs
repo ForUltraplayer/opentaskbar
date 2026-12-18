@@ -911,10 +911,7 @@ impl SettingsView {
                                                     },
                                                     move |this, confirmed, cx| {
                                                         if confirmed
-                                                            && this.replace_settings(
-                                                                DockSettings::default(),
-                                                                cx,
-                                                            )
+                                                            && this.reset_settings(cx)
                                                         {
                                                             this.custom_theme_name.clear();
                                                             this.custom_theme_name_selection = 0..0;

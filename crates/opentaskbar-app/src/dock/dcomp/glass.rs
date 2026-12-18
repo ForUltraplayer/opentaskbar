@@ -195,9 +195,13 @@ impl DcompEngine {
         let h = pill_h_px.ceil().max(4.0) as u32;
         let r = radius_px.clamp(0.0, (pill_h_px * 0.5).max(0.0));
         let cap_w = (r.ceil() as u32).max(2);
+        // Specular hairline thickness: never below one device pixel, so the
+        // highlight stays visible at sub-100% dock scales.
         let bw = dpi.max(1.0);
         let stroke_w = (border_width_dips * dpi).max(0.0);
-        let half_bw = if border.3 > 0.0 { bw.max(stroke_w) } else { bw } * 0.5;
+        // The fill owns the whole surface; the border stroke is centered on its
+        // own inner path so it never pulls the fill inward (BUG-01).
+        let stroke_half = stroke_w * 0.5;
         let is_dark = (u16::from(bg.0) + u16::from(bg.1) + u16::from(bg.2)) < 384;
         let top_bg = if flat {
             color_rgba(bg.0, bg.1, bg.2, bg.3)
@@ -223,8 +227,8 @@ impl DcompEngine {
         let make_spec_grad = |dc: &ID2D1DeviceContext, fh: f32| unsafe {
             linear_grad_brush(
                 dc,
-                (0.0, half_bw + bw),
-                (0.0, (fh * 0.62).max(half_bw + bw + 1.0)),
+                (0.0, bw),
+                (0.0, (fh * 0.62).max(bw + 1.0)),
                 &[
                     (0.0, color_rgba(0xff, 0xff, 0xff, spec_alpha)),
                     (0.55, color_rgba(0xff, 0xff, 0xff, spec_alpha * 0.36)),
@@ -240,23 +244,41 @@ impl DcompEngine {
                 let bg_brush = make_grad(dc, fh)?;
                 let bd_brush = dc.CreateSolidColorBrush(&bd_col, None)?;
                 let spec_brush = make_spec_grad(dc, fh)?;
-                let (ol, or, il, ir) = if is_left {
-                    (half_bw, w + r * 2.0, half_bw + bw, w + r * 2.0)
+                // Fill: the real surface extent (only the pill's own rounded
+                // corners shape it). Specular and stroke: one hairline / half
+                // stroke inside the *outer* edge; the cap's inner edge stays
+                // open so it joins the center piece seamlessly.
+                let (fill_l, fill_r, spec_l, spec_r, stroke_l, stroke_r) = if is_left {
+                    (0.0, w + r * 2.0, bw, w + r * 2.0, stroke_half, w + r * 2.0)
                 } else {
-                    (-(r * 2.0), w - half_bw, -(r * 2.0), w - half_bw - bw)
+                    (
+                        -(r * 2.0),
+                        w,
+                        -(r * 2.0),
+                        w - bw,
+                        -(r * 2.0),
+                        w - stroke_half,
+                    )
                 };
-                let rr = rrect(ol, half_bw, or, fh - half_bw, r);
-                let inner_rr = rrect(il, half_bw + bw, ir, fh - half_bw - bw, (r - bw).max(1.0));
+                let rr = rrect(fill_l, 0.0, fill_r, fh, r);
+                let spec_rr = rrect(spec_l, bw, spec_r, fh - bw, (r - bw).max(0.5));
+                let stroke_rr = rrect(
+                    stroke_l,
+                    stroke_half,
+                    stroke_r,
+                    fh - stroke_half,
+                    (r - stroke_half).max(0.5),
+                );
                 dc.PushAxisAlignedClip(
                     &rect(0.0, 0.0, w, fh),
                     windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
                 dc.FillRoundedRectangle(&rr, &bg_brush);
                 if spec_alpha > 0.0 {
-                    dc.DrawRoundedRectangle(&inner_rr, &spec_brush, bw, None);
+                    dc.DrawRoundedRectangle(&spec_rr, &spec_brush, bw, None);
                 }
                 if border.3 > 0.0 && stroke_w > 0.0 {
-                    dc.DrawRoundedRectangle(&rr, &bd_brush, stroke_w, None);
+                    dc.DrawRoundedRectangle(&stroke_rr, &bd_brush, stroke_w, None);
                 }
                 dc.PopAxisAlignedClip();
                 Ok(())
@@ -268,24 +290,18 @@ impl DcompEngine {
             let bg_brush = make_grad(dc, fh)?;
             let bd_brush = dc.CreateSolidColorBrush(&bd_col, None)?;
             let spec_brush = dc.CreateSolidColorBrush(&spec_col, None)?;
-            dc.FillRectangle(&rect(0.0, half_bw, 1.0, fh - half_bw), &bg_brush);
+            dc.FillRectangle(&rect(0.0, 0.0, 1.0, fh), &bg_brush);
             if spec_alpha > 0.0 {
                 dc.DrawLine(
-                    Vector2 {
-                        X: 0.0,
-                        Y: half_bw + bw,
-                    },
-                    Vector2 {
-                        X: 1.0,
-                        Y: half_bw + bw,
-                    },
+                    Vector2 { X: 0.0, Y: bw },
+                    Vector2 { X: 1.0, Y: bw },
                     &spec_brush,
                     bw,
                     None,
                 );
             }
             if border.3 > 0.0 && stroke_w > 0.0 {
-                for y in [half_bw, fh - half_bw] {
+                for y in [stroke_half, fh - stroke_half] {
                     dc.DrawLine(
                         Vector2 { X: 0.0, Y: y },
                         Vector2 { X: 1.0, Y: y },

@@ -70,13 +70,52 @@ fn write_settings_change(
     mode: SaveMode,
     monitors: &[win32::MonitorInfo],
 ) -> std::io::Result<DockSettings> {
+    write_settings_change_with_backup(path, baseline, edited, mode, monitors, false)
+}
+
+/// `backup` keeps a copy of the superseded file under the write lock, for
+/// destructive replaces (reset to defaults) that cannot be undone otherwise.
+fn write_settings_change_with_backup(
+    path: &Path,
+    baseline: &DockSettings,
+    edited: &DockSettings,
+    mode: SaveMode,
+    monitors: &[win32::MonitorInfo],
+    backup: bool,
+) -> std::io::Result<DockSettings> {
     settings::update_settings(path, |latest| {
+        if backup {
+            backup_settings_file(path);
+        }
         let mut next = settings_for_save_from_latest(latest, baseline, edited, mode, monitors)?;
         opentaskbar_platform::monitors::migrate_monitor_bindings(&mut next, monitors);
         next.canonicalize_widget_keys();
         Ok(Some(next))
     })?
     .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))
+}
+
+/// Copies the settings file to `<name>.reset-<ms>` before a destructive replace.
+/// A failure is logged instead of aborting the explicit user action: writing the
+/// replacement would fail too if the directory itself were unusable.
+fn backup_settings_file(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    let mut backup = path.file_name().map_or_else(
+        || std::ffi::OsString::from("settings.json"),
+        std::ffi::OsStr::to_os_string,
+    );
+    backup.push(format!(".reset-{stamp}"));
+    if let Err(error) = std::fs::copy(path, path.with_file_name(backup)) {
+        opentaskbar_core::log::warn(format!(
+            "Backing up {} before reset failed: {error}",
+            path.display()
+        ));
+    }
 }
 
 impl SettingsView {
@@ -1897,17 +1936,33 @@ impl SettingsView {
         replacement: DockSettings,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.replace_settings_inner(replacement, false, cx)
+    }
+
+    /// Reset all defaults: keeps a backup of the superseded file under the write
+    /// lock before every preference, profile, pin and unknown key is replaced.
+    pub(crate) fn reset_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        self.replace_settings_inner(DockSettings::default(), true, cx)
+    }
+
+    fn replace_settings_inner(
+        &mut self,
+        replacement: DockSettings,
+        backup: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(reason) = self.settings_unreadable {
             self.save_error = Some(loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()]));
             cx.notify();
             return false;
         }
-        match write_settings_change(
+        match write_settings_change_with_backup(
             &settings::settings_path(),
             &self.saved_settings,
             &replacement,
             SaveMode::Replace,
             &self.display_monitors,
+            backup,
         ) {
             Ok(saved) => {
                 self.finish_save(saved, true, cx);

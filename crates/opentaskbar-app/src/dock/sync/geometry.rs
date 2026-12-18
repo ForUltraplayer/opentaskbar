@@ -155,6 +155,20 @@ impl DockState {
         self.effective.size_profile(&self.settings)
     }
 
+    /// Live gaps resolved from the same effective profile as the frame layout,
+    /// so shell cells, app strides, widget chips and fisheye radii agree.
+    pub(crate) fn slot_gap(&self) -> f32 {
+        layout::slot_gap_with(&self.settings, self.size_profile())
+    }
+
+    pub(crate) fn shell_gap(&self) -> f32 {
+        layout::shell_gap_with(&self.settings, self.size_profile())
+    }
+
+    pub(crate) fn widget_gap(&self) -> f32 {
+        layout::widget_gap_with(&self.settings, self.size_profile())
+    }
+
     pub(crate) fn request_window_snapshot_for_creation(&mut self) {
         if self.is_suspended() || self.light_strip {
             return;
@@ -559,7 +573,7 @@ impl DockState {
             let natural_main = self.effective.live_rest_content_dips.unwrap_or_else(|| {
                 layout::side_dock_height_dips(
                     self.slots.len() + 3,
-                    profile.cell + slot_gap(&self.settings),
+                    profile.cell + self.slot_gap(),
                     22.0,
                     self.settings.show_desktop_button,
                     max_main,
@@ -600,7 +614,7 @@ impl DockState {
             && is_shell_button_visible(&self.settings, ShellButton::Start);
         layout::island_separation(
             &self.settings,
-            apps_w > 0.0 || shell_lead_width(&self.settings) > 0.0,
+            apps_w > 0.0 || shell_lead_width_with(&self.settings, self.size_profile()) > 0.0,
             !self.widget_visuals.is_empty()
                 || self.live_trail_section_width() > 0.0
                 || trailing_start,
@@ -649,7 +663,7 @@ impl DockState {
         } else {
             0.0
         };
-        let gap = widget_gap(&self.settings);
+        let gap = self.widget_gap();
         let cards_w: f32 = self
             .widget_visuals
             .iter()
@@ -659,7 +673,7 @@ impl DockState {
     }
 
     pub(crate) fn live_trail_section_width(&self) -> f32 {
-        let base_w = base_trail_width_for(&self.settings);
+        let base_w = base_trail_width_with(&self.settings, self.size_profile());
         if base_w > 0.0 {
             let pins = if self.settings.show_tray_button {
                 self.tray_pin_visuals.len()
@@ -676,7 +690,7 @@ impl DockState {
     fn live_widgets_section_width(&self, apps_w: f32) -> f32 {
         let group = layout::start_strip_group(&self.settings);
         let start_w = if is_shell_button_visible(&self.settings, ShellButton::Start) {
-            self.size_profile().cell + widget_gap(&self.settings)
+            self.size_profile().cell + self.widget_gap()
         } else {
             0.0
         };
@@ -719,7 +733,7 @@ impl DockState {
             mon_w: self.mon_w_dips(),
             reserve: self.edit.reserve_dips(),
             scroll_offset: self.scroll_offset,
-            shell_w: shell_lead_width(&self.settings),
+            shell_w: shell_lead_width_with(&self.settings, self.size_profile()),
             widgets_w: self.live_widgets_section_width(apps_w),
             edge_pad: layout::content_edge_pad(&self.settings),
         }
@@ -800,8 +814,8 @@ impl DockState {
             self.stack_visuals.len(),
             widths,
             self.size_profile().cell,
-            slot_gap(&self.settings),
-            widget_gap(&self.settings),
+            self.slot_gap(),
+            self.widget_gap(),
         )
     }
 
@@ -829,7 +843,7 @@ impl DockState {
     /// The hover session's expansion budget, computed once per frame.
     fn fisheye_budget(&self, growth: f32) -> layout::ExpansionBudget {
         let profile = self.size_profile();
-        let cell = profile.cell + slot_gap(&self.settings);
+        let cell = profile.cell + self.slot_gap();
         capture_expansion_budget(
             cell,
             profile.icon,
@@ -929,8 +943,8 @@ impl DockState {
         let pill = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
         let (cross_start, cross_end) = axis.cross_span(pill);
         let base = self.size_profile().cell;
-        let gap = slot_gap(&self.settings);
-        let widget_gap = widget_gap(&self.settings);
+        let gap = self.slot_gap();
+        let widget_gap = self.widget_gap();
         let mut widths = Vec::new();
         if !resting {
             self.live_widths(now, &mut widths);
@@ -1095,11 +1109,11 @@ impl DockState {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let (cross_start, cross_end) = axis.cross_span(pill);
         let base = self.size_profile().cell;
-        let widget_gap = widget_gap(&self.settings);
+        let widget_gap = self.widget_gap();
         let cap = self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len() + 2;
         out.clear();
         out.reserve(cap);
-        frame.place_icons(
+        frame.place_icons_with_profile(
             out,
             widths,
             self.slots
@@ -1107,6 +1121,7 @@ impl DockState {
                 .map(|slot| slot.layout_fraction(frame.now)),
             self.stack_visuals.len(),
             &self.settings,
+            self.size_profile(),
             base,
         );
         let widgets = self.widget_rects_in(
@@ -1197,14 +1212,14 @@ impl DockState {
         if pins == 0 {
             base
         } else {
-            base + widget_gap(&self.settings) + pins as f32 * tray_pin_cell(base)
+            base + self.widget_gap() + pins as f32 * tray_pin_cell(base)
         }
     }
 
     /// Right edge of the tray button in its trailing place, left of the bin.
     fn trailing_tray_right(&self, sm: &ScrollMetrics) -> f32 {
         if self.settings.show_recycle_bin {
-            sm.right_anchor_x - self.size_profile().cell - widget_gap(&self.settings)
+            sm.right_anchor_x - self.size_profile().cell - self.widget_gap()
         } else {
             sm.right_anchor_x
         }
@@ -1259,7 +1274,7 @@ impl DockState {
         cells: &[layout::PlacedCell],
         sm: &ScrollMetrics,
     ) -> Option<f32> {
-        let gap = widget_gap(&self.settings);
+        let gap = self.widget_gap();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let left = match cells.last() {
             Some(cell) if cell.item == layout::ContentItem::Tray => {
@@ -1303,7 +1318,7 @@ impl DockState {
         }
         drop(cache);
         let bin_trail = if self.settings.show_recycle_bin {
-            self.size_profile().cell + widget_gap(&self.settings) + TRAIL_DIVIDER_ROOM_DIPS
+            self.size_profile().cell + self.widget_gap() + TRAIL_DIVIDER_ROOM_DIPS
         } else {
             0.0
         };
@@ -1387,7 +1402,7 @@ impl DockState {
         if sm.max_scroll <= 0.5 {
             return;
         }
-        let step = wheel_scroll_step(self.size_profile().cell, slot_gap(&self.settings));
+        let step = wheel_scroll_step(self.size_profile().cell, self.slot_gap());
         let base = if (self.scroll_offset - self.scroll_target).abs() > 1.0 {
             self.scroll_target
         } else {
@@ -1482,7 +1497,7 @@ impl DockState {
                             .last()
                             .is_none_or(|cell| cell.item != layout::ContentItem::Tray)
                     {
-                        self.tray_group_width() + widget_gap(&self.settings)
+                        self.tray_group_width() + self.widget_gap()
                     } else {
                         0.0
                     };
@@ -1502,7 +1517,7 @@ impl DockState {
                 .take_while(|&&k| k != kind)
                 .filter(|&&k| is_lead_shell_button(&self.settings, k))
                 .count();
-            sm.shell_start_x + (slot as f32) * (base + shell_gap(&self.settings)) + base * 0.5
+            sm.shell_start_x + (slot as f32) * (base + self.shell_gap()) + base * 0.5
         }
     }
 
@@ -1515,7 +1530,7 @@ impl DockState {
     where
         I: Iterator<Item = f32>,
     {
-        let gap = widget_gap(&self.settings);
+        let gap = self.widget_gap();
         let start_in_widgets = layout::start_strip_group(&self.settings)
             == layout::StartStripGroup::InWidgets
             && is_shell_button_visible(&self.settings, ShellButton::Start);
@@ -1671,9 +1686,10 @@ impl DockState {
                     apps[i] = self.target_scale_with(cell.center(), &budget);
                 }
                 layout::ContentItem::Stack(i) => {
-                    stacks[i] = layout::fisheye_target_scale_with_animations(
+                    stacks[i] = layout::fisheye_target_scale_with_profile(
                         &self.settings,
                         &self.icon_animations,
+                        self.size_profile(),
                         self.stack_hover_x.or(self.hover_mouse_x),
                         cell.center(),
                         budget.effective_max_scale,
@@ -1712,7 +1728,7 @@ impl DockState {
             icon_base_bottom - icon_size * 0.5
         };
         let artwork_size = if self.icon_bubble.is_some() {
-            icon_container_size_dips(&self.settings)
+            icon_container_size_dips_with(self.size_profile())
         } else {
             icon_size
         };
@@ -1835,26 +1851,22 @@ impl DockState {
             return None;
         }
         let px = |v: f32| (v * self.dpi).round() as i32;
+        // The pill rect is the one effective geometry for every edge: it
+        // already carries the centered cross-axis offset (headroom/2 per side),
+        // while the window bounds include the full transparent headroom.
         let (x, y, w, h) = self.live_pill_geometry();
         let edge = effective_edge(&self.settings);
-        let slide = px(self.hide_motion.value * hide_offset(edge, h + VERTICAL_EDGE_GAP + 10.0));
-        let headroom = if magnification_expands_dock(&self.settings) {
-            0
-        } else {
-            px(layout::HEADROOM_DIPS)
-        };
+        // Auto-hide slides along the cross axis by the pill thickness, matching
+        // `draw_frame`'s root offset.
+        let cross = if layout::is_vertical(edge) { w } else { h };
+        let slide =
+            px(self.hide_motion.value * hide_offset(edge, cross + VERTICAL_EDGE_GAP + 10.0));
         let (left, top, right, bottom) = match edge {
-            DockEdge::Left => (
-                bounds.left + slide.min(0),
-                bounds.top,
-                (bounds.right - headroom + slide).max(bounds.left + 1),
-                bounds.bottom,
-            ),
-            DockEdge::Right => (
-                (bounds.left + headroom + slide).min(bounds.right - 1),
-                bounds.top,
-                bounds.right + slide.max(0),
-                bounds.bottom,
+            DockEdge::Left | DockEdge::Right => (
+                (bounds.left + px(x) + slide).clamp(bounds.left, bounds.right - 1),
+                bounds.top + px(y),
+                (bounds.left + px(x + w) + slide).clamp(bounds.left + 1, bounds.right),
+                bounds.top + px(y + h),
             ),
             DockEdge::Bottom | DockEdge::Unknown => (
                 bounds.left + px(x),
@@ -2042,7 +2054,7 @@ impl DockState {
                     axis,
                     tray,
                     cell,
-                    widget_gap(&self.settings),
+                    self.widget_gap(),
                     count,
                     index,
                 )),
@@ -2109,7 +2121,7 @@ impl DockState {
         let icon_size = self.size_profile().icon;
         let (_, icon_base_bottom, _) = app_icon_vertical_metrics(pill_top, pill_h, icon_size);
         let artwork_size = if self.icon_bubble.is_some() {
-            icon_container_size_dips(&self.settings)
+            icon_container_size_dips_with(self.size_profile())
         } else {
             icon_size
         };
@@ -2186,7 +2198,7 @@ impl DockState {
             bottom
         };
         let artwork = if self.icon_bubble.is_some() {
-            icon_container_size_dips(&self.settings)
+            icon_container_size_dips_with(self.size_profile())
         } else {
             icon_size
         };
@@ -2279,7 +2291,7 @@ impl DockState {
                 return None;
             }
         }
-        let padding = slot_gap(&self.settings) * 0.5;
+        let padding = self.slot_gap() * 0.5;
         cells
             .iter()
             .filter_map(|cell| {
@@ -2321,9 +2333,10 @@ impl DockState {
         if !fisheye_enabled(&self.settings) || self.hover_mouse_x.is_none() {
             return 1.0;
         }
-        layout::fisheye_target_scale_with_animations(
+        layout::fisheye_target_scale_with_profile(
             &self.settings,
             &self.icon_animations,
+            self.size_profile(),
             self.hover_mouse_x,
             center_x,
             budget.effective_max_scale,

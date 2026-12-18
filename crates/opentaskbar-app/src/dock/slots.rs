@@ -2170,17 +2170,34 @@ pub fn content_min_pill_width(settings: &DockSettings, slot_count: usize, mon_w_
     )
 }
 
+#[cfg(test)]
 pub(crate) fn content_min_with_widgets(
     settings: &DockSettings,
     slot_count: usize,
     mon_w_dips: f32,
     active: &[&widgets::WidgetDescriptor],
 ) -> f32 {
-    let icons_w = app_strip_width(settings, slot_count);
+    content_min_with_widgets_with_profile(
+        settings,
+        slot_count,
+        mon_w_dips,
+        active,
+        layout::size_profile(settings),
+    )
+}
+
+pub(crate) fn content_min_with_widgets_with_profile(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[&widgets::WidgetDescriptor],
+    profile: layout::SizeProfile,
+) -> f32 {
+    let icons_w = app_strip_width_with(settings, slot_count, profile);
     pill_width_for_content(layout::content_strip_width_with_edge_pad(
-        shell_section_width(settings),
+        shell_section_width_with(settings, profile),
         icons_w,
-        widgets_section_width(settings, slot_count, mon_w_dips, active),
+        widgets_section_width_with(settings, slot_count, mon_w_dips, active, profile),
         0.0,
         layout::content_edge_pad(settings),
     ))
@@ -2193,6 +2210,7 @@ pub fn resting_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips
         slot_count,
         mon_w_dips,
         &widgets::active_widgets(settings),
+        layout::size_profile(settings),
     )
 }
 
@@ -2201,13 +2219,15 @@ fn resting_width_with_widgets(
     slot_count: usize,
     mon_w_dips: f32,
     active: &[&widgets::WidgetDescriptor],
+    profile: layout::SizeProfile,
 ) -> f32 {
     let max_w = (mon_w_dips - 16.0).max(200.0);
     if full_width_active(settings) {
         return max_w;
     }
-    let natural_w = content_min_with_widgets(settings, slot_count, mon_w_dips, active);
-    let floor_w = scroll_min_pill_width(settings).min(natural_w);
+    let natural_w =
+        content_min_with_widgets_with_profile(settings, slot_count, mon_w_dips, active, profile);
+    let floor_w = scroll_min_pill_width_with(profile).min(natural_w);
     let target = settings
         .dock_custom_width_dips
         .map_or(natural_w, |custom| custom.max(floor_w));
@@ -2246,7 +2266,8 @@ pub(crate) fn compute_window_dips_with_animations(
         fallback = widgets::active_widgets(settings);
         &fallback
     };
-    let mut resting_w = resting_width_with_widgets(settings, slot_count, mon_w_dips, active);
+    let mut resting_w =
+        resting_width_with_widgets(settings, slot_count, mon_w_dips, active, profile);
     // `effective_width` overrides Auto/Pixels/Percent width modes.
     if let Some(width) = effective.width_dips {
         resting_w = width.min((mon_w_dips - 16.0).max(200.0));
@@ -2269,7 +2290,10 @@ pub(crate) fn compute_window_dips_with_animations(
     // a hover can never pop scroll chevrons or clip the Tray/Recycle Bin.
     let mag_extra =
         if fisheye_enabled(settings) && !full_width_active(settings) && expands && slot_count > 0 {
-            layout::fisheye_expansion_reserve_dips(base + slot_gap(settings), peak) + 8.0
+            layout::fisheye_expansion_reserve_dips(
+                base + layout::slot_gap_with(settings, profile),
+                peak,
+            ) + 8.0
         } else {
             0.0
         };
@@ -2341,7 +2365,7 @@ pub fn compute_window_rect_with(
         let natural_side_h = effective.live_rest_content_dips.unwrap_or_else(|| {
             layout::side_dock_height_dips(
                 slot_count + 3,
-                side_profile.cell + slot_gap(settings),
+                side_profile.cell + layout::slot_gap_with(settings, side_profile),
                 22.0,
                 settings.show_desktop_button,
                 monitor.height() as f32 / dpi - 24.0,

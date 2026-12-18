@@ -54,41 +54,45 @@ impl DockState {
     pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<DockSettings> {
         // Local edits (including widget removal and reorder) precede the save.
         self.effective.refresh_widget_list(&self.settings);
-        // A rejected settings file stays rejected for the session: replacing it with
-        // the defaults this dock runs on would discard every stored preference.
+        // A file that is still unreadable must not be replaced by the defaults
+        // this dock runs on: that would discard every stored preference. A
+        // readable file clears the flag again in `reload_settings_live`.
         if self.settings_unreadable.is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "settings file is unreadable; refusing to overwrite it",
             ));
         }
-        let merged = match settings::try_load_from(path) {
-            Ok(latest) if latest != self.settings_baseline => {
-                let merged = settings::merge_edited_settings(
-                    &self.settings_baseline,
-                    &self.settings,
-                    latest,
-                )
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-                self.settings = merged.clone();
-                self.effective.refresh_widget_list(&self.settings);
-                merged
-            }
-            Ok(_) => self.settings.clone(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => self.settings.clone(),
-            // The file became unreadable between load and save. Writing the in-memory
-            // snapshot would replace a recoverable file (and its `extra` keys) with
-            // defaults, so refuse until the user chooses to overwrite it.
-            Err(err) => {
-                return Err(std::io::Error::new(
-                    err.kind(),
-                    format!("settings file became unreadable; refusing to overwrite it ({err})"),
-                ));
-            }
-        };
+        // Read, merge and write under one lock: an unlocked read followed by a
+        // separate write let a concurrent Settings/island save land in between and
+        // be silently overwritten by this dock's merged snapshot.
+        let merged = settings::update_settings(path, |latest| {
+            let merged = match latest {
+                Ok(latest) if latest != self.settings_baseline => {
+                    settings::merge_edited_settings(&self.settings_baseline, &self.settings, latest)
+                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
+                }
+                Ok(_) => self.settings.clone(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => self.settings.clone(),
+                // The file became unreadable between load and save. Writing the in-memory
+                // snapshot would replace a recoverable file (and its `extra` keys) with
+                // defaults, so refuse until the user chooses to overwrite it.
+                Err(err) => {
+                    return Err(std::io::Error::new(
+                        err.kind(),
+                        format!(
+                            "settings file became unreadable; refusing to overwrite it ({err})"
+                        ),
+                    ));
+                }
+            };
+            Ok(Some(merged))
+        })?
+        .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
+        self.settings = merged.clone();
+        self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
-        settings::save_to(path, &merged)?;
         self.settings_baseline = merged.clone();
         Ok(merged)
     }
@@ -110,9 +114,12 @@ impl DockState {
             // persisted snapshot, including any concurrently saved Settings edits.
             loaded = settings::load_with_recovery(&path);
         }
-        // Keep the protection session-wide: once the file was rejected, this dock
-        // must never replace it with the defaults it is running on.
-        self.settings_unreadable = self.settings_unreadable.or(loaded.unreadable);
+        // Clear the sticky rejection once the file loads again (for example
+        // after Settings repaired it): the dock then runs on the file's
+        // content, so saving is safe. While it stays unreadable, keep the
+        // protection session-wide: this dock must never replace it with the
+        // defaults it is running on.
+        self.settings_unreadable = loaded.unreadable;
         let next = loaded.settings;
         self.settings_baseline = next.clone();
         crate::widgets::developer::poll(&next, true);

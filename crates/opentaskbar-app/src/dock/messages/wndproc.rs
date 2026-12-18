@@ -1473,8 +1473,7 @@ impl DockState {
         {
             let cell = tray_pin_cell(self.size_profile().cell);
             let count = self.tray_pin_visuals.len();
-            let (left, _, right, _) =
-                tray_pin_rect(tray, cell, widget_gap(&self.settings), count, index);
+            let (left, _, right, _) = tray_pin_rect(tray, cell, self.widget_gap(), count, index);
             let (pill_left, _, _, _) = self.live_pill_geometry();
             return Some(crate::ui::menu::MenuAnchor {
                 visible_rect: windows::Win32::Foundation::RECT {
@@ -2324,7 +2323,7 @@ impl DockState {
             layout::axis_for_edge(effective_edge(&self.settings)),
             tray,
             tray_pin_cell(self.size_profile().cell),
-            widget_gap(&self.settings),
+            self.widget_gap(),
             count,
             index,
         ))

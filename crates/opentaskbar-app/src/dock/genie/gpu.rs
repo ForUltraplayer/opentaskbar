@@ -88,7 +88,9 @@ pub(super) fn genie_scissor(
     // the span toward the far edge, plus a DPI-scaled margin for the neck
     // curve and for the final fade frame at progress ~1.
     let end = mouth - direction * span;
-    let axial_pad = (8.0 * dpi.max(1.0)).ceil();
+    // Same 0.5 DPI floor as the rest of the dock geometry: a 50% dock scale
+    // must shrink the morph padding proportionally, not keep it at 100%.
+    let axial_pad = (8.0 * dpi.max(0.5)).ceil();
     let lo = (mouth.min(end) - axial_pad).floor();
     let hi = (mouth.max(end) + axial_pad).ceil();
     let mouth_margin = super::mouth_margin(dpi);

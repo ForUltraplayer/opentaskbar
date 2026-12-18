@@ -283,7 +283,7 @@ impl DockState {
         let box_sz_px = (base * dpi).ceil();
         let small = layout::small_dock_factor(pill_thickness);
         let shell_glyph_surf_px = self.shell_glyph_surf_px.max(1) as f32;
-        let bubble_px = (icon_container_size_dips(&self.settings) * dpi).ceil();
+        let bubble_px = (icon_container_size_dips_with(self.size_profile()) * dpi).ceil();
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
         } else {
@@ -390,7 +390,7 @@ impl DockState {
             self.divider.hide();
         } else {
             let div_main =
-                sm.shell_start_x + section_width(base, shell_gap(&self.settings), lead_count) + 8.0;
+                sm.shell_start_x + section_width(base, self.shell_gap(), lead_count) + 8.0;
             if vertical {
                 let surface_w = 1.5 * dpi;
                 let surface_h = layout::divider_height_dips(pill_thickness) * dpi;
@@ -1756,7 +1756,7 @@ impl DockState {
             let (left, _, right, _) = tray_pin_rect(
                 tray,
                 tray_pin_cell(base),
-                widget_gap(&self.settings),
+                self.widget_gap(),
                 self.tray_pin_visuals.len(),
                 index,
             );

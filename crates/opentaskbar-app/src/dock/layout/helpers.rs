@@ -72,9 +72,32 @@ pub fn fisheye_target_scale(
     )
 }
 
+#[cfg(test)]
 pub fn fisheye_target_scale_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
+    pointer_x: Option<f32>,
+    center_x: f32,
+    configured_max: f32,
+    expansion_fraction: f32,
+) -> f32 {
+    fisheye_target_scale_with_profile(
+        settings,
+        animations,
+        size_profile(settings),
+        pointer_x,
+        center_x,
+        configured_max,
+        expansion_fraction,
+    )
+}
+
+/// [`fisheye_target_scale_with_animations`] against a caller-resolved profile,
+/// so the influence radius uses the same cell/gap as the live frame layout.
+pub fn fisheye_target_scale_with_profile(
+    settings: &DockSettings,
+    animations: &opentaskbar_core::settings::IconAnimationSettings,
+    profile: SizeProfile,
     pointer_x: Option<f32>,
     center_x: f32,
     configured_max: f32,
@@ -86,7 +109,7 @@ pub fn fisheye_target_scale_with_animations(
     let Some(mx) = pointer_x else {
         return 1.0;
     };
-    let cell = size_profile(settings).cell + slot_gap(settings);
+    let cell = profile.cell + slot_gap_with(settings, profile);
     let reach = animations.magnify_range as f32 / 100.0;
     let radius = influence_radius_for_expansion(cell, expansion_fraction) * reach;
     compute_target_scale((mx - center_x).abs(), radius, configured_max)

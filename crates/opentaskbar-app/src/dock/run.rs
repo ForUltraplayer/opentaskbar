@@ -1812,10 +1812,10 @@ pub fn run(mut settings: DockSettings) {
     REBUILD_DOCKS.store(false, Ordering::SeqCst);
     // The snapshot `run` was started with is the dock's merge baseline until the first
     // write; reconcile it with the file once so startup writes never clobber a newer edit.
-    // A rejected file keeps the dock on its defaults for the session and flags writes
-    // as blocked, so the recoverable original is never replaced.
+    // A rejected file keeps the dock on its defaults and flags writes as blocked, so the
+    // recoverable original is never replaced; a later readable reload clears the flag.
     let startup_load = settings::load_with_recovery(&settings::settings_path());
-    let settings_unreadable = startup_load.unreadable;
+    let mut settings_unreadable = startup_load.unreadable;
     let mut settings_baseline = if settings_unreadable.is_some() {
         startup_load.settings
     } else {
@@ -2322,7 +2322,11 @@ pub fn run(mut settings: DockSettings) {
         opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");
         all_monitors = win32::enumerate_display_monitors();
         monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
-        settings = settings::load_from(&settings::settings_path());
+        // Refresh the rejection flag with the rebuild's reload: re-applying the
+        // startup value would mark a file repaired since then unreadable again.
+        let reloaded = settings::load_with_recovery(&settings::settings_path());
+        settings = reloaded.settings;
+        settings_unreadable = reloaded.unreadable;
         settings_baseline = settings.clone();
         loc::set_language(&settings.language);
         design::fonts::apply_settings(&settings);
