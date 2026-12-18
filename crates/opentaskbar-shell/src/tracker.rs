@@ -826,7 +826,7 @@ fn snapshot_worker_main(queue: mpsc::Receiver<SnapshotRequest>) {
 /// The synchronous [`enumerate_windows`] API is kept for callers that already
 /// run off the UI thread. Always answered by a fresh enumeration pass.
 pub fn enumerate_windows_async(tx: mpsc::Sender<Vec<RunningWindow>>) {
-    queue_snapshot(SnapshotRequest {
+    let _ = queue_snapshot(SnapshotRequest {
         reply: tx,
         wake: None,
         max_age: None,
@@ -843,23 +843,25 @@ pub fn enumerate_windows_async_and_notify(
     hwnd: usize,
     message: u32,
     max_age: Option<Duration>,
-) {
+) -> bool {
     queue_snapshot(SnapshotRequest {
         reply: tx,
         wake: Some((hwnd, message)),
         max_age,
-    });
+    })
 }
 
-fn queue_snapshot(request: SnapshotRequest) {
+fn queue_snapshot(request: SnapshotRequest) -> bool {
     let Some(worker) = snapshot_worker() else {
         // Without a worker thread the request is dropped, so the caller's
         // receiver reports `Disconnected` and retries on its next tick.
-        return;
+        return false;
     };
-    if worker.try_send(request).is_err() && SNAPSHOT_QUEUE_FULL_LOGGED.set(()).is_ok() {
+    let queued = worker.try_send(request).is_ok();
+    if !queued && SNAPSHOT_QUEUE_FULL_LOGGED.set(()).is_ok() {
         opentaskbar_core::log::debug("Window snapshot request could not be queued; dropping it");
     }
+    queued
 }
 
 /// Steam keeps hidden, titled VGUI frames around while its real UI (in

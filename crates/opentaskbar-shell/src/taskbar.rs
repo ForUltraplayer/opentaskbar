@@ -12,7 +12,8 @@ use opentaskbar_core::log;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+    MonitorFromWindow,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -21,8 +22,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
-    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
-    SHELLEXECUTEINFOW, ShellExecuteExW,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABS_AUTOHIDE, SEE_MASK_FLAG_NO_UI, SEE_MASK_HMONITOR,
+    SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetShellWindow, GetSystemMetrics, HWND_BROADCAST, IsWindow, IsWindowVisible,
@@ -908,6 +909,17 @@ fn search_is_visible() -> bool {
     !crate::flyout_reposition::find_search_windows().is_empty()
 }
 
+fn search_is_visible_on_owner_monitor(owner_hwnd: usize) -> bool {
+    // SAFETY: monitor queries tolerate a destroyed owner or Search HWND.
+    let monitor = unsafe { MonitorFromWindow(owner_hwnd as HWND, MONITOR_DEFAULTTONULL) };
+    !monitor.is_null()
+        && crate::flyout_reposition::find_search_windows()
+            .into_iter()
+            .any(|hwnd| unsafe {
+                MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONULL) == monitor
+            })
+}
+
 fn launch_search_protocol(owner_hwnd: usize) -> bool {
     let uri = wide("ms-search:");
     // SAFETY: initialize this shortcut worker for shell protocol activation.
@@ -916,9 +928,17 @@ fn launch_search_protocol(owner_hwnd: usize) -> bool {
     unsafe {
         let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let owner = owner_hwnd as HWND;
+        let monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONULL);
         let mut request = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+            fMask: SEE_MASK_FLAG_NO_UI
+                | SEE_MASK_NOASYNC
+                | if monitor.is_null() {
+                    0
+                } else {
+                    SEE_MASK_HMONITOR
+                },
+            Anonymous: SHELLEXECUTEINFOW_0 { hMonitor: monitor },
             hwnd: if IsWindow(owner) != 0 {
                 owner
             } else {
@@ -942,29 +962,47 @@ pub fn open_search_with_owner(owner_hwnd: usize) {
         let Ok(_request) = SEARCH_OPEN.try_lock() else {
             return;
         };
-        if search_is_visible()
-            || try_search_chord(
-                || poll_search_condition(SEARCH_MODIFIER_WAIT, search_modifiers_released),
-                || send_chord(&SEARCH_CHORD),
-                || poll_search_condition(Duration::from_millis(500), search_is_visible),
-            )
-            || (launch_search_protocol(owner_hwnd)
-                && poll_search_condition(Duration::from_millis(900), search_is_visible))
-        {
+        if search_is_visible() {
             return;
         }
-        // Try again against Explorer if foreground policy blocked input to
-        // the previous window (for example when it was elevated).
-        if !try_search_chord(
-            search_modifiers_released,
+        let mut sent = false;
+        let verified = try_search_chord(
+            || poll_search_condition(SEARCH_MODIFIER_WAIT, search_modifiers_released),
             || {
-                // SAFETY: the shell HWND is borrowed from this session.
-                let focused = unsafe { SetForegroundWindow(GetShellWindow()) != 0 };
-                focused && send_chord(&SEARCH_CHORD)
+                sent = send_chord(&SEARCH_CHORD);
+                sent
             },
-            || poll_search_condition(Duration::from_millis(500), search_is_visible),
-        ) {
+            || {
+                poll_search_condition(Duration::from_millis(500), || {
+                    search_is_visible_on_owner_monitor(owner_hwnd)
+                })
+            },
+        );
+        if sent {
+            if !verified {
+                log::warn("Windows Search input was sent but the target monitor was not verified.");
+            }
+            return;
+        }
+        if launch_search_protocol(owner_hwnd) {
+            if !poll_search_condition(Duration::from_millis(900), || {
+                search_is_visible_on_owner_monitor(owner_hwnd)
+            }) {
+                log::warn(
+                    "Windows Search launch was accepted but the target monitor was not verified.",
+                );
+            }
+            return;
+        }
+        // Retry only when neither input nor Shell activation was accepted.
+        // SAFETY: the shell HWND is borrowed from this session.
+        let focused = unsafe { SetForegroundWindow(GetShellWindow()) != 0 };
+        if !focused || !search_modifiers_released() || !send_chord(&SEARCH_CHORD) {
             log::warn("Windows Search did not become visible.");
+        } else if !poll_search_condition(Duration::from_millis(500), || {
+            search_is_visible_on_owner_monitor(owner_hwnd)
+        }) {
+            log::warn("Windows Search input was sent but the target monitor was not verified.");
         }
     });
 }

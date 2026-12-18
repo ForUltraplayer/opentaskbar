@@ -47,6 +47,7 @@ pub use launch::{
 };
 use launch::{
     launch as launch_via_shell, launch_app as launch_app_via_shell,
+    launch_app_on_monitor as launch_app_on_monitor_via_shell,
     launch_elevated as launch_elevated_via_shell, launch_with_args as launch_with_args_via_shell,
 };
 
@@ -102,6 +103,20 @@ pub fn launch_app(source: String, window: Option<usize>, elevated: bool) {
         return;
     }
     launch_app_via_shell(source, window, elevated);
+}
+
+/// Launches from a dock, passing its display to the Windows Shell when available.
+pub fn launch_app_on_monitor(
+    source: String,
+    window: Option<usize>,
+    elevated: bool,
+    monitor_point: (i32, i32),
+) {
+    if let Some(explorer) = explorer_launch_target(&source) {
+        launch_app_on_monitor_via_shell(explorer, None, elevated, monitor_point);
+    } else {
+        launch_app_on_monitor_via_shell(source, window, elevated, monitor_point);
+    }
 }
 
 /// `System.AppUserModel.ID` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5`).

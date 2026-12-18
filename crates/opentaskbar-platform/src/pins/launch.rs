@@ -13,9 +13,12 @@ use windows::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
 use windows::core::w;
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, POINT};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_HMONITOR, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0, ShellExecuteExW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::{
@@ -24,19 +27,40 @@ use super::{
 };
 
 pub fn launch(target: String) {
-    launch_impl(move || target, false, None);
+    launch_impl(move || target, false, None, None);
 }
 
 pub fn launch_elevated(target: String) {
-    launch_impl(move || target, true, None);
+    launch_impl(move || target, true, None, None);
 }
 
 pub fn launch_with_args(target: String, args: String) {
-    launch_impl(move || target, false, Some(args));
+    launch_impl(move || target, false, Some(args), None);
 }
 
 pub fn launch_app(source: String, window: Option<usize>, elevated: bool) {
-    launch_impl(move || resolve_app_target(source, window), elevated, None);
+    launch_impl(
+        move || resolve_app_target(source, window),
+        elevated,
+        None,
+        None,
+    );
+}
+
+/// Requests a monitor for a new Shell launch. Applications may reuse an existing
+/// window or choose their own placement, so this remains a Shell placement hint.
+pub fn launch_app_on_monitor(
+    source: String,
+    window: Option<usize>,
+    elevated: bool,
+    monitor_point: (i32, i32),
+) {
+    launch_impl(
+        move || resolve_app_target(source, window),
+        elevated,
+        None,
+        Some(monitor_point),
+    );
 }
 
 /// Windows Settings URI used when `cleanmgr.exe` is absent (e.g. Server/LTSC SKUs).
@@ -412,6 +436,7 @@ fn launch_impl(
     target: impl FnOnce() -> String + Send + 'static,
     elevated: bool,
     args: Option<String>,
+    monitor_point: Option<(i32, i32)>,
 ) {
     let worker = std::thread::Builder::new()
         .name("opentaskbar-launch".into())
@@ -429,7 +454,8 @@ fn launch_impl(
                 log::warn("Launch skipped: no launchable app target could be resolved");
                 return;
             }
-            if let Err(error) = execute_shell_target(&target, elevated, args.as_deref())
+            if let Err(error) =
+                execute_shell_target(&target, elevated, args.as_deref(), monitor_point)
                 && error != ERROR_CANCELLED
             {
                 log::warn(format!(
@@ -445,7 +471,12 @@ fn launch_impl(
     }
 }
 
-fn execute_shell_target(target: &str, elevated: bool, args: Option<&str>) -> Result<(), u32> {
+fn execute_shell_target(
+    target: &str,
+    elevated: bool,
+    args: Option<&str>,
+    monitor_point: Option<(i32, i32)>,
+) -> Result<(), u32> {
     let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let params = args.map(|args| args.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let path = Path::new(target);
@@ -464,10 +495,21 @@ fn execute_shell_target(target: &str, elevated: bool, args: Option<&str>) -> Res
                 .chain(Some(0))
                 .collect::<Vec<_>>()
         });
+    // Resolve at launch time because display handles can change after a topology event.
+    // SAFETY: MonitorFromPoint takes a value and returns a borrowed monitor handle.
+    let monitor = monitor_point.map_or(std::ptr::null_mut(), |(x, y)| unsafe {
+        MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL)
+    });
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The worker has no message loop and exits as soon as the shell hands off the launch.
-        fMask: SEE_MASK_NOASYNC,
+        fMask: SEE_MASK_NOASYNC
+            | if monitor.is_null() {
+                0
+            } else {
+                SEE_MASK_HMONITOR
+            },
+        Anonymous: SHELLEXECUTEINFOW_0 { hMonitor: monitor },
         lpVerb: if elevated {
             w!("runas").as_ptr()
         } else {

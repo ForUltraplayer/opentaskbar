@@ -1417,7 +1417,10 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
     let Some(entry) = CACHED_SEARCH_WINDOW.lock().ok().and_then(|slot| *slot) else {
         return false;
     };
-    if entry.work != work
+    // The cached panel can be translated to another display with the same
+    // work-area size and DPI. Its original screen origin is not an identity.
+    if entry.work.width() != work.width()
+        || entry.work.height() != work.height()
         || window_pid(entry.hwnd) != entry.pid
         || !window_belongs_to(entry.hwnd, flyout_writer::SEARCH_EXES)
     {

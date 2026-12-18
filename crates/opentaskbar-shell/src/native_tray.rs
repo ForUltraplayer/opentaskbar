@@ -10,6 +10,7 @@
 #![allow(clippy::borrow_as_ptr)] // windows-rs out-params intentionally take `&mut`/`&` receivers
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetClassNameW, GetShellWindow, GetWindowThreadProcessId, IsWindow,
 };
@@ -132,6 +133,27 @@ pub fn find() -> Option<TaskbarLease> {
 /// was replaced mid-scan (cold boot / shell restart).
 pub fn try_acquire() -> Option<TaskbarLease> {
     find().filter(TaskbarLease::is_valid)
+}
+
+/// Finds the Explorer tray on the owner's display without confusing the main
+/// dock with the Windows primary display. Tray handles are revalidated on use.
+pub fn for_window(owner: usize) -> Option<TaskbarLease> {
+    if owner == 0 {
+        return None;
+    }
+    // SAFETY: MonitorFromWindow tolerates a destroyed HWND and returns null.
+    let monitor = unsafe { MonitorFromWindow(owner as HWND, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null() {
+        return None;
+    }
+    let matches = |lease: &TaskbarLease| {
+        lease.is_valid()
+            // SAFETY: the lease is validated and the query does not mutate it.
+            && unsafe { MonitorFromWindow(lease.hwnd as HWND, MONITOR_DEFAULTTONULL) == monitor }
+    };
+    try_acquire()
+        .filter(matches)
+        .or_else(|| find_secondary_leases().into_iter().find(matches))
 }
 
 /// Re-validated secondary taskbars; primary tray visibility alone is not enough
