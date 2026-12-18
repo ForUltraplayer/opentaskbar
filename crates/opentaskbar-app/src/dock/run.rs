@@ -443,6 +443,14 @@ pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 /// can safely post wake messages from any caller (including WinEvent callbacks).
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
+/// Snapshot of the live Dock HWNDs for diagnostics; never blocks the UI thread.
+pub(crate) fn active_dock_hwnds() -> Vec<usize> {
+    ACTIVE_DOCK_HWNDS
+        .try_lock()
+        .map(|docks| docks.clone())
+        .unwrap_or_default()
+}
+
 pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize> {
     super::widget_transfer::target_at(point)
         .filter(|target| {
@@ -1682,6 +1690,18 @@ pub unsafe extern "system" fn mouse_wheel_hook(
     if code >= 0 && lparam != 0 {
         // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT for this callback.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        if matches!(
+            msg,
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP
+        ) {
+            let phase = if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN {
+                "down"
+            } else {
+                "up"
+            };
+            super::input_trace::hook_click(phase, info.pt);
+        }
         if super::drag_input::route_mouse(msg, info.pt) {
             return 1;
         }

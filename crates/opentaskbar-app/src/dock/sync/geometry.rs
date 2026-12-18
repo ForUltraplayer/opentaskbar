@@ -2648,6 +2648,7 @@ impl DockState {
             opentaskbar_core::log::warn("Dock input region could not be applied");
             return false;
         }
+        crate::dock::input_trace::region(self.hwnd as HWND, self.input_band, band);
         self.input_band = band;
         true
     }

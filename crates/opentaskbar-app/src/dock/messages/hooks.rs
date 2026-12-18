@@ -234,6 +234,7 @@ impl DockState {
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {
+                crate::dock::input_trace::activation(target_hwnd);
                 self.log_monitor_geometry("activation");
                 let launcher_active =
                     crate::platform::launcher_compat::is_launcher_hwnd(target_hwnd as HWND)

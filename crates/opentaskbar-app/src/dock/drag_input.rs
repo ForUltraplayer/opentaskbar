@@ -29,6 +29,7 @@ pub(crate) fn arm(hwnd: usize) {
     OWNER.store(hwnd, Ordering::Release);
     MOVE_PENDING.store(false, Ordering::Release);
     SOURCE.store(hwnd, Ordering::Release);
+    crate::dock::input_trace::hook("hook-arm", hwnd, generation());
 }
 
 pub(crate) fn is_armed(hwnd: usize) -> bool {
@@ -47,6 +48,7 @@ pub(crate) fn cancel(hwnd: usize) {
         SOURCE.store(0, Ordering::Release);
         GENERATION.fetch_add(1, Ordering::AcqRel);
         MOVE_PENDING.store(false, Ordering::Release);
+        crate::dock::input_trace::hook("hook-cancel", hwnd, generation());
     }
 }
 
@@ -73,6 +75,7 @@ pub(crate) fn route_mouse(message: u32, point: POINT) -> bool {
         if unsafe { PostMessageW(hwnd as HWND, DRAG_UP, generation, 0) } != 0 {
             let _ = SOURCE.compare_exchange(hwnd, 0, Ordering::AcqRel, Ordering::Acquire);
             MOVE_PENDING.store(false, Ordering::Release);
+            crate::dock::input_trace::hook("hook-consume-up", hwnd, generation);
             return true;
         }
         // Let the native release through. Keep the source armed until its

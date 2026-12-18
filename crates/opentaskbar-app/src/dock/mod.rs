@@ -149,6 +149,7 @@ mod effects;
 mod external_drop;
 mod flyouts;
 mod genie;
+mod input_trace;
 mod messages;
 mod metrics;
 mod monitors;

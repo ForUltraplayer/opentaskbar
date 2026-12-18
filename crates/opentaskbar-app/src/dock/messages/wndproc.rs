@@ -82,6 +82,7 @@ pub(crate) fn acquire_capture(hwnd: HWND, button: u8) {
         }
         mask.set(mask.get() | button);
     });
+    input_trace::capture_change("acquire", CAPTURED_BUTTONS.with(std::cell::Cell::get));
 }
 
 /// Releases one button's claim; capture is actually released only when none remain.
@@ -97,6 +98,7 @@ pub(crate) fn release_capture(button: u8) {
             INTENTIONAL_CAPTURE_RELEASE.with(|releasing| releasing.set(false));
         }
     });
+    input_trace::capture_change("release", CAPTURED_BUTTONS.with(std::cell::Cell::get));
 }
 
 fn clear_capture() {
@@ -513,6 +515,17 @@ unsafe extern "system" fn dock_wnd_proc(
             1
         }
         WM_LBUTTONDBLCLK => {
+            if input_trace::enabled() {
+                let mx = loword_i16(lparam) / state.dpi;
+                let my = hiword_i16(lparam) / state.dpi;
+                input_trace::button(
+                    "dock",
+                    "dblclk",
+                    hwnd,
+                    lparam,
+                    Some(state.hit_test_dips(mx, my)),
+                );
+            }
             let mx = loword_i16(lparam) / state.dpi;
             let my = hiword_i16(lparam) / state.dpi;
             if !state.edit.active() && state.hit_resize_edge(mx, my).is_some() {
@@ -579,7 +592,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_MOUSEACTIVATE => {
-            if crate::dock::autohide::dock_input_transparent(
+            let result = if crate::dock::autohide::dock_input_transparent(
                 state.target_hidden,
                 state.drag.is_some()
                     || state.stack_drag.is_some()
@@ -588,25 +601,39 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.resize_drag.is_some(),
                 state.scroll_pan.is_some(),
             ) {
-                return MA_NOACTIVATE as isize;
-            }
-            let mut pt = POINT { x: 0, y: 0 };
-            unsafe {
-                GetCursorPos(&mut pt);
-                ScreenToClient(hwnd, &mut pt);
-            }
-            let mx = pt.x as f32 / state.dpi;
-            let my = pt.y as f32 / state.dpi;
-            if should_activate_on_mouse_down(
-                tracker::is_shell_flyout_foreground(),
-                state.hit_shell_button(mx, my),
-            ) {
-                MA_ACTIVATE as isize
-            } else {
                 MA_NOACTIVATE as isize
-            }
+            } else {
+                let mut pt = POINT { x: 0, y: 0 };
+                unsafe {
+                    GetCursorPos(&mut pt);
+                    ScreenToClient(hwnd, &mut pt);
+                }
+                let mx = pt.x as f32 / state.dpi;
+                let my = pt.y as f32 / state.dpi;
+                if should_activate_on_mouse_down(
+                    tracker::is_shell_flyout_foreground(),
+                    state.hit_shell_button(mx, my),
+                ) {
+                    MA_ACTIVATE as isize
+                } else {
+                    MA_NOACTIVATE as isize
+                }
+            };
+            input_trace::mouse_activate("dock", hwnd, result);
+            result
         }
         WM_LBUTTONDOWN => {
+            if input_trace::enabled() {
+                let mx = loword_i16(lparam) / state.dpi;
+                let my = hiword_i16(lparam) / state.dpi;
+                input_trace::button(
+                    "dock",
+                    "down",
+                    hwnd,
+                    lparam,
+                    Some(state.hit_test_dips(mx, my)),
+                );
+            }
             if state.display_off {
                 state.update_suspension_state(state.session_locked, false);
             }
@@ -637,6 +664,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            input_trace::button("dock", "up", hwnd, lparam, None);
             drag_input::cancel(hwnd as usize);
             if state.consume_escaped_release() {
                 state.evaluate_auto_hide();
@@ -706,6 +734,10 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_CAPTURECHANGED => {
+            input_trace::capture_change(
+                "capture-changed",
+                CAPTURED_BUTTONS.with(std::cell::Cell::get),
+            );
             // Capture can be lost without a matching button-up (window teardown,
             // another app calling SetCapture). Never keep claiming hit-tests or
             // interaction locks that would pin auto-hide open forever.
@@ -1131,6 +1163,15 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
         | windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+            input_trace::event(
+                "display-change",
+                &[
+                    ("hwnd", input_trace::fmt_hwnd(hwnd)),
+                    ("message", msg.to_string()),
+                    ("dpi_x", (wparam & 0xffff).to_string()),
+                    ("dpi_y", ((wparam >> 16) & 0xffff).to_string()),
+                ],
+            );
             state.cancel_genie(true);
             if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE {
                 state.widget_runtime.on_display_change(&state.settings);

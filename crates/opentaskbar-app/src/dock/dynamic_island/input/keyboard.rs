@@ -382,7 +382,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_MOUSEACTIVATE => {
-            if state.clock_selected_day.is_some()
+            let result = if state.clock_selected_day.is_some()
                 && (state.clock_note_input_focused
                     || state.clock_hovered_drawer_target == Some(ClockDrawerTarget::Input)
                     || state.clock_hovered_day.is_some())
@@ -390,7 +390,9 @@ pub unsafe extern "system" fn island_wnd_proc(
                 MA_ACTIVATE as isize
             } else {
                 MA_NOACTIVATE as isize
-            }
+            };
+            crate::dock::input_trace::mouse_activate("island", hwnd, result);
+            result
         }
         WM_NCHITTEST => {
             if state.input_passthrough || state.target_hidden {
@@ -460,6 +462,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONDOWN => {
+            crate::dock::input_trace::button("island", "down", hwnd, lparam, None);
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
             }
@@ -471,6 +474,7 @@ pub unsafe extern "system" fn island_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            crate::dock::input_trace::button("island", "up", hwnd, lparam, None);
             crate::dock::drag_input::cancel(hwnd as usize);
             if is_modal_flyout_active() || state.input_passthrough {
                 return 0;
