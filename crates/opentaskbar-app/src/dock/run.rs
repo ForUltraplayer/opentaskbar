@@ -70,6 +70,58 @@ pub(crate) fn post_attention_relay(source: usize, event: usize, target_hwnd: usi
     });
 }
 
+/// Upper bound for the teardown after a shutdown request. The updater gives
+/// the dock 12 s to exit after `WM_CLOSE`; a teardown blocked on a worker join
+/// must not keep the process (and the single-instance lock) alive past it.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
+const SHUTDOWN_DEADLINE_SLICE: Duration = Duration::from_millis(100);
+
+/// Counts rebuild requests so an exit deadline armed before a later
+/// display/settings rebuild is disarmed instead of killing the rebuilt dock.
+static REBUILD_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Marks a dock rebuild request. A pending shutdown deadline from before the
+/// request no longer applies: the message loop will rebuild instead of exit.
+pub(crate) fn note_rebuild_request() {
+    REBUILD_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Records why the dock is shutting down and arms a bounded exit deadline in
+/// case a teardown step blocks. Call right before posting `WM_QUIT` on every
+/// real shutdown path (never on the rebuild paths). One deadline runs per
+/// rebuild generation, and it exits early if a rebuild supersedes the
+/// shutdown. The forced exit is a shutdown backstop, not a crash report, so
+/// it keeps exit code 0 for the updater.
+pub(crate) fn prepare_shutdown(reason: &str) {
+    opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
+    static ARMED_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    let epoch = REBUILD_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+    if ARMED_EPOCH.swap(epoch, std::sync::atomic::Ordering::SeqCst) == epoch {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-exit-deadline".into())
+        .spawn(move || {
+            let mut waited = Duration::ZERO;
+            while waited < SHUTDOWN_DEADLINE {
+                std::thread::sleep(SHUTDOWN_DEADLINE_SLICE);
+                waited += SHUTDOWN_DEADLINE_SLICE;
+                if REBUILD_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+                    return;
+                }
+            }
+            opentaskbar_core::log::error(
+                "Dock teardown exceeded the shutdown deadline; forcing process exit.",
+            );
+            std::process::exit(0);
+        });
+    if let Err(err) = spawned {
+        opentaskbar_core::log::warn(format!(
+            "Could not start the shutdown deadline thread: {err}"
+        ));
+    }
+}
+
 /// Monitor that owns the active Win tap: foreground window's monitor, falling
 /// back to the cursor's monitor when no foreground window exists.
 #[must_use]
@@ -2207,7 +2259,16 @@ pub fn run(mut settings: DockSettings) {
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-            if ret <= 0 {
+            if ret == 0 {
+                opentaskbar_core::log::info("Dock message loop received WM_QUIT.");
+                break;
+            }
+            if ret == -1 {
+                // Attribute an unexpected loop end instead of treating it as a
+                // requested shutdown: GetMessageW only fails on an invalid call.
+                opentaskbar_core::log::error(
+                    "Dock message loop GetMessageW failed; ending the loop.",
+                );
                 break;
             }
             unsafe {
@@ -2217,15 +2278,20 @@ pub fn run(mut settings: DockSettings) {
         }
 
         let rebuilding = REBUILD_DOCKS.swap(false, Ordering::SeqCst);
+        let teardown_t0 = Instant::now();
         if !rebuilding {
             // The Settings UI is a separate `--settings` process; quitting the dock from the Exit
             // menu must close it as reference MainWindow.Window_Closed does with
             // SettingsWindow.CloseForShutdown(), otherwise its window stays on screen.
+            opentaskbar_core::log::info("Dock shutdown: closing settings windows.");
             settings_ui::close_spawned_settings_windows();
         }
 
         sync_keyboard_hook(false);
         clear_escape_hook_drags();
+        if !rebuilding {
+            opentaskbar_core::log::info("Dock shutdown: releasing input hook thread.");
+        }
         drop(hook_thread);
         if !alert_hook.is_null() {
             unsafe {
@@ -2244,6 +2310,7 @@ pub fn run(mut settings: DockSettings) {
             unregister_global_hotkeys(owner as HWND);
         }
         if !rebuilding {
+            opentaskbar_core::log::info("Dock shutdown: stopping tray and radio monitors.");
             #[cfg(not(feature = "store"))]
             crate::platform::live_tray::stop();
             crate::platform::radio::stop_state_monitor();
@@ -2263,6 +2330,9 @@ pub fn run(mut settings: DockSettings) {
         // manager before destroying dock windows on both rebuild and shutdown.
         crate::widgets::telemetry::unsubscribe_smtc_events();
 
+        if !rebuilding {
+            opentaskbar_core::log::info("Dock shutdown: destroying dock windows.");
+        }
         for (hwnd, ptr) in created {
             unsafe {
                 if (*ptr).appbar_registered {
@@ -2284,6 +2354,10 @@ pub fn run(mut settings: DockSettings) {
         }
 
         if !rebuilding {
+            opentaskbar_core::log::info(format!(
+                "Dock shutdown: teardown complete in {} ms.",
+                teardown_t0.elapsed().as_millis()
+            ));
             break;
         }
         opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");

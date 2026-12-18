@@ -629,6 +629,7 @@ pub fn run() {
         platform::update::start_background_watcher();
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
         let panicked = std::panic::catch_unwind(|| dock::run(settings)).is_err();
+        opentaskbar_core::log::info("Dock stopped; running final shutdown cleanup.");
         // `end_replacement` restores the native taskbar first and only then
         // publishes the verified clean-exit signal to the watchdog.
         opentaskbar_shell::taskbar::end_replacement();

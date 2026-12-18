@@ -195,6 +195,7 @@ unsafe extern "system" fn dock_wnd_proc(
         crate::ui::menu::dismiss_active_menu();
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
+        crate::dock::run::prepare_shutdown("WM_ENDSESSION");
         unsafe { PostQuitMessage(0) };
         return 0;
     }
@@ -205,6 +206,7 @@ unsafe extern "system" fn dock_wnd_proc(
         crate::ui::menu::dismiss_active_menu();
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
+        crate::dock::run::prepare_shutdown("WM_CLOSE");
         unsafe { PostQuitMessage(0) };
         return 0;
     }
@@ -223,6 +225,7 @@ unsafe extern "system" fn dock_wnd_proc(
             crate::ui::menu::dismiss_active_menu();
             REBUILD_DOCKS.store(false, Ordering::SeqCst);
             opentaskbar_shell::taskbar::end_replacement();
+            crate::dock::run::prepare_shutdown("external quit command");
             unsafe { PostQuitMessage(0) };
             return 1;
         }
@@ -1016,6 +1019,14 @@ unsafe extern "system" fn dock_wnd_proc(
             // Monitor geometry and per-monitor DPI feed dock placement and AppBar sizing.
             // Queue one rebuild; default processing applies this message before the loop exits.
             if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
+                let reason = if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+                {
+                    "display change"
+                } else {
+                    "DPI change"
+                };
+                opentaskbar_core::log::info(format!("Dock rebuild requested: {reason}."));
+                crate::dock::run::note_rebuild_request();
                 unsafe { PostQuitMessage(0) };
             }
             // SAFETY: forward the original, unchanged window message to default processing.
@@ -2200,6 +2211,7 @@ impl DockState {
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 opentaskbar_shell::taskbar::restore_from_journal();
+                crate::dock::run::prepare_shutdown("restore taskbar action");
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::Exit => {
@@ -2207,6 +2219,7 @@ impl DockState {
                 crate::ui::menu::dismiss_active_menu();
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
+                crate::dock::run::prepare_shutdown("exit action");
                 unsafe { PostQuitMessage(0) };
             }
             ContextAction::None => {}
