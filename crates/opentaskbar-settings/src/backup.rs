@@ -273,6 +273,17 @@ fn push_backup_entry(
 /// Maximum nesting accepted while collecting theme assets for export.
 const MAX_THEME_DEPTH: usize = 32;
 
+/// Logs a bounded, single-line reason for leaving a theme entry out of an
+/// export. Import remains strict; export skips only what it cannot safely pack.
+fn log_theme_export_skip(path: &std::path::Path, reason: &str) {
+    let mut message = format!("Theme export skipped {}: {reason}", path.display());
+    if message.chars().count() > 240 {
+        message = message.chars().take(239).collect();
+        message.push('…');
+    }
+    opentaskbar_core::log::warn(message);
+}
+
 fn collect_theme_files(
     dir: &std::path::Path,
     relative: &str,
@@ -282,7 +293,8 @@ fn collect_theme_files(
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_THEME_DEPTH {
-        return Err(loc::t("BackupInvalidArchive"));
+        log_theme_export_skip(dir, "maximum theme directory depth reached");
+        return Ok(());
     }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -291,33 +303,68 @@ fn collect_theme_files(
     };
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
-        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) => {
+                log_theme_export_skip(&path, &err.to_string());
+                continue;
+            }
+        };
         if file_type.is_symlink() {
             continue;
         }
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| loc::t("BackupInvalidArchive"))?;
+        let name = if let Ok(name) = entry.file_name().into_string() {
+            name
+        } else {
+            log_theme_export_skip(&path, "non-Unicode file name");
+            continue;
+        };
         let relative = if relative.is_empty() {
             name
         } else {
             format!("{relative}/{name}")
         };
         if file_type.is_dir() {
-            collect_theme_files(&entry.path(), &relative, files, total, count, depth + 1)?;
+            collect_theme_files(&path, &relative, files, total, count, depth + 1)?;
         } else if file_type.is_file() {
+            if *count >= MAX_THEME_FILES {
+                log_theme_export_skip(dir, "theme file limit reached");
+                return Ok(());
+            }
             let archive_name = format!("theme/{relative}");
-            let path =
-                safe_backup_path(&archive_name).ok_or_else(|| loc::t("BackupInvalidArchive"))?;
-            if *count >= MAX_THEME_FILES || !allowed_theme_extension(&path) {
-                return Err(loc::t("BackupInvalidArchive"));
+            let Some(valid_path) = safe_backup_path(&archive_name) else {
+                log_theme_export_skip(&path, "invalid archive name");
+                continue;
+            };
+            if !allowed_theme_extension(&valid_path) {
+                log_theme_export_skip(&path, "unsupported theme file extension");
+                continue;
             }
             let remaining = MAX_BACKUP_ARCHIVE_BYTES.saturating_sub(*total);
+            if remaining == 0 {
+                log_theme_export_skip(dir, "theme size limit reached");
+                return Ok(());
+            }
             let limit = MAX_BACKUP_ENTRY_BYTES.min(remaining);
-            let file = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
-            let data = read_bounded(file, limit)?;
-            push_backup_entry(files, total, archive_name, data)?;
+            let file = match std::fs::File::open(&path) {
+                Ok(file) => file,
+                Err(err) => {
+                    log_theme_export_skip(&path, &err.to_string());
+                    continue;
+                }
+            };
+            let data = match read_bounded(file, limit) {
+                Ok(data) => data,
+                Err(err) => {
+                    log_theme_export_skip(&path, &err);
+                    continue;
+                }
+            };
+            if let Err(err) = push_backup_entry(files, total, archive_name, data) {
+                log_theme_export_skip(&path, &err);
+                continue;
+            }
             *count += 1;
         }
     }
