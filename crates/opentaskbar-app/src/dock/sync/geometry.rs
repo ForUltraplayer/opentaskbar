@@ -138,17 +138,23 @@ impl DockState {
     /// Starts one worker snapshot. `urgent` scans (creation/activation follow-ups,
     /// a pruned closed window) force a fresh enumeration pass; periodic scans may
     /// share a pass another monitor's dock triggered moments earlier.
-    fn request_window_snapshot(&mut self, urgent: bool) {
+    pub(crate) fn request_window_snapshot(&mut self, urgent: bool) -> bool {
         let (tx, rx) = mpsc::channel();
         self.window_snapshot_rx = Some(rx);
         self.window_snapshot_in_flight = true;
         self.window_snapshot_dirty = false;
-        tracker::enumerate_windows_async_and_notify(
+        let queued = tracker::enumerate_windows_async_and_notify(
             tx,
             self.hwnd,
             WM_APP_WINDOW_SNAPSHOT,
             layout::window_snapshot_max_age(urgent),
         );
+        if !queued {
+            self.window_snapshot_rx = None;
+            self.window_snapshot_in_flight = false;
+            self.window_snapshot_dirty = true;
+        }
+        queued
     }
 
     pub(crate) fn size_profile(&self) -> layout::SizeProfile {
@@ -253,9 +259,11 @@ impl DockState {
         };
         // The UI thread never runs EnumWindows/OpenProcess. It only drains a
         // worker reply and starts one throttled request when none is in flight.
+        let mut snapshot_received = false;
         if let Some(rx) = &self.window_snapshot_rx {
             match rx.try_recv() {
                 Ok(windows) => {
+                    snapshot_received = true;
                     let stable = stabilize_window_snapshot(
                         &self.running_windows,
                         &self.window_snapshot_previous,
@@ -281,6 +289,7 @@ impl DockState {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.window_snapshot_in_flight = false;
                     self.window_snapshot_rx = None;
+                    self.cancel_pending_show_desktop_snapshot();
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -316,7 +325,19 @@ impl DockState {
             && (urgent_snapshot
                 || layout::window_snapshot_due(self.last_window_snapshot, false, now))
         {
-            self.request_window_snapshot(urgent_snapshot);
+            let show_desktop_refresh = self.show_desktop_snapshot_pending.is_some()
+                && self.show_desktop_snapshot_force_refresh;
+            let queued = self.request_window_snapshot(urgent_snapshot);
+            if show_desktop_refresh {
+                if queued {
+                    self.show_desktop_snapshot_force_refresh = false;
+                } else {
+                    self.cancel_pending_show_desktop_snapshot();
+                }
+            }
+        }
+        if snapshot_received {
+            self.start_pending_show_desktop_after_snapshot();
         }
         if self.light_strip {
             // A shelf strip reserves space and hosts shell buttons only.
@@ -1843,7 +1864,12 @@ impl DockState {
     /// anchor lookup and worker spawn to the UI thread's normal message pump.
     pub(crate) fn request_flyout_anchor(&self, kind: FlyoutKind) {
         unsafe {
-            let _ = PostMessageW(self.hwnd as HWND, WM_APP_SHELL_FLYOUT, flyout_code(kind), 0);
+            let _ = PostMessageW(
+                self.hwnd as HWND,
+                WM_APP_SHELL_FLYOUT,
+                flyout_code(kind),
+                self.hwnd as isize,
+            );
         }
     }
 

@@ -51,6 +51,7 @@ struct CornerState {
     /// Transparent `BUTTON` child exposing the corner to assistive
     /// technology; null when its creation failed.
     accessible: HWND,
+    monitor: usize,
     w_px: i32,
     h_px: i32,
     dpi: f32,
@@ -221,6 +222,7 @@ impl ShowDesktopCorner {
         let state = Box::into_raw(Box::new(CornerState {
             hwnd,
             accessible: create_accessible_child(hwnd, w, h),
+            monitor: monitor.handle,
             w_px: w,
             h_px: h,
             dpi: monitor.dpi_scale,
@@ -429,7 +431,8 @@ fn invoke_show_desktop(state: &CornerState) {
             NotifyWinEvent(EVENT_OBJECT_FOCUS, state.accessible, OBJID_CLIENT, 0);
         }
     }
-    opentaskbar_shell::taskbar::show_desktop();
+    // Mouse and accessibility invocations use the same monitor-scoped Genie path.
+    let _ = crate::dock::run::post_show_desktop_to_monitor(state.monitor);
 }
 
 unsafe extern "system" fn corner_wnd_proc(

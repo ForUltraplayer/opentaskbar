@@ -431,8 +431,10 @@ pub fn is_widget_placed_on_connected_display(
     policy::is_assigned_to_any_display(&settings.dynamic_island_placements, widget_id, &names)
 }
 
-/// Returns whether Island placement allows the widget to remain visible on the dock of
-/// `dock_device`; a `dock:<device>` placement limits it to that display's dock.
+/// Returns whether the saved placement allows the widget to remain visible on
+/// the dock of `dock_device`. A `dock:<device>` or independent Dock target
+/// limits it to that display's taskbar; an island-only target falls back to
+/// the dock only while no selected island is connected.
 pub fn is_widget_visible_on_dock(
     settings: &DockSettings,
     widget_id: &str,
@@ -443,37 +445,50 @@ pub fn is_widget_visible_on_dock(
         .iter()
         .find(|monitor| super::super::monitors::monitor_matches_target(monitor, dock_device))
         .map_or(dock_device, MonitorInfo::settings_id);
-    if let Some(target) =
-        policy::dock_display_target(&settings.dynamic_island_placements, widget_id)
-    {
-        let target_is_connected = monitors
-            .iter()
-            .any(|monitor| monitor.settings_id().eq_ignore_ascii_case(target));
-        let dock_is_allowed = if target_is_connected {
-            policy::dock_display_allows_widget(
-                &settings.dynamic_island_placements,
-                widget_id,
-                dock_device,
-            )
-        } else {
-            let fallback_device = monitors
+    match policy::dock_placement_target(&settings.dynamic_island_placements, widget_id) {
+        policy::WidgetPlacementTarget::Disabled => {
+            !is_widget_placed_on_connected_display(settings, widget_id, monitors)
+        }
+        policy::WidgetPlacementTarget::All => true,
+        policy::WidgetPlacementTarget::Display(target) => {
+            let target_is_connected = monitors
                 .iter()
-                .find(|monitor| monitor.is_primary)
-                .or_else(|| monitors.first())
-                .map(MonitorInfo::settings_id);
-            fallback_device.is_none_or(|device| device.eq_ignore_ascii_case(dock_device))
-        };
-        if !dock_is_allowed {
-            return false;
+                .any(|monitor| monitor.settings_id().eq_ignore_ascii_case(&target));
+            if target_is_connected {
+                policy::dock_display_allows_widget(
+                    &settings.dynamic_island_placements,
+                    widget_id,
+                    dock_device,
+                )
+            } else {
+                let fallback_device = monitors
+                    .iter()
+                    .find(|monitor| monitor.is_primary)
+                    .or_else(|| monitors.first())
+                    .map(MonitorInfo::settings_id);
+                fallback_device.is_none_or(|device| device.eq_ignore_ascii_case(dock_device))
+            }
         }
     }
+}
+
+/// Whether the saved placement explicitly asks this dock to host the widget.
+/// This is separate from the general secondary-widget toggle: selecting a
+/// concrete taskbar in Settings is an explicit opt-in for that dock.
+pub fn is_widget_explicitly_placed_on_dock(
+    settings: &DockSettings,
+    widget_id: &str,
+    monitors: &[MonitorInfo],
+    dock_device: &str,
+) -> bool {
     settings
         .dynamic_island_placements
         .iter()
         .any(|(id, target)| {
-            policy::same_widget_id(id, widget_id) && policy::placement_includes_dock(target)
+            policy::same_widget_id(id, widget_id)
+                && policy::placement_includes_dock(target)
+                && is_widget_visible_on_dock(settings, widget_id, monitors, dock_device)
         })
-        || !is_widget_placed_on_connected_display(settings, widget_id, monitors)
 }
 
 /// Which transient overlay the island shows. HUDs preempt mirrored notifications.

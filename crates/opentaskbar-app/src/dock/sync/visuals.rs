@@ -942,8 +942,8 @@ impl DockState {
         self.sync_edit_reserve();
     }
 
-    pub(crate) fn update_drag(&mut self, mx: f32) {
-        self.track_drag_pointer(mx);
+    pub(crate) fn update_drag(&mut self, mx: f32, cross: f32) {
+        self.track_drag_pointer(mx, cross);
         if self.drag.is_some_and(|drag| drag.active) {
             self.apply_drag_target(Instant::now(), None);
         }
@@ -951,12 +951,17 @@ impl DockState {
 
     /// Records the pointer of an app drag and activates it past the threshold.
     /// Its reorder and merge targets follow on the next frame.
-    pub(crate) fn track_drag_pointer(&mut self, mx: f32) {
+    pub(crate) fn track_drag_pointer(&mut self, mx: f32, cross: f32) {
         let Some(mut drag) = self.drag else {
             return;
         };
         drag.current_x = mx;
-        if !drag.active && (mx - drag.start_x).abs() >= DRAG_THRESHOLD_PX {
+        let distance = if self.edit.active() {
+            (mx - drag.start_x).abs()
+        } else {
+            (mx - drag.start_x).hypot(cross - drag.start_cross)
+        };
+        if !drag.active && distance >= DRAG_THRESHOLD_PX {
             drag.active = true;
             self.hover_mouse_x = None;
             self.hovered_idx = None;
@@ -1212,6 +1217,11 @@ impl DockState {
         };
         unsafe {
             let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
+        }
+        if drag.active && !self.edit.active() && self.move_dragged_window_to_dock(drag.idx) {
+            self.drag = None;
+            self.cancel_content_order_drag();
+            return true;
         }
         if drag.active {
             if let Some(target_idx) = drag.merge_target {

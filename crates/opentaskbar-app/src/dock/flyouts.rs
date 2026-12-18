@@ -1740,6 +1740,7 @@ impl DockState {
             || self.widget_drag.is_some_and(|d| d.active)
             || self.stack_drag.is_some_and(|d| d.active)
             || self.hover_flyout_open
+            || dynamic_island::is_modal_flyout_active()
             // The popup is a separate window: it would outlive the dock's slide-out.
             || self.hide_motion.value > 0.0
         {
@@ -2567,7 +2568,7 @@ impl DockState {
                 return;
             }
         }
-        pins::launch_app(path.to_owned(), live.first().map(|w| w.0), false);
+        self.launch_app_on_dock(path.to_owned(), live.first().map(|w| w.0), false);
     }
 
     /// Opens a widget flyout anchored on the dock item `rc`, opening away from

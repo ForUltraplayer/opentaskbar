@@ -703,6 +703,7 @@ impl DockSlot {
 pub struct DragState {
     pub(crate) idx: usize,
     pub(crate) start_x: f32,
+    pub(crate) start_cross: f32,
     pub(crate) current_x: f32,
     pub(crate) grab_offset_x: f32,
     pub(crate) active: bool,
@@ -1175,6 +1176,24 @@ pub struct DockState {
     /// shared by the pill surfaces, the glass host and the scroll clip.
     pub(crate) pill_radius_dips: f32,
     pub(crate) show_desktop_corner: Option<ShowDesktopCorner>,
+    /// Windows hidden by the last Show Desktop action on this dock. HWND/PID
+    /// pairs are retained so a recycled handle cannot be restored accidentally.
+    pub(crate) show_desktop_hidden: Vec<(usize, u32)>,
+    /// Remaining windows in the current Show Desktop Genie batch.
+    pub(crate) show_desktop_pending: Vec<(usize, u32)>,
+    /// Window currently owned by the Show Desktop Genie batch, if any.
+    pub(crate) show_desktop_current: Option<(usize, u32)>,
+    /// Whether the pending batch restores windows instead of minimizing them.
+    pub(crate) show_desktop_restoring: bool,
+    /// Monitor identity that owns the current Show Desktop restore set.
+    pub(crate) show_desktop_restore_monitor_key: String,
+    /// Whether the current restore set spans all monitors.
+    pub(crate) show_desktop_restore_all_monitors: bool,
+    /// Monitor target waiting for a fresh worker snapshot before minimization.
+    pub(crate) show_desktop_snapshot_pending: Option<usize>,
+    /// A snapshot was already in flight when Show Desktop was clicked, so one
+    /// follow-up worker pass is required before using the result.
+    pub(crate) show_desktop_snapshot_force_refresh: bool,
     pub(crate) dot_active: IDCompositionSurface,
     pub(crate) dot_attention: IDCompositionSurface,
     pub(crate) badge_dot_surf: IDCompositionSurface,
@@ -1666,10 +1685,13 @@ impl DockState {
             std::sync::Arc::new(crate::dock::notify_widget_data_ready),
         );
         // A dock without widgets leaves telemetry polling to the main dock.
-        if !super::visual::dock_renders_no_widgets(
+        if !super::visual::dock_renders_no_widgets_for_monitor(
             light_strip,
             is_secondary,
             settings.secondary_widgets,
+            &settings,
+            &all_monitors,
+            &monitor.device_name,
         ) {
             widget_runtime.tick(&settings);
         }
@@ -1735,6 +1757,25 @@ impl DockState {
         );
         let target_fps = Arc::new(AtomicU32::new(initial_fps));
         let initial_corner_visible = show_desktop_corner.is_some() && settings.show_desktop_button;
+        let monitor_key = monitor.settings_id().to_owned();
+        let restored_show_desktop =
+            super::genie::take_show_desktop_restore_state(&monitor_key, !is_secondary, true);
+        let show_desktop_hidden = restored_show_desktop
+            .as_ref()
+            .map_or_else(Vec::new, |state| state.windows.clone());
+        let show_desktop_restore_monitor_key = restored_show_desktop
+            .as_ref()
+            .map_or_else(|| monitor_key.clone(), |state| state.monitor_key.clone());
+        let show_desktop_restore_all_monitors = restored_show_desktop
+            .as_ref()
+            .is_some_and(|state| state.all_monitors);
+        if let Some(state) = restored_show_desktop.as_ref() {
+            super::genie::preserve_show_desktop_restore_state(
+                &state.monitor_key,
+                state.all_monitors,
+                &state.windows,
+            );
+        }
         let mut state = Self {
             hwnd,
             monitor,
@@ -1833,6 +1874,14 @@ impl DockState {
             burn_in_applied: (0, 0),
             pill_radius_dips: radius,
             show_desktop_corner,
+            show_desktop_hidden,
+            show_desktop_pending: Vec::new(),
+            show_desktop_current: None,
+            show_desktop_restoring: false,
+            show_desktop_restore_monitor_key,
+            show_desktop_restore_all_monitors,
+            show_desktop_snapshot_pending: None,
+            show_desktop_snapshot_force_refresh: false,
             dot_active,
             dot_attention,
             badge_dot_surf,

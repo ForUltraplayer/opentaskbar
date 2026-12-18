@@ -181,7 +181,7 @@ impl EffectiveMetrics {
 
 /// AppBar reason tags of the per-monitor reservations a dock can own.
 pub(crate) const SECONDARY_LIGHT_STRIP_APPBAR: &str = "secondary-light-strip";
-pub(crate) const SECONDARY_MIRROR_APPBAR: &str = "secondary-mirror-dock";
+pub(crate) const SECONDARY_DOCK_APPBAR: &str = "secondary-dock";
 pub(crate) const MAIN_TARGET_APPBAR: &str = "main-target-display";
 
 /// True for the per-monitor AppBar owners whose reservation follows the dock's
@@ -190,7 +190,7 @@ pub(crate) const MAIN_TARGET_APPBAR: &str = "main-target-display";
 pub(crate) fn is_monitor_appbar_reason(reason: &str) -> bool {
     matches!(
         reason,
-        SECONDARY_LIGHT_STRIP_APPBAR | SECONDARY_MIRROR_APPBAR | MAIN_TARGET_APPBAR
+        SECONDARY_LIGHT_STRIP_APPBAR | SECONDARY_DOCK_APPBAR | MAIN_TARGET_APPBAR
     )
 }
 

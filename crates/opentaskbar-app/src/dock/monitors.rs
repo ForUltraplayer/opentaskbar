@@ -1,6 +1,18 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
 
+impl DockState {
+    /// Preserve the originating display for new Shell launches. Activating an
+    /// existing window continues through the normal activation path.
+    pub(crate) fn launch_app_on_dock(&self, path: String, window: Option<usize>, elevated: bool) {
+        let point = (
+            i32::midpoint(self.monitor.left, self.monitor.right),
+            i32::midpoint(self.monitor.top, self.monitor.bottom),
+        );
+        pins::launch_app_on_monitor(path, window, elevated, point);
+    }
+}
+
 pub use opentaskbar_platform::monitors::{
     main_dock_monitor_index, migrate_monitor_bindings, migrate_reloaded_monitor_bindings,
     migrate_saved_monitor_bindings, monitor_matches_target, resolve_dock_monitors,
@@ -62,6 +74,7 @@ pub fn first_valid_anchor(anchors: &[AnchorEntry], kind: FlyoutKind) -> (i32, i3
 /// specific flyout kind. `monitor_of` returns 0 for an invalid handle, which
 /// falls back to the first valid dock of that kind. Kept pure so multi-monitor
 /// and per-kind selection are unit testable.
+#[cfg(test)]
 pub fn select_anchor_for(
     anchors: &[AnchorEntry],
     kind: FlyoutKind,
@@ -74,6 +87,7 @@ pub fn select_anchor_for(
 /// Same selection as [`select_anchor_for`], also reporting the dock HWND that
 /// supplied the rect (0 for the first-valid fallback). Needed to attribute
 /// monitor-only Start opens to a real dock owner.
+#[cfg(test)]
 fn pick_anchor_for_monitor(
     anchors: &[AnchorEntry],
     kind: FlyoutKind,
@@ -114,21 +128,18 @@ pub fn select_start_owner_for(
     pick_anchor_for_monitor(anchors, FlyoutKind::Start, flyout_hwnd, monitor_of)
 }
 
-/// Per-monitor variant used by the flyout callbacks: a global single anchor
-/// puts the flyout on the wrong screen when docks exist on several monitors.
-/// `hwnd == 0` (unknown flyout HWND) falls back to the first valid dock.
+/// Resolve the clicked dock's button. A stale owner must not select another
+/// dock's anchor after a display change.
 pub fn shell_button_anchor_for(hwnd: usize, kind: FlyoutKind) -> (i32, i32, i32, i32) {
     let Ok(anchors) = SHELL_BUTTON_ANCHORS.lock() else {
         return (0, 0, 0, 0);
     };
-    let monitor_of = |handle: usize| -> usize {
-        if handle == 0 {
-            return 0;
-        }
-        // SAFETY: monitor queries tolerate stale handles and return NULL.
-        unsafe { MonitorFromWindow(handle as HWND, MONITOR_DEFAULTTONEAREST) as usize }
-    };
-    select_anchor_for(&anchors, kind, hwnd, monitor_of)
+    anchors
+        .iter()
+        .find_map(|(owner, k, rect)| {
+            (*owner == hwnd && *k == kind && anchor_is_valid(*rect)).then_some(*rect)
+        })
+        .unwrap_or((0, 0, 0, 0))
 }
 
 /// Picks the anchor for a flyout opened by a *known* dock. When the clicked

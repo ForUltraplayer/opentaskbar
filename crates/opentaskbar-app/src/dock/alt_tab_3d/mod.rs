@@ -15,13 +15,10 @@ use std::time::{Duration, Instant};
 
 use opentaskbar_core::{
     i18n, log,
-    settings::{AltTabStyle, DockSettings},
+    settings::{AltTabStyle, AltTabWindowScope, DockSettings},
     wide,
 };
-use opentaskbar_shell::{
-    taskbar,
-    tracker::{self, RunningWindow},
-};
+use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows::core::{Error, Result};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -119,6 +116,8 @@ thread_local! {
     static HOOK_THREAD: RefCell<Option<HookThread>> = const { RefCell::new(None) };
     static MOTION: Cell<bool> = const { Cell::new(false) };
     static STYLE: Cell<AltTabStyle> = const { Cell::new(AltTabStyle::CoverFlow) };
+    static WINDOW_SCOPE: Cell<AltTabWindowScope> =
+        const { Cell::new(AltTabWindowScope::AllMonitors) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
     static LOW_MEMORY: Cell<bool> = const { Cell::new(false) };
@@ -225,6 +224,7 @@ pub(super) fn sync_enabled(settings: &DockSettings) -> Lifetime {
 
 pub(super) fn apply_settings(settings: &DockSettings) {
     STYLE.set(settings.alt_tab_style);
+    WINDOW_SCOPE.set(settings.alt_tab_window_scope);
     if !settings.enable_3d_alt_tab {
         disable();
         return;
@@ -356,7 +356,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     ACTIVE.store(true, Ordering::Release);
                     return 1;
                 }
-            } else if !injected && alt && (active || key == VK_TAB) {
+            } else if !injected
+                && alt
+                && (active || key == VK_TAB)
+                && (active || super::foreground_monitor_or_cursor_fallback() != 0)
+            {
                 let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
                 if let Some(action) = navigation(key, active, event.flags, down(VK_SHIFT), blocked)
                 {
@@ -416,6 +420,7 @@ unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
 
 struct Session {
     hwnd: HWND,
+    monitor: usize,
     style: AltTabStyle,
     is_dark: bool,
     windows: Vec<RunningWindow>,
@@ -434,6 +439,7 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
         SESSION_OPEN.store(false, Ordering::Release);
         FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
         unhook(self.wheel);
@@ -448,11 +454,19 @@ impl Drop for Session {
 impl Session {
     fn start(hwnd: HWND, step: Move) -> Result<Option<Self>> {
         let style = STYLE.get();
+        let monitor = super::foreground_monitor_or_cursor_fallback();
         let mut windows = tracker::enumerate_windows();
-        if windows.is_empty() {
-            return Ok(None);
+        if WINDOW_SCOPE.get() == AltTabWindowScope::CurrentMonitorOnly && monitor != 0 {
+            // Keep the same MonitorFromWindow policy used by dock ownership so
+            // Alt+Tab, running indicators, previews, and app slots agree about
+            // a window that straddles two displays.
+            windows.retain(|window| {
+                crate::platform::win32::is_window_on_monitor(window.hwnd, monitor)
+            });
         }
-        if style.uses_live_capture() {
+        // The desktop entry remains available when this display has no
+        // application windows, so the intercepted Alt+Tab still has a scene.
+        if style.uses_live_capture() && !windows.is_empty() {
             prepare_preview_cache_for_session(&windows);
         }
         windows.push(RunningWindow {
@@ -472,6 +486,7 @@ impl Session {
             == opentaskbar_core::settings::AppTheme::Dark;
         let session = Self {
             hwnd,
+            monitor,
             style,
             is_dark,
             windows,
@@ -502,7 +517,7 @@ impl Session {
     }
 
     fn prepare_scene(&mut self) -> Result<()> {
-        let monitor = super::foreground_monitor_or_cursor_fallback();
+        let monitor = self.monitor;
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -672,7 +687,7 @@ impl Session {
 
     /// Drops entries whose HWND was destroyed or recycled by another process,
     /// keeping the session, the selected window and the overlay alive.
-    /// Returns true when only the desktop entry is left and the session must end.
+    /// Returns true when no entries remain and the session must end.
     fn prune_closed(&mut self) -> Result<bool> {
         let now = Instant::now();
         if now < self.next_liveness {
@@ -698,9 +713,9 @@ impl Session {
     }
 
     /// Restores the selection after entries were removed and rebuilds the scene.
-    /// Returns true when no real window is left, so the caller ends the session.
+    /// Keep the desktop entry available after the last application closes.
     fn after_windows_removed(&mut self, selected: Option<(usize, u32)>) -> Result<bool> {
-        if !self.windows.iter().any(|window| window.hwnd != 0) {
+        if self.windows.is_empty() {
             return Ok(true);
         }
         self.selected = selected
@@ -721,7 +736,7 @@ impl Session {
         if self.scene.is_none() {
             return Ok(());
         }
-        let monitor = super::foreground_monitor_or_cursor_fallback();
+        let monitor = self.monitor;
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -844,7 +859,7 @@ impl Session {
 
 enum CommitAction {
     Activate { hwnd: usize, pid: u32 },
-    ShowDesktop,
+    ShowDesktop { monitor: usize },
 }
 
 fn handle(
@@ -946,7 +961,9 @@ fn handle(
         .and_then(|i| session.windows.get(i))
         .and_then(|window| {
             if window.hwnd == 0 {
-                Some(CommitAction::ShowDesktop)
+                Some(CommitAction::ShowDesktop {
+                    monitor: session.monitor,
+                })
             } else if capture::live(window) {
                 // HWND/PID identity is verified again at commit time so a
                 // recycled handle never activates an unrelated window.
@@ -1015,7 +1032,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                     tracker::activate_window(hwnd);
                 }
             }
-            Ok(Some(CommitAction::ShowDesktop)) => taskbar::show_desktop(),
+            Ok(Some(CommitAction::ShowDesktop { monitor })) => {
+                if !crate::dock::run::post_show_desktop_to_monitor(monitor) {
+                    log::warn("Show Desktop has no live dock on the selected display.");
+                }
+            }
             Err(error) => log::warn(format!("Alt+Tab overlay: {error}")),
             Ok(None) => {}
         }

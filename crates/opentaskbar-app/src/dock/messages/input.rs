@@ -202,7 +202,12 @@ impl DockState {
         // mouse reports.
         if self.drag.is_some() {
             self.hide_preview_now();
-            self.track_drag_pointer(main);
+            let cross = if layout::is_vertical(effective_edge(&self.settings)) {
+                mx
+            } else {
+                my
+            };
+            self.track_drag_pointer(main, cross);
             self.cancel_widget_hover();
             self.request_drag_frame();
             return;
@@ -870,6 +875,11 @@ impl DockState {
             self.drag = Some(DragState {
                 idx,
                 start_x: main,
+                start_cross: if layout::is_vertical(effective_edge(&self.settings)) {
+                    mx
+                } else {
+                    my
+                },
                 current_x: main,
                 grab_offset_x: main - center,
                 active: false,
@@ -1085,7 +1095,12 @@ impl DockState {
             self.update_content_order_drag(main);
         }
         if self.drag.is_some_and(|drag| drag.active) {
-            self.update_drag(main);
+            let cross = if layout::is_vertical(effective_edge(&self.settings)) {
+                mx
+            } else {
+                my
+            };
+            self.update_drag(main, cross);
         }
         let sdrag = self.stack_drag.take();
         let pressed_stack = self.pressed_stack.take();
@@ -1187,7 +1202,7 @@ impl DockState {
             self.ensure_animation();
             self.update_visuals();
             if clicked {
-                pins::launch("shell:RecycleBinFolder".to_owned());
+                self.launch_app_on_dock("shell:RecycleBinFolder".to_owned(), None, false);
             }
             return;
         }
@@ -1365,7 +1380,7 @@ impl DockState {
             // Multi-window clicks activate/cycle the app's windows directly.
             // Shift+click keeps the classic "launch a new instance" behaviour.
             if shift || !self.activate_dock_windows(idx, &identities) {
-                pins::launch_app(launch_path, hwnds.first().copied(), ctrl && shift);
+                self.launch_app_on_dock(launch_path, hwnds.first().copied(), ctrl && shift);
             }
         } else {
             self.update_visuals();
@@ -1531,7 +1546,7 @@ impl DockState {
                             let launch_path = slot.launch_path.clone();
                             let window = slot.windows.first().map(|window| window.hwnd);
                             self.ensure_animation();
-                            pins::launch_app(launch_path, window, false);
+                            self.launch_app_on_dock(launch_path, window, false);
                         }
                         MiddleClickAction::CloseWindow => {
                             // A group slot combines several apps' windows;
@@ -2080,6 +2095,17 @@ impl DockState {
 
 impl Drop for DockState {
     fn drop(&mut self) {
+        crate::dock::genie::unregister_live_show_desktop_state(self);
+        self.finish_show_desktop_for_shutdown();
+        crate::dock::genie::clear_show_desktop_restore_state(
+            &self.show_desktop_restore_monitor_key,
+            self.show_desktop_restore_all_monitors,
+        );
+        crate::dock::genie::preserve_show_desktop_restore_state(
+            &self.show_desktop_restore_monitor_key,
+            self.show_desktop_restore_all_monitors,
+            &self.show_desktop_hidden,
+        );
         crate::platform::live_tray::unsubscribe_updates(self.hwnd);
         if self.power_notify != 0 {
             unsafe {

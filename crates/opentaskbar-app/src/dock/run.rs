@@ -174,6 +174,9 @@ pub(crate) const WM_APP_EXTERNAL_MINIMIZE: u32 = WM_APP + 0x32;
 pub(crate) const WM_APP_ATTENTION_RELAY: u32 = WM_APP + 0x33;
 pub(crate) const WM_APP_WINDOW_MOVED: u32 = WM_APP + 0x35;
 pub(crate) const WM_APP_SHELL_RESTARTED: u32 = WM_APP + 0x36;
+/// The Show Desktop edge strip routes clicks back to its owning dock so the
+/// existing Genie engine can animate the operation on the UI thread.
+pub(crate) const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 0x37;
 
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
@@ -285,6 +288,46 @@ pub(crate) fn drain_genie_window_actions() -> Vec<GenieWindowAction> {
     queue.drain(..).collect()
 }
 
+/// Redirects an all-monitor Show Desktop click from a secondary dock to the
+/// main dock. The main dock owns the process-wide toggle state, while the
+/// default mode remains local to the clicked monitor.
+pub(crate) fn post_show_desktop_to_main(target_monitor: usize) -> bool {
+    let dock_hwnd = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard).into_iter().next()
+    };
+    let Some(dock_hwnd) = dock_hwnd else {
+        return false;
+    };
+    // SAFETY: the message carries no pointers or owned data.
+    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+}
+
+pub(crate) fn post_show_desktop_to_monitor(monitor: usize) -> bool {
+    if monitor == 0 {
+        return false;
+    }
+    let docks = {
+        let active = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&active)
+    };
+    let owner = docks.iter().copied().find(|hwnd| {
+        // SAFETY: the registry contains borrowed dock HWNDs.
+        unsafe { MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST) as usize == monitor }
+    });
+    let dock_hwnd = owner.or_else(|| docks.first().copied());
+    let target_monitor = if owner.is_some() { 0 } else { monitor };
+    let Some(dock_hwnd) = dock_hwnd else {
+        return false;
+    };
+    // SAFETY: the message carries no pointers or owned data.
+    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+}
+
 const MAX_PENDING_EXTERNAL_COMMANDS: usize = 16;
 
 static PENDING_EXTERNAL_COMMANDS: Mutex<
@@ -378,6 +421,35 @@ pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 /// `DOCK_HWNDS` is populated and cleared so `notify_start_menu_state_changed`
 /// can safely post wake messages from any caller (including WinEvent callbacks).
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize> {
+    let active = ACTIVE_DOCK_HWNDS.lock().ok()?;
+    active.iter().copied().find(|hwnd| {
+        let mut rect = RECT::default();
+        // Test the dock bounds even when a separate overlay covers the dock.
+        // SAFETY: GetWindowRect writes into a local RECT for a registered HWND.
+        *hwnd != source
+            && unsafe { IsWindowVisible(*hwnd as HWND) } != 0
+            && unsafe { GetWindowRect(*hwnd as HWND, &raw mut rect) } != 0
+            && point.x >= rect.left
+            && point.x < rect.right
+            && point.y >= rect.top
+            && point.y < rect.bottom
+    })
+}
+
+pub(crate) fn notify_window_moved() {
+    let hwnds = {
+        let active = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&active)
+    };
+    for hwnd in hwnds {
+        // SAFETY: This notification contains no pointers and may be posted to a closing dock.
+        unsafe { PostMessageW(hwnd as HWND, WM_APP_WINDOW_MOVED, 0, 0) };
+    }
+}
 
 pub(crate) fn notify_shell_restarted() {
     let hwnds = {
@@ -2148,11 +2220,10 @@ pub fn run(mut settings: DockSettings) {
                                 }
                             }
                         }
-                    } else if !is_main && settings.mirror_main_dock && !auto_hide {
-                        // #178: a mirror dock is a full-size secondary taskbar, so
-                        // Explorer must reserve its edge too. Without this the
-                        // mirrored strip overlaps maximised windows on that monitor.
-                        let reason = SECONDARY_MIRROR_APPBAR;
+                    } else if !is_main && !light_strip && !auto_hide {
+                        // Every full secondary dock owns a work-area reservation,
+                        // including docks with independently filtered windows.
+                        let reason = SECONDARY_DOCK_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
                         state.appbar_reason = reason;
                         state.appbar_recovery_pending = registered == 0;
@@ -2232,6 +2303,9 @@ pub fn run(mut settings: DockSettings) {
                     }
                     state.sync_window_close_timer();
                     let ptr = Box::into_raw(Box::new(state));
+                    // Retain the original allocation pointer for panic recovery.
+                    // DockState::drop unregisters it before the box is released.
+                    super::genie::register_live_show_desktop_state(ptr);
                     unsafe {
                         set_window_long_ptr(hwnd, GWLP_USERDATA, ptr as isize);
                         SetTimer(hwnd, TIMER_POLL, 800, None);
@@ -2402,6 +2476,9 @@ pub fn run(mut settings: DockSettings) {
         }
         for (hwnd, ptr) in created {
             unsafe {
+                if !rebuilding {
+                    (*ptr).finish_show_desktop_for_shutdown();
+                }
                 if (*ptr).appbar_registered {
                     opentaskbar_shell::appbar::unregister(hwnd as usize, (*ptr).appbar_reason);
                 }
@@ -2418,6 +2495,9 @@ pub fn run(mut settings: DockSettings) {
                 DestroyWindow(hwnd);
                 drop(Box::from_raw(ptr));
             }
+        }
+        if !rebuilding {
+            super::genie::restore_show_desktop_on_exit();
         }
 
         if !rebuilding {

@@ -713,6 +713,14 @@ unsafe extern "system" fn dock_wnd_proc(
             state.shell_restarted();
             0
         }
+        WM_APP_SHOW_DESKTOP => {
+            if wparam == 0 {
+                state.toggle_show_desktop();
+            } else {
+                state.toggle_show_desktop_for_monitor(wparam);
+            }
+            0
+        }
         WM_APP_WINDOW_MOVED => {
             if !state.is_suspended() && !state.light_strip {
                 state.window_snapshot_dirty = true;
@@ -998,8 +1006,8 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_APP_SHELL_FLYOUT => {
             let kind = flyout_kind_from_code(wparam);
-            // Unknown flyout HWND: pass 0 and let the reposition worker discover
-            // the Search / Control Center window.
+            // The message carries the originating dock HWND. The worker
+            // discovers the native Search or Control Center window separately.
             crate::on_shell_flyout_opened(kind, lparam as usize);
             0
         }
@@ -1549,12 +1557,17 @@ impl DockState {
         let anchor = self.menu_anchor_for_click(mx, my);
         let this = &mut *self;
         crate::ui::menu::with_explicit_menu_origin(point, anchor, move || {
+            let _modal_guard = dynamic_island::ModalFlyoutGuard::enter();
             this.handle_rbutton_up_at(mx, my);
         });
     }
 
     fn handle_rbutton_up_at(&mut self, mx: f32, my: f32) {
         self.hide_preview_now();
+        // A context menu owns the pointer interaction until it closes. Hide
+        // both the in-window fallback and the shared popup immediately so a
+        // stale hover label cannot remain beside the menu.
+        self.hide_tooltip_for_flyout();
         // Cancel and suppress any armed widget hover-intent so right-clicking a widget or
         // keeping its context menu open never pops the widget's flyout behind/after the menu.
         self.disarm_hover_intent();
@@ -1600,7 +1613,9 @@ impl DockState {
             self.reassert_taskbar_hidden_after_modal();
             self.hover_flyout_open = false;
             match action {
-                RecycleBinAction::Open => pins::launch("shell:RecycleBinFolder".to_owned()),
+                RecycleBinAction::Open => {
+                    self.launch_app_on_dock("shell:RecycleBinFolder".to_owned(), None, false);
+                }
                 RecycleBinAction::Empty => {
                     widgets::empty_recycle_bin(self.hwnd, WM_APP_RECYCLE_BIN_REFRESH);
                     self.refresh_widgets_throttled();
@@ -1873,11 +1888,15 @@ impl DockState {
                     let identities: Vec<(usize, u32)> =
                         slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
                     if !self.activate_dock_windows(idx, &identities) {
-                        pins::launch_app(slot.launch_path, window, false);
+                        self.launch_app_on_dock(slot.launch_path, window, false);
                     }
                 }
-                AppContextAction::NewWindow => pins::launch_app(slot.launch_path, window, false),
-                AppContextAction::RunAsAdmin => pins::launch_app(slot.launch_path, window, true),
+                AppContextAction::NewWindow => {
+                    self.launch_app_on_dock(slot.launch_path, window, false);
+                }
+                AppContextAction::RunAsAdmin => {
+                    self.launch_app_on_dock(slot.launch_path, window, true);
+                }
                 AppContextAction::TogglePin => self.toggle_pin_for_slot(idx),
                 AppContextAction::CreateGroup => {
                     // Open the editor with this app preselected instead of the
@@ -2168,10 +2187,16 @@ impl DockState {
             }
             ContextAction::EditDock => self.enter_edit_mode(),
             ContextAction::Settings => settings_ui::spawn_settings_window(),
-            ContextAction::TaskManager => pins::launch("taskmgr.exe".to_owned()),
-            ContextAction::FileExplorer => pins::launch("explorer.exe".to_owned()),
-            ContextAction::Terminal => pins::launch("wt.exe".to_owned()),
-            ContextAction::TerminalAdmin => pins::launch_elevated("wt.exe".to_owned()),
+            ContextAction::TaskManager => {
+                self.launch_app_on_dock("taskmgr.exe".to_owned(), None, false);
+            }
+            ContextAction::FileExplorer => {
+                self.launch_app_on_dock("explorer.exe".to_owned(), None, false);
+            }
+            ContextAction::Terminal => self.launch_app_on_dock("wt.exe".to_owned(), None, false),
+            ContextAction::TerminalAdmin => {
+                self.launch_app_on_dock("wt.exe".to_owned(), None, true);
+            }
             ContextAction::RunDialog => opentaskbar_shell::taskbar::open_run_dialog(),
             ContextAction::Notifications => opentaskbar_shell::taskbar::open_notifications(),
             ContextAction::TrayOverflow => opentaskbar_shell::taskbar::open_tray_overflow(),
@@ -2179,11 +2204,21 @@ impl DockState {
                 self.request_flyout_anchor(FlyoutKind::ControlCenter);
                 opentaskbar_shell::taskbar::open_control_center();
             }
-            ContextAction::DeviceManager => pins::launch("devmgmt.msc".to_owned()),
-            ContextAction::DiskManagement => pins::launch("diskmgmt.msc".to_owned()),
-            ContextAction::ComputerManagement => pins::launch("compmgmt.msc".to_owned()),
-            ContextAction::EventViewer => pins::launch("eventvwr.msc".to_owned()),
-            ContextAction::NetworkConnections => pins::launch("ncpa.cpl".to_owned()),
+            ContextAction::DeviceManager => {
+                self.launch_app_on_dock("devmgmt.msc".to_owned(), None, false);
+            }
+            ContextAction::DiskManagement => {
+                self.launch_app_on_dock("diskmgmt.msc".to_owned(), None, false);
+            }
+            ContextAction::ComputerManagement => {
+                self.launch_app_on_dock("compmgmt.msc".to_owned(), None, false);
+            }
+            ContextAction::EventViewer => {
+                self.launch_app_on_dock("eventvwr.msc".to_owned(), None, false);
+            }
+            ContextAction::NetworkConnections => {
+                self.launch_app_on_dock("ncpa.cpl".to_owned(), None, false);
+            }
             ContextAction::LockWorkstation => {
                 if !opentaskbar_platform::privacy_dots::lock_workstation() {
                     opentaskbar_core::log::error("Could not lock the workstation");
@@ -2220,7 +2255,7 @@ impl DockState {
                     ));
                 }
             }
-            ContextAction::ShowDesktop => opentaskbar_shell::taskbar::show_desktop(),
+            ContextAction::ShowDesktop => self.toggle_show_desktop(),
             ContextAction::RestoreTaskbar => {
                 crate::ui::flyout::dismiss_active_flyout();
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
@@ -2685,7 +2720,7 @@ impl DockState {
             return;
         }
         if !self.activate_dock_windows(idx, &identities) {
-            pins::launch_app(launch_path, hwnds.first().copied(), false);
+            self.launch_app_on_dock(launch_path, hwnds.first().copied(), false);
         }
     }
 
@@ -2797,11 +2832,11 @@ impl DockState {
             return;
         }
         if shift || hwnds.is_empty() {
-            pins::launch_app(launch_path, hwnds.first().copied(), false);
+            self.launch_app_on_dock(launch_path, hwnds.first().copied(), false);
         } else if hwnds.len() > 1 && is_foreground {
             let _ = self.cycle_dock_windows_with_genie(idx, &identities, false);
         } else if !self.activate_dock_windows(idx, &identities) {
-            pins::launch_app(launch_path, hwnds.first().copied(), false);
+            self.launch_app_on_dock(launch_path, hwnds.first().copied(), false);
         }
         // Remember the activated app so a second hotkey press toggles it even
         // while `GetForegroundWindow` briefly reports no window.

@@ -553,7 +553,7 @@ impl DynamicIslandWindow {
     pub(crate) fn sync_chip_tooltip(&mut self) {
         let wanted = self
             .hovered_chip
-            .filter(|_| !self.island.expanded && self.pointer_inside)
+            .filter(|_| !self.island.expanded && self.pointer_inside && !is_modal_flyout_active())
             .and_then(|idx| {
                 let id = self.page_ids.get(idx)?;
                 let WidgetChipSpec::IslandProductivity(chip) = self.island_chip_spec(id) else {
@@ -1171,6 +1171,11 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_rbutton_up(&mut self) {
+        // The context menu owns pointer interaction until it closes. Remove
+        // the hover tooltip immediately so it cannot remain beside the menu.
+        if let Some(tooltip) = self.chip_tooltip.as_mut() {
+            tooltip.hide();
+        }
         match self.current_presentation() {
             Presentation::Overlay => {
                 self.finish_overlay();
@@ -1205,19 +1210,23 @@ impl DynamicIslandWindow {
         let can_later = position.is_some_and(|pos| pos + 1 < self.page_ids.len());
         let placement_key = settings::canonical_widget_setting_id(&wid);
 
-        match win32::show_widget_context_menu(
-            self.hwnd,
-            self.is_dark,
-            &wid,
-            secondary_label,
-            &self.all_monitors,
-            Some(self.island.expanded),
-            can_earlier,
-            can_later,
-            &self.settings,
-            self.island_menu_anchor(),
-            &crate::platform::widget_settings_menu_label(&wid),
-        ) {
+        let action = {
+            let _modal_guard = ModalFlyoutGuard::enter();
+            win32::show_widget_context_menu(
+                self.hwnd,
+                self.is_dark,
+                &wid,
+                secondary_label,
+                &self.all_monitors,
+                Some(self.island.expanded),
+                can_earlier,
+                can_later,
+                &self.settings,
+                self.island_menu_anchor(),
+                &crate::platform::widget_settings_menu_label(&wid),
+            )
+        };
+        match action {
             WidgetContextAction::ScreenshotInstant => {
                 let _ = crate::widgets::widget_screenshot::handle_screenshot_flyout_action(
                     crate::widgets::widget_screenshot::SCREENSHOT_ACTION_INSTANT,

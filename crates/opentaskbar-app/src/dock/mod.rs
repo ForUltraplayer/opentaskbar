@@ -160,7 +160,13 @@ mod state;
 mod sync;
 pub(crate) use self::sync::slot_identity_changed;
 mod visual;
+mod window_move;
 mod worker_queue;
+
+/// Restores only Show Desktop windows still owned by a live or unwinding dock.
+pub(crate) fn restore_show_desktop_on_exit() {
+    genie::restore_show_desktop_on_exit();
+}
 
 use self::drag_physics::{DragPhysics, DragPose, Landing, REORDER_HYSTERESIS_RATIO};
 pub use self::effects::*;

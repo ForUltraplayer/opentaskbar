@@ -22,6 +22,9 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
@@ -1698,6 +1701,40 @@ fn request_window_foreground(
     set_foreground()
 }
 
+/// Returns the physical center of the monitor hosting the originating dock.
+/// ShellExecute's `SEE_MASK_HMONITOR` hint must come from that dock, not from
+/// the current foreground window, which may already belong to another display.
+fn owner_monitor_point(owner: usize) -> Option<(i32, i32)> {
+    if owner == 0 {
+        return None;
+    }
+    // SAFETY: the owner is a dock HWND captured while its menu was open.
+    let monitor = unsafe { MonitorFromWindow(owner as HWND, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is initialized with the size required by GetMonitorInfoW.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
+    Some((
+        i32::midpoint(info.rcMonitor.left, info.rcMonitor.right),
+        i32::midpoint(info.rcMonitor.top, info.rcMonitor.bottom),
+    ))
+}
+
+fn launch_app_from_owner(owner: usize, path: String) {
+    if let Some(point) = owner_monitor_point(owner) {
+        pins::launch_app_on_monitor(path, None, false, point);
+    } else {
+        pins::launch_app(path, None, false);
+    }
+}
+
 fn activate_or_relaunch(
     owner: usize,
     app: &BackgroundApp,
@@ -1754,7 +1791,7 @@ fn activate_background_app(
     let (resolved_pid, exact) = processes.resolve_live_pid(&app.exe_path);
     if !verified_pid && resolved_pid == 0 && !processes.by_file.is_empty() {
         if double_click.is_none() && activation_is_current(generation) {
-            pins::launch_app(app.exe_path, None, false);
+            launch_app_from_owner(owner, app.exe_path);
         }
         return;
     }
@@ -3664,7 +3701,7 @@ pub(super) fn open_background_apps_flyout(
         _ => None,
     });
     match primary {
-        Some(TASK_MANAGER_ID) => pins::launch("taskmgr.exe".to_owned()),
+        Some(TASK_MANAGER_ID) => launch_app_from_owner(owner_hwnd, "taskmgr.exe".to_owned()),
         Some(WINDOWS_TRAY_ID) => opentaskbar_shell::taskbar::open_tray_overflow(),
         Some(id) if id >= APP_ROW_ID_BASE => {
             if let Some((index, action)) = decode_app_row_id(id) {

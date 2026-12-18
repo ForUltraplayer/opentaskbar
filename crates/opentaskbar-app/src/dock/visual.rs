@@ -290,6 +290,7 @@ impl DockState {
 
     pub(crate) fn pause_for_suspension(&mut self) {
         self.cancel_edit_press();
+        self.cancel_pending_show_desktop_snapshot();
         self.cancel_genie(false);
         // Cached snapshots and pooled overlays live in GPU memory and may not
         // survive a display loss.
@@ -1083,7 +1084,14 @@ impl DockState {
                 // `active_widgets` already applies the Settings toggles (Media
                 // included), so there is no second `show_media` gate here.
                 !self.light_strip
-                    && (!self.is_secondary || self.settings.secondary_widgets)
+                    && (!self.is_secondary
+                        || self.settings.secondary_widgets
+                        || dynamic_island::is_widget_explicitly_placed_on_dock(
+                            &self.settings,
+                            wd.id,
+                            &self.all_monitors,
+                            &self.monitor.device_name,
+                        ))
                     && (wd.id != "media"
                         || !widgets::media_hide_when_idle(&self.settings)
                         || self.widget_runtime.media_recently_present())
@@ -1559,10 +1567,13 @@ impl DockState {
 
     /// True for a dock that renders no widget at all (see `dock_renders_no_widgets`).
     pub(crate) fn renders_no_widgets(&self) -> bool {
-        dock_renders_no_widgets(
+        dock_renders_no_widgets_for_monitor(
             self.light_strip,
             self.is_secondary,
             self.settings.secondary_widgets,
+            &self.settings,
+            &self.all_monitors,
+            &self.monitor.device_name,
         )
     }
 
@@ -1748,12 +1759,37 @@ pub(super) fn widget_anim_gate_open(
 /// A light strip, or a secondary dock with secondary widgets turned off, renders
 /// no widget at all: it must not poll widget telemetry nor fire AI quota alerts
 /// (the main dock already does both).
+#[cfg(test)]
 pub(super) fn dock_renders_no_widgets(
     light_strip: bool,
     is_secondary: bool,
     secondary_widgets: bool,
 ) -> bool {
     light_strip || (is_secondary && !secondary_widgets)
+}
+
+/// Keeps the lightweight secondary-dock path for ordinary mirrors while
+/// allowing an explicit dock or shared placement to opt that dock back into
+/// rendering and telemetry.
+pub(super) fn dock_renders_no_widgets_for_monitor(
+    light_strip: bool,
+    is_secondary: bool,
+    secondary_widgets: bool,
+    settings: &DockSettings,
+    monitors: &[win32::MonitorInfo],
+    dock_device: &str,
+) -> bool {
+    if light_strip || !is_secondary || secondary_widgets {
+        return light_strip;
+    }
+    !widgets::active_widgets(settings).into_iter().any(|widget| {
+        dynamic_island::is_widget_explicitly_placed_on_dock(
+            settings,
+            widget.id,
+            monitors,
+            dock_device,
+        )
+    })
 }
 
 /// Everything the dock's theme-dependent surfaces need, resolved once from the

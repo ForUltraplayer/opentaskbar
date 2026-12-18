@@ -840,6 +840,11 @@ impl DockState {
                 self.drag = Some(DragState {
                     idx,
                     start_x: main,
+                    start_cross: if layout::is_vertical(effective_edge(&self.settings)) {
+                        x
+                    } else {
+                        y
+                    },
                     current_x: main,
                     grab_offset_x,
                     active: false,

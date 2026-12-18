@@ -285,18 +285,19 @@ pub(crate) fn recover_pending_shell_identity() {
 /// Start is deliberately excluded: its verified-open hook stays in
 /// `platform::start_menu_state::on_opened`, and each `FlyoutKind` owns its own
 /// generation, so scheduling Search/CC never bumps (or is bumped by) Start.
-/// `hwnd == 0` means the flyout HWND is not known yet; the worker discovers it.
+/// `owner_hwnd` identifies the originating dock, independently of the native
+/// flyout's initial monitor. The worker discovers the native HWND separately.
 #[cfg(windows)]
 pub(crate) fn on_shell_flyout_opened(
     kind: opentaskbar_shell::flyout_reposition::FlyoutKind,
-    hwnd: usize,
+    owner_hwnd: usize,
 ) {
     use opentaskbar_shell::flyout_reposition::{Anchor, FlyoutKind, reposition_flyout};
 
     if kind == FlyoutKind::Start {
         return;
     }
-    let (left, top, right, bottom) = dock::shell_button_anchor_for(hwnd, kind);
+    let (left, top, right, bottom) = dock::shell_button_anchor_for(owner_hwnd, kind);
     let anchor = Anchor {
         left,
         top,
@@ -309,6 +310,9 @@ pub(crate) fn on_shell_flyout_opened(
         // not flash at its resting position on fast reopens.
         let _ = opentaskbar_shell::flyout_reposition::apply_cached_search_window(anchor);
     }
+    // The originating dock is not the native flyout HWND. Let the worker
+    // discover the native window independently.
+    let hwnd = 0;
     let _ = reposition_flyout(kind, anchor, hwnd);
 }
 
@@ -670,6 +674,7 @@ pub fn run() {
         // (or attempted) an update after the startup scan (issue #405).
         platform::update::cleanup_stray_empty_release_artifacts();
         if panicked {
+            dock::restore_show_desktop_on_exit();
             opentaskbar_core::log::error(
                 "Dock panicked on the UI thread; restoring taskbar from journal.",
             );

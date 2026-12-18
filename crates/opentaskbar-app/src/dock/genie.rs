@@ -3,7 +3,9 @@
 mod gpu;
 
 use super::{DockEdge, DockState, effective_edge, layout};
+use crate::platform::win32;
 use gpu::{Capture, Gpu, Overlay, PixelProbe, Snapshot};
+use opentaskbar_shell::tracker;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -29,8 +31,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         GA_ROOTOWNER, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity,
         GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-        SW_MINIMIZE, SW_SHOWMAXIMIZED, ShowWindow, WDA_NONE, WINDOWPLACEMENT,
-        WPF_RESTORETOMAXIMIZED,
+        SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, ShowWindow, ShowWindowAsync, WDA_NONE,
+        WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
     },
 };
 
@@ -451,6 +453,130 @@ pub(super) struct PooledOverlay {
 struct Window {
     hwnd: usize,
     pid: u32,
+}
+
+/// Show Desktop restore ownership that survives a dock window rebuild. The
+/// state is process-local: a normal application exit intentionally does not
+/// persist a stale restore list to disk.
+#[derive(Clone, Debug)]
+pub(crate) struct ShowDesktopRestoreState {
+    pub(crate) monitor_key: String,
+    pub(crate) all_monitors: bool,
+    pub(crate) windows: Vec<(usize, u32)>,
+}
+
+static SHOW_DESKTOP_RESTORE_STATES: Mutex<Vec<ShowDesktopRestoreState>> = Mutex::new(Vec::new());
+/// Dock states that may still be live while the UI thread unwinds from a
+/// panic. Their raw addresses are registered only after the state is owned by
+/// a stable `Box`; normal Drop removes them before the allocation is released.
+static LIVE_SHOW_DESKTOP_STATES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+pub(crate) fn register_live_show_desktop_state(state: *mut DockState) {
+    let address = state as usize;
+    let mut live = LIVE_SHOW_DESKTOP_STATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !live.contains(&address) {
+        live.push(address);
+    }
+}
+
+pub(crate) fn unregister_live_show_desktop_state(state: &DockState) {
+    let address = std::ptr::from_ref(state) as usize;
+    let mut live = LIVE_SHOW_DESKTOP_STATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    live.retain(|entry| *entry != address);
+}
+
+pub(crate) fn preserve_show_desktop_restore_state(
+    monitor_key: &str,
+    all_monitors: bool,
+    windows: &[(usize, u32)],
+) {
+    if windows.is_empty() {
+        return;
+    }
+    let mut states = SHOW_DESKTOP_RESTORE_STATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = states
+        .iter_mut()
+        .find(|state| state.monitor_key == monitor_key && state.all_monitors == all_monitors)
+    {
+        existing.windows = windows.to_vec();
+    } else {
+        states.push(ShowDesktopRestoreState {
+            monitor_key: monitor_key.to_owned(),
+            all_monitors,
+            windows: windows.to_vec(),
+        });
+    }
+}
+
+pub(crate) fn clear_show_desktop_restore_state(monitor_key: &str, all_monitors: bool) {
+    let mut states = SHOW_DESKTOP_RESTORE_STATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    states.retain(|state| state.monitor_key != monitor_key || state.all_monitors != all_monitors);
+}
+
+pub(crate) fn take_show_desktop_restore_state(
+    monitor_key: &str,
+    is_main: bool,
+    allow_all_monitor_fallback: bool,
+) -> Option<ShowDesktopRestoreState> {
+    let mut states = SHOW_DESKTOP_RESTORE_STATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let index = states.iter().position(|state| {
+        state.monitor_key == monitor_key
+            || (is_main && allow_all_monitor_fallback && state.all_monitors)
+    })?;
+    Some(states.swap_remove(index))
+}
+
+/// On a normal process exit, release windows minimized by Show Desktop.
+/// Dock rebuilds keep the registry instead so the next dock can restore them.
+pub(crate) fn restore_show_desktop_on_exit() {
+    let live_states = {
+        let mut live = LIVE_SHOW_DESKTOP_STATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *live)
+    };
+    for address in live_states {
+        // SAFETY: the original Box::into_raw pointer is registered on the dock
+        // UI thread and unregistered before deallocation. This cleanup runs on
+        // that same thread after unwinding has released its state borrows.
+        unsafe {
+            let state = &mut *(address as *mut DockState);
+            state.finish_show_desktop_for_shutdown();
+            clear_show_desktop_restore_state(
+                &state.show_desktop_restore_monitor_key,
+                state.show_desktop_restore_all_monitors,
+            );
+            preserve_show_desktop_restore_state(
+                &state.show_desktop_restore_monitor_key,
+                state.show_desktop_restore_all_monitors,
+                &state.show_desktop_hidden,
+            );
+        }
+    }
+    let states = {
+        let mut states = SHOW_DESKTOP_RESTORE_STATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *states)
+    };
+    for (hwnd, pid) in states.into_iter().flat_map(|state| state.windows) {
+        let window = Window { hwnd, pid };
+        if window.live() && window.minimized() {
+            // SAFETY: the HWND/PID pair was validated. Posting the restore
+            // avoids blocking shutdown on another application's UI thread.
+            unsafe { ShowWindowAsync(hwnd as _, SW_RESTORE) };
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1678,6 +1804,41 @@ fn recycle_overlay(gpu: Arc<Gpu>, overlay: Overlay) -> Option<PooledOverlay> {
 }
 
 impl DockState {
+    pub(crate) fn finish_show_desktop_for_shutdown(&mut self) {
+        self.cancel_pending_show_desktop_snapshot();
+        let restoring = self.show_desktop_restoring;
+        let pending = if restoring {
+            std::mem::take(&mut self.show_desktop_pending)
+        } else {
+            Vec::new()
+        };
+        if restoring {
+            self.show_desktop_hidden.extend(pending);
+            if let Some(current) = self.show_desktop_current {
+                self.show_desktop_hidden.push(current);
+            }
+        }
+        if self.show_desktop_current.is_some() {
+            self.cancel_genie(true);
+        }
+        let mut retained = Vec::with_capacity(self.show_desktop_hidden.len());
+        for pair in self.show_desktop_hidden.drain(..) {
+            if retained.contains(&pair) {
+                continue;
+            }
+            let window = Window {
+                hwnd: pair.0,
+                pid: pair.1,
+            };
+            if window.live() && window.minimized() {
+                retained.push(pair);
+            }
+        }
+        self.show_desktop_hidden = retained;
+        self.show_desktop_pending.clear();
+        self.show_desktop_current = None;
+        self.show_desktop_restoring = false;
+    }
     fn genie_enabled(&self) -> bool {
         self.settings.genie_effect
             && self.animations_effective()
@@ -1745,6 +1906,357 @@ impl DockState {
             .map(|pt| (pt, edge))
     }
 
+    /// Fallback anchor for a window that is not represented by this dock's
+    /// slots. This is used by the all-monitor Show Desktop mode when a dock
+    /// owns only a monitor-local subset of the running applications.
+    fn show_desktop_anchor(&self, hwnd: usize) -> ((i32, i32), DockEdge) {
+        if let Some(index) = self.find_slot_index_for_hwnd(hwnd)
+            && let Some(anchor) = self.genie_target(index)
+        {
+            return anchor;
+        }
+        let edge = effective_edge(&self.settings);
+        let (left, top, right, bottom) = self.dock_screen_rect();
+        let point = match edge {
+            DockEdge::Bottom | DockEdge::Unknown => ((left + right) / 2, top),
+            DockEdge::Left => (right, (top + bottom) / 2),
+            DockEdge::Right => (left, (top + bottom) / 2),
+        };
+        (point, edge)
+    }
+
+    fn show_desktop_candidates(
+        &self,
+        target_monitor: usize,
+        all_monitors: bool,
+    ) -> Vec<(usize, u32)> {
+        // `window_snapshot_previous` is the unfiltered worker result. Using it
+        // here keeps the Show Desktop click off the UI-thread EnumWindows /
+        // COM/OpenProcess path while still allowing a local or all-monitor
+        // filter independent of this dock's slot list.
+        // An empty worker result is still a valid fresh snapshot. Only use the
+        // startup slot snapshot before the first worker reply; otherwise falling
+        // back to `running_windows` would resurrect stale windows on a click.
+        let windows = if self.last_window_snapshot.is_some() {
+            &self.window_snapshot_previous
+        } else {
+            &self.running_windows
+        };
+        let target_monitor = if target_monitor == 0 {
+            self.monitor.handle
+        } else {
+            target_monitor
+        };
+        windows
+            .iter()
+            .filter(|window| {
+                let candidate = Window {
+                    hwnd: window.hwnd,
+                    pid: window.pid,
+                };
+                candidate.live()
+                    && candidate.visible()
+                    && !candidate.minimized()
+                    && (!self.settings.current_desktop_only
+                        || tracker::is_on_current_desktop(window.hwnd))
+                    && (all_monitors || win32::is_window_on_monitor(window.hwnd, target_monitor))
+            })
+            .map(|window| (window.hwnd, window.pid))
+            .collect()
+    }
+
+    fn show_desktop_monitor_key(&self, target_monitor: usize) -> String {
+        let target_monitor = if target_monitor == 0 {
+            self.monitor.handle
+        } else {
+            target_monitor
+        };
+        self.all_monitors
+            .iter()
+            .find(|monitor| monitor.handle == target_monitor)
+            .map_or_else(
+                || self.monitor.settings_id().to_owned(),
+                |monitor| monitor.settings_id().to_owned(),
+            )
+    }
+
+    /// Starts the next window in a Show Desktop Genie batch. A batch uses the
+    /// existing single-window engine one transition at a time, which bounds GPU
+    /// surfaces and keeps the compositor work identical to ordinary dock clicks.
+    fn start_show_desktop_next(&mut self) {
+        while let Some((hwnd, pid)) = self.show_desktop_pending.pop() {
+            let window = Window { hwnd, pid };
+            if !window.live() {
+                self.show_desktop_hidden
+                    .retain(|entry| *entry != (hwnd, pid));
+                continue;
+            }
+            if self.show_desktop_restoring {
+                if !window.minimized() {
+                    self.show_desktop_hidden
+                        .retain(|entry| *entry != (hwnd, pid));
+                    continue;
+                }
+            } else if window.minimized() || !window.visible() {
+                self.show_desktop_hidden
+                    .retain(|entry| *entry != (hwnd, pid));
+                continue;
+            }
+
+            let (point, edge) = self.show_desktop_anchor(hwnd);
+            self.show_desktop_current = Some((hwnd, pid));
+            if !self.show_desktop_restoring {
+                self.show_desktop_hidden.push((hwnd, pid));
+            }
+            let started = if self.show_desktop_restoring {
+                self.genie_enabled() && self.try_genie(window, point, edge, false, true)
+            } else {
+                self.genie_enabled() && self.try_genie(window, point, edge, true, false)
+            };
+            if started {
+                return;
+            }
+
+            if self.show_desktop_restoring {
+                super::tracker::activate_window(hwnd);
+                if window.live()
+                    && window.minimized()
+                    && !self.show_desktop_hidden.contains(&(hwnd, pid))
+                {
+                    self.show_desktop_hidden.push((hwnd, pid));
+                }
+            } else {
+                window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
+                if !window.minimized() {
+                    self.show_desktop_hidden
+                        .retain(|entry| *entry != (hwnd, pid));
+                }
+            }
+            self.show_desktop_current = None;
+        }
+        self.show_desktop_restoring = false;
+        self.show_desktop_current = None;
+    }
+
+    /// Completes the current Show Desktop transition after an external state
+    /// change. Returns false when another action already owns the transition.
+    fn resolve_show_desktop_current(&mut self, window: Window, fallback: bool) -> bool {
+        if self.show_desktop_current != Some((window.hwnd, window.pid)) {
+            return false;
+        }
+        if !window.live() {
+            self.show_desktop_hidden
+                .retain(|entry| *entry != (window.hwnd, window.pid));
+        } else if fallback {
+            if self.show_desktop_restoring {
+                if window.minimized() {
+                    super::tracker::activate_window(window.hwnd);
+                }
+            } else {
+                window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
+                if !window.minimized() {
+                    self.show_desktop_hidden
+                        .retain(|entry| *entry != (window.hwnd, window.pid));
+                }
+            }
+        }
+        if self.show_desktop_restoring && window.live() {
+            let pair = (window.hwnd, window.pid);
+            if window.minimized() {
+                if !self.show_desktop_hidden.contains(&pair) {
+                    self.show_desktop_hidden.push(pair);
+                }
+            } else {
+                self.show_desktop_hidden.retain(|entry| *entry != pair);
+            }
+        }
+        if !self.show_desktop_restoring && window.live() && !window.minimized() {
+            self.show_desktop_hidden
+                .retain(|entry| *entry != (window.hwnd, window.pid));
+        }
+        self.show_desktop_current = None;
+        true
+    }
+
+    /// Completes the current transition and advances the bounded one-window
+    /// batch.
+    fn finish_show_desktop_current(&mut self, window: Window, fallback: bool) {
+        if !self.resolve_show_desktop_current(window, fallback) {
+            return;
+        }
+        self.start_show_desktop_next();
+    }
+
+    /// Cancels the current transition without starting another animation. The
+    /// windows already hidden by the operation remain in the restore set, so
+    /// a later Show Desktop click can finish the interrupted operation.
+    fn abort_show_desktop_current(&mut self, window: Window, finish_pending: bool) {
+        if !self.resolve_show_desktop_current(window, finish_pending) {
+            return;
+        }
+        if self.show_desktop_restoring {
+            self.show_desktop_hidden
+                .append(&mut self.show_desktop_pending);
+        } else {
+            self.show_desktop_pending.clear();
+        }
+        self.show_desktop_restoring = false;
+    }
+
+    fn adopt_show_desktop_restore_state(&mut self, target_monitor: usize) {
+        if !self.show_desktop_hidden.is_empty() || !self.show_desktop_pending.is_empty() {
+            return;
+        }
+        let monitor_key = self.show_desktop_monitor_key(target_monitor);
+        let Some(state) = super::genie::take_show_desktop_restore_state(
+            &monitor_key,
+            !self.is_secondary,
+            self.settings.show_desktop_all_monitors,
+        ) else {
+            return;
+        };
+        self.show_desktop_restore_monitor_key = state.monitor_key;
+        self.show_desktop_restore_all_monitors = state.all_monitors;
+        self.show_desktop_hidden = state.windows;
+    }
+
+    fn stash_show_desktop_restore_state(&mut self) {
+        if self.show_desktop_hidden.is_empty() {
+            return;
+        }
+        super::genie::preserve_show_desktop_restore_state(
+            &self.show_desktop_restore_monitor_key,
+            self.show_desktop_restore_all_monitors,
+            &self.show_desktop_hidden,
+        );
+        self.show_desktop_hidden.clear();
+        self.show_desktop_pending.clear();
+        self.show_desktop_current = None;
+        self.show_desktop_restoring = false;
+    }
+
+    pub(crate) fn cancel_pending_show_desktop_snapshot(&mut self) {
+        self.show_desktop_snapshot_pending = None;
+        self.show_desktop_snapshot_force_refresh = false;
+    }
+
+    fn queue_show_desktop_snapshot(&mut self, target_monitor: usize) {
+        self.show_desktop_snapshot_pending = Some(target_monitor);
+        if self.window_snapshot_in_flight {
+            // The current reply may have been captured before the click. Keep
+            // it for slot reconciliation, then force one fresh worker pass.
+            self.show_desktop_snapshot_force_refresh = true;
+            self.window_snapshot_dirty = true;
+            return;
+        }
+        self.show_desktop_snapshot_force_refresh = false;
+        if !self.request_window_snapshot(true) {
+            self.cancel_pending_show_desktop_snapshot();
+            opentaskbar_core::log::warn(
+                "Show Desktop skipped because a fresh window snapshot could not be queued",
+            );
+        }
+    }
+
+    pub(crate) fn start_pending_show_desktop_after_snapshot(&mut self) {
+        if self.show_desktop_snapshot_pending.is_none() {
+            return;
+        }
+        if self.is_suspended()
+            || self.light_strip
+            || self.show_desktop_restoring
+            || self.show_desktop_current.is_some()
+            || self.genie.is_some()
+            || self.window_snapshot_in_flight
+            || self.show_desktop_snapshot_force_refresh
+        {
+            if self.is_suspended() || self.light_strip || self.genie.is_some() {
+                self.cancel_pending_show_desktop_snapshot();
+            }
+            return;
+        }
+        let Some(target_monitor) = self.show_desktop_snapshot_pending.take() else {
+            return;
+        };
+        self.start_show_desktop_minimize(target_monitor);
+    }
+
+    fn start_show_desktop_minimize(&mut self, target_monitor: usize) {
+        self.show_desktop_restore_monitor_key = self.show_desktop_monitor_key(target_monitor);
+        self.show_desktop_restore_all_monitors = self.settings.show_desktop_all_monitors;
+        self.show_desktop_pending =
+            self.show_desktop_candidates(target_monitor, self.settings.show_desktop_all_monitors);
+        self.show_desktop_hidden.clear();
+        self.show_desktop_restoring = false;
+        self.start_show_desktop_next();
+    }
+
+    /// Toggles Show Desktop on the clicked monitor. The default mode only
+    /// affects windows assigned to that monitor. All-monitor mode is owned by
+    /// the main dock so a click on either dock shares one restore set.
+    pub(crate) fn toggle_show_desktop(&mut self) {
+        self.toggle_show_desktop_for_monitor(0);
+    }
+
+    pub(crate) fn toggle_show_desktop_for_monitor(&mut self, target_monitor: usize) {
+        if self.is_suspended() {
+            return;
+        }
+        if self.is_secondary && self.light_strip {
+            let target = if self.settings.show_desktop_all_monitors {
+                0
+            } else {
+                self.monitor.handle
+            };
+            if !super::run::post_show_desktop_to_main(target) {
+                opentaskbar_core::log::warn(
+                    "Could not route the light-strip Show Desktop click to the main dock",
+                );
+            }
+            return;
+        }
+        if self.settings.show_desktop_all_monitors && self.is_secondary {
+            if !super::run::post_show_desktop_to_main(0) {
+                opentaskbar_core::log::warn("Could not route Show Desktop to the main dock");
+            }
+            return;
+        }
+        if self.light_strip {
+            return;
+        }
+        if self.show_desktop_restoring {
+            return;
+        }
+        if self.show_desktop_snapshot_pending.is_some() {
+            // A second click while the fresh worker pass is pending cancels
+            // that click instead of replaying Show Desktop after the reply.
+            self.cancel_pending_show_desktop_snapshot();
+            return;
+        }
+        self.cancel_genie(true);
+        self.show_desktop_hidden.retain(|&(hwnd, pid)| {
+            let window = Window { hwnd, pid };
+            window.live() && window.minimized()
+        });
+        let target_key = self.show_desktop_monitor_key(target_monitor);
+        let current_matches_target = !self.show_desktop_hidden.is_empty()
+            && (self.show_desktop_restore_monitor_key == target_key
+                || (self.show_desktop_restore_all_monitors
+                    && self.settings.show_desktop_all_monitors));
+        if !self.show_desktop_hidden.is_empty() && !current_matches_target {
+            self.stash_show_desktop_restore_state();
+        }
+        self.adopt_show_desktop_restore_state(target_monitor);
+        if !self.show_desktop_hidden.is_empty() || !self.show_desktop_pending.is_empty() {
+            self.show_desktop_pending = std::mem::take(&mut self.show_desktop_hidden);
+            self.show_desktop_restoring = true;
+            self.start_show_desktop_next();
+            return;
+        }
+
+        self.queue_show_desktop_snapshot(target_monitor);
+    }
+
     fn resolve_window_bounds_and_monitor(&self, window: Window) -> Option<(RECT, RECT)> {
         let bounds = window.bounds()?;
         let dock_mon = self.genie_monitor();
@@ -1794,7 +2306,17 @@ impl DockState {
     }
 
     pub(super) fn cancel_genie(&mut self, finish_pending: bool) {
+        self.cancel_pending_show_desktop_snapshot();
+        self.cancel_genie_internal(finish_pending, false);
+    }
+
+    fn cancel_genie_and_continue_show_desktop(&mut self, finish_pending: bool) {
+        self.cancel_genie_internal(finish_pending, true);
+    }
+
+    fn cancel_genie_internal(&mut self, finish_pending: bool, continue_show_desktop: bool) {
         if let Some(transition) = self.genie.take() {
+            let transition_window = transition.window;
             if finish_pending {
                 match transition.stage {
                     Stage::Capturing {
@@ -1943,6 +2465,13 @@ impl DockState {
                         drop(_suppression);
                     }
                     Stage::Capturing { .. } | Stage::CapturingRestore { .. } => {}
+                }
+            }
+            if self.show_desktop_current == Some((transition_window.hwnd, transition_window.pid)) {
+                if continue_show_desktop {
+                    self.finish_show_desktop_current(transition_window, finish_pending);
+                } else {
+                    self.abort_show_desktop_current(transition_window, finish_pending);
                 }
             }
         }
@@ -2653,13 +3182,14 @@ impl DockState {
                 stage,
                 started,
             });
-            self.cancel_genie(true);
+            self.cancel_genie_and_continue_show_desktop(true);
             return;
         }
         // Close stages are the exception: their window is *supposed* to be
         // destroyed while they run, so the liveness guard must not drop them.
         let awaiting_close = should_preserve_genie_on_window_destroyed(stage.kind());
         if !awaiting_close && !window.live() {
+            self.finish_show_desktop_current(window, false);
             return;
         }
         if !self.genie_enabled() {
@@ -2670,7 +3200,7 @@ impl DockState {
                 stage,
                 started,
             });
-            self.cancel_genie(!self.session_locked && !self.display_off);
+            self.cancel_genie_and_continue_show_desktop(!self.session_locked && !self.display_off);
             return;
         }
         let now = Instant::now();
@@ -2679,6 +3209,7 @@ impl DockState {
             stage,
             Stage::Restoring { .. } | Stage::CapturingRestore { .. }
         );
+        let show_desktop_current = self.show_desktop_current == Some((window.hwnd, window.pid));
         match step(window, monitor, stage, now, &mut self.genie_overlay) {
             Ok(StepOutcome::MinimizeComplete {
                 image,
@@ -2689,6 +3220,9 @@ impl DockState {
                     self.genie_overlay = recycled;
                 }
                 shared_cache_insert(window, monitor, image, expires);
+                if show_desktop_current {
+                    self.finish_show_desktop_current(window, false);
+                }
             }
             Ok(StepOutcome::CacheOnly {
                 image,
@@ -2699,6 +3233,9 @@ impl DockState {
                     self.genie_overlay = recycled;
                 }
                 shared_cache_insert(window, monitor, image, expires);
+                if show_desktop_current {
+                    self.finish_show_desktop_current(window, !window.minimized());
+                }
             }
             Ok(StepOutcome::CloseComplete { recycled }) => {
                 if recycled.is_some() {
@@ -2710,16 +3247,27 @@ impl DockState {
                     self.genie_overlay = recycled;
                 }
                 self.record_restored_foreground(window.hwnd);
+                if show_desktop_current {
+                    self.finish_show_desktop_current(window, false);
+                }
             }
             Ok(StepOutcome::RestoreAbandoned) => {
                 // The handoff never confirmed a restored window; only native
                 // resources were cleaned up, so do not report a foreground change.
+                if show_desktop_current {
+                    self.finish_show_desktop_current(window, true);
+                }
             }
             Ok(StepOutcome::RefusedMinimize { recycled }) => {
                 if recycled.is_some() {
                     self.genie_overlay = recycled;
                 }
                 shared_cache_forget_window(window);
+                if show_desktop_current {
+                    self.show_desktop_hidden
+                        .retain(|entry| *entry != (window.hwnd, window.pid));
+                    self.finish_show_desktop_current(window, false);
+                }
             }
             Ok(StepOutcome::Continue(stage)) => {
                 if was_capturing && let Stage::Minimizing { image, .. } = &stage {
@@ -2739,6 +3287,9 @@ impl DockState {
                 if recycled.is_some() {
                     self.genie_overlay = recycled;
                 }
+                if show_desktop_current {
+                    self.finish_show_desktop_current(window, true);
+                }
             }
             Err(error) => {
                 log_error("rendering transition", &error);
@@ -2747,6 +3298,9 @@ impl DockState {
                 }
                 if is_device_lost_error(&error) {
                     self.handle_device_lost();
+                }
+                if show_desktop_current {
+                    self.finish_show_desktop_current(window, true);
                 }
             }
         }
