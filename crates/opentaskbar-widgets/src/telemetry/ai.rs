@@ -1186,6 +1186,15 @@ pub fn codex_cli_file_has_token(home: Option<&Path>) -> bool {
 }
 
 pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
+    // The CLI reads this variable *instead of* the file when it is set, so a
+    // session started that way has no auth.json on disk at all. Only the
+    // provider entry is extracted; the content is never logged.
+    if let Some(raw) = std::env::var_os("OPENCODE_AUTH_CONTENT")
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw.to_string_lossy())
+        && let Some(token) = opencode_auth_token(&value)
+    {
+        return Some(token);
+    }
     let paths = [
         // XDG_DATA_HOME is authoritative when the CLI is configured with it.
         std::env::var_os("XDG_DATA_HOME")
