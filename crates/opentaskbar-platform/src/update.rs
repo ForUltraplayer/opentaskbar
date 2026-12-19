@@ -745,6 +745,50 @@ pub fn is_stray_empty_release_artifact(file_name: &str, len: u64, current_exe_na
         || lower == format!("{current_lower}.update-lock")
 }
 
+/// Removes staging directories left behind by an aborted updater hand-off.
+///
+/// A live updater keeps its directory for the duration of the swap only, so a
+/// directory older than an hour is stale (a hung helper is protected by the
+/// open files it still holds). Only this app's own `OpenTaskbar-update-*`
+/// namespace is touched, and every failure is ignored.
+pub fn cleanup_stale_update_dirs() {
+    use std::time::{Duration, SystemTime};
+
+    const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("OpenTaskbar-update-")
+        {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if metadata.is_dir()
+            && now
+                .duration_since(modified)
+                .is_ok_and(|age| age >= STALE_AFTER)
+        {
+            let path = entry.path();
+            // Only the two files this app creates are removed, and the
+            // directory is removed only when that leaves it empty. Anything
+            // else (a locked helper, an unexpected file, a reparse point) is
+            // left untouched rather than deleted blindly.
+            for file in ["payload.exe", "OpenTaskbarUpdater.exe"] {
+                let _ = std::fs::remove_file(path.join(file));
+            }
+            let _ = std::fs::remove_dir(&path);
+        }
+    }
+}
+
 /// Removes stray zero-byte release/updater artifacts beside the running
 /// executable (issue #405). Best-effort: failures are ignored.
 pub fn cleanup_stray_empty_release_artifacts() {
@@ -908,6 +952,9 @@ pub fn start_background_watcher() {
         .name("opentaskbar-updater".into())
         .spawn(|| {
             use std::time::Duration;
+            // Reclaim staging directories an aborted updater hand-off left in
+            // the temp folder before this process starts a new attempt.
+            cleanup_stale_update_dirs();
             // Let the dock settle on startup before hitting the network.
             std::thread::sleep(Duration::from_secs(15));
             let mut last_notified_tag: Option<String> = None;
@@ -1189,6 +1236,7 @@ fn stage_and_launch_updater(
     target: &Path,
     force_elevation: bool,
 ) -> bool {
+    cleanup_stale_update_dirs();
     let Ok(dir) = create_update_dir() else {
         return false;
     };
