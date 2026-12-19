@@ -496,13 +496,25 @@ pub(super) struct ActivationVisual {
 
 impl ActivationVisual {
     pub(super) fn submit(hwnd: usize, pid: u32) -> (Self, super::tracker::Activation) {
-        Self::submit_traced(hwnd, pid, 0)
+        Self::request(hwnd, pid, 0, false)
     }
 
-    pub(super) fn submit_traced(
+    /// Alt+Tab commit: the switcher cannot own the foreground, so the
+    /// activation uses the switcher-specific Win32 path (see
+    /// `tracker::activate_window_for_switcher`) instead of the click path.
+    pub(super) fn submit_switcher(
         hwnd: usize,
         pid: u32,
         trace_id: usize,
+    ) -> (Self, super::tracker::Activation) {
+        Self::request(hwnd, pid, trace_id, true)
+    }
+
+    fn request(
+        hwnd: usize,
+        pid: u32,
+        trace_id: usize,
+        switcher: bool,
     ) -> (Self, super::tracker::Activation) {
         let window = Window { hwnd, pid };
         let visual = Self {
@@ -523,9 +535,14 @@ impl ActivationVisual {
             fields.push(("live", window.live().to_string()));
             fields.push(("min_before", visual.was_minimized.to_string()));
             fields.push(("previous", trace::hex(visual.previous)));
+            fields.push(("switcher", switcher.to_string()));
             trace::event(trace_id, "activation-submit", &fields);
         }
-        let result = super::tracker::activate_window_verified(hwnd, pid);
+        let result = if switcher {
+            super::tracker::activate_window_for_switcher(hwnd, pid)
+        } else {
+            super::tracker::activate_window_verified(hwnd, pid)
+        };
         if trace_id != 0 || trace::relevant() {
             let mut fields = trace::foreground_fields();
             fields.extend(trace::window_fields(hwnd));
@@ -3098,6 +3115,9 @@ impl DockState {
             None
         };
         if let Some(reason) = reason {
+            // A rejected visual must not leave a pending activation stage that
+            // delays or blocks the next one.
+            self.cancel_awaiting_activation();
             if visual.trace != 0 {
                 let mut fields = trace::foreground_fields();
                 fields.push(("dock", trace::hex(self.hwnd)));
@@ -3148,6 +3168,18 @@ impl DockState {
         });
         self.last_frame.get_or_insert(visual.requested);
         self.set_animating(true);
+    }
+
+    /// Drops a stale `AwaitingActivation` (and its show-desktop bookkeeping) so
+    /// a rejected visual can never leave a pending stage behind.
+    fn cancel_awaiting_activation(&mut self) {
+        if self
+            .genie
+            .as_ref()
+            .is_some_and(|transition| matches!(transition.stage, Stage::AwaitingActivation { .. }))
+        {
+            self.cancel_genie(false);
+        }
     }
 
     pub(super) fn on_genie_activation_event(&mut self) {

@@ -803,6 +803,9 @@ fn teardown_replacement() {
 
 // Serialize injection so one worker cannot release another worker's Win key.
 static CHORD_INJECTION: Mutex<()> = Mutex::new(());
+/// Set once the dock is shutting down: no new chord may start after the final
+/// held-key drain, or it could inject a keydown that outlives the process.
+static CHORDS_STOPPED: AtomicBool = AtomicBool::new(false);
 
 /// The Windows key must carry `KEYEVENTF_EXTENDEDKEY`; without it injected
 /// keydowns are swallowed by Explorer's shell keyboard handling.
@@ -849,6 +852,9 @@ pub(crate) fn send_chord(keys: &[u16]) -> bool {
     let _injection = CHORD_INJECTION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if CHORDS_STOPPED.load(Ordering::Acquire) {
+        return false;
+    }
     inject_chord(keys)
 }
 
@@ -857,6 +863,9 @@ fn inject_chord(keys: &[u16]) -> bool {
         return false;
     }
     let mut ok = true;
+    // Only keys this chord actually pressed may be released: a failed keydown
+    // must never send a key-up for a modifier the user is physically holding.
+    let mut pressed: Vec<u16> = Vec::with_capacity(keys.len());
 
     for &vk in keys {
         if !send_key(vk, false) {
@@ -864,11 +873,12 @@ fn inject_chord(keys: &[u16]) -> bool {
             break;
         }
         modifiers::note_down(vk);
+        pressed.push(vk);
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
     // Reverse key-ups, always attempted even if a keydown or keyup failed.
-    for &vk in keys.iter().rev() {
+    for &vk in pressed.iter().rev() {
         if send_key(vk, true) {
             modifiers::note_up(vk);
         } else {
@@ -913,8 +923,33 @@ fn schedule_chord<const N: usize>(keys: [u16; N]) -> bool {
 /// leave Win/Ctrl/Alt stuck down. Safe to call repeatedly: a second call with
 /// nothing held is a no-op.
 pub fn release_held_keys() {
-    for vk in modifiers::release_all() {
-        let _ = send_key(vk, true);
+    release_held_keys_locked();
+}
+
+/// Final shutdown drain: stops new chords, waits for an in-flight chord to
+/// finish (bounded by its few key events) and releases every synthetic key it
+/// still tracks. Without this, a chord interrupted by process exit could leave
+/// Win/Ctrl/Alt logically down for the rest of the user's session.
+pub fn release_held_keys_for_shutdown() {
+    CHORDS_STOPPED.store(true, Ordering::Release);
+    let _injection = CHORD_INJECTION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    release_held_keys_locked();
+}
+
+fn release_held_keys_locked() {
+    let held = modifiers::release_all();
+    if !held.is_empty() {
+        log::info(format!(
+            "Releasing {} synthetic shell modifier key(s).",
+            held.len()
+        ));
+    }
+    for vk in held {
+        if !send_key(vk, true) {
+            log::warn(format!("Could not release synthetic modifier 0x{vk:02X}."));
+        }
     }
 }
 

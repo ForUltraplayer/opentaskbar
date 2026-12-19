@@ -4,6 +4,10 @@
 #![allow(clippy::cast_lossless)]
 use crate::dock::*;
 pub use opentaskbar_widgets_ui::GenieWindowAction;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+};
 
 type HotkeySignature = (
     usize,
@@ -133,6 +137,71 @@ pub(crate) fn foreground_monitor_or_cursor_fallback() -> usize {
             return MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) as usize;
         }
         0
+    }
+}
+
+/// Shell/desktop classes whose windows span monitors (or belong to the shell),
+/// so they cannot identify the display the user is actually working on.
+const SWITCHER_IGNORED_CLASSES: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+];
+
+/// True when `hwnd` is a real external application window that can anchor the
+/// Alt+Tab overlay: not OpenTaskbar's own overlay/dock/island, not the desktop
+/// or the shell taskbar.
+fn switcher_anchor_window(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: read-only identity query; invalid handles are reported as 0.
+    unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    let mut buffer = [0u16; 128];
+    // SAFETY: `buffer` is valid for `buffer.len()` UTF-16 units.
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    let len = usize::try_from(len).unwrap_or(0).min(buffer.len());
+    let class = String::from_utf16_lossy(&buffer[..len]);
+    !SWITCHER_IGNORED_CLASSES
+        .iter()
+        .any(|ignored| class.eq_ignore_ascii_case(ignored))
+}
+
+/// Monitor that hosts the Alt+Tab gesture plus the source of that choice:
+/// `foreground` for the active application window, `cursor` when no external
+/// application window is active, and `desktop` when even the cursor is
+/// unavailable. Skipping OpenTaskbar's own windows keeps a failed previous
+/// session (whose overlay may still be the active window) from pinning the
+/// switcher to the main Dock's display, and keeps the Windows primary monitor
+/// independent from the active one.
+#[must_use]
+pub(crate) fn switcher_monitor_or_cursor() -> (usize, &'static str) {
+    // SAFETY: read-only Win32 queries; every monitor lookup is side-effect free.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if switcher_anchor_window(foreground) {
+            return (
+                MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) as usize,
+                "foreground",
+            );
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            return (
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) as usize,
+                "cursor",
+            );
+        }
+        (
+            MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTONEAREST) as usize,
+            "desktop",
+        )
     }
 }
 
@@ -339,6 +408,30 @@ pub(crate) fn post_show_desktop_to_main(target_monitor: usize) -> bool {
     };
     // SAFETY: the message carries no pointers or owned data.
     unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+}
+
+/// Live Dock hosted by the monitor that owns `hwnd` (0 when that display has no
+/// Dock). Used to keep Genie on the target window's own monitor instead of
+/// animating from an unrelated Dock.
+pub(crate) fn dock_on_monitor_of_window(hwnd: usize) -> usize {
+    if hwnd == 0 {
+        return 0;
+    }
+    // SAFETY: read-only monitor lookup for any HWND.
+    let monitor = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+    let docks = {
+        let active = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&active)
+    };
+    docks
+        .into_iter()
+        .find(|dock| {
+            // SAFETY: registered Dock HWNDs are live; the lookup is read-only.
+            unsafe { MonitorFromWindow(*dock as HWND, MONITOR_DEFAULTTONEAREST) == monitor }
+        })
+        .unwrap_or(0)
 }
 
 pub(crate) fn post_show_desktop_to_monitor(monitor: usize) -> bool {
@@ -1135,38 +1228,66 @@ fn dock_owns_monitor(target_monitor: usize) -> bool {
     })
 }
 
-/// Replays one synthetic Win keydown for a buffered press that turned into a
-/// chord, so the system (Explorer, the focused app) observes the same
-/// `Win+key` combination the hardware produced. The replay re-enters this
-/// hook with `LLKHF_INJECTED` set and passes the [`layout::win_tap_decide`]
-/// table untouched, so it cannot loop.
-fn inject_win_key_down(vk_code: u16) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, SendInput,
+/// Builds one synthetic Win key event. The Win keys are extended keys and
+/// carry their scan code: without both flags the shell's keyboard handling can
+/// drop the injected event and leave the modifier state unbalanced.
+fn win_input(vk_code: u16, up: bool) -> INPUT {
+    // SAFETY: maps a virtual-key value without accessing caller memory.
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk_code), MAPVK_VK_TO_VSC) } as u16;
+    let extended = if matches!(vk_code, VK_LWIN | VK_RWIN) {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        0
     };
-    let inputs = [INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk_code,
-                wScan: 0,
-                dwFlags: 0,
+                wScan: scan,
+                dwFlags: extended | if up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    }];
+    }
+}
+
+fn send_win_inputs(inputs: &[INPUT]) -> usize {
     // SAFETY: `inputs` is a valid contiguous array of `INPUT` structs.
-    let sent = unsafe {
+    unsafe {
         SendInput(
             inputs.len() as u32,
             inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
-    if sent != 1 {
+            size_of::<INPUT>() as i32,
+        ) as usize
+    }
+}
+
+fn inject_win_key(vk_code: u16, up: bool) {
+    let inputs = [win_input(vk_code, up)];
+    let sent = send_win_inputs(&inputs);
+    if sent != inputs.len() {
         opentaskbar_core::log::warn(format!(
-            "Win-key replay SendInput sent {sent} of 1 events (vk=0x{vk_code:02X})."
+            "Win-key replay SendInput sent {sent} of {} events (vk=0x{vk_code:02X}, up={up}).",
+            inputs.len()
+        ));
+    }
+}
+
+fn inject_win_key_down(vk_code: u16) {
+    inject_win_key(vk_code, false);
+}
+
+/// Replays a complete Win tap in one `SendInput` batch, so the down and up stay
+/// adjacent in the input stream and the down can never be split from its up.
+fn inject_win_tap(vk_code: u16) {
+    let inputs = [win_input(vk_code, false), win_input(vk_code, true)];
+    let sent = send_win_inputs(&inputs);
+    if sent != inputs.len() {
+        opentaskbar_core::log::warn(format!(
+            "Win-key tap SendInput sent {sent} of {} events (vk=0x{vk_code:02X}).",
+            inputs.len()
         ));
     }
 }
@@ -1366,9 +1487,17 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
                 }
                 WinTapAction::InjectWinDownAndPassUp => {
-                    inject_win_key_down(buffered.vk_code as u16);
+                    // The buffered keydown was swallowed. Replaying only the
+                    // down while passing the physical up would queue the down
+                    // *after* the up (SendInput never intersperses pending
+                    // input) and strand Win logically down. Replay a complete
+                    // tap instead and own the physical up.
+                    opentaskbar_core::log::info(
+                        "Win tap debounce rejected; replaying a complete synthetic tap.",
+                    );
+                    inject_win_tap(buffered.vk_code as u16);
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                    return 1;
                 }
                 _ => {}
             }
@@ -2536,6 +2665,10 @@ pub fn run(mut settings: DockSettings) {
         let rebuilding = rebuild_requested && !shutdown_requested();
         let teardown_t0 = Instant::now();
         if !rebuilding {
+            // Final owner of synthetic modifier keydowns: stop new shell
+            // chords, wait for an in-flight one and release whatever it still
+            // holds before the process can exit with Win/Ctrl/Alt down.
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
             prepare_shutdown("message loop ended");
             // The Settings UI is a separate `--settings` process; quitting the dock from the Exit
             // menu must close it as reference MainWindow.Window_Closed does with

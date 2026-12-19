@@ -479,6 +479,20 @@ impl DcompEngine {
         }
     }
 
+    /// Reattaches the visual tree to the existing HWND target after a previous
+    /// session detached it. The target object itself stays alive for the window's
+    /// lifetime, so no second `CreateTargetForHwnd` is ever issued for one HWND.
+    pub fn rebind_target(&self) -> Result<()> {
+        if let Some(target) = &self._target {
+            // SAFETY: target and root belong to this device and live on this thread.
+            unsafe {
+                target.SetRoot(&self.root)?;
+                self.dcomp_device.Commit()?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_root_offset_y(&self, offset_y_px: f32) {
         unsafe {
             let v = offset_y_px;
@@ -3312,7 +3326,7 @@ impl DcompEngine {
                         crate::widgets::WeatherKind::Clear => ("\u{E706}", (0xfb, 0xbf, 0x24)),
                         crate::widgets::WeatherKind::Cloudy => ("\u{E753}", (0xcb, 0xd5, 0xe1)),
                         crate::widgets::WeatherKind::Rain => ("\u{EB42}", (0x38, 0xbd, 0xf8)),
-                        crate::widgets::WeatherKind::Snow => ("\u{E9CA}", (0xba, 0xe6, 0xfd)),
+                        crate::widgets::WeatherKind::Snow => ("\u{E9C8}", (0xba, 0xe6, 0xfd)),
                         crate::widgets::WeatherKind::Storm => ("\u{E945}", (0xa5, 0xb4, 0xfc)),
                     }
                 };

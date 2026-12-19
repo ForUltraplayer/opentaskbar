@@ -22,7 +22,7 @@ use opentaskbar_core::{
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows::core::{Error, Result};
 use windows_sys::Win32::{
-    Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -42,8 +42,6 @@ const FINISH: u32 = WM_APP + 2;
 const CLOSE_SELECTED: u32 = WM_APP + 3;
 const FRAME_READY: u32 = WM_APP + 4;
 const FRAME: usize = 1;
-const FORWARD: i32 = 1;
-const REVERSE: i32 = 2;
 /// 10ms (`USER_TIMER_MINIMUM`) avoids 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
 const FRAME_MS: u32 = 10;
 const LIVE_CAPTURE_MS: u64 = 40;
@@ -100,45 +98,16 @@ impl HookThread {
                     let mut msg = std::mem::zeroed::<MSG>();
                     // Force message queue creation before publishing the thread ID.
                     PeekMessageW(&raw mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
-                    // A swallowed LL event isn't keyboard input delivered to us.
-                    // Prefer a real WM_HOTKEY on desktops that grant the binding.
-                    // Explorer or another switcher can own either direction.
-                    // A failed registration is meaningful: read GetLastError
-                    // immediately after each failing call.
-                    let forward = RegisterHotKey(null_mut(), FORWARD, MOD_ALT, VK_TAB.into()) != 0;
-                    let forward_error = if forward { 0 } else { GetLastError() };
-                    FORWARD_REGISTERED.set(forward);
-                    let reverse =
-                        RegisterHotKey(null_mut(), REVERSE, MOD_ALT | MOD_SHIFT, VK_TAB.into())
-                            != 0;
-                    let reverse_error = if reverse { 0 } else { GetLastError() };
-                    REVERSE_REGISTERED.set(reverse);
-                    trace::event(
-                        0,
-                        "hotkey-register",
-                        &[
-                            ("fwd", forward.to_string()),
-                            ("fwd_err", forward_error.to_string()),
-                            ("rev", reverse.to_string()),
-                            ("rev_err", reverse_error.to_string()),
-                        ],
-                    );
+                    // The low-level hook alone owns Alt+Tab. RegisterHotKey is
+                    // deliberately not attempted: the shell normally owns the
+                    // combination (ERROR_HOTKEY_ALREADY_REGISTERED), and owning
+                    // it would disable the native switcher even when this hook
+                    // cannot run. Consuming every Tab keeps exactly one owner.
+                    trace::event(0, "hotkey-register", &[("attempted", "false".to_owned())]);
                     let _ = tx.send(Ok(GetCurrentThreadId()));
                     while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
-                        if msg.message == WM_HOTKEY && msg.hwnd.is_null() {
-                            start_hotkey(msg.wParam as i32);
-                            continue;
-                        }
                         TranslateMessage(&raw const msg);
                         DispatchMessageW(&raw const msg);
-                    }
-                    for (id, registered) in [
-                        (FORWARD, FORWARD_REGISTERED.get()),
-                        (REVERSE, REVERSE_REGISTERED.get()),
-                    ] {
-                        if registered && UnregisterHotKey(null_mut(), id) == 0 {
-                            log::warn(format!("Alt+Tab unregister: {}", Error::from_thread()));
-                        }
                     }
                     unhook(hook);
                 }
@@ -165,8 +134,6 @@ impl Drop for HookThread {
 }
 
 thread_local! {
-    static FORWARD_REGISTERED: Cell<bool> = const { Cell::new(false) };
-    static REVERSE_REGISTERED: Cell<bool> = const { Cell::new(false) };
     static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
     static HOOK_THREAD: RefCell<Option<HookThread>> = const { RefCell::new(None) };
     static MOTION: Cell<bool> = const { Cell::new(false) };
@@ -300,7 +267,7 @@ pub(super) fn apply_settings(settings: &DockSettings) {
         let instance = GetModuleHandleW(null());
         crate::ui::register_popup_class(CLASS, wndproc, instance, 0);
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             wide(CLASS).as_ptr(),
             null(),
             WS_POPUP,
@@ -361,6 +328,7 @@ fn disable() {
             return;
         }
         // SAFETY: the owner thread just removed this HWND from dispatch.
+        scene::forget_overlay_engine(hwnd as usize);
         unsafe {
             DestroyWindow(hwnd);
         }
@@ -404,54 +372,6 @@ fn begin_gesture() -> usize {
     id
 }
 
-fn start_hotkey(id: i32) {
-    let direction = match id {
-        FORWARD => VK_RIGHT,
-        REVERSE => VK_LEFT,
-        _ => return,
-    };
-    if TARGET_HWND.load(Ordering::Acquire) == 0 {
-        return;
-    }
-    let active = ACTIVE.load(Ordering::Acquire);
-    if active != 0 {
-        let posted = post(NAVIGATE, usize::from(direction));
-        if trace::enabled() {
-            let mut fields = trace::input_fields();
-            fields.push(("posted", posted.to_string()));
-            fields.push(("hotkey", id.to_string()));
-            trace::event(active, "hotkey-navigate", &fields);
-        }
-        if !posted {
-            log::warn("Alt+Tab navigation could not be queued.");
-        }
-        return;
-    }
-    let gesture = begin_gesture();
-    if trace::enabled() {
-        let mut fields = trace::foreground_fields();
-        fields.extend(trace::input_fields());
-        fields.push(("via", "hotkey".to_owned()));
-        fields.push(("hotkey", id.to_string()));
-        trace::event(gesture, "gesture-begin", &fields);
-    }
-    if !post(NAVIGATE, usize::from(direction)) {
-        trace::event(gesture, "navigate-post-failed", &[]);
-        retire(gesture);
-    } else if !down(VK_MENU) {
-        // Alt-up can reach the hook before GetMessage returns WM_HOTKEY.
-        let finished = post(FINISH, 1);
-        trace::event(
-            gesture,
-            "hotkey-alt-already-up",
-            &[("finish_posted", finished.to_string())],
-        );
-        if finished {
-            retire(gesture);
-        }
-    }
-}
-
 unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && data != 0 {
         // SAFETY: WH_KEYBOARD_LL supplies this struct for HC_ACTION only.
@@ -476,8 +396,6 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             let mut fields = trace::input_fields();
             fields.push(("owner", gesture.to_string()));
             fields.push(("count", tab_count.to_string()));
-            fields.push(("registered_fwd", FORWARD_REGISTERED.get().to_string()));
-            fields.push(("registered_rev", REVERSE_REGISTERED.get().to_string()));
             fields.push(("shift", down(VK_SHIFT).to_string()));
             fields.push((
                 "blocked",
@@ -501,6 +419,9 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 }
                 if finished {
                     retire(gesture);
+                    // The gesture owns its terminating key: keep Alt-up from
+                    // reaching the background app as a bare menu key.
+                    return 1;
                 }
             }
         } else if active && alt && key == VK_TAB {
@@ -524,20 +445,6 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             return 1;
         } else if event.flags & LLKHF_INJECTED == 0 && alt && (active || key == VK_TAB) {
             let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
-            let registered = if down(VK_SHIFT) {
-                REVERSE_REGISTERED.get()
-            } else {
-                FORWARD_REGISTERED.get()
-            };
-            if !active && !blocked && registered && key == VK_TAB {
-                // Only the first Tab goes to the registered shortcut. Repeats
-                // and Alt-up stay on the same FIFO as hook-owned gestures.
-                if tab_count != 0 && tab_count <= trace::MAX_LOGGED_TABS {
-                    trace::event(0, "tab-pass", &[("count", tab_count.to_string())]);
-                }
-                // SAFETY: forward the original hook arguments unchanged.
-                return unsafe { CallNextHookEx(null_mut(), code, msg, data) };
-            }
             let action = if active && key == VK_F4 && !blocked {
                 Some(VK_F4)
             } else {
@@ -665,7 +572,9 @@ impl Drop for Session {
 impl Session {
     fn start(hwnd: HWND, step: Move, gesture: usize) -> Option<Self> {
         let style = STYLE.get();
-        let monitor = super::foreground_monitor_or_cursor_fallback();
+        // The switcher is logically independent of the Dock: anchor it on the
+        // active application's monitor, or the cursor when none is active.
+        let (monitor, monitor_source) = super::switcher_monitor_or_cursor();
         let mut windows = tracker::enumerate_windows();
         if WINDOW_SCOPE.get() == AltTabWindowScope::CurrentMonitorOnly && monitor != 0 {
             // Keep the same MonitorFromWindow policy used by dock ownership so
@@ -715,6 +624,7 @@ impl Session {
                 "mon_primary",
                 u8::from(monitor == trace::primary_monitor()).to_string(),
             ));
+            fields.push(("mon_source", monitor_source.to_owned()));
             fields.push(("docks", trace::dock_topology()));
             fields.push(("dock_on_mon", trace::hex(trace::dock_on_monitor(monitor))));
             fields.push(("windows", windows.len().to_string()));
@@ -864,29 +774,6 @@ impl Session {
             let mut fields = trace::foreground_fields();
             fields.extend(trace::overlay_fields());
             trace::event(self.gesture, "overlay-shown", &fields);
-        }
-        // Become the keyboard destination while Alt is still physically
-        // held. Otherwise the old app can treat Alt-up as a bare menu key.
-        if ACTIVE.load(Ordering::Acquire) == self.gesture && down(VK_MENU) {
-            // SAFETY: read-only foreground query.
-            let before = unsafe { GetForegroundWindow() };
-            if before != self.hwnd {
-                // SAFETY: our own visible popup may be brought forward.
-                let accepted = unsafe { SetForegroundWindow(self.hwnd) };
-                // SAFETY: read-only foreground query after the request.
-                let after = unsafe { GetForegroundWindow() };
-                if trace::enabled() {
-                    let mut fields = trace::foreground_fields();
-                    fields.push(("ret", accepted.to_string()));
-                    fields.push(("fg_before", trace::hex(before as usize)));
-                    fields.push(("fg_after", trace::hex(after as usize)));
-                    fields.push(("verified", (after == self.hwnd).to_string()));
-                    trace::event(self.gesture, "overlay-activate", &fields);
-                }
-                if accepted == 0 && after != self.hwnd {
-                    log::warn("Alt+Tab keyboard foreground was declined.");
-                }
-            }
         }
         Ok(())
     }
@@ -1528,9 +1415,13 @@ pub(crate) fn pending_activation() -> bool {
 fn show_visual(visual: super::genie::ActivationVisual) {
     let gesture = visual.trace();
     let enabled = super::genie::is_genie_globally_enabled();
+    // Animate only from the Dock that owns the target window's monitor; a
+    // fallback Dock on another display would animate from the wrong place.
+    let dock = super::run::dock_on_monitor_of_window(visual.hwnd());
     let queued = enabled
+        && dock != 0
         && super::run::queue_genie_action(
-            None,
+            Some(dock),
             visual.hwnd(),
             super::run::QueuedGenieAction::Visual(visual),
         );
@@ -1546,6 +1437,8 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
         let result = handle(hwnd, msg, w, l, &mut slot);
         if TARGET.get() != hwnd {
             drop(slot.take());
+            // Drop the composition target before the HWND it belongs to.
+            scene::forget_overlay_engine(hwnd as usize);
             // SAFETY: disable deferred destruction while the session was borrowed.
             unsafe {
                 DestroyWindow(hwnd);
@@ -1559,6 +1452,7 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
                 // A DComp failure must not consume the user's selection.
                 // Keep the keyboard session until its matching FINISH.
                 session.scene = None;
+                scene::forget_overlay_engine(session.hwnd as usize);
                 session.revealed = false;
                 unhook(std::mem::replace(&mut session.wheel, null_mut()));
                 // SAFETY: this popup belongs to the current UI thread.
@@ -1581,7 +1475,7 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
                 SESSION.with_borrow(|slot| slot.as_ref().map_or(0, |session| session.gesture));
             let session = SESSION.with_borrow_mut(Option::take);
             let (visual, result) =
-                super::genie::ActivationVisual::submit_traced(hwnd, pid, gesture);
+                super::genie::ActivationVisual::submit_switcher(hwnd, pid, gesture);
             drop(session);
             trace::gesture_event(
                 gesture,

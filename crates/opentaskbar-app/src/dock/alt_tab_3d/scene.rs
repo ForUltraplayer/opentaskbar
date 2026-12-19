@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::design;
@@ -795,7 +797,7 @@ struct ReflectiveBar {
 }
 
 pub(super) struct Scene {
-    engine: DcompEngine,
+    engine: Rc<DcompEngine>,
     group: VisualNode,
     base: Option<IDCompositionSurface>,
     outline: Option<IDCompositionSurface>,
@@ -829,6 +831,43 @@ impl Drop for Scene {
     }
 }
 
+thread_local! {
+    /// DirectComposition permits exactly one target per HWND. The engine (and
+    /// therefore the target) is created once for the overlay window and reused
+    /// across switcher sessions, so a fast session replacement can never race a
+    /// second `CreateTargetForHwnd` against the first target's release.
+    static OVERLAY_ENGINE: RefCell<Option<(usize, Rc<DcompEngine>)>> = const { RefCell::new(None) };
+}
+
+fn overlay_engine(hwnd: usize) -> Result<Rc<DcompEngine>> {
+    OVERLAY_ENGINE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let cached = slot
+            .as_ref()
+            .filter(|(cached_hwnd, _)| *cached_hwnd == hwnd)
+            .map(|(_, engine)| Rc::clone(engine));
+        if let Some(engine) = cached {
+            engine.rebind_target()?;
+            return Ok(engine);
+        }
+        let engine = Rc::new(DcompEngine::new(hwnd)?);
+        *slot = Some((hwnd, Rc::clone(&engine)));
+        Ok(engine)
+    })
+}
+
+/// Releases the cached target for `hwnd` (or for any window when `hwnd` is 0).
+/// Called only after the owning scene is gone: the HWND is about to be
+/// destroyed, or composition reported an error that must not be reused.
+pub(super) fn forget_overlay_engine(hwnd: usize) {
+    OVERLAY_ENGINE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if hwnd == 0 || slot.as_ref().is_some_and(|(cached, _)| *cached == hwnd) {
+            *slot = None;
+        }
+    });
+}
+
 impl Scene {
     pub fn new(
         hwnd: usize,
@@ -838,7 +877,7 @@ impl Scene {
         style: AltTabStyle,
         is_dark: bool,
     ) -> Result<Self> {
-        let engine = DcompEngine::new(hwnd)?;
+        let engine = overlay_engine(hwnd)?;
         let dpi = crate::platform::win32::dpi_scale(hwnd);
         let l = Layout::new(style, width, height, dpi, windows.len());
         let palette = design::active_palette(is_dark);
