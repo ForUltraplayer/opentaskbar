@@ -1429,6 +1429,20 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
             changed = true;
         }
     }
+    let pin_keys: Vec<_> = settings
+        .monitor_dock_pins
+        .keys()
+        .filter(|key| stable_for(key).is_some())
+        .cloned()
+        .collect();
+    for key in pin_keys {
+        if let Some(id) = stable_for(&key)
+            && let Some(pins) = settings.monitor_dock_pins.remove(&key)
+        {
+            settings.monitor_dock_pins.entry(id.to_owned()).or_insert(pins);
+            changed = true;
+        }
+    }
     for field in [
         "DynamicIslandDisplayEnabled",
         "DynamicIslandCustomPositions",
