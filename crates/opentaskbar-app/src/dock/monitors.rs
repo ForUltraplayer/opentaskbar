@@ -22,6 +22,75 @@ fn read_monitors() -> Option<Vec<MonitorInfo>> {
     Some(monitors)
 }
 
+/// Whether a display snapshot change can alter a Dock window: the resolved Dock
+/// monitor set (main first) changed by handle, geometry, DPI, primary flag or
+/// main/secondary role. Work-area, CCD identity and non-Dock displays do not
+/// count, so they never destroy and recreate every Dock window.
+fn dock_layout_changed(
+    previous: &[MonitorInfo],
+    current: &[MonitorInfo],
+    settings: &DockSettings,
+) -> bool {
+    let old = resolve_dock_monitors(previous, settings);
+    let new = resolve_dock_monitors(current, settings);
+    old.len() != new.len()
+        || old
+            .iter()
+            .zip(&new)
+            .any(|((old, old_main), (new, new_main))| {
+                old_main != new_main
+                    || old.handle != new.handle
+                    || (old.left, old.top, old.right, old.bottom)
+                        != (new.left, new.top, new.right, new.bottom)
+                    || old.dpi_scale.to_bits() != new.dpi_scale.to_bits()
+                    || old.is_primary != new.is_primary
+            })
+}
+
+/// Bounded field-level summary of two monitor snapshots for the log, so a
+/// rebuild (or a skipped one) is attributable without dumping the whole list.
+fn topology_diff(previous: &[MonitorInfo], current: &[MonitorInfo]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for old in previous {
+        match current.iter().find(|new| new.handle == old.handle) {
+            None => parts.push(format!("{:x}:gone", old.handle)),
+            Some(new) => {
+                let mut changed: Vec<&str> = Vec::new();
+                if (old.left, old.top, old.right, old.bottom)
+                    != (new.left, new.top, new.right, new.bottom)
+                {
+                    changed.push("rect");
+                }
+                if old.dpi_scale.to_bits() != new.dpi_scale.to_bits() {
+                    changed.push("dpi");
+                }
+                if old.is_primary != new.is_primary {
+                    changed.push("primary");
+                }
+                if old.stable_id != new.stable_id {
+                    changed.push("id");
+                }
+                if !old.device_name.eq_ignore_ascii_case(&new.device_name) {
+                    changed.push("name");
+                }
+                if !changed.is_empty() {
+                    parts.push(format!("{:x}:{}", old.handle, changed.join("+")));
+                }
+            }
+        }
+    }
+    for new in current {
+        if !previous.iter().any(|old| old.handle == new.handle) {
+            parts.push(format!("{:x}:new", new.handle));
+        }
+    }
+    if parts.is_empty() {
+        "none".to_owned()
+    } else {
+        parts.join(",")
+    }
+}
+
 impl DockState {
     pub(super) fn check_display_change(&mut self, dpi_changed: bool) {
         DISPLAY_RETRIES.set(DISPLAY_REFRESH_RETRIES);
@@ -35,11 +104,26 @@ impl DockState {
         let Some(current) = read_monitors() else {
             return;
         };
-        if (dpi_changed || !same_display_topology(&self.all_monitors, &current))
-            && !REBUILD_DOCKS.swap(true, Ordering::SeqCst)
-        {
+        if !dpi_changed && same_display_topology(&self.all_monitors, &current) {
+            return;
+        }
+        if !dpi_changed && !dock_layout_changed(&self.all_monitors, &current, &self.settings) {
+            // A display that hosts no Dock changed - or only non-layout fields
+            // such as a CCD identity flip did. Adopt the fresh snapshot instead
+            // of destroying and recreating every Dock window.
+            opentaskbar_core::log::info(format!(
+                "Display snapshot changed outside the Dock layout ({}); keeping dock windows.",
+                topology_diff(&self.all_monitors, &current)
+            ));
+            self.all_monitors = current;
+            return;
+        }
+        if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
             self.cancel_genie(true);
-            opentaskbar_core::log::info("Dock rebuild requested: display topology or DPI changed.");
+            opentaskbar_core::log::info(format!(
+                "Dock rebuild requested: display topology or DPI changed ({}).",
+                topology_diff(&self.all_monitors, &current)
+            ));
             // SAFETY: posts to this UI thread, whose loop handles the rebuild.
             unsafe { PostQuitMessage(0) };
         }
