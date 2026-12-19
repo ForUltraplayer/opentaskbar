@@ -258,6 +258,7 @@ pub(crate) fn button(
     unsafe { ClientToScreen(hwnd, &raw mut screen) };
     // SAFETY: read-only hit test at the click point.
     let target = unsafe { WindowFromPoint(screen) };
+    let (fg, gui) = foreground_snapshot();
     event(
         phase,
         &[
@@ -267,6 +268,10 @@ pub(crate) fn button(
             ("screen", format!("{},{}", screen.x, screen.y)),
             ("target", fmt_hwnd(target)),
             ("fg", foreground()),
+            ("fg_snapshot", format!("{fg:#x}")),
+            ("foreground_gui", describe_gui(gui)),
+            ("surface_style", describe_style(hwnd)),
+            ("target_style", describe_style(target)),
             ("capture", capture()),
             (
                 "over_content",
@@ -279,6 +284,10 @@ pub(crate) fn button(
 
 /// The value a window procedure returned from `WM_MOUSEACTIVATE`.
 pub(crate) fn mouse_activate(surface: &str, hwnd: HWND, result: isize) {
+    if !enabled() {
+        return;
+    }
+    let (fg, gui) = foreground_snapshot();
     event(
         "mouse-activate",
         &[
@@ -287,6 +296,9 @@ pub(crate) fn mouse_activate(surface: &str, hwnd: HWND, result: isize) {
             ("result", format!("{result:#x}")),
             ("fg", foreground()),
             ("capture", capture()),
+            ("foreground_snapshot", format!("{fg:#x}")),
+            ("foreground_gui", describe_gui(gui)),
+            ("surface_style", describe_style(hwnd)),
         ],
     );
 }
@@ -306,12 +318,18 @@ pub(crate) fn capture_change(op: &str, mask: u8) {
 /// One shell foreground activation, to correlate a lost click with the focus
 /// sequence instead of assuming which side consumed it.
 pub(crate) fn activation(target: usize) {
+    if !enabled() {
+        return;
+    }
+    let (fg, gui) = foreground_snapshot();
     event(
         "shell-activate",
         &[
             ("target", format!("{target:#x}")),
             ("fg", foreground()),
             ("capture", capture()),
+            ("foreground_snapshot", format!("{fg:#x}")),
+            ("foreground_gui", describe_gui(gui)),
         ],
     );
 }
