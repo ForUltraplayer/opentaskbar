@@ -213,6 +213,18 @@ impl DockState {
                 if unsafe { GetForegroundWindow() } as usize == target_hwnd {
                     return;
                 }
+                if alt_tab_3d::trace::relevant() {
+                    let mut fields = alt_tab_3d::trace::foreground_fields();
+                    fields.push(("dock", alt_tab_3d::trace::hex(self.hwnd)));
+                    fields.push(("target", alt_tab_3d::trace::hex(target_hwnd)));
+                    fields.push(("target_class", alt_tab_3d::trace::class_name(target_hwnd)));
+                    fields.extend(alt_tab_3d::trace::window_fields(target_hwnd));
+                    alt_tab_3d::trace::event(
+                        alt_tab_3d::trace::correlation(),
+                        "attention-flash",
+                        &fields,
+                    );
+                }
                 // Another dock may track a window this dock does not show.
                 self.relay_attention_event(event, target_hwnd);
                 let Some(idx) = self.find_window_attention_slot(target_hwnd) else {
@@ -234,6 +246,17 @@ impl DockState {
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {
+                if alt_tab_3d::trace::relevant() {
+                    let mut fields = alt_tab_3d::trace::foreground_fields();
+                    fields.push(("dock", alt_tab_3d::trace::hex(self.hwnd)));
+                    fields.push(("target", alt_tab_3d::trace::hex(target_hwnd)));
+                    fields.push(("target_class", alt_tab_3d::trace::class_name(target_hwnd)));
+                    alt_tab_3d::trace::event(
+                        alt_tab_3d::trace::correlation(),
+                        "shell-activate",
+                        &fields,
+                    );
+                }
                 crate::dock::input_trace::activation(target_hwnd);
                 self.log_monitor_geometry("activation");
                 let launcher_active =

@@ -4,6 +4,7 @@ mod cache;
 mod capture;
 mod layout;
 mod scene;
+pub(crate) mod trace;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
@@ -21,7 +22,7 @@ use opentaskbar_core::{
 use opentaskbar_shell::tracker::{self, RunningWindow};
 use windows::core::{Error, Result};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITORINFO},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -60,7 +61,12 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static NEXT_GESTURE: AtomicUsize = AtomicUsize::new(1);
 
 fn retire(gesture: usize) {
-    let _ = ACTIVE.compare_exchange(gesture, 0, Ordering::AcqRel, Ordering::Acquire);
+    if ACTIVE
+        .compare_exchange(gesture, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        trace::end_gesture();
+    }
 }
 static FRAME_NOTIFY_PENDING: AtomicBool = AtomicBool::new(false);
 
@@ -82,7 +88,13 @@ impl HookThread {
                     let instance = GetModuleHandleW(null());
                     let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), instance, 0);
                     if hook.is_null() {
-                        let _ = tx.send(Err(Error::from_thread()));
+                        let error = Error::from_thread();
+                        trace::event(
+                            0,
+                            "hook-install",
+                            &[("ok", "false".to_owned()), ("err", format!("{error}"))],
+                        );
+                        let _ = tx.send(Err(error));
                         return;
                     }
                     let mut msg = std::mem::zeroed::<MSG>();
@@ -91,11 +103,25 @@ impl HookThread {
                     // A swallowed LL event isn't keyboard input delivered to us.
                     // Prefer a real WM_HOTKEY on desktops that grant the binding.
                     // Explorer or another switcher can own either direction.
-                    FORWARD_REGISTERED
-                        .set(RegisterHotKey(null_mut(), FORWARD, MOD_ALT, VK_TAB.into()) != 0);
-                    REVERSE_REGISTERED.set(
+                    // A failed registration is meaningful: read GetLastError
+                    // immediately after each failing call.
+                    let forward = RegisterHotKey(null_mut(), FORWARD, MOD_ALT, VK_TAB.into()) != 0;
+                    let forward_error = if forward { 0 } else { GetLastError() };
+                    FORWARD_REGISTERED.set(forward);
+                    let reverse =
                         RegisterHotKey(null_mut(), REVERSE, MOD_ALT | MOD_SHIFT, VK_TAB.into())
-                            != 0,
+                            != 0;
+                    let reverse_error = if reverse { 0 } else { GetLastError() };
+                    REVERSE_REGISTERED.set(reverse);
+                    trace::event(
+                        0,
+                        "hotkey-register",
+                        &[
+                            ("fwd", forward.to_string()),
+                            ("fwd_err", forward_error.to_string()),
+                            ("rev", reverse.to_string()),
+                            ("rev_err", reverse_error.to_string()),
+                        ],
                     );
                     let _ = tx.send(Ok(GetCurrentThreadId()));
                     while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
@@ -316,6 +342,7 @@ fn unhook(handle: HHOOK) {
 fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
     ACTIVE.store(0, Ordering::Release);
+    trace::end_gesture();
     PENDING.set(None);
     FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
     clear_preview_cache();
@@ -372,6 +399,7 @@ fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) ->
 
 fn begin_gesture() -> usize {
     let id = NEXT_GESTURE.fetch_add(1, Ordering::Relaxed).max(1);
+    trace::begin_gesture(id);
     ACTIVE.store(id, Ordering::Release);
     id
 }
@@ -385,18 +413,42 @@ fn start_hotkey(id: i32) {
     if TARGET_HWND.load(Ordering::Acquire) == 0 {
         return;
     }
-    if ACTIVE.load(Ordering::Acquire) != 0 {
-        if !post(NAVIGATE, usize::from(direction)) {
+    let active = ACTIVE.load(Ordering::Acquire);
+    if active != 0 {
+        let posted = post(NAVIGATE, usize::from(direction));
+        if trace::enabled() {
+            let mut fields = trace::input_fields();
+            fields.push(("posted", posted.to_string()));
+            fields.push(("hotkey", id.to_string()));
+            trace::event(active, "hotkey-navigate", &fields);
+        }
+        if !posted {
             log::warn("Alt+Tab navigation could not be queued.");
         }
         return;
     }
     let gesture = begin_gesture();
+    if trace::enabled() {
+        let mut fields = trace::foreground_fields();
+        fields.extend(trace::input_fields());
+        fields.push(("via", "hotkey".to_owned()));
+        fields.push(("hotkey", id.to_string()));
+        trace::event(gesture, "gesture-begin", &fields);
+    }
     if !post(NAVIGATE, usize::from(direction)) {
+        trace::event(gesture, "navigate-post-failed", &[]);
         retire(gesture);
-    } else if !down(VK_MENU) && post(FINISH, 1) {
+    } else if !down(VK_MENU) {
         // Alt-up can reach the hook before GetMessage returns WM_HOTKEY.
-        retire(gesture);
+        let finished = post(FINISH, 1);
+        trace::event(
+            gesture,
+            "hotkey-alt-already-up",
+            &[("finish_posted", finished.to_string())],
+        );
+        if finished {
+            retire(gesture);
+        }
     }
 }
 
@@ -408,15 +460,65 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         let gesture = ACTIVE.load(Ordering::Acquire);
         let active = gesture != 0;
         let alt = event.flags & LLKHF_ALTDOWN != 0;
-        if event.flags & LLKHF_UP != 0 {
-            if active && matches!(key, VK_LMENU | VK_RMENU | VK_MENU) && post(FINISH, 1) {
-                retire(gesture);
+        let up = event.flags & LLKHF_UP != 0;
+        let is_menu = matches!(key, VK_LMENU | VK_RMENU | VK_MENU);
+        let tab_count = if trace::enabled() && !up && key == VK_TAB {
+            trace::tab_event()
+        } else {
+            0
+        };
+        if !up && is_menu && trace::enabled() {
+            let mut fields = trace::input_fields();
+            fields.push(("owner", gesture.to_string()));
+            trace::event(gesture, "alt-down", &fields);
+        }
+        if tab_count != 0 && tab_count <= trace::MAX_LOGGED_TABS {
+            let mut fields = trace::input_fields();
+            fields.push(("owner", gesture.to_string()));
+            fields.push(("count", tab_count.to_string()));
+            fields.push(("registered_fwd", FORWARD_REGISTERED.get().to_string()));
+            fields.push(("registered_rev", REVERSE_REGISTERED.get().to_string()));
+            fields.push(("shift", down(VK_SHIFT).to_string()));
+            fields.push((
+                "blocked",
+                (down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN)).to_string(),
+            ));
+            fields.push((
+                "injected",
+                u8::from(event.flags & LLKHF_INJECTED != 0).to_string(),
+            ));
+            trace::event(gesture, "tab", &fields);
+        }
+        if up {
+            if is_menu {
+                let finished = active && post(FINISH, 1);
+                if trace::enabled() {
+                    let mut fields = trace::input_fields();
+                    fields.push(("owner", gesture.to_string()));
+                    fields.push(("tabs", trace::tab_events().to_string()));
+                    fields.push(("finish_posted", finished.to_string()));
+                    trace::event(gesture, "alt-up", &fields);
+                }
+                if finished {
+                    retire(gesture);
+                }
             }
         } else if active && alt && key == VK_TAB {
             // Ownership starts at the first accepted Tab, before scene creation.
             // Never let a modified repeat open the native switcher on top.
             let direction = if down(VK_SHIFT) { VK_LEFT } else { VK_RIGHT };
-            if !post(NAVIGATE, usize::from(direction)) {
+            let posted = post(NAVIGATE, usize::from(direction));
+            if tab_count != 0 && tab_count <= trace::MAX_LOGGED_TABS {
+                trace::event(
+                    gesture,
+                    "tab-consume",
+                    &[
+                        ("posted", posted.to_string()),
+                        ("dir", direction.to_string()),
+                    ],
+                );
+            }
+            if !posted {
                 log::warn("Alt+Tab navigation could not be queued.");
             }
             return 1;
@@ -430,6 +532,9 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             if !active && !blocked && registered && key == VK_TAB {
                 // Only the first Tab goes to the registered shortcut. Repeats
                 // and Alt-up stay on the same FIFO as hook-owned gestures.
+                if tab_count != 0 && tab_count <= trace::MAX_LOGGED_TABS {
+                    trace::event(0, "tab-pass", &[("count", tab_count.to_string())]);
+                }
                 // SAFETY: forward the original hook arguments unchanged.
                 return unsafe { CallNextHookEx(null_mut(), code, msg, data) };
             }
@@ -446,8 +551,19 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     _ => (NAVIGATE, usize::from(action)),
                 };
                 let owner = if active { gesture } else { begin_gesture() };
+                if !active && trace::enabled() {
+                    let mut fields = trace::foreground_fields();
+                    fields.push(("via", "hook".to_owned()));
+                    fields.push(("key", action.to_string()));
+                    trace::event(owner, "gesture-begin", &fields);
+                }
                 if post(cmd, param) {
                     if cmd == FINISH {
+                        trace::event(
+                            owner,
+                            "finish-posted",
+                            &[("commit", u8::from(param == 1).to_string())],
+                        );
                         retire(owner);
                     }
                     return 1;
@@ -462,6 +578,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 )
                 && post(FINISH, 0)
             {
+                trace::event(gesture, "finish-posted", &[("commit", "0".to_owned())]);
                 retire(gesture);
             }
         }
@@ -494,6 +611,7 @@ unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
 
 struct Session {
     gesture: usize,
+    trace_id: u64,
     hwnd: HWND,
     monitor: usize,
     style: AltTabStyle,
@@ -522,7 +640,24 @@ impl Drop for Session {
         // SAFETY: the owning popup is destroyed only after the session ends.
         unsafe {
             KillTimer(self.hwnd, FRAME);
+        }
+        if trace::enabled() {
+            let mut fields = trace::foreground_fields();
+            fields.push(("phase", "before".to_owned()));
+            fields.push(("revealed", self.revealed.to_string()));
+            trace::event(self.gesture, "overlay-hide", &fields);
+        }
+        // SAFETY: same owning thread as the popup above.
+        unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
+        }
+        if trace::enabled() {
+            let mut fields = trace::foreground_fields();
+            fields.push(("phase", "after".to_owned()));
+            trace::event(self.gesture, "overlay-hide", &fields);
+        }
+        if self.trace_id != 0 {
+            trace::end_session(self.trace_id);
         }
     }
 }
@@ -559,12 +694,37 @@ impl Session {
             let owner = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) } as usize;
             windows.iter().position(|w| owner != 0 && w.hwnd == owner)
         });
-        let selected = select_for_style(style, windows.len(), current, step, 1)?;
+        let Some(selected) = select_for_style(style, windows.len(), current, step, 1) else {
+            trace::event(gesture, "session-none", &[]);
+            return None;
+        };
         let now = Instant::now();
         let is_dark = opentaskbar_design::theme::ThemeManager::effective_theme()
             == opentaskbar_core::settings::AppTheme::Dark;
+        let trace_id = if trace::enabled() {
+            trace::next_session()
+        } else {
+            0
+        };
+        if trace::enabled() {
+            let mut fields = trace::foreground_fields();
+            fields.extend(trace::input_fields());
+            fields.push(("overlay", trace::hex(hwnd as usize)));
+            fields.push(("mon", trace::hex(monitor)));
+            fields.push((
+                "mon_primary",
+                u8::from(monitor == trace::primary_monitor()).to_string(),
+            ));
+            fields.push(("docks", trace::dock_topology()));
+            fields.push(("dock_on_mon", trace::hex(trace::dock_on_monitor(monitor))));
+            fields.push(("windows", windows.len().to_string()));
+            fields.push(("selected", selected.to_string()));
+            fields.push(("style", format!("{style:?}")));
+            trace::event(gesture, "session-start", &fields);
+        }
         let session = Self {
             gesture,
+            trace_id,
             hwnd,
             monitor,
             style,
@@ -685,22 +845,47 @@ impl Session {
                 self.fade_done = true;
             }
         }
-        // SAFETY: installs the session mouse-wheel hook and reveals the prepared popup.
+        if trace::enabled() {
+            let mut fields = trace::foreground_fields();
+            fields.extend(trace::input_fields());
+            fields.extend(trace::overlay_fields());
+            trace::event(self.gesture, "overlay-reveal", &fields);
+        }
+        // SAFETY: installs the session mouse-wheel hook on this UI thread and
+        // reveals the prepared popup without activating it.
         unsafe {
             self.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel), GetModuleHandleW(null()), 0);
             if self.wheel.is_null() {
                 log::warn(format!("Alt+Tab wheel hook: {}", Error::from_thread()));
             }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            // Become the keyboard destination while Alt is still physically
-            // held. Otherwise the old app can treat Alt-up as a bare menu key.
-            if ACTIVE.load(Ordering::Acquire) == self.gesture
-                && down(VK_MENU)
-                && GetForegroundWindow() != self.hwnd
-                && SetForegroundWindow(self.hwnd) == 0
-                && GetForegroundWindow() != self.hwnd
-            {
-                log::warn("Alt+Tab keyboard foreground was declined.");
+        }
+        if trace::enabled() {
+            let mut fields = trace::foreground_fields();
+            fields.extend(trace::overlay_fields());
+            trace::event(self.gesture, "overlay-shown", &fields);
+        }
+        // Become the keyboard destination while Alt is still physically
+        // held. Otherwise the old app can treat Alt-up as a bare menu key.
+        if ACTIVE.load(Ordering::Acquire) == self.gesture && down(VK_MENU) {
+            // SAFETY: read-only foreground query.
+            let before = unsafe { GetForegroundWindow() };
+            if before != self.hwnd {
+                // SAFETY: our own visible popup may be brought forward.
+                let accepted = unsafe { SetForegroundWindow(self.hwnd) };
+                // SAFETY: read-only foreground query after the request.
+                let after = unsafe { GetForegroundWindow() };
+                if trace::enabled() {
+                    let mut fields = trace::foreground_fields();
+                    fields.push(("ret", accepted.to_string()));
+                    fields.push(("fg_before", trace::hex(before as usize)));
+                    fields.push(("fg_after", trace::hex(after as usize)));
+                    fields.push(("verified", (after == self.hwnd).to_string()));
+                    trace::event(self.gesture, "overlay-activate", &fields);
+                }
+                if accepted == 0 && after != self.hwnd {
+                    log::warn("Alt+Tab keyboard foreground was declined.");
+                }
             }
         }
         Ok(())
@@ -748,6 +933,14 @@ impl Session {
             return Ok(());
         }
         self.selected = next;
+        if trace::enabled() {
+            let window = &self.windows[next];
+            let mut fields = trace::window_fields(window.hwnd);
+            fields.push(("selected", next.to_string()));
+            fields.push(("hwnd", trace::hex(window.hwnd)));
+            fields.push(("pid", window.pid.to_string()));
+            trace::event(self.gesture, "navigate", &fields);
+        }
         let revealed = self.revealed;
         if let Some(scene) = &mut self.scene {
             if revealed && MOTION.get() {
@@ -1044,8 +1237,17 @@ fn handle(
             .is_some_and(|session| session.gesture != l as usize)
     {
         // A nested COM pump may defer an old command until after a new session.
+        // A nested COM pump may defer an old command until after a new session.
         if msg != NAVIGATE || l as usize != ACTIVE.load(Ordering::Acquire) {
+            trace::event(l as usize, "command-stale", &[("msg", msg.to_string())]);
             return Ok(None);
+        }
+        if let Some(old) = slot.as_ref() {
+            trace::event(
+                old.gesture,
+                "session-superseded",
+                &[("by", (l as usize).to_string())],
+            );
         }
         drop(slot.take());
     }
@@ -1077,6 +1279,18 @@ fn handle(
         if let Some(session) = slot {
             session.navigate(step)?;
         } else {
+            let pending_trace = PENDING.with(|pending| {
+                pending
+                    .get()
+                    .map_or(0, super::genie::ActivationVisual::trace)
+            });
+            if pending_trace != 0 {
+                trace::event(
+                    pending_trace,
+                    "pending-cancelled",
+                    &[("reason", "new-session".to_owned())],
+                );
+            }
             PENDING.set(None);
             crate::dock::run::dismiss_active_popups();
             *slot = Session::start(hwnd, step, l as usize);
@@ -1087,6 +1301,18 @@ fn handle(
         return Ok(None);
     }
     let Some(session) = slot else { return Ok(None) };
+    if msg == FINISH && trace::enabled() {
+        let mut fields = trace::foreground_fields();
+        fields.extend(trace::input_fields());
+        fields.push(("commit", u8::from(w == 1).to_string()));
+        fields.push(("selected", session.selected.to_string()));
+        if let Some(window) = session.windows.get(session.selected) {
+            fields.push(("target", trace::hex(window.hwnd)));
+            fields.push(("target_pid", window.pid.to_string()));
+            fields.extend(trace::window_fields(window.hwnd));
+        }
+        trace::event(session.gesture, "finish", &fields);
+    }
     if msg == CLOSE_SELECTED {
         if session.close_window(session.selected)? {
             drop(slot.take());
@@ -1147,7 +1373,14 @@ fn handle(
             session.tick()?;
             return Ok(None);
         }
-        WM_TIMER => Some(session.selected),
+        WM_TIMER => {
+            trace::event(
+                session.gesture,
+                "timer-commit",
+                &[("selected", session.selected.to_string())],
+            );
+            Some(session.selected)
+        }
         _ => None,
     };
     let action = target
@@ -1168,6 +1401,23 @@ fn handle(
                 None
             }
         });
+    if trace::enabled() {
+        let mut fields = Vec::new();
+        match &action {
+            Some(CommitAction::Activate { hwnd, pid }) => {
+                fields.push(("kind", "activate".to_owned()));
+                fields.push(("target", trace::hex(*hwnd)));
+                fields.push(("target_pid", pid.to_string()));
+                fields.extend(trace::window_fields(*hwnd));
+            }
+            Some(CommitAction::ShowDesktop { monitor }) => {
+                fields.push(("kind", "desktop".to_owned()));
+                fields.push(("mon", trace::hex(*monitor)));
+            }
+            None => fields.push(("kind", "none".to_owned())),
+        }
+        trace::event(session.gesture, "finish-action", &fields);
+    }
     // A keyboard-active overlay must hand off foreground before SW_HIDE
     // can select the previous application. Release the session borrow first.
     if !matches!(action, Some(CommitAction::Activate { .. })) {
@@ -1184,6 +1434,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     if hwnd == TARGET.get() && msg == WM_MOUSEACTIVATE {
         // A pointer click must not change keyboard ownership.
         return MA_NOACTIVATE as LRESULT;
+    }
+    if hwnd == TARGET.get()
+        && matches!(msg, WM_ACTIVATE | WM_SETFOCUS | WM_KILLFOCUS)
+        && trace::enabled()
+    {
+        let mut fields = trace::foreground_fields();
+        fields.push(("msg", msg.to_string()));
+        fields.push(("wparam", format!("{w:#x}")));
+        trace::event(trace::correlation(), "overlay-window", &fields);
     }
     if hwnd == TARGET.get()
         && matches!(
@@ -1207,6 +1466,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         // command lets Alt-up overtake Tab or endlessly feeds the nested pump.
         if DISPATCHING.replace(true) {
             if !matches!(msg, WM_TIMER | FRAME_READY) {
+                trace::event(l as usize, "command-deferred", &[("msg", msg.to_string())]);
                 DEFERRED.with_borrow_mut(|queue| queue.push_back((hwnd, msg, w, l)));
             }
             return 0;
@@ -1226,26 +1486,58 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 
 // A successful request is not a completed switch. Both Genie modes use
 // the dock's existing foreground WinEvent, without polling or reactivation.
-pub(super) fn on_foreground() {
-    if let Some(visual) = PENDING.take() {
-        match visual.foreground_status() {
-            tracker::Activation::Requested => PENDING.set(Some(visual)),
-            tracker::Activation::Foreground => show_visual(visual),
-            tracker::Activation::Stale | tracker::Activation::Denied => {}
+pub(super) fn on_foreground(dock: usize) {
+    let Some(visual) = PENDING.take() else {
+        if trace::relevant() {
+            let mut fields = trace::foreground_fields();
+            fields.push(("dock", trace::hex(dock)));
+            fields.push(("pending", "none".to_owned()));
+            trace::event(trace::correlation(), "foreground-consumer", &fields);
         }
+        return;
+    };
+    let status = visual.foreground_status();
+    if trace::enabled() {
+        let mut fields = trace::foreground_fields();
+        fields.extend(trace::input_fields());
+        fields.push(("dock", trace::hex(dock)));
+        fields.push(("target", trace::hex(visual.hwnd())));
+        fields.push(("status", trace::activation_name(status).to_owned()));
+        fields.push((
+            "pending",
+            match status {
+                tracker::Activation::Requested => "kept",
+                tracker::Activation::Foreground => "completed",
+                tracker::Activation::Stale | tracker::Activation::Denied => "cancelled",
+            }
+            .to_owned(),
+        ));
+        trace::event(visual.trace(), "pending-status", &fields);
+    }
+    match status {
+        tracker::Activation::Requested => PENDING.set(Some(visual)),
+        tracker::Activation::Foreground => show_visual(visual),
+        tracker::Activation::Stale | tracker::Activation::Denied => {}
     }
 }
 
+pub(crate) fn pending_activation() -> bool {
+    PENDING.with(|pending| pending.get().is_some())
+}
+
 fn show_visual(visual: super::genie::ActivationVisual) {
-    if super::genie::is_genie_globally_enabled()
-        && !super::run::queue_genie_action(
+    let gesture = visual.trace();
+    let enabled = super::genie::is_genie_globally_enabled();
+    let queued = enabled
+        && super::run::queue_genie_action(
             None,
             visual.hwnd(),
             super::run::QueuedGenieAction::Visual(visual),
-        )
-    {
+        );
+    if enabled && !queued {
         log::warn("Alt+Tab visual has no available dock.");
     }
+    trace::gesture_event(gesture, "genie-queue", &[("queued", queued.to_string())]);
 }
 
 fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
@@ -1285,15 +1577,23 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
     });
     match result {
         Ok(Some(CommitAction::Activate { hwnd, pid })) => {
+            let gesture =
+                SESSION.with_borrow(|slot| slot.as_ref().map_or(0, |session| session.gesture));
             let session = SESSION.with_borrow_mut(Option::take);
-            let (visual, result) = super::genie::ActivationVisual::submit(hwnd, pid);
+            let (visual, result) =
+                super::genie::ActivationVisual::submit_traced(hwnd, pid, gesture);
             drop(session);
+            trace::gesture_event(
+                gesture,
+                "activation-outcome",
+                &[("result", trace::activation_name(result).to_owned())],
+            );
             match result {
                 tracker::Activation::Stale => {}
                 tracker::Activation::Denied => log::warn("Alt+Tab target foreground was declined."),
                 tracker::Activation::Requested | tracker::Activation::Foreground => {
                     PENDING.set(Some(visual));
-                    on_foreground();
+                    on_foreground(0);
                 }
             }
         }

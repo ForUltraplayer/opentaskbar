@@ -2,6 +2,7 @@
 
 mod gpu;
 
+use super::alt_tab_3d::trace;
 use super::{DockEdge, DockState, effective_edge, layout};
 use crate::platform::win32;
 use gpu::{Capture, Gpu, Overlay, PixelProbe, Snapshot};
@@ -489,18 +490,51 @@ pub(super) struct ActivationVisual {
     was_minimized: bool,
     previous: usize,
     requested: Instant,
+    /// Alt+Tab gesture that caused this visual (0 for ordinary Dock clicks).
+    trace: usize,
 }
 
 impl ActivationVisual {
     pub(super) fn submit(hwnd: usize, pid: u32) -> (Self, super::tracker::Activation) {
+        Self::submit_traced(hwnd, pid, 0)
+    }
+
+    pub(super) fn submit_traced(
+        hwnd: usize,
+        pid: u32,
+        trace_id: usize,
+    ) -> (Self, super::tracker::Activation) {
         let window = Window { hwnd, pid };
         let visual = Self {
             window,
             was_minimized: window.minimized(),
             previous: foreground_for_target(hwnd),
             requested: Instant::now(),
+            trace: trace_id,
         };
-        (visual, super::tracker::activate_window_verified(hwnd, pid))
+        if trace_id != 0 || trace::relevant() {
+            let mut fields = trace::foreground_fields();
+            fields.push(("target", trace::hex(hwnd)));
+            fields.push(("target_pid", pid.to_string()));
+            fields.push((
+                "identity",
+                super::tracker::window_identity_matches(hwnd, pid).to_string(),
+            ));
+            fields.push(("live", window.live().to_string()));
+            fields.push(("min_before", visual.was_minimized.to_string()));
+            fields.push(("previous", trace::hex(visual.previous)));
+            trace::event(trace_id, "activation-submit", &fields);
+        }
+        let result = super::tracker::activate_window_verified(hwnd, pid);
+        if trace_id != 0 || trace::relevant() {
+            let mut fields = trace::foreground_fields();
+            fields.extend(trace::window_fields(hwnd));
+            fields.push(("target", trace::hex(hwnd)));
+            fields.push(("result", trace::activation_name(result).to_owned()));
+            fields.push(("min_after", window.minimized().to_string()));
+            trace::event(trace_id, "activation-return", &fields);
+        }
+        (visual, result)
     }
 
     pub(super) fn foreground_status(self) -> super::tracker::Activation {
@@ -520,6 +554,10 @@ impl ActivationVisual {
 
     pub(super) fn hwnd(self) -> usize {
         self.window.hwnd
+    }
+
+    pub(super) fn trace(self) -> usize {
+        self.trace
     }
 }
 
@@ -1373,6 +1411,24 @@ fn restore_interrupted_by_foreground(
         return false;
     }
     current != *tracked
+}
+
+/// A cancelled `AwaitingActivation` is the usual end of a failed Alt+Tab
+/// handoff; record which dock dropped it and whether a pending restore was
+/// still requested so a leaked stage is distinguishable from a clean exit.
+fn log_awaiting_activation_cancel(dock: usize, visual: ActivationVisual, finish_pending: bool) {
+    if visual.trace == 0 {
+        return;
+    }
+    let mut fields = trace::foreground_fields();
+    fields.push(("dock", trace::hex(dock)));
+    fields.push(("target", trace::hex(visual.window.hwnd)));
+    fields.push(("finish_pending", finish_pending.to_string()));
+    fields.push((
+        "elapsed_ms",
+        visual.requested.elapsed().as_millis().to_string(),
+    ));
+    trace::gesture_event(visual.trace, "genie-cancel", &fields);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2418,7 +2474,10 @@ impl DockState {
                     }
                     // Restore activation belongs to the click. Cancelling an old
                     // animation must never activate its target over a newer choice.
-                    Stage::AwaitingActivation { .. } | Stage::CapturingRestore { .. } => {}
+                    Stage::AwaitingActivation { visual, .. } => {
+                        log_awaiting_activation_cancel(self.hwnd, visual, finish_pending);
+                    }
+                    Stage::CapturingRestore { .. } => {}
                     Stage::AwaitingClose {
                         image,
                         overlay,
@@ -2500,9 +2559,10 @@ impl DockState {
                         self.genie_overlay = recycle_overlay(gpu, overlay);
                         drop(_suppression);
                     }
-                    Stage::AwaitingActivation { .. }
-                    | Stage::Capturing { .. }
-                    | Stage::CapturingRestore { .. } => {}
+                    Stage::AwaitingActivation { visual, .. } => {
+                        log_awaiting_activation_cancel(self.hwnd, visual, finish_pending);
+                    }
+                    Stage::Capturing { .. } | Stage::CapturingRestore { .. } => {}
                 }
             }
             if self.show_desktop_current == Some((transition_window.hwnd, transition_window.pid)) {
@@ -3022,14 +3082,29 @@ impl DockState {
 
     pub(super) fn animate_activated_window(&mut self, visual: ActivationVisual) {
         let window = visual.window;
-        if !self.genie_enabled()
-            || !window.live()
-            || visual.requested.elapsed() >= RESTORE_CAPTURE_LIMIT
-            || self
-                .genie
-                .as_ref()
-                .is_some_and(|current| current.started > visual.requested)
+        let reason = if !self.genie_enabled() {
+            Some("disabled")
+        } else if !window.live() {
+            Some("stale")
+        } else if visual.requested.elapsed() >= RESTORE_CAPTURE_LIMIT {
+            Some("expired")
+        } else if self
+            .genie
+            .as_ref()
+            .is_some_and(|current| current.started > visual.requested)
         {
+            Some("superseded")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            if visual.trace != 0 {
+                let mut fields = trace::foreground_fields();
+                fields.push(("dock", trace::hex(self.hwnd)));
+                fields.push(("target", trace::hex(window.hwnd)));
+                fields.push(("reason", reason.to_owned()));
+                trace::gesture_event(visual.trace, "genie-rejected", &fields);
+            }
             return;
         }
         self.cancel_genie(false);
@@ -3049,6 +3124,16 @@ impl DockState {
         ignored_foreground: usize,
     ) {
         let dock_monitor = self.genie_monitor();
+        if visual.trace != 0 {
+            let mut fields = trace::foreground_fields();
+            fields.extend(trace::window_fields(visual.window.hwnd));
+            fields.push(("dock", trace::hex(self.hwnd)));
+            fields.push(("dock_mon", trace::hex(trace::monitor_of(self.hwnd))));
+            fields.push(("target", trace::hex(visual.window.hwnd)));
+            fields.push(("target_pid", visual.window.pid.to_string()));
+            fields.push(("ignored", trace::hex(ignored_foreground)));
+            trace::gesture_event(visual.trace, "genie-await", &fields);
+        }
         self.genie = Some(Transition {
             window: visual.window,
             monitor: dock_monitor,
@@ -3066,11 +3151,19 @@ impl DockState {
     }
 
     pub(super) fn on_genie_activation_event(&mut self) {
-        if self
+        let awaiting = self
             .genie
             .as_ref()
-            .is_some_and(|transition| matches!(transition.stage, Stage::AwaitingActivation { .. }))
-        {
+            .and_then(|transition| match &transition.stage {
+                Stage::AwaitingActivation { visual, .. } => Some(visual.trace),
+                _ => None,
+            });
+        if let Some(trace_id) = awaiting {
+            if trace_id != 0 {
+                let mut fields = trace::foreground_fields();
+                fields.push(("dock", trace::hex(self.hwnd)));
+                trace::gesture_event(trace_id, "genie-foreground-tick", &fields);
+            }
             self.tick_genie();
         }
     }
@@ -3494,16 +3587,29 @@ fn step(
             ignored_foreground,
         } => {
             let current = foreground_for_target(window.hwnd);
-            if now.duration_since(visual.requested) >= RESTORE_CAPTURE_LIMIT
-                || restore_interrupted_by_foreground(
+            let timed_out = now.duration_since(visual.requested) >= RESTORE_CAPTURE_LIMIT;
+            // Keep the original short-circuit: computing the interruption
+            // mutates `visual.previous`, which must not happen after a timeout.
+            let interrupted = !timed_out
+                && restore_interrupted_by_foreground(
                     &mut visual.previous,
                     current,
                     is_own_process_window(current),
                     0,
                     window.hwnd,
                     ignored_foreground,
-                )
-            {
+                );
+            if timed_out || interrupted {
+                if visual.trace != 0 {
+                    let mut fields = trace::foreground_fields();
+                    fields.extend(trace::window_fields(window.hwnd));
+                    fields.push(("timed_out", timed_out.to_string()));
+                    fields.push(("interrupted", interrupted.to_string()));
+                    fields.push(("current", trace::hex(current)));
+                    fields.push(("previous", trace::hex(visual.previous)));
+                    fields.push(("ignored", trace::hex(ignored_foreground)));
+                    trace::gesture_event(visual.trace, "genie-abandon", &fields);
+                }
                 return Ok(StepOutcome::RestoreAbandoned);
             }
             if current == window.hwnd
@@ -3511,6 +3617,12 @@ fn step(
                 && window.visible()
                 && !window.cloaked()
             {
+                if visual.trace != 0 {
+                    let mut fields = trace::foreground_fields();
+                    fields.push(("target", trace::hex(window.hwnd)));
+                    fields.push(("was_minimized", visual.was_minimized.to_string()));
+                    trace::gesture_event(visual.trace, "genie-ready", &fields);
+                }
                 return Ok(StepOutcome::ActivationReady {
                     was_minimized: visual.was_minimized,
                     point,

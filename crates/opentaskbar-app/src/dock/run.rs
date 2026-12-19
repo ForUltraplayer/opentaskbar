@@ -490,6 +490,19 @@ pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize>
 
 pub(crate) fn notify_external_foreground() {
     if let Ok(docks) = ACTIVE_DOCK_HWNDS.try_lock() {
+        if alt_tab_3d::trace::relevant() {
+            let mut fields = alt_tab_3d::trace::foreground_fields();
+            fields.push((
+                "docks",
+                alt_tab_3d::trace::dock_topology_from(docks.as_slice()),
+            ));
+            fields.push(("pending", alt_tab_3d::pending_activation().to_string()));
+            alt_tab_3d::trace::event(
+                alt_tab_3d::trace::correlation(),
+                "foreground-event",
+                &fields,
+            );
+        }
         for &hwnd in docks.iter() {
             // SAFETY: pointer-free notification only. The regular poll also
             // refreshes history if a dock is rebuilding or its queue is full.

@@ -369,8 +369,19 @@ unsafe extern "system" fn dock_wnd_proc(
                     let shell_msg = unsafe { RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()) };
                     SHELLHOOK_MSG.store(shell_msg, Ordering::Relaxed);
                 }
-                unsafe {
-                    let _ = RegisterShellHookWindow(hwnd);
+                // SAFETY: registers this main dock window for shell hook messages.
+                let registered = unsafe { RegisterShellHookWindow(hwnd) };
+                if alt_tab_3d::trace::enabled() {
+                    // RegisterShellHookWindow documents only the BOOL result;
+                    // GetLastError has no documented meaning here.
+                    alt_tab_3d::trace::event(
+                        0,
+                        "shell-hook",
+                        &[
+                            ("dock", alt_tab_3d::trace::hex(hwnd as usize)),
+                            ("registered", (registered != 0).to_string()),
+                        ],
+                    );
                 }
             }
         }
@@ -1042,7 +1053,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_EXTERNAL_FOREGROUND => {
-            alt_tab_3d::on_foreground();
+            alt_tab_3d::on_foreground(hwnd as usize);
             state.note_external_foreground();
             if let Some(host) = crate::platform::start_menu_state::search_host_for(state.hwnd)
                 && !win32::is_window_on_monitor(host, state.monitor.handle)
@@ -1069,6 +1080,15 @@ unsafe extern "system" fn dock_wnd_proc(
                 let action = match command {
                     QueuedGenieAction::Native(action) => action,
                     QueuedGenieAction::Visual(visual) => {
+                        if alt_tab_3d::trace::enabled() {
+                            let mut fields = alt_tab_3d::trace::foreground_fields();
+                            fields.push(("dock", alt_tab_3d::trace::hex(hwnd as usize)));
+                            alt_tab_3d::trace::gesture_event(
+                                visual.trace(),
+                                "genie-visual",
+                                &fields,
+                            );
+                        }
                         state.animate_activated_window(visual);
                         continue;
                     }
@@ -1166,6 +1186,17 @@ unsafe extern "system" fn dock_wnd_proc(
         WM_APP_ATTENTION_RELAY => {
             // The main dock saw an app flash; show it on this monitor's dock too.
             if matches!(wparam, HSHELL_FLASH_CODE | HSHELL_REDRAW_CODE) {
+                if alt_tab_3d::trace::relevant() {
+                    alt_tab_3d::trace::event(
+                        alt_tab_3d::trace::correlation(),
+                        "attention-relay",
+                        &[
+                            ("dock", alt_tab_3d::trace::hex(hwnd as usize)),
+                            ("event", alt_tab_3d::trace::hex(wparam)),
+                            ("target", alt_tab_3d::trace::hex(lparam as usize)),
+                        ],
+                    );
+                }
                 state.handle_shell_hook(wparam, lparam as usize);
             }
             0
