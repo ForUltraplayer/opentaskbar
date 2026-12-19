@@ -44,6 +44,17 @@ fn dock_layout_changed(
                         != (new.left, new.top, new.right, new.bottom)
                     || old.dpi_scale.to_bits() != new.dpi_scale.to_bits()
                     || old.is_primary != new.is_primary
+                    // A recovered CCD identity rebinds saved per-display
+                    // settings, and a renamed GDI device changes their keys:
+                    // keep the rebuild `same_display_topology` requested for
+                    // those. A temporary loss of identity alone changes
+                    // nothing.
+                    || match (old.stable_id.as_deref(), new.stable_id.as_deref()) {
+                        (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
+                        (None, Some(_)) => true,
+                        _ => false,
+                    }
+                    || !old.device_name.eq_ignore_ascii_case(&new.device_name)
             })
 }
 
@@ -116,6 +127,12 @@ impl DockState {
                 topology_diff(&self.all_monitors, &current)
             ));
             self.all_monitors = current;
+            // Islands can live on displays that host no Dock, so a skipped Dock
+            // rebuild must still re-apply them with the fresh monitor snapshot
+            // (DPI, scale, position, per-display enable state).
+            if let Some(ref mut island) = self.dynamic_island {
+                island.apply(&self.settings, &self.all_monitors, self.is_dark);
+            }
             return;
         }
         if !REBUILD_DOCKS.swap(true, Ordering::SeqCst) {
