@@ -114,7 +114,9 @@ pub(crate) fn prepare_shutdown(reason: &str) {
             std::thread::sleep(SHUTDOWN_DEADLINE);
             opentaskbar_core::log::error(format!(
                 "Dock teardown exceeded the shutdown deadline after {}; forcing process exit.",
-                SHUTDOWN_REASON.get().map_or("an unknown reason", String::as_str)
+                SHUTDOWN_REASON
+                    .get()
+                    .map_or("an unknown reason", String::as_str)
             ));
             // `TerminateProcess` skips CRT/DLL detach, which can itself block
             // on a loader lock held by the hung UI thread; `std::process::exit`
@@ -2768,8 +2770,12 @@ pub fn run(mut settings: DockSettings) {
                 drag_input::cancel(hwnd as usize);
                 (*ptr).accessible.borrow_mut().clear(hwnd);
                 set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
-                DestroyWindow(hwnd);
+                // Release the DockState (its DirectComposition target and glass
+                // host) before the HWND they are bound to: USERDATA is already
+                // cleared, so nothing can reach the state from WM_DESTROY, and
+                // DWM cannot keep a stale target on a recycled handle.
                 drop(Box::from_raw(ptr));
+                DestroyWindow(hwnd);
             }
         }
         if !rebuilding {
