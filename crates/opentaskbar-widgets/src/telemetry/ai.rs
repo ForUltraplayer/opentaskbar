@@ -2133,6 +2133,28 @@ pub(super) fn opencode_windows(root: &serde_json::Value) -> impl Iterator<Item =
     })
 }
 
+/// Last OpenCode usage diagnostic, so a repeated poll failure does not flood the
+/// log. Only outcome text is stored: never credentials or response bodies.
+static OPENCODE_USAGE_DIAGNOSTIC: Mutex<Option<String>> = Mutex::new(None);
+
+fn opencode_usage_diagnostic(message: String) {
+    let mut last = OPENCODE_USAGE_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_deref() == Some(message.as_str()) {
+        return;
+    }
+    opentaskbar_core::log::warn(message.clone());
+    *last = Some(message);
+}
+
+fn clear_opencode_usage_diagnostic() {
+    let mut last = OPENCODE_USAGE_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *last = None;
+}
+
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
     if matches!(provider_id, "aiusage_ollama" | "aiusage_kimi") {
         let detail = fetch_ai_detail(provider_id, false);
@@ -2289,13 +2311,37 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
         }
         "aiusage_opencode" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = winhttp_get(
                 "opencode.ai",
                 "/zen/go/v1/usage",
                 &[("Authorization", &auth_hdr)],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
-            {
-                snap.windows.extend(opencode_windows(&root));
+            );
+            // Diagnose the fetch without ever recording the token, the
+            // Authorization header or the response body.
+            match response {
+                Some((200, body)) => match serde_json::from_str::<serde_json::Value>(&body) {
+                    Ok(root) => {
+                        let windows: Vec<_> = opencode_windows(&root).collect();
+                        if windows.is_empty() {
+                            opencode_usage_diagnostic(
+                                "OpenCode usage: HTTP 200 but no usage window could be parsed."
+                                    .to_owned(),
+                            );
+                        } else {
+                            clear_opencode_usage_diagnostic();
+                        }
+                        snap.windows.extend(windows);
+                    }
+                    Err(error) => opencode_usage_diagnostic(format!(
+                        "OpenCode usage: HTTP 200 with invalid JSON: {error}"
+                    )),
+                },
+                Some((status, _)) => opencode_usage_diagnostic(format!(
+                    "OpenCode usage: HTTP {status} from the usage endpoint."
+                )),
+                None => opencode_usage_diagnostic(
+                    "OpenCode usage: the usage request failed before a response.".to_owned(),
+                ),
             }
         }
         "aiusage_copilot" => {
